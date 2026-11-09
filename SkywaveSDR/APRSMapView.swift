@@ -4,6 +4,7 @@ import SwiftUI
 @MainActor
 struct APRSMapView: View {
     @State private var receiverChoice = ServiceReceiverChoice()
+    @State private var antenna = ReceiverAntenna.a
     @ObservedObject var session: RadioSession
     @State private var stations: [String: Station] = [:]
     @State private var recent: [APRSPacket] = []
@@ -19,6 +20,10 @@ struct APRSMapView: View {
     }
 
     private var listening: Bool { session.activeBand == .aprs }
+    private var device: RadioDevice? {
+        session.receiverForTuning(APRSDecoder.frequency, mode: .amateurFM,
+                                  requestedID: receiverChoice.requestedID, antenna: antenna)
+    }
     private var mapped: [Station] {
         stations.values.filter { $0.position != nil }.sorted { $0.packet.time > $1.packet.time }
     }
@@ -35,12 +40,21 @@ struct APRSMapView: View {
                 Button(listening ? "Stop Listening" : "Start Listening",
                        systemImage: listening ? "stop.fill" : "dot.radiowaves.left.and.right") {
                     if listening { session.stopAPRSListening() }
-                    else { receiverChoice.tune(APRSDecoder.frequency, mode: .amateurFM, session: session, action: start) }
+                    else {
+                        let input = antenna
+                        receiverChoice.run(on: device, session: session) { id in start(receiverID: id, antenna: input) }
+                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(session.scanning && !listening)
             }
-            ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: listening ? session.assignedReceiver : nil)
+            HStack(spacing: 14) {
+                let assigned = listening ? session.assignedReceiver : nil
+                ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned)
+                if (assigned ?? device)?.family == .sdrplay {
+                    SDRplayAntennaPicker(antenna: $antenna).disabled(session.scanning)
+                }
+            }
             Text(sample ? "Sample packets · preview only" : session.aprsStatus)
                 .font(.callout).foregroundStyle(sample ? Color.orange : Color.secondary)
             HSplitView {
@@ -82,6 +96,7 @@ struct APRSMapView: View {
         }
         .padding(18)
         .frame(minWidth: 800, minHeight: 590)
+        .onAppear { antenna = session.selectedAntenna == .highZ ? .a : session.selectedAntenna }
         .onChange(of: session.activeBand) { _, band in if band != .aprs { run = nil } }
         .onChange(of: selection) { _, station in
             if let station, let location = stations[station]?.position {
@@ -139,14 +154,15 @@ struct APRSMapView: View {
         CLLocationCoordinate2D(latitude: position.latitude, longitude: position.longitude)
     }
 
-    private func start(receiverID: UInt32?) {
+    private func start(receiverID: UInt32?, antenna: ReceiverAntenna) {
         let token = UUID()
         let decoder = APRSDecoder { packet in
             Task { @MainActor in
                 if run == token { receive(packet) }
             }
         }
-        guard session.startAPRSListening(receiverID: receiverID, onAudio: { samples, date in decoder.append(samples, endingAt: date) }) else { return }
+        guard session.startAPRSListening(receiverID: receiverID, antenna: antenna,
+                                        onAudio: { samples, date in decoder.append(samples, endingAt: date) }) else { return }
         if sample { clear() }
         sample = false
         run = token

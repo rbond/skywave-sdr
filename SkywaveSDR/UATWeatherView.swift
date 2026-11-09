@@ -84,6 +84,8 @@ private final class UATWeatherStore: ObservableObject {
 @MainActor
 struct UATWeatherView: View {
     @State private var receiverChoice = ServiceReceiverChoice()
+    @State private var antenna = ReceiverAntenna.a
+    private var device: RadioDevice? { session.receiverForService(receiverChoice.requestedID) { _ in true } }
     @ObservedObject var session: RadioSession
     @StateObject private var receiver = AviationDataReceiver()
     @StateObject private var weather = UATWeatherStore()
@@ -122,11 +124,12 @@ struct UATWeatherView: View {
                 .disabled(receiver.active)
                 Button(receiver.active ? "Stop Listening" : "Start Listening") {
                     if receiver.active { receiver.stop() }
-                    else {
-                        receiverChoice.external(session: session) { id in
+                    else if let device {
+                        let input = antenna
+                        receiverChoice.run(on: device, session: session) { id in
                             if weather.source != "Live" { weather.reset("Live") }
                             importStatus = ""
-                            receiver.start(.weather, folder: helperFolder, session: session, receiverID: id) { lines in
+                            receiver.start(.weather, folder: helperFolder, session: session, receiverID: id, antenna: input) { lines in
                                 let received = Date()
                                 weather.ingest(lines.compactMap { UATDecoder.decode($0, received: received) }, now: received)
                             }
@@ -134,10 +137,15 @@ struct UATWeatherView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(session.scanning && !receiver.active)
+                .disabled(!receiver.active && (session.scanning || device == nil))
             }
-            ServiceReceiverPicker(session: session, choice: $receiverChoice,
-                                  assigned: session.externalReceiver(for: AviationDataMode.weather.name), rtlOnly: true)
+            HStack(spacing: 14) {
+                let assigned = session.externalReceiver(for: AviationDataMode.weather.name)
+                ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned)
+                if (assigned ?? device)?.family == .sdrplay {
+                    SDRplayAntennaPicker(antenna: $antenna).disabled(receiver.active)
+                }
+            }
             Text(receiver.status).font(.callout).foregroundStyle(.secondary)
             if !importStatus.isEmpty { Text(importStatus).font(.callout).foregroundStyle(.secondary) }
             HSplitView {
@@ -215,6 +223,7 @@ struct UATWeatherView: View {
         }
         .padding(18).frame(minWidth: 810, minHeight: 575)
         .onReceive(expiration) { now in weather.expire(now) }
+        .onAppear { antenna = session.selectedAntenna == .highZ ? .a : session.selectedAntenna }
         .onDisappear { receiver.stop() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in receiver.stopForQuit() }
         .fileImporter(isPresented: $chooseFolder, allowedContentTypes: [.folder]) { result in

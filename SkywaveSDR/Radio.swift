@@ -10,9 +10,7 @@ enum ReceiverFamily: Equatable, Sendable {
         }
     }
 
-    func supports(_ mode: ReceiverMode) -> Bool {
-        self == .rtlSDR || mode != .ais
-    }
+    var supportsBroadcastTV: Bool { self == .sdrplay }
 }
 
 enum ReceiverAntenna: Int32, CaseIterable, Sendable {
@@ -128,6 +126,9 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
         self.monitorAudio = monitorAudio
     }
     func independentReceiver() -> ReceiverRadio { ReceiverRadio(backend: backend, monitorAudio: false) }
+    func openIQ(device: UInt32, antenna: ReceiverAntenna) throws -> any IQReceiverConnection {
+        try backend.open(device: device, antenna: antenna)
+    }
     func setMonitoringAudio(_ enabled: Bool) { lock.withLock { monitorAudio = enabled } }
 
     func setTransmissionCapture(_ enabled: Bool) {

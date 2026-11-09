@@ -67,6 +67,8 @@ struct SkywaveApp: App {
         Window("FRS Radio",id:"frs-radio") { PersonalRadioView(session:session,service:.frs) }.defaultSize(width:900,height:800)
         Window("Wi-Fi", id: "wifi") { WiFiView() }.defaultSize(width: 1060, height: 820)
         Window("Bluetooth", id: "bluetooth") { BluetoothView() }.defaultSize(width: 1060, height: 820)
+        Window("Broadcast TV", id: "broadcast-tv") { BroadcastTVView(session: session) }
+            .defaultSize(width: 1040, height: 650)
         Window("Amateur Radio", id: "amateur-radio") { AmateurRadioView(session: session) }
             .defaultSize(width: 810, height: 740)
         Window("Railroad Radio",id:"railroad-radio") { PersonalRadioView(session:session,service:.railroad) }.defaultSize(width:1000,height:900)
@@ -256,6 +258,7 @@ struct ReceiverView: View {
 
                 VStack(alignment: .leading, spacing: 4) {
                     sectionTitle("Channel Lists")
+                    shortcut("Broadcast TV", icon: "tv", window: "broadcast-tv")
                     shortcut("CB Radio", icon: "radio", window: "cb-radio")
                     shortcut("GMRS", icon: "radio", window: "gmrs-radio")
                     shortcut("FRS", icon: "radio", window: "frs-radio")
@@ -445,8 +448,7 @@ struct ReceiverView: View {
                     radio.setMode(value)
                 })) {
                     ForEach(ReceiverMode.allCases.filter { $0 != .adsb && $0 != .ais }) { option in
-                        let supported = session.listeningReceiver?.family.supports(option) != false
-                        Text(supported ? option.rawValue : "\(option.rawValue) (RTL-SDR)").tag(option).disabled(!supported)
+                        Text(option.rawValue).tag(option)
                     }
                 }
                 .frame(width: 248)

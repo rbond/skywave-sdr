@@ -7,7 +7,12 @@ enum AviationDataMode {
     case weather, datalink
 
     var name: String { self == .weather ? "Cockpit Weather" : "Aircraft Data Inbox" }
-    var helper: String { self == .weather ? "dump978" : "vdlm2dec" }
+    func helper(piped: Bool) -> String {
+        if self == .weather { return "dump978" }
+        return piped ? "vdlm2dec-iq" : "vdlm2dec"
+    }
+    var frequency: UInt32 { self == .weather ? 978_000_000 : 137_025_000 }
+    var sampleRate: UInt32 { self == .weather ? 2_083_334 : 2_000_000 }
 }
 
 @MainActor
@@ -19,6 +24,9 @@ final class AviationDataReceiver: ObservableObject {
     private var launch: Task<Void, Never>?
     private var lease = false
     private var stopping = false
+    private var finishing = false
+    private var sampleFeed: IQPipeFeed?
+    private var feedTask: Task<Void, Never>?
     private var problem: String?
     private var runID = UUID()
 
@@ -27,8 +35,8 @@ final class AviationDataReceiver: ObservableObject {
         if !folder.isEmpty {
             candidates.append(URL(fileURLWithPath: folder, isDirectory: true).appendingPathComponent(name))
         }
-        if let tools = Bundle.main.object(forInfoDictionaryKey: "SkywaveDeveloperToolsPath") as? String {
-            candidates.append(URL(fileURLWithPath: tools).appendingPathComponent("aviation-data/bin/\(name)"))
+        if let tools = Bundle.main.skywaveDecoderTools {
+            candidates.append(tools.appendingPathComponent("aviation-data/bin/\(name)"))
         }
         candidates += ["/opt/homebrew/bin/\(name)", "/usr/local/bin/\(name)"].map { URL(fileURLWithPath: $0) }
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) }
@@ -37,11 +45,19 @@ final class AviationDataReceiver: ObservableObject {
     func report(_ message: String) { if !active { status = message } }
 
     func start(_ mode: AviationDataMode, folder: String, session: RadioSession, receiverID: UInt32? = nil,
+               antenna: ReceiverAntenna = .a,
                received: @escaping @MainActor ([String]) -> Void) {
         guard !active else { return }
-        guard let decoder = Self.program(mode.helper, folder: folder),
-              mode != .weather || Self.program("rtl_sdr", folder: folder) != nil else {
-            let tools = mode == .weather ? "dump978 and rtl_sdr" : "vdlm2dec"
+        guard let device = session.receiverForService(receiverID) else {
+            status = "Connect and select a receiver to start listening."
+            return
+        }
+        let piped = device.family == .sdrplay
+        let helper = mode.helper(piped: piped)
+        let tuner = mode == .weather && !piped ? Self.program("rtl_sdr", folder: folder) : nil
+        guard let decoder = Self.program(helper, folder: folder),
+              mode != .weather || piped || tuner != nil else {
+            let tools = mode == .weather && !piped ? "dump978 and rtl_sdr" : helper
             status = "Choose a folder containing \(tools) to receive live data."
             return
         }
@@ -49,18 +65,18 @@ final class AviationDataReceiver: ObservableObject {
         active = true
         stopping = false
         problem = nil
-        status = "Waiting for the V4…"
+        status = "Waiting for \(device.name)…"
         let id = UUID()
         runID = id
         launch = Task {
-            let acquired = await session.releaseForExternalReceiver(mode.name, receiverID: receiverID)
+            let acquired = await session.releaseForExternalReceiver(mode.name, receiverID: device.id)
             guard acquired, let assigned = session.externalReceiverDevice else {
                 active = false
                 status = stopping ? "Reception stopped." : "The tuner is in use. Stop the current radio mode first."
                 return
             }
             lease = true
-            guard !stopping, !Task.isCancelled else { finish(session); return }
+            guard !stopping, !Task.isCancelled else { await finish(session); return }
 
             let output = Pipe()
             let diagnostics = Pipe()
@@ -79,33 +95,50 @@ final class AviationDataReceiver: ObservableObject {
             child.executableURL = decoder
             child.standardOutput = output
             child.standardError = diagnostics
-            let device = String(assigned.id)
+            if mode == .datalink {
+                let input = piped ? String(mode.frequency) : String(assigned.id)
+                child.arguments = ["-J", "-G", "-E", "-g", "395", "-r", input,
+                                   "136.650", "136.700", "136.800", "136.975"]
+            }
             do {
-                switch mode {
-                case .datalink:
-                    child.arguments = ["-J", "-G", "-E", "-g", "395", "-r", device,
-                                       "136.650", "136.700", "136.800", "136.975"]
+                if piped {
+                    let iq = Pipe()
+                    guard let radio = session.radio as? ReceiverRadio,
+                          fcntl(iq.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
+                        throw RadioError.message("Couldn’t open the aviation sample pipe.")
+                    }
+                    streams.append(iq)
+                    child.standardInput = iq
                     try run(child, id: id, session: session)
-                case .weather:
-                    guard let rtl = Self.program("rtl_sdr", folder: folder) else { throw CocoaError(.fileNoSuchFile) }
+                    let feed = IQPipeFeed()
+                    sampleFeed = feed
+                    feedTask = Task.detached(priority: .utility) {
+                        feed.stream(radio: radio, device: assigned.id, antenna: antenna, to: iq.fileHandleForWriting) {
+                            try $0.configure(frequency: mode.frequency, sampleRate: mode.sampleRate)
+                        }
+                    }
+                } else if let tuner {
                     let iq = Pipe()
                     streams.append(iq)
                     child.standardInput = iq
                     try run(child, id: id, session: session)
-                    let tuner = Process()
+                    let capture = Process()
                     let tunerDiagnostics = Pipe()
                     streams.append(tunerDiagnostics)
                     watch(tunerDiagnostics, lines: diagnosticLine)
-                    tuner.executableURL = rtl
-                    tuner.arguments = ["-d", device, "-f", "978000000", "-s", "2083334", "-g", "45", "-"]
-                    tuner.standardOutput = iq
-                    tuner.standardError = tunerDiagnostics
-                    try run(tuner, id: id, session: session)
+                    capture.executableURL = tuner
+                    capture.arguments = ["-d", String(assigned.id), "-f", String(mode.frequency),
+                                         "-s", String(mode.sampleRate), "-g", "45", "-"]
+                    capture.standardOutput = iq
+                    capture.standardError = tunerDiagnostics
+                    try run(capture, id: id, session: session)
+                } else {
+                    try run(child, id: id, session: session)
                 }
                 status = mode == .weather ? "Listening for 978 MHz ground broadcasts." : "Listening on four U.S. VDL Mode 2 channels."
             } catch {
                 problem = "Could not start reception. \(error.localizedDescription)"
-                if processes.isEmpty { finish(session) } else { terminate() }
+                if processes.isEmpty { await finish(session) } else { terminate() }
             }
         }
     }
@@ -115,12 +148,14 @@ final class AviationDataReceiver: ObservableObject {
         stopping = true
         status = "Stopping reception…"
         launch?.cancel()
+        sampleFeed?.cancel()
         terminate()
     }
 
     func stopForQuit() {
         stopping = true
         launch?.cancel()
+        sampleFeed?.cancel()
         for child in processes where child.isRunning { kill(child.processIdentifier, SIGKILL) }
     }
 
@@ -133,7 +168,7 @@ final class AviationDataReceiver: ObservableObject {
                     self.problem = "The decoder exited (\(exitCode)). \(self.status)"
                 }
                 if self.processes.contains(where: { $0.isRunning }) { self.terminate() }
-                else { self.finish(session) }
+                else { await self.finish(session) }
             }
         }
         try child.run()
@@ -153,8 +188,14 @@ final class AviationDataReceiver: ObservableObject {
         }
     }
 
-    private func finish(_ session: RadioSession) {
-        guard active else { return }
+    private func finish(_ session: RadioSession) async {
+        guard active, !finishing else { return }
+        finishing = true
+        sampleFeed?.cancel()
+        await feedTask?.value
+        if !stopping, let error = sampleFeed?.error { problem = error }
+        sampleFeed = nil
+        feedTask = nil
         if lease {
             lease = false
             session.restoreAfterExternalReceiver()
@@ -164,6 +205,7 @@ final class AviationDataReceiver: ObservableObject {
         streams.removeAll()
         processes.removeAll()
         active = false
+        finishing = false
         status = problem ?? "Reception stopped."
     }
 

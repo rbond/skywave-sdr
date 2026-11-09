@@ -1,9 +1,10 @@
+import Accelerate
 import Combine
 import Darwin
 import Foundation
 
 struct BalloonDecoderTools {
-    let tuner: URL
+    let tuner: URL?
     let demodulator: URL
     let decoder: URL
 
@@ -13,8 +14,8 @@ struct BalloonDecoderTools {
         if !preferred.isEmpty {
             directories.append(URL(fileURLWithPath: preferred, isDirectory: true))
         }
-        if let directory = Bundle.main.object(forInfoDictionaryKey: "SkywaveDeveloperToolsPath") as? String {
-            directories.append(URL(fileURLWithPath: directory, isDirectory: true).appendingPathComponent("balloon"))
+        if let directory = Bundle.main.skywaveDecoderTools {
+            directories.append(directory.appendingPathComponent("balloon"))
         }
         for folder in ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"] {
             directories.append(URL(fileURLWithPath: folder, isDirectory: true))
@@ -22,24 +23,15 @@ struct BalloonDecoderTools {
         guard let folder = directories.first(where: {
             manager.isExecutableFile(atPath: $0.appendingPathComponent("fsk_demod").path) &&
             manager.isExecutableFile(atPath: $0.appendingPathComponent("rs41mod").path)
-        }),
-              let tuner = ([folder] + directories).map({ $0.appendingPathComponent("rtl_fm") })
-                .first(where: { manager.isExecutableFile(atPath: $0.path) }) else { return nil }
+        }) else { return nil }
+        let tuner = ([folder] + directories).map { $0.appendingPathComponent("rtl_fm") }
+            .first { manager.isExecutableFile(atPath: $0.path) }
         return Self(tuner: tuner, demodulator: folder.appendingPathComponent("fsk_demod"),
                     decoder: folder.appendingPathComponent("rs41mod"))
     }
 
-    func chain(frequency: UInt32, device: UInt32, messages: Pipe, diagnostics: Pipe) -> [Process] {
-        let iq = Pipe()
+    func chain(frequency: UInt32, rtlDevice: UInt32?, iq: Pipe, messages: Pipe, diagnostics: Pipe) -> [Process] {
         let symbols = Pipe()
-        let capture = Process()
-        capture.executableURL = tuner
-        capture.arguments = ["-d", String(device), "-M", "raw", "-F", "9", "-s", "48000",
-                             "-f", String(frequency - 12_000), "-"]
-        capture.standardInput = FileHandle.nullDevice
-        capture.standardOutput = iq
-        capture.standardError = diagnostics
-
         let demod = Process()
         demod.executableURL = demodulator
         demod.arguments = ["--cs16", "--fsk_lower", "1200", "--fsk_upper", "22800",
@@ -55,7 +47,71 @@ struct BalloonDecoderTools {
         rs41.standardInput = symbols
         rs41.standardOutput = messages
         rs41.standardError = FileHandle.nullDevice
+        guard let rtlDevice, let tuner else { return [rs41, demod] }
+        let capture = Process()
+        capture.executableURL = tuner
+        capture.arguments = ["-d", String(rtlDevice), "-M", "raw", "-F", "9", "-s", "48000",
+                             "-f", String(frequency - 12_000), "-"]
+        capture.standardInput = FileHandle.nullDevice
+        capture.standardOutput = iq
+        capture.standardError = diagnostics
         return [rs41, demod, capture]
+    }
+}
+
+// Preserve the legacy demodulator's 48 kS/s complex input and 12 kHz offset.
+// The RSP supplies signed I/Q at 144 kS/s. Filter before dropping two samples out of three.
+struct BalloonSampleDecimator {
+    private static let taps: [Float] = {
+        let count = 241
+        let center = (count - 1) / 2
+        let cutoff = 24_000.0 / 144_000
+        let kernel: [Double] = (0..<count).map { index in
+            let offset = Double(index - center)
+            let sinc = offset == 0 ? 2 * cutoff : sin(2 * .pi * cutoff * offset) / (.pi * offset)
+            let angle = 2 * Double.pi * Double(index) / Double(count - 1)
+            return sinc * (0.42 - 0.5 * cos(angle) + 0.08 * cos(2 * angle))
+        }
+        let sum = kernel.reduce(0, +)
+        return kernel.map { Float($0 / sum) }
+    }()
+
+    private var realHistory = [Float](repeating: 0, count: Self.taps.count - 1)
+    private var imaginaryHistory = [Float](repeating: 0, count: Self.taps.count - 1)
+    private var phase = 0
+
+    mutating func process(_ input: UnsafeMutablePointer<UInt8>, _ bytes: Int) -> Data {
+        let count = bytes / 4
+        let outputCount = max(0, (count - phase + 2) / 3)
+        let start = phase
+        let (real, imaginary) = input.withMemoryRebound(to: Int16.self, capacity: count * 2) { iq in
+            let real = Self.filter(iq, count: count, outputCount: outputCount, phase: start, history: &realHistory)
+            let imaginary = Self.filter(iq + 1, count: count, outputCount: outputCount, phase: start, history: &imaginaryHistory)
+            return (real, imaginary)
+        }
+        phase = (phase + 3 - count % 3) % 3
+        var output = [Int16](repeating: 0, count: outputCount * 2)
+        for index in 0..<outputCount {
+            output[2 * index] = Int16(clamping: Int(real[index].rounded()))
+            output[2 * index + 1] = Int16(clamping: Int(imaginary[index].rounded()))
+        }
+        return output.withUnsafeBytes { Data($0) }
+    }
+
+    private static func filter(_ input: UnsafePointer<Int16>, count: Int, outputCount: Int, phase: Int,
+                               history: inout [Float]) -> [Float] {
+        let previous = history.count
+        var samples = history + [Float](repeating: 0, count: count)
+        var output = [Float](repeating: 0, count: outputCount)
+        samples.withUnsafeMutableBufferPointer { samples in
+            guard let base = samples.baseAddress else { return }
+            vDSP_vflt16(input, 2, base + previous, 1, vDSP_Length(count))
+            if outputCount > 0 {
+                vDSP_desamp(base + phase, 3, taps, &output, vDSP_Length(outputCount), vDSP_Length(taps.count))
+            }
+        }
+        history = Array(samples.suffix(previous))
+        return output
     }
 }
 
@@ -69,15 +125,18 @@ final class BalloonReceiver: ObservableObject {
     private var children: [Process] = []
     private var stopRequested = false
     private var captureTask: Task<Void, Never>?
+    private var sampleFeed: IQPipeFeed?
 
-    func start(frequency: UInt32, tools: BalloonDecoderTools, session: RadioSession, receiverID: UInt32? = nil) {
+    func start(frequency: UInt32, tools: BalloonDecoderTools, session: RadioSession, receiverID: UInt32? = nil,
+               antenna: ReceiverAntenna = .a) {
         guard !busy else { return }
         busy = true
         failed = false
         stopRequested = false
         status = "Connecting to the receiver…"
         captureTask = Task {
-            guard await session.releaseForExternalReceiver("Weather Balloon Tracker", receiverID: receiverID),
+            guard await session.releaseForExternalReceiver("Weather Balloon Tracker", receiverID: receiverID,
+                                                            compatible: { $0.family == .sdrplay || tools.tuner != nil }),
                   let device = session.externalReceiverDevice else {
                 finish(Task.isCancelled ? "Reception stopped." : "Stop the current receiver activity and try again.",
                        failed: !Task.isCancelled)
@@ -90,11 +149,32 @@ final class BalloonReceiver: ObservableObject {
             }
             let messages = Pipe()
             let diagnostics = Pipe()
-            let chain = tools.chain(frequency: frequency, device: device.id, messages: messages, diagnostics: diagnostics)
+            let iq = Pipe()
+            let rtlDevice = device.family == .rtlSDR ? device.id : nil
+            let feedFinished = DispatchGroup()
+            let chain = tools.chain(frequency: frequency, rtlDevice: rtlDevice, iq: iq, messages: messages, diagnostics: diagnostics)
             do {
+                let radio = session.radio as? ReceiverRadio
+                if rtlDevice == nil {
+                    guard radio != nil, fcntl(iq.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
+                        throw RadioError.message("Couldn’t open the balloon sample pipe.")
+                    }
+                    try? diagnostics.fileHandleForWriting.close()
+                }
                 for stage in chain {
                     try stage.run()
                     children.append(stage)
+                }
+                if rtlDevice == nil, let radio {
+                    let feed = IQPipeFeed()
+                    sampleFeed = feed
+                    DispatchQueue.global(qos: .utility).async(group: feedFinished) {
+                        var decimator = BalloonSampleDecimator()
+                        feed.stream(radio: radio, device: device.id, antenna: antenna, to: iq.fileHandleForWriting,
+                                    transform: { decimator.process($0, $1) }) {
+                            try $0.configureBalloon(frequency: frequency - 12_000)
+                        }
+                    }
                 }
                 status = "Listening for RS41 frames at \(String(format: "%.3f", Double(frequency) / 1e6)) MHz…"
             } catch {
@@ -103,9 +183,10 @@ final class BalloonReceiver: ObservableObject {
                 // A pipe with no writer was never handed to a child. Close those endpoints here.
                 try? diagnostics.fileHandleForWriting.close()
                 try? messages.fileHandleForWriting.close()
+                try? iq.fileHandleForWriting.close()
                 signalChildren(force: true)
             }
-            consume(messages: messages, diagnostics: diagnostics, session: session)
+            consume(messages: messages, diagnostics: diagnostics, session: session, feedFinished: feedFinished)
         }
     }
 
@@ -114,6 +195,7 @@ final class BalloonReceiver: ObservableObject {
         stopRequested = true
         status = "Stopping balloon reception…"
         captureTask?.cancel()
+        sampleFeed?.cancel()
         signalChildren(force: false)
         let run = children.first
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
@@ -122,7 +204,10 @@ final class BalloonReceiver: ObservableObject {
         }
     }
 
-    func stopForApplicationTermination() { signalChildren(force: true) }
+    func stopForApplicationTermination() {
+        sampleFeed?.cancel()
+        signalChildren(force: true)
+    }
 
     private func signalChildren(force: Bool) {
         for child in children.reversed() where child.isRunning {
@@ -131,8 +216,9 @@ final class BalloonReceiver: ObservableObject {
         }
     }
 
-    private func consume(messages: Pipe, diagnostics: Pipe, session: RadioSession) {
+    private func consume(messages: Pipe, diagnostics: Pipe, session: RadioSession, feedFinished: DispatchGroup) {
         let running = children
+        let feed = sampleFeed
         DispatchQueue.global(qos: .utility).async {
             var pending = Data()
             let handle = messages.fileHandleForReading
@@ -150,6 +236,8 @@ final class BalloonReceiver: ObservableObject {
             // Output EOF also covers a downstream error. Ensure the upstream USB owner exits.
             for child in running.reversed() where child.isRunning { kill(child.processIdentifier, SIGKILL) }
             for child in running { child.waitUntilExit() }
+            feed?.cancel()
+            feedFinished.wait()
             let diagnosticData = (try? diagnostics.fileHandleForReading.readToEnd()) ?? Data()
             let detail = String(decoding: diagnosticData.suffix(4_096), as: UTF8.self)
                 .split(whereSeparator: \.isNewline).last.map(String.init)
@@ -157,6 +245,7 @@ final class BalloonReceiver: ObservableObject {
                 session.restoreAfterExternalReceiver()
                 if self.stopRequested { self.finish("Reception stopped.") }
                 else if self.failed { self.finish(self.status, failed: true) }
+                else if let error = feed?.error { self.finish(error, failed: true) }
                 else {
                     self.finish(detail.map { "Balloon receiver stopped. \($0)" } ?? "Balloon receiver stopped.",
                                 failed: true)
@@ -200,6 +289,7 @@ final class BalloonReceiver: ObservableObject {
 
     private func finish(_ status: String, failed: Bool = false) {
         children = []
+        sampleFeed = nil
         busy = false
         stopRequested = false
         captureTask = nil

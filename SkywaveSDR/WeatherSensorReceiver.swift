@@ -208,6 +208,7 @@ final class WeatherSensorReceiver: ObservableObject {
     @Published private(set) var problem = false
 
     private var process: Process?
+    private var sampleFeed: IQPipeFeed?
     private var stopRequested = false
 
     static func executable(preferredPath: String) -> URL? {
@@ -215,10 +216,11 @@ final class WeatherSensorReceiver: ObservableObject {
             return FileManager.default.isExecutableFile(atPath: preferredPath) ? URL(fileURLWithPath: preferredPath) : nil
         }
         let localRelativePath = "weather-sensors/build/src/rtl_433"
-        var paths = ["/opt/homebrew/bin/rtl_433", "/usr/local/bin/rtl_433", "/opt/local/bin/rtl_433"]
-        if let directory = Bundle.main.object(forInfoDictionaryKey: "SkywaveDeveloperToolsPath") as? String {
-            paths.append(URL(fileURLWithPath: directory).appendingPathComponent(localRelativePath).path)
+        var paths: [String] = []
+        if let directory = Bundle.main.skywaveDecoderTools {
+            paths.append(directory.appendingPathComponent(localRelativePath).path)
         }
+        paths += ["/opt/homebrew/bin/rtl_433", "/usr/local/bin/rtl_433", "/opt/local/bin/rtl_433"]
         var parent = Bundle.main.bundleURL.deletingLastPathComponent()
         while parent.path != "/" {
             if parent.lastPathComponent == ".build" {
@@ -230,7 +232,8 @@ final class WeatherSensorReceiver: ObservableObject {
         return paths.first(where: FileManager.default.isExecutableFile(atPath:)).map { URL(fileURLWithPath: $0) }
     }
 
-    func start(band: WeatherSensorBand, decoder: URL, session: RadioSession, receiverID: UInt32? = nil) async {
+    func start(band: WeatherSensorBand, decoder: URL, session: RadioSession, receiverID: UInt32? = nil,
+               antenna: ReceiverAntenna = .a) async {
         guard !busy, !Task.isCancelled else { return }
         busy = true
         problem = false
@@ -249,10 +252,26 @@ final class WeatherSensorReceiver: ObservableObject {
 
         let child = Process()
         let output = Pipe()
+        let deviceID = session.externalReceiverDevice?.id ?? session.selectedDevice
+        let input: (pipe: Pipe, feed: IQPipeFeed, radio: ReceiverRadio)?
+        if session.externalReceiverDevice?.family == .sdrplay {
+            let pipe = Pipe()
+            guard let radio = session.radio as? ReceiverRadio,
+                  fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
+                session.restoreAfterExternalReceiver()
+                finish("Couldn’t open the RSP2pro sample pipe.", error: true)
+                return
+            }
+            input = (pipe, IQPipeFeed(), radio)
+            child.standardInput = pipe
+        } else {
+            input = nil
+            child.standardInput = FileHandle.nullDevice
+        }
         child.executableURL = decoder
-        child.arguments = ["-c", "0", "-d", String(session.externalReceiverDevice?.id ?? session.selectedDevice), "-f", String(band.rawValue),
-                           "-s", "250000", "-C", "si", "-M", "time:unix:usec", "-F", "json", "-F", "log"]
-        child.standardInput = FileHandle.nullDevice
+        let source = input == nil ? ["-d", String(deviceID)] : ["-r", "cs16:-"]
+        child.arguments = ["-c", "0"] + source + ["-f", String(band.rawValue), "-s", "250000",
+                          "-C", "si", "-M", "time:unix:usec", "-F", "json", "-F", "log"]
         child.standardOutput = output
         child.standardError = output
         do {
@@ -264,6 +283,16 @@ final class WeatherSensorReceiver: ObservableObject {
         }
 
         process = child
+        sampleFeed = input?.feed
+        let feedFinished = DispatchGroup()
+        if let input {
+            DispatchQueue.global(qos: .utility).async(group: feedFinished) {
+                input.feed.stream(radio: input.radio, device: deviceID, antenna: antenna,
+                                  to: input.pipe.fileHandleForWriting) {
+                    try $0.configureWeatherSensors(frequency: UInt32(band.rawValue))
+                }
+            }
+        }
         status = "Listening at \(band.label) · waiting for supported sensors."
         DispatchQueue.global(qos: .utility).async {
             let stream = output.fileHandleForReading
@@ -290,11 +319,15 @@ final class WeatherSensorReceiver: ObservableObject {
                 }
             }
             child.waitUntilExit()
+            input?.feed.cancel()
+            feedFinished.wait()
             let diagnostic = lastDiagnostic
             DispatchQueue.main.async {
                 session.restoreAfterExternalReceiver()
                 if self.stopRequested {
                     self.finish("Listening stopped.")
+                } else if let error = input?.feed.error {
+                    self.finish(error, error: true)
                 } else {
                     let detail = diagnostic.isEmpty ? "Exit status \(child.terminationStatus)." : diagnostic
                     self.finish("rtl_433 stopped. \(detail)", error: true)
@@ -307,6 +340,7 @@ final class WeatherSensorReceiver: ObservableObject {
         guard busy, !stopRequested else { return }
         stopRequested = true
         status = "Stopping reception…"
+        sampleFeed?.cancel()
         guard let child = process, child.isRunning else { return }
         child.interrupt()
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
@@ -319,6 +353,7 @@ final class WeatherSensorReceiver: ObservableObject {
 
     func stopForApplicationTermination() {
         stopRequested = true
+        sampleFeed?.cancel()
         guard let child = process, child.isRunning else { return }
         child.terminate()
         let deadline = ProcessInfo.processInfo.systemUptime + 0.4
@@ -330,6 +365,7 @@ final class WeatherSensorReceiver: ObservableObject {
 
     private func finish(_ message: String, error: Bool = false) {
         process = nil
+        sampleFeed = nil
         busy = false
         stopRequested = false
         problem = error

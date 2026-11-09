@@ -79,6 +79,8 @@ private final class VDLArchive: ObservableObject {
 @MainActor
 struct VDLInboxView: View {
     @State private var receiverChoice = ServiceReceiverChoice()
+    @State private var antenna = ReceiverAntenna.a
+    private var device: RadioDevice? { session.receiverForService(receiverChoice.requestedID) { _ in true } }
     @ObservedObject var session: RadioSession
     @StateObject private var receiver = AviationDataReceiver()
     @StateObject private var archive = VDLArchive()
@@ -122,19 +124,25 @@ struct VDLInboxView: View {
                 }
                 Button(receiver.active ? "Stop Listening" : "Start Listening") {
                     if receiver.active { receiver.stop() }
-                    else {
-                        receiverChoice.external(session: session) { id in
-                            receiver.start(.datalink, folder: helperFolder, session: session, receiverID: id) { lines in
+                    else if let device {
+                        let input = antenna
+                        receiverChoice.run(on: device, session: session) { id in
+                            receiver.start(.datalink, folder: helperFolder, session: session, receiverID: id, antenna: input) { lines in
                                 archive.add(lines.compactMap { VDLMessage.decode($0, source: "Received") })
                             }
                         }
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(session.scanning && !receiver.active)
+                .disabled(!receiver.active && (session.scanning || device == nil))
             }
-            ServiceReceiverPicker(session: session, choice: $receiverChoice,
-                                  assigned: session.externalReceiver(for: AviationDataMode.datalink.name), rtlOnly: true)
+            HStack(spacing: 14) {
+                let assigned = session.externalReceiver(for: AviationDataMode.datalink.name)
+                ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned)
+                if (assigned ?? device)?.family == .sdrplay {
+                    SDRplayAntennaPicker(antenna: $antenna).disabled(receiver.active)
+                }
+            }
             Text(receiver.status).font(.callout).foregroundStyle(.secondary)
             if !importStatus.isEmpty { Text(importStatus).font(.callout).foregroundStyle(.secondary) }
             if let error = archive.storageError { Text(error).font(.callout).foregroundStyle(.orange) }
@@ -164,12 +172,15 @@ struct VDLInboxView: View {
                     .frame(minWidth: 370, maxWidth: .infinity, maxHeight: .infinity)
             }
             DisclosureGroup("Antenna and reception guide", isExpanded: $guide) {
-                Text("Try a vertically polarized VHF airband antenna that covers 137 MHz, mounted with a clear view toward nearby air traffic. Your attic antenna may work if it covers the band. The V4 listens to either the VDL channels or the separate 1090 MHz aircraft map at any one time.")
+                Text("Try a vertically polarized VHF airband antenna that covers 137 MHz, mounted with a clear view toward nearby air traffic. Your attic antenna may work if it covers the band. One receiver can monitor either these VDL channels or the separate 1090 MHz aircraft map.")
                     .font(.callout).foregroundStyle(.secondary).padding(.vertical, 6)
             }
         }
         .padding(18).frame(minWidth: 780, minHeight: 550)
-        .onAppear { archive.load() }
+        .onAppear {
+            antenna = session.selectedAntenna == .highZ ? .a : session.selectedAntenna
+            archive.load()
+        }
         .task(id: currentAddress) { await lookupRegistration(currentAddress) }
         .onDisappear { receiver.stop(); archive.save() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in

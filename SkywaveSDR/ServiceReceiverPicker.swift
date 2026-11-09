@@ -10,11 +10,6 @@ struct ServiceReceiverChoice {
     var requestedID: UInt32?
     var interruption: Interruption?
 
-    @MainActor mutating func external(session: RadioSession, action: @escaping (UInt32?) -> Void) {
-        let device = session.receiverForExternal(requestedID)
-        run(on: device, session: session, action: action)
-    }
-
     @MainActor mutating func tune(_ frequency: UInt32, mode: ReceiverMode, session: RadioSession,
                                   action: @escaping (UInt32?) -> Void) {
         let device = session.receiverForTuning(frequency, mode: mode, requestedID: requestedID)
@@ -37,10 +32,10 @@ struct ServiceReceiverPicker: View {
     @ObservedObject var session: RadioSession
     @Binding var choice: ServiceReceiverChoice
     let assigned: RadioDevice?
-    var rtlOnly = false
+    var compatible: (RadioDevice) -> Bool = { _ in true }
 
     private var devices: [RadioDevice] {
-        rtlOnly ? session.availableReceivers.filter { $0.family == .rtlSDR } : session.availableReceivers
+        session.availableReceivers.filter(compatible)
     }
 
     var body: some View {
@@ -61,8 +56,6 @@ struct ServiceReceiverPicker: View {
             } else if session.scanning, let device = session.assignedReceiver {
                 Label("\(device.name) is in use", systemImage: "cable.connector")
                     .foregroundStyle(.secondary)
-            } else if rtlOnly && devices.isEmpty {
-                Text("Connect an RTL-SDR").foregroundStyle(.secondary)
             }
         }
         .font(.callout)
@@ -81,6 +74,19 @@ struct ServiceReceiverPicker: View {
                   primaryButton: .default(Text("Continue"), action: request.start),
                   secondaryButton: .cancel())
         }
+    }
+}
+
+struct SDRplayAntennaPicker: View {
+    @Binding var antenna: ReceiverAntenna
+
+    var body: some View {
+        Picker("Input", selection: $antenna) {
+            Text(ReceiverAntenna.a.label).tag(ReceiverAntenna.a)
+            Text(ReceiverAntenna.b.label).tag(ReceiverAntenna.b)
+        }
+        .font(.callout)
+        .fixedSize()
     }
 }
 

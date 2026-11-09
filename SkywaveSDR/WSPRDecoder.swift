@@ -290,8 +290,8 @@ final class WSPRDecoder: @unchecked Sendable {
 
     static func findInstalled() -> URL? {
         let projectHelper = "wsjt-x/wsprd-arm64/wsprd"
-        if let toolsPath = Bundle.main.object(forInfoDictionaryKey: "SkywaveDeveloperToolsPath") as? String,
-           let helper = executable(at: URL(fileURLWithPath: toolsPath).appendingPathComponent(projectHelper)) {
+        if let tools = Bundle.main.skywaveDecoderTools,
+           let helper = executable(at: tools.appendingPathComponent(projectHelper)) {
             return helper
         }
         #if DEBUG

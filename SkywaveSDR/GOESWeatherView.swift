@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 @MainActor
 struct GOESWeatherView: View {
     @State private var receiverChoice = ServiceReceiverChoice()
+    @State private var antenna = ReceiverAntenna.a
     @ObservedObject var session: RadioSession
     @StateObject private var receiver = GOESWeatherReceiver()
     @AppStorage("GOESSatDumpPath") private var satDumpPath = ""
@@ -20,6 +21,12 @@ struct GOESWeatherView: View {
     @State private var previewFailed = false
 
     private var executable: URL? { GOESSatDump.executable(preferredPath: satDumpPath) }
+    private var device: RadioDevice? {
+        session.receiverForService(receiverChoice.requestedID) { GOESWeatherReceiver.supports($0, in: session) }
+    }
+    private var usesSDRplay: Bool {
+        (session.externalReceiver(for: "GOES Satellite Weather") ?? device)?.family == .sdrplay
+    }
     private var frames: [GOESFrame] { receiver.series[series] ?? [] }
     private var frame: GOESFrame? { frames.indices.contains(frameIndex) ? frames[frameIndex] : nil }
 
@@ -35,22 +42,27 @@ struct GOESWeatherView: View {
                 Button("Open Image Folder…", action: openImageFolder).disabled(receiver.active)
                 Button(receiver.active ? "Stop Reception" : "Start Reception") {
                     if receiver.active { receiver.stop() }
-                    else if let executable {
-                        receiverChoice.external(session: session) { id in
-                            receiver.start(executable: executable, gain: Int(gain), session: session, receiverID: id)
+                    else if let executable, let device {
+                        let input = antenna
+                        receiverChoice.run(on: device, session: session) { id in
+                            receiver.start(executable: executable, gain: Int(gain), session: session, receiverID: id, antenna: input)
                         }
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!receiver.active && (executable == nil || session.scanning))
+                .disabled(!receiver.active && (executable == nil || device == nil || session.scanning))
             }
-            ServiceReceiverPicker(session: session, choice: $receiverChoice,
-                                  assigned: session.externalReceiver(for: "GOES Satellite Weather"), rtlOnly: true)
+            HStack(spacing: 14) {
+                ServiceReceiverPicker(session: session, choice: $receiverChoice,
+                                      assigned: session.externalReceiver(for: "GOES Satellite Weather"),
+                                      compatible: { GOESWeatherReceiver.supports($0, in: session) })
+                if usesSDRplay { SDRplayAntennaPicker(antenna: $antenna).disabled(receiver.active) }
+            }
 
             DisclosureGroup("Receiver Setup", isExpanded: $settingsExpanded) {
                 VStack(alignment: .leading, spacing: 9) {
                     Text("Aim a 1.69 GHz dish or grid antenna at GOES-East or GOES-West with a clear view of the sky. Use a filtered low-noise amplifier near the feed with its compatible power supply.")
-                    Text("A single connected RTL-SDR is used for live reception. Allow time for a complete image to arrive. Stopping reception hands the receiver back to Skywave.")
+                    Text("Allow time for a complete image to arrive. Stopping reception hands the receiver back to Skywave.")
                     HStack {
                         Button("Choose SatDump…", action: chooseSatDump).disabled(receiver.active)
                         if executable == nil {
@@ -59,9 +71,13 @@ struct GOESWeatherView: View {
                             Text("SatDump available").foregroundStyle(.green)
                         }
                         Spacer()
-                        Slider(value: $gain, in: 0...50, step: 1) { Text("Gain") }
-                            .frame(width: 170).disabled(receiver.active)
-                        Text("\(Int(gain)) dB").monospacedDigit()
+                        if usesSDRplay {
+                            Text("Automatic RF gain").foregroundStyle(.secondary)
+                        } else {
+                            Slider(value: $gain, in: 0...50, step: 1) { Text("Gain") }
+                                .frame(width: 170).disabled(receiver.active)
+                            Text("\(Int(gain)) dB").monospacedDigit()
+                        }
                     }
                     HStack {
                         Link("NOAA receiver specifications", destination: GOESSatDump.noaaURL)
@@ -138,7 +154,10 @@ struct GOESWeatherView: View {
             }
         }
         .padding(20).frame(minWidth: 820, minHeight: 590)
-        .onAppear { receiver.openArchive() }
+        .onAppear {
+            antenna = session.selectedAntenna == .highZ ? .a : session.selectedAntenna
+            receiver.openArchive()
+        }
         .onDisappear { receiver.stop() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in receiver.stop() }
         .onReceive(Timer.publish(every: 5, on: .main, in: .common).autoconnect()) { _ in receiver.refresh() }
@@ -195,7 +214,8 @@ struct GOESWeatherView: View {
 private enum GOESSatDump {
     static let downloadURL = URL(string: "https://github.com/SatDump/SatDump/releases/tag/1.2.2")!
     static let noaaURL = URL(string: "https://www.goes-r.gov/users/hrit-links.html")!
-    private static let plugins = ["libgoes_support.dylib", "librtlsdr_sdr_support.dylib"]
+    private static let goesPlugin = "libgoes_support.dylib"
+    private static let plugins = [goesPlugin, "librtlsdr_sdr_support.dylib"]
 
     static func resolve(_ candidate: URL) -> URL? {
         let url = candidate.pathExtension.lowercased() == "app"
@@ -209,12 +229,12 @@ private enum GOESSatDump {
     static func executable(preferredPath: String) -> URL? {
         if !preferredPath.isEmpty, let selected = resolve(URL(fileURLWithPath: preferredPath)) { return selected }
         let home = FileManager.default.homeDirectoryForCurrentUser
-        var candidates = [home.appendingPathComponent("Applications/SatDump.app")]
-        if let tools = Bundle.main.object(forInfoDictionaryKey: "SkywaveDeveloperToolsPath") as? String, !tools.isEmpty {
-            let root = URL(fileURLWithPath: tools, isDirectory: true)
+        var candidates: [URL] = []
+        if let root = Bundle.main.skywaveDecoderTools {
             candidates += [root.appendingPathComponent("SatDump.app"), root.appendingPathComponent("goes-runtime/SatDump.app"),
                            root.deletingLastPathComponent().appendingPathComponent("goes-runtime/SatDump.app")]
         }
+        candidates.append(home.appendingPathComponent("Applications/SatDump.app"))
         #if DEBUG
         var ancestor = Bundle.main.bundleURL.deletingLastPathComponent()
         for _ in 0..<8 {
@@ -228,18 +248,20 @@ private enum GOESSatDump {
         return candidates.lazy.compactMap(resolve).first
     }
 
-    static func arguments(output: URL, gain: Int, trackingFile: URL) -> [String] {
-        ["live", "goes_hrit", output.path, "--source", "rtlsdr", "--samplerate", "2400000",
-         "--frequency", "1694100000", "--gain", String(gain), "--tle_override", trackingFile.path, "--timeout", "14400"]
+    static func arguments(output: URL, gain: Int, trackingFile: URL, piped: Bool = false) -> [String] {
+        let source = piped ? ["--source", "file", "--file_path", "/dev/stdin", "--baseband_type", "cu8"]
+                           : ["--source", "rtlsdr", "--gain", String(gain)]
+        return ["live", "goes_hrit", output.path] + source + ["--samplerate", "2400000",
+                "--frequency", "1694100000", "--tle_override", trackingFile.path, "--timeout", "14400"]
     }
 
-    static func prepare(executable: URL, directory: URL) throws -> URL {
+    static func prepare(executable: URL, directory: URL, piped: Bool = false) throws -> URL {
         let manager = FileManager.default
         let localPlugins = directory.appendingPathComponent("plugins", isDirectory: true)
         try manager.createDirectory(at: localPlugins, withIntermediateDirectories: true)
         // The legacy CLI checks its working directory for plugins and settings first.
-        // Loading only the two required plugins avoids probing other SDRs on the network.
-        for plugin in plugins {
+        // The pipe uses the built-in file source. Keep other source plugins out of this session.
+        for plugin in piped ? [goesPlugin] : plugins {
             try manager.createSymbolicLink(at: localPlugins.appendingPathComponent(plugin),
                 withDestinationURL: pluginDirectory(executable).appendingPathComponent(plugin))
         }
@@ -272,6 +294,8 @@ private final class GOESWeatherReceiver: ObservableObject {
     @Published private(set) var folder: URL?
     @Published private(set) var liveFolder = false
     private var decoder: Process?
+    private var sampleFeed: IQPipeFeed?
+    private var feedTask: Task<Void, Never>?
     private var stopRequested = false
     private var refreshing = false
 
@@ -291,20 +315,25 @@ private final class GOESWeatherReceiver: ObservableObject {
         setFolder(folder, live: false)
     }
 
-    func start(executable: URL, gain: Int, session: RadioSession, receiverID: UInt32? = nil) {
+    static func supports(_ device: RadioDevice, in session: RadioSession) -> Bool {
+        device.family == .sdrplay || session.radio.snapshot().devices.filter { $0.family == .rtlSDR }.count == 1
+    }
+
+    func start(executable: URL, gain: Int, session: RadioSession, receiverID: UInt32? = nil,
+               antenna: ReceiverAntenna = .a) {
         guard !active else { return }
-        let devices = session.radio.snapshot().devices.filter { $0.family == .rtlSDR }
-        guard devices.count == 1, session.receiverForExternal(receiverID) != nil else {
-            showError("Connect and select exactly one RTL-SDR for satellite reception.")
+        guard let device = session.receiverForService(receiverID, compatible: { Self.supports($0, in: session) }) else {
+            showError("Connect an SDRplay receiver or one RTL-SDR for satellite reception.")
             return
         }
         active = true
         stopRequested = false
         failed = false
         log = ""
-        status = "Preparing the RTL-SDR for GOES reception…"
+        status = "Preparing \(device.name) for GOES reception…"
         Task { [self] in
-            guard await session.releaseForExternalReceiver("GOES Satellite Weather", receiverID: receiverID) else {
+            guard await session.releaseForExternalReceiver("GOES Satellite Weather", receiverID: device.id,
+                                                           compatible: { Self.supports($0, in: session) }) else {
                 active = false
                 showError("The receiver is busy. Stop the current scan or receiver mode and try again.")
                 return
@@ -327,7 +356,7 @@ private final class GOESWeatherReceiver: ObservableObject {
             process.terminationHandler = { process in
                 let code = process.terminationStatus
                 pipe.fileHandleForReading.readabilityHandler = nil
-                Task { @MainActor in self.finished(identity: identity, code: code, session: session) }
+                Task { @MainActor in await self.finished(identity: identity, code: code, session: session) }
             }
             pipe.fileHandleForReading.readabilityHandler = { [weak self] reader in
                 let data = reader.availableData
@@ -336,10 +365,34 @@ private final class GOESWeatherReceiver: ObservableObject {
                 Task { @MainActor in self?.appendLog(chunk, identity: identity) }
             }
             do {
-                let trackingFile = try GOESSatDump.prepare(executable: executable, directory: output)
-                process.arguments = GOESSatDump.arguments(output: output, gain: gain, trackingFile: trackingFile)
+                let source: (pipe: Pipe, feed: IQPipeFeed, radio: ReceiverRadio)?
+                if device.family == .sdrplay {
+                    let input = Pipe()
+                    guard let radio = session.radio as? ReceiverRadio,
+                          fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
+                        throw RadioError.message("Couldn’t open the GOES sample pipe.")
+                    }
+                    source = (input, IQPipeFeed(), radio)
+                    process.standardInput = input
+                } else {
+                    source = nil
+                }
+                let trackingFile = try GOESSatDump.prepare(executable: executable, directory: output, piped: source != nil)
+                process.arguments = GOESSatDump.arguments(output: output, gain: gain, trackingFile: trackingFile, piped: source != nil)
                 decoder = process
                 try process.run()
+                if let source {
+                    sampleFeed = source.feed
+                    feedTask = Task.detached(priority: .utility) {
+                        source.feed.stream(radio: source.radio, device: device.id, antenna: antenna,
+                                           to: source.pipe.fileHandleForWriting) {
+                            try $0.configure(frequency: 1_694_100_000, sampleRate: 2_400_000)
+                        }
+                        if source.feed.error != nil {
+                            await self.interruptDecoder(identity: identity)
+                        }
+                    }
+                }
                 setFolder(archive, live: true)
                 status = "SatDump is running. Waiting for images from the 1694.1 MHz downlink. Reception stops after four hours."
             } catch {
@@ -357,7 +410,12 @@ private final class GOESWeatherReceiver: ObservableObject {
         guard active, !stopRequested else { return }
         stopRequested = true
         status = "Stopping satellite reception…"
-        guard let decoder, decoder.isRunning else { return }
+        sampleFeed?.cancel()
+        if let decoder { interruptDecoder(identity: ObjectIdentifier(decoder)) }
+    }
+
+    private func interruptDecoder(identity: ObjectIdentifier) {
+        guard let decoder, ObjectIdentifier(decoder) == identity, decoder.isRunning else { return }
         decoder.interrupt()
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(4))
@@ -369,16 +427,23 @@ private final class GOESWeatherReceiver: ObservableObject {
         }
     }
 
-    private func finished(identity: ObjectIdentifier, code: Int32, session: RadioSession) {
+    private func finished(identity: ObjectIdentifier, code: Int32, session: RadioSession) async {
         guard let decoder, ObjectIdentifier(decoder) == identity else { return }
         decoder.terminationHandler = nil
+        sampleFeed?.cancel()
+        await feedTask?.value
+        let sampleError = sampleFeed?.error
+        sampleFeed = nil
+        feedTask = nil
         self.decoder = nil
         active = false
         session.restoreAfterExternalReceiver()
-        if stopRequested || code == 0 {
+        if !stopRequested, let sampleError {
+            showError(sampleError)
+        } else if stopRequested || code == 0 {
             status = "Reception stopped. Decoded images are saved locally."
         } else {
-            showError("SatDump exited (\(code)). Check the decoder output, SatDump version, and RTL-SDR connection.")
+            showError("SatDump exited (\(code)). Check the decoder output, SatDump version, and receiver connection.")
         }
         refresh()
     }

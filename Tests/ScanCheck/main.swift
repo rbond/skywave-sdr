@@ -402,7 +402,7 @@ final class FakeRadio: ScanRadio, @unchecked Sendable {
         session.updateReceiverSelection(listening.devices)
         session.selectReceiver(rsp.id)
         precondition(session.receptionIssue(94_900_000, mode: .hdRadio) == nil)
-        precondition(session.receptionIssue(162_000_000, mode: .ais) != nil)
+        precondition(session.receptionIssue(162_000_000, mode: .ais) == nil)
         session.listen(94_900_000)
         let pin = PinnedStation(frequency: 99_100_000, mode: .broadcastFM, name: "Background FM")
         session.scanPins([pin], priority: [], threshold: 12, recordActivity: true)
@@ -451,7 +451,7 @@ final class FakeRadio: ScanRadio, @unchecked Sendable {
         precondition(helperStarted && session.externalReceiverDevice == rtl && !session.listeningBusy && listening.running)
         session.restoreAfterExternalReceiver()
         precondition(!session.scanning && listening.frequency == 101_100_000)
-        print("PASS: independent FM/AM scans, band monitor handoff, channel audio, native decoding, and RTL-only helper leases")
+        print("PASS: independent FM/AM scans, band monitor handoff, channel audio, native decoding, and helper leases")
     }
 
     @MainActor private static func checkLocationProfiles() throws {

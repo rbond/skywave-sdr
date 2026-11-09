@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 
 struct BalloonTrackerView: View {
     @State private var receiverChoice = ServiceReceiverChoice()
+    @State private var antenna = ReceiverAntenna.a
     @ObservedObject var session: RadioSession
     @StateObject private var receiver = BalloonReceiver()
     @AppStorage("SkywaveBalloonFrequency") private var frequency = "403.000"
@@ -17,6 +18,13 @@ struct BalloonTrackerView: View {
     @State private var importing = false
 
     private var tools: BalloonDecoderTools? { BalloonDecoderTools.locate(preferred: decoderFolder) }
+    private var device: RadioDevice? {
+        session.receiverForService(receiverChoice.requestedID, compatible: compatible)
+    }
+
+    private func compatible(_ device: RadioDevice) -> Bool {
+        device.family == .sdrplay || tools?.tuner != nil
+    }
     private var tunedHz: UInt32? {
         let trimmed = frequency.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let mhz = Double(trimmed), (400.15...406).contains(mhz) else { return nil }
@@ -38,8 +46,13 @@ struct BalloonTrackerView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
-            ServiceReceiverPicker(session: session, choice: $receiverChoice,
-                                  assigned: session.externalReceiver(for: "Weather Balloon Tracker"), rtlOnly: true)
+            HStack(spacing: 14) {
+                let assigned = session.externalReceiver(for: "Weather Balloon Tracker")
+                ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned, compatible: compatible)
+                if (assigned ?? device)?.family == .sdrplay {
+                    SDRplayAntennaPicker(antenna: $antenna).disabled(receiver.busy)
+                }
+            }
             controls
             guide
             if let track {
@@ -55,6 +68,7 @@ struct BalloonTrackerView: View {
         }
         .padding(18)
         .frame(minWidth: 800, minHeight: 625)
+        .onAppear { antenna = session.selectedAntenna == .highZ ? .a : session.selectedAntenna }
         .onDisappear { receiver.stop() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
             receiver.stopForApplicationTermination()
@@ -90,16 +104,17 @@ struct BalloonTrackerView: View {
             Button(receiver.busy ? "Stop Tracking" : "Start Tracking",
                    systemImage: receiver.busy ? "stop.fill" : "dot.radiowaves.left.and.right") {
                 if receiver.busy { receiver.stop() }
-                else if let tunedHz, let tools {
-                    receiverChoice.external(session: session) { id in
+                else if let tunedHz, let tools, let device {
+                    let input = antenna
+                    receiverChoice.run(on: device, session: session) { id in
                         selected = nil
                         camera = .automatic
-                        receiver.start(frequency: tunedHz, tools: tools, session: session, receiverID: id)
+                        receiver.start(frequency: tunedHz, tools: tools, session: session, receiverID: id, antenna: input)
                     }
                 }
             }
             .buttonStyle(.borderedProminent)
-            .disabled(!receiver.busy && (session.scanning || tunedHz == nil || tools == nil))
+            .disabled(!receiver.busy && (session.scanning || tunedHz == nil || tools == nil || device == nil))
         }
     }
 

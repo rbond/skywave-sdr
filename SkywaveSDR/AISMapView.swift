@@ -4,6 +4,7 @@ import SwiftUI
 
 struct AISMapView: View {
     @State private var receiverChoice = ServiceReceiverChoice()
+    @State private var antenna = ReceiverAntenna.a
     @ObservedObject var session: RadioSession
     @State private var vessels: [AISVessel] = []
     @State private var counts = [0, 0]
@@ -13,6 +14,10 @@ struct AISMapView: View {
     private let refresh = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
 
     private var running: Bool { session.activeBand == .ais }
+    private var device: RadioDevice? {
+        session.receiverForTuning(AISSignalDecoder.frequency, mode: .ais,
+                                  requestedID: receiverChoice.requestedID, antenna: antenna)
+    }
     private var positioned: [AISVessel] { vessels.filter { $0.position != nil } }
 
     var body: some View {
@@ -33,8 +38,9 @@ struct AISMapView: View {
                     if running {
                         session.stopAISTracking()
                     } else {
-                        receiverChoice.tune(AISSignalDecoder.frequency, mode: .ais, session: session) { id in
-                            session.startAISTracking(receiverID: id)
+                        let input = antenna
+                        receiverChoice.run(on: device, session: session) { id in
+                            session.startAISTracking(receiverID: id, antenna: input)
                             if running {
                                 vessels = []
                                 counts = [0, 0]
@@ -47,7 +53,13 @@ struct AISMapView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(session.scanning && !running)
             }
-            ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: running ? session.assignedReceiver : nil)
+            HStack(spacing: 14) {
+                let assigned = running ? session.assignedReceiver : nil
+                ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned)
+                if (assigned ?? device)?.family == .sdrplay {
+                    SDRplayAntennaPicker(antenna: $antenna).disabled(session.scanning)
+                }
+            }
             Text(session.aisStatus).font(.callout).foregroundStyle(.secondary)
             antennaGuide
             HStack(spacing: 14) {
@@ -67,6 +79,7 @@ struct AISMapView: View {
         }
         .padding(18)
         .frame(minWidth: 850, minHeight: 580)
+        .onAppear { antenna = session.selectedAntenna == .highZ ? .a : session.selectedAntenna }
         .onReceive(refresh) { _ in refreshTracks() }
         .onChange(of: selected) { _, id in
             if let vessel = vessels.first(where: { $0.id == id }), let point = vessel.position {

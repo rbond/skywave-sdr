@@ -17,12 +17,17 @@ enum {
     SKY_RSP_TIMEOUT = -5,
     SKY_RSP_REMOVED = -6,
     SKY_RSP_CANCELLED = -7,
-    SKY_RSP_MEMORY = -8
+    SKY_RSP_MEMORY = -8,
+    SKY_RSP_OVERRUN = -9
 };
 
 int sky_rsp_discover(SkyRSPDevice *devices, unsigned capacity, unsigned *count);
 int sky_rsp_open(const char *serial, SkyRSP **receiver);
 int sky_rsp_start(SkyRSP *receiver, uint32_t frequency, uint32_t sample_rate, int antenna, unsigned decimation);
+int sky_rsp_start_tv(SkyRSP *receiver, uint32_t frequency, uint32_t sample_rate, int antenna);
+int sky_rsp_start_sensors(SkyRSP *receiver, uint32_t frequency, int antenna);
+int sky_rsp_start_gps(SkyRSP *receiver, int antenna);
+int sky_rsp_start_balloon(SkyRSP *receiver, uint32_t frequency, int antenna);
 int sky_rsp_read(SkyRSP *receiver, uint8_t *buffer, unsigned bytes);
 void sky_rsp_cancel(SkyRSP *receiver);
 void sky_rsp_finish(SkyRSP *receiver);

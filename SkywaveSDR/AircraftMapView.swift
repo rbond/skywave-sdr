@@ -4,6 +4,7 @@ import SwiftUI
 
 struct AircraftMapView: View {
     @State private var receiverChoice = ServiceReceiverChoice()
+    @State private var antenna = ReceiverAntenna.a
     @ObservedObject var session: RadioSession
     @State private var tracks: [AircraftTrack] = []
     @State private var messageCount = 0
@@ -19,6 +20,10 @@ struct AircraftMapView: View {
 
     private let refresh = Timer.publish(every: 0.4, on: .main, in: .common).autoconnect()
     private var running: Bool { session.activeBand == .aircraft }
+    private var device: RadioDevice? {
+        session.receiverForTuning(AircraftSignalDecoder.frequency, mode: .adsb,
+                                  requestedID: receiverChoice.requestedID, antenna: antenna)
+    }
     private var positioned: [AircraftTrack] { tracks.filter { $0.position != nil } }
     private var selectedTrack: AircraftTrack? { tracks.first { $0.id == selected } }
 
@@ -39,8 +44,9 @@ struct AircraftMapView: View {
                     if running {
                         session.stopAircraftTracking()
                     } else {
-                        receiverChoice.tune(AircraftSignalDecoder.frequency, mode: .adsb, session: session) { id in
-                            session.startAircraftTracking(receiverID: id)
+                        let input = antenna
+                        receiverChoice.run(on: device, session: session) { id in
+                            session.startAircraftTracking(receiverID: id, antenna: input)
                             if running {
                                 tracks = []
                                 messageCount = 0
@@ -53,7 +59,13 @@ struct AircraftMapView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(session.scanning && !running)
             }
-            ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: running ? session.assignedReceiver : nil)
+            HStack(spacing: 14) {
+                let assigned = running ? session.assignedReceiver : nil
+                ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned)
+                if (assigned ?? device)?.family == .sdrplay {
+                    SDRplayAntennaPicker(antenna: $antenna).disabled(session.scanning)
+                }
+            }
             Text(session.aircraftStatus).font(.callout).foregroundStyle(.secondary)
             AntennaGuideView(topic: .aircraft)
             HStack(spacing: 14) {
@@ -75,6 +87,7 @@ struct AircraftMapView: View {
         }
         .padding(18)
         .frame(minWidth: 860, minHeight: 590)
+        .onAppear { antenna = session.selectedAntenna == .highZ ? .a : session.selectedAntenna }
         .onReceive(refresh) { _ in refreshTracks() }
         .onChange(of: selected) { _, value in
             if let track = tracks.first(where: { $0.id == value }), let position = track.position {

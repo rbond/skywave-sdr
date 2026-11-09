@@ -8,8 +8,76 @@ protocol IQReceiverBackend: Sendable {
 
 protocol IQReceiverConnection: Sendable {
     func configure(frequency: UInt32, sampleRate: UInt32) throws
+    func configureBroadcastTV(frequency: UInt32, sampleRate: UInt32) throws
+    func configureWeatherSensors(frequency: UInt32) throws
+    func configureGPS() throws
+    func configureBalloon(frequency: UInt32) throws
     // The driver keeps ownership of the buffer. Return false to finish the stream.
     func read(_ receive: @escaping (UnsafeMutablePointer<UInt8>, Int) -> Bool) throws
     func cancel()
     func close()
+}
+
+extension IQReceiverConnection {
+    func configureBroadcastTV(frequency: UInt32, sampleRate: UInt32) throws {
+        throw RadioError.message("This receiver does not support wideband TV capture.")
+    }
+
+    func configureWeatherSensors(frequency: UInt32) throws {
+        throw RadioError.message("This receiver does not provide the Backyard Sensors sample format.")
+    }
+
+    func configureGPS() throws {
+        throw RadioError.message("This receiver does not provide the GPS Signal Lab sample format.")
+    }
+
+    func configureBalloon(frequency: UInt32) throws {
+        throw RadioError.message("This receiver does not provide the weather balloon sample format.")
+    }
+}
+
+final class IQPipeFeed: @unchecked Sendable {
+    private let lock = NSLock()
+    private var connection: (any IQReceiverConnection)?
+    private var cancelled = false
+    private var failure: String?
+    var error: String? { lock.withLock { failure } }
+
+    func stream(radio: ReceiverRadio, device: UInt32, antenna: ReceiverAntenna, to writer: FileHandle,
+                transform: ((UnsafeMutablePointer<UInt8>, Int) -> Data)? = nil,
+                configure: (any IQReceiverConnection) throws -> Void) {
+        defer { try? writer.close() }
+        do {
+            let connection = try radio.openIQ(device: device, antenna: antenna)
+            defer {
+                lock.withLock { self.connection = nil }
+                connection.close()
+            }
+            try configure(connection)
+            try lock.withLock {
+                guard !cancelled else { throw CancellationError() }
+                self.connection = connection
+            }
+            try connection.read { buffer, count in
+                do {
+                    let samples = transform?(buffer, count) ?? Data(bytesNoCopy: buffer, count: count, deallocator: .none)
+                    try writer.write(contentsOf: samples)
+                    return true
+                } catch {
+                    return false
+                }
+            }
+        } catch {
+            lock.withLock {
+                if !cancelled { failure = error.localizedDescription }
+            }
+        }
+    }
+
+    func cancel() {
+        lock.withLock {
+            cancelled = true
+            connection?.cancel()
+        }
+    }
 }

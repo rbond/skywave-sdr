@@ -18,8 +18,8 @@ enum GPSSignalPocketSDR {
         }
         let relative = "gps-lab/runtime/bin/pocket_trk"
         var locations: [URL] = []
-        if let path = Bundle.main.object(forInfoDictionaryKey: "SkywaveDeveloperToolsPath") as? String {
-            locations.append(URL(fileURLWithPath: path).appendingPathComponent(relative))
+        if let directory = Bundle.main.skywaveDecoderTools {
+            locations.append(directory.appendingPathComponent(relative))
         }
         var parent = Bundle.main.bundleURL.deletingLastPathComponent()
         while parent.path != "/" {
@@ -45,7 +45,10 @@ enum GPSSignalPocketSDR {
 
 @MainActor
 final class GPSSignalReceiver: ObservableObject {
-    enum Source: String { case live = "RTL-SDR · Live", iq = "I/Q recording", nmea = "Imported NMEA", example = "Example data" }
+    enum Source: String {
+        case live = "RTL-SDR · Live", sdrplay = "SDRplay · Live", iq = "I/Q recording",
+             nmea = "Imported NMEA", example = "Example data"
+    }
 
     @Published private(set) var busy = false
     @Published private(set) var status = "Ready to listen for GPS L1 signals."
@@ -56,27 +59,32 @@ final class GPSSignalReceiver: ObservableObject {
 
     private var parsed = GPSSignalData()
     private var process: Process?
+    private var sampleFeed: IQPipeFeed?
     private var run: Task<Void, Never>?
     private var stopping = false
 
+    static func supports(_ device: RadioDevice, in session: RadioSession) -> Bool {
+        device.family == .sdrplay || session.radio.snapshot().devices.filter { $0.family == .rtlSDR }.count == 1
+    }
+
     func start(executable: URL, session: RadioSession, input: URL? = nil,
-               format: GPSSignalIQFormat = .cs8, rate: Double = 2.4, gain: Int = 30, receiverID: UInt32? = nil) {
+               format: GPSSignalIQFormat = .cs8, rate: Double = 2.4, gain: Int = 30,
+               receiverID: UInt32? = nil, antenna: ReceiverAntenna = .a) {
         guard !busy else { return }
         let live = input == nil
-        if live {
-            let devices = session.radio.snapshot().devices.filter { $0.family == .rtlSDR }
-            guard devices.count == 1, session.receiverForExternal(receiverID) != nil else {
-                session.radio.discover()
-                showError("Connect and select one RTL-SDR for GPS reception.")
-                return
-            }
+        let device = live ? session.receiverForService(receiverID) { Self.supports($0, in: session) } : nil
+        if live && device == nil {
+            session.radio.discover()
+            showError("Connect an SDRplay receiver or one RTL-SDR for GPS reception.")
+            return
         }
         guard rate.isFinite, (1.0...20.0).contains(rate) else {
             showError("Enter a recording sample rate between 1 and 20 MS/s.")
             return
         }
-        reset(source: live ? .live : .iq)
-        status = live ? "Opening the RTL-SDR at 1575.42 MHz…" : "Opening the recorded signal…"
+        let sdrplay = device?.family == .sdrplay
+        reset(source: live ? (sdrplay ? .sdrplay : .live) : .iq)
+        status = live ? "Opening \(device?.name ?? "the receiver") at 1575.42 MHz…" : "Opening the recorded signal…"
         busy = true
         stopping = false
         run = Task { [self, session] in
@@ -88,12 +96,14 @@ final class GPSSignalReceiver: ObservableObject {
                 if accessed { input?.stopAccessingSecurityScopedResource() }
                 try? FileManager.default.removeItem(at: root)
                 process = nil
+                sampleFeed = nil
                 busy = false
                 stopping = false
                 run = nil
             }
             if live {
-                acquired = await session.releaseForExternalReceiver("GPS Signal Lab", receiverID: receiverID)
+                acquired = await session.releaseForExternalReceiver("GPS Signal Lab", receiverID: device?.id,
+                                                                     compatible: { Self.supports($0, in: session) })
                 guard acquired else {
                     if stopping { status = "GPS reception stopped." }
                     else { showError("The USB receiver is busy. Stop the other receiver mode and try again.") }
@@ -107,8 +117,22 @@ final class GPSSignalReceiver: ObservableObject {
                 let child = Process()
                 child.executableURL = executable
                 child.currentDirectoryURL = root
-                child.arguments = GPSSignalPocketSDR.arguments(input: input, format: format, rate: rate, gain: gain)
-                child.standardInput = FileHandle.nullDevice
+                let source: (pipe: Pipe, feed: IQPipeFeed, radio: ReceiverRadio, deviceID: UInt32)?
+                if sdrplay, let device {
+                    let pipe = Pipe()
+                    guard let radio = session.radio as? ReceiverRadio,
+                          fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
+                        throw RadioError.message("Couldn’t open the GPS sample pipe.")
+                    }
+                    source = (pipe, IQPipeFeed(), radio, device.id)
+                    child.standardInput = pipe
+                    child.arguments = GPSSignalPocketSDR.arguments(input: URL(fileURLWithPath: "/dev/stdin"),
+                                                                   format: .cs16, rate: 2.048, gain: gain)
+                } else {
+                    source = nil
+                    child.standardInput = FileHandle.nullDevice
+                    child.arguments = GPSSignalPocketSDR.arguments(input: input, format: format, rate: rate, gain: gain)
+                }
                 child.standardOutput = FileHandle.nullDevice
                 let errorFile = root.appendingPathComponent("decoder-errors.txt")
                 try Data().write(to: errorFile)
@@ -124,6 +148,13 @@ final class GPSSignalReceiver: ObservableObject {
                 }
                 try child.run()
                 process = child
+                sampleFeed = source?.feed
+                let feedTask = source.map { source in
+                    Task.detached(priority: .utility) {
+                        source.feed.stream(radio: source.radio, device: source.deviceID, antenna: antenna,
+                                           to: source.pipe.fileHandleForWriting) { try $0.configureGPS() }
+                    }
+                }
                 var tracking = LineReader(url: root.appendingPathComponent("tracking.csv"))
                 var nmea = LineReader(url: root.appendingPathComponent("position.nmea"))
                 status = "Searching for GPS L1 C/A signals. A cold fix can take several minutes."
@@ -139,10 +170,13 @@ final class GPSSignalReceiver: ObservableObject {
                     if child.isRunning { try? await Task.sleep(for: .milliseconds(350)) }
                 } while child.isRunning
                 child.waitUntilExit()
+                source?.feed.cancel()
+                await feedTask?.value
                 tracking.read(drain: true) { parsed.ingestTracking($0) }
                 nmea.read(drain: true) { parsed.ingestNMEA($0) }
                 refresh(live: live)
                 if stopping { status = "GPS reception stopped." }
+                else if let error = source?.feed.error { showError(error) }
                 else if child.terminationStatus != 0 || live {
                     let handle = try? FileHandle(forReadingFrom: errorFile)
                     defer { try? handle?.close() }
@@ -163,6 +197,7 @@ final class GPSSignalReceiver: ObservableObject {
         guard busy, !stopping else { return }
         stopping = true
         status = "Stopping GPS reception…"
+        sampleFeed?.cancel()
         guard let child = process, child.isRunning else { return }
         child.interrupt()
         Task { [weak self] in

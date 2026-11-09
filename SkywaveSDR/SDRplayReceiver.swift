@@ -62,6 +62,7 @@ final class SDRplayReceiver: IQReceiverBackend, @unchecked Sendable {
         case Int32(SKY_RSP_UNAVAILABLE): throw RadioError.message("The RSP2pro is unavailable. Check USB and close other SDR apps.")
         case Int32(SKY_RSP_TIMEOUT): throw RadioError.message("The RSP2pro stopped delivering samples. Check its USB connection.")
         case Int32(SKY_RSP_REMOVED): throw RadioError.message("The RSP2pro disconnected or reported a hardware failure.")
+        case Int32(SKY_RSP_OVERRUN): throw RadioError.message("The Mac could not keep up with the receiver’s sample stream. Try again.")
         case 14, 24: throw RadioError.message("The SDRplay API service is unavailable or incompatible. Check the Hardware API installation.")
         default: throw RadioError.message("SDRplay couldn’t \(action) (API error \(status)).")
         }
@@ -69,10 +70,12 @@ final class SDRplayReceiver: IQReceiverBackend, @unchecked Sendable {
 }
 
 private final class SDRplayConnection: IQReceiverConnection, @unchecked Sendable {
+    private enum Capture { case radio, television, sensors, gps, balloon }
     private let handle: OpaquePointer
     private let antenna: ReceiverAntenna
     private var frequency: UInt32 = 0
     private var sampleRate: UInt32 = 0
+    private var capture = Capture.radio
 
     init(handle: OpaquePointer, antenna: ReceiverAntenna) {
         self.handle = handle
@@ -83,7 +86,8 @@ private final class SDRplayConnection: IQReceiverConnection, @unchecked Sendable
         guard ReceiverFamily.sdrplay.frequencyRange.contains(frequency) else {
             throw RadioError.message("The requested tuner center is outside the RSP2pro’s tuning range.")
         }
-        guard sampleRate >= 2_000_000 || sampleRate == ReceiverMode.hdRadio.radioRate else {
+        guard sampleRate >= 2_000_000 || sampleRate == ReceiverMode.hdRadio.radioRate ||
+              sampleRate == AISSignalDecoder.sampleRate else {
             throw RadioError.message("This mode requires a sample rate that the RSP2pro adapter doesn’t support yet.")
         }
         guard antenna != .highZ || frequency <= 30_000_000 else {
@@ -91,12 +95,48 @@ private final class SDRplayConnection: IQReceiverConnection, @unchecked Sendable
         }
         self.frequency = frequency
         self.sampleRate = sampleRate
+        capture = .radio
+    }
+
+    func configureBroadcastTV(frequency: UInt32, sampleRate: UInt32) throws {
+        guard sampleRate == 8_000_000, antenna != .highZ else {
+            throw RadioError.message("TV capture on the RSP2pro requires 8 MS/s and Antenna A or B.")
+        }
+        try configure(frequency: frequency, sampleRate: sampleRate)
+        capture = .television
+    }
+
+    func configureWeatherSensors(frequency: UInt32) throws {
+        try configure(frequency: frequency, sampleRate: 2_000_000)
+        capture = .sensors
+    }
+
+    func configureGPS() throws {
+        guard antenna != .highZ else { throw RadioError.message("Choose Antenna A or B for GPS L1.") }
+        capture = .gps
+    }
+
+    func configureBalloon(frequency: UInt32) throws {
+        try configure(frequency: frequency, sampleRate: 2_304_000)
+        capture = .balloon
     }
 
     func read(_ receive: @escaping (UnsafeMutablePointer<UInt8>, Int) -> Bool) throws {
-        // The RSP2pro ADC runs at 2 MS/s or above. Decimate by two for nrsc5's exact rate.
-        let decimation: UInt32 = sampleRate == ReceiverMode.hdRadio.radioRate ? 2 : 1
-        let started = sky_rsp_start(handle, frequency, sampleRate * decimation, antenna.rawValue, decimation)
+        // Keep the ADC above 2 MS/s and supply the decoders' exact sample rates.
+        let decimation: UInt32
+        switch sampleRate {
+        case ReceiverMode.hdRadio.radioRate: decimation = 2
+        case AISSignalDecoder.sampleRate: decimation = 16
+        default: decimation = 1
+        }
+        let started: Int32
+        switch capture {
+        case .radio: started = sky_rsp_start(handle, frequency, sampleRate * decimation, antenna.rawValue, decimation)
+        case .television: started = sky_rsp_start_tv(handle, frequency, sampleRate, antenna.rawValue)
+        case .sensors: started = sky_rsp_start_sensors(handle, frequency, antenna.rawValue)
+        case .gps: started = sky_rsp_start_gps(handle, antenna.rawValue)
+        case .balloon: started = sky_rsp_start_balloon(handle, frequency, antenna.rawValue)
+        }
         if started == Int32(SKY_RSP_CANCELLED) { return }
         try SDRplayReceiver.check(started, action: "start streaming")
         defer { sky_rsp_finish(handle) }

@@ -4,6 +4,7 @@ import SwiftUI
 @MainActor
 struct GPSSignalLabView: View {
     @State private var receiverChoice = ServiceReceiverChoice()
+    @State private var antenna = ReceiverAntenna.a
     @ObservedObject var session: RadioSession
     @StateObject private var receiver = GPSSignalReceiver()
     @AppStorage("GPSSignalPocketSDRPath") private var decoderPath = ""
@@ -14,13 +15,23 @@ struct GPSSignalLabView: View {
     @State private var selected: Int?
 
     private var executable: URL? { GPSSignalPocketSDR.executable(preferredPath: decoderPath) }
+    private var device: RadioDevice? {
+        session.receiverForService(receiverChoice.requestedID) { GPSSignalReceiver.supports($0, in: session) }
+    }
+    private var usesSDRplay: Bool {
+        (session.externalReceiver(for: "GPS Signal Lab") ?? device)?.family == .sdrplay
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 header
-                ServiceReceiverPicker(session: session, choice: $receiverChoice,
-                                      assigned: session.externalReceiver(for: "GPS Signal Lab"), rtlOnly: true)
+                HStack(spacing: 14) {
+                    ServiceReceiverPicker(session: session, choice: $receiverChoice,
+                                          assigned: session.externalReceiver(for: "GPS Signal Lab"),
+                                          compatible: { GPSSignalReceiver.supports($0, in: session) })
+                    if usesSDRplay { SDRplayAntennaPicker(antenna: $antenna).disabled(receiver.busy) }
+                }
                 status
                 setup
                 HStack(alignment: .top, spacing: 14) {
@@ -35,6 +46,7 @@ struct GPSSignalLabView: View {
             .padding(18)
         }
         .frame(minWidth: 810, minHeight: 620)
+        .onAppear { antenna = session.selectedAntenna == .highZ ? .a : session.selectedAntenna }
         .onDisappear { receiver.stop() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in receiver.stop() }
     }
@@ -56,15 +68,16 @@ struct GPSSignalLabView: View {
             Button(receiver.busy ? "Stop" : "Start Listening",
                    systemImage: receiver.busy ? "stop.fill" : "dot.radiowaves.left.and.right") {
                 if receiver.busy { receiver.stop() }
-                else if let executable {
-                    receiverChoice.external(session: session) { id in
+                else if let executable, let device {
+                    let input = antenna
+                    receiverChoice.run(on: device, session: session) { id in
                         selected = nil
-                        receiver.start(executable: executable, session: session, gain: Int(gain), receiverID: id)
+                        receiver.start(executable: executable, session: session, gain: Int(gain), receiverID: id, antenna: input)
                     }
                 }
             }
             .buttonStyle(.borderedProminent)
-            .disabled(!receiver.busy && (executable == nil || session.scanning))
+            .disabled(!receiver.busy && (executable == nil || device == nil || session.scanning))
         }
     }
 
@@ -99,9 +112,13 @@ struct GPSSignalLabView: View {
                         Link("Pocket SDR", destination: url)
                     }
                     Spacer()
-                    Slider(value: $gain, in: 10...49, step: 1) { Text("RF Gain") }
-                        .frame(width: 180).disabled(receiver.busy)
-                    Text("\(Int(gain)) dB").monospacedDigit()
+                    if usesSDRplay {
+                        Text("Automatic RF gain").foregroundStyle(.secondary)
+                    } else {
+                        Slider(value: $gain, in: 10...49, step: 1) { Text("RF Gain") }
+                            .frame(width: 180).disabled(receiver.busy)
+                        Text("\(Int(gain)) dB").monospacedDigit()
+                    }
                 }
                 HStack(spacing: 10) {
                     Picker("Recording format", selection: $fileFormat) {

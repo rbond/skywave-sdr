@@ -15,6 +15,7 @@
 #include <string.h>
 
 #define RING_BYTES (1u << 19)
+#define TV_RING_BYTES (1u << 25)
 
 static struct {
     void *library;
@@ -39,7 +40,11 @@ struct SkyRSP {
     sdrplay_api_DeviceParamsT *params;
     pthread_mutex_t lock;
     pthread_cond_t ready;
-    uint8_t ring[RING_BYTES];
+    uint8_t narrow_ring[RING_BYTES];
+    uint8_t *wide_ring;
+    uint8_t *ring;
+    unsigned ring_bytes;
+    unsigned sample_bytes;
     unsigned head, count;
     int terminal;
     int selected;
@@ -159,15 +164,28 @@ static void stream_callback(short *i, short *q, sdrplay_api_StreamCbParamsT *par
     (void)params;
     pthread_mutex_lock(&receiver->lock);
     if (!receiver->terminal && i && q) {
-        if (reset || samples > (RING_BYTES - receiver->count) / 2) receiver->head = receiver->count = 0;
-        if (samples > RING_BYTES / 2) samples = RING_BYTES / 2;
-        unsigned tail = (receiver->head + receiver->count) & (RING_BYTES - 1);
-        for (unsigned n = 0; n < samples; n++) {
-            receiver->ring[tail] = (uint8_t)(((int)i[n] + 32768) >> 8);
-            receiver->ring[tail + 1] = (uint8_t)(((int)q[n] + 32768) >> 8);
-            tail = (tail + 2) & (RING_BYTES - 1);
+        unsigned sample_bytes = receiver->sample_bytes;
+        unsigned mask = receiver->ring_bytes - 1;
+        if (samples > (receiver->ring_bytes - receiver->count) / sample_bytes && sample_bytes == 4) {
+            receiver->terminal = SKY_RSP_OVERRUN;
+            pthread_cond_signal(&receiver->ready);
+            pthread_mutex_unlock(&receiver->lock);
+            return;
         }
-        receiver->count += samples * 2;
+        if (reset || samples > (receiver->ring_bytes - receiver->count) / sample_bytes) receiver->head = receiver->count = 0;
+        if (samples > receiver->ring_bytes / sample_bytes) samples = receiver->ring_bytes / sample_bytes;
+        unsigned tail = (receiver->head + receiver->count) & mask;
+        for (unsigned n = 0; n < samples; n++) {
+            if (sample_bytes == 4) {
+                memcpy(receiver->ring + tail, i + n, sizeof(int16_t));
+                memcpy(receiver->ring + tail + 2, q + n, sizeof(int16_t));
+            } else {
+                receiver->ring[tail] = (uint8_t)(((int)i[n] + 32768) >> 8);
+                receiver->ring[tail + 1] = (uint8_t)(((int)q[n] + 32768) >> 8);
+            }
+            tail = (tail + sample_bytes) & mask;
+        }
+        receiver->count += samples * sample_bytes;
         pthread_cond_signal(&receiver->ready);
     }
     pthread_mutex_unlock(&receiver->lock);
@@ -187,18 +205,27 @@ static void event_callback(sdrplay_api_EventT event, sdrplay_api_TunerSelectT tu
     }
 }
 
-int sky_rsp_start(SkyRSP *receiver, uint32_t frequency, uint32_t sample_rate, int antenna, unsigned decimation) {
+static int start_stream(SkyRSP *receiver, uint32_t frequency, uint32_t sample_rate, int antenna,
+                        unsigned decimation, sdrplay_api_Bw_MHzT bandwidth, unsigned sample_bytes) {
+    int wideband = sample_bytes == 4 && decimation == 1;
     pthread_mutex_lock(&receiver->lock);
     receiver->head = receiver->count = 0;
     int terminal = receiver->terminal;
     pthread_mutex_unlock(&receiver->lock);
     if (terminal) return terminal;
+    if (wideband && !receiver->wide_ring) {
+        receiver->wide_ring = malloc(TV_RING_BYTES);
+        if (!receiver->wide_ring) return SKY_RSP_MEMORY;
+    }
+    receiver->ring = wideband ? receiver->wide_ring : receiver->narrow_ring;
+    receiver->ring_bytes = wideband ? TV_RING_BYTES : RING_BYTES;
+    receiver->sample_bytes = sample_bytes;
 
     sdrplay_api_RxChannelParamsT *channel = receiver->params->rxChannelA;
     receiver->params->devParams->fsFreq.fsHz = sample_rate;
     channel->tunerParams.rfFreq.rfHz = frequency;
     channel->tunerParams.ifType = sdrplay_api_IF_Zero;
-    channel->tunerParams.bwType = decimation == 2 ? sdrplay_api_BW_0_600 : sdrplay_api_BW_1_536;
+    channel->tunerParams.bwType = bandwidth;
     channel->ctrlParams.decimation.enable = decimation > 1;
     channel->ctrlParams.decimation.decimationFactor = decimation;
     channel->ctrlParams.decimation.wideBandSignal = 0;
@@ -213,6 +240,30 @@ int sky_rsp_start(SkyRSP *receiver, uint32_t frequency, uint32_t sample_rate, in
     return result;
 }
 
+int sky_rsp_start(SkyRSP *receiver, uint32_t frequency, uint32_t sample_rate, int antenna, unsigned decimation) {
+    sdrplay_api_Bw_MHzT bandwidth = sdrplay_api_BW_1_536;
+    if (decimation == 2) bandwidth = sdrplay_api_BW_0_600;
+    if (decimation == 16) bandwidth = sdrplay_api_BW_0_200;
+    return start_stream(receiver, frequency, sample_rate, antenna, decimation, bandwidth, 2);
+}
+
+int sky_rsp_start_tv(SkyRSP *receiver, uint32_t frequency, uint32_t sample_rate, int antenna) {
+    return start_stream(receiver, frequency, sample_rate, antenna, 1, sdrplay_api_BW_8_000, 4);
+}
+
+int sky_rsp_start_sensors(SkyRSP *receiver, uint32_t frequency, int antenna) {
+    // The SDRplay API filters and decimates 2 MS/s to the decoder's 250 kS/s input.
+    return start_stream(receiver, frequency, 2000000, antenna, 8, sdrplay_api_BW_0_200, 4);
+}
+
+int sky_rsp_start_gps(SkyRSP *receiver, int antenna) {
+    return start_stream(receiver, 1575420000, 2048000, antenna, 1, sdrplay_api_BW_1_536, 4);
+}
+
+int sky_rsp_start_balloon(SkyRSP *receiver, uint32_t frequency, int antenna) {
+    return start_stream(receiver, frequency, 2304000, antenna, 16, sdrplay_api_BW_0_200, 4);
+}
+
 int sky_rsp_read(SkyRSP *receiver, uint8_t *buffer, unsigned bytes) {
     pthread_mutex_lock(&receiver->lock);
     while (receiver->count < bytes && !receiver->terminal) {
@@ -223,11 +274,11 @@ int sky_rsp_read(SkyRSP *receiver, uint8_t *buffer, unsigned bytes) {
     }
     int result = receiver->terminal;
     if (!result) {
-        unsigned first = RING_BYTES - receiver->head;
+        unsigned first = receiver->ring_bytes - receiver->head;
         if (first > bytes) first = bytes;
         memcpy(buffer, receiver->ring + receiver->head, first);
         memcpy(buffer + first, receiver->ring, bytes - first);
-        receiver->head = (receiver->head + bytes) & (RING_BYTES - 1);
+        receiver->head = (receiver->head + bytes) & (receiver->ring_bytes - 1);
         receiver->count -= bytes;
     }
     pthread_mutex_unlock(&receiver->lock);
@@ -259,6 +310,7 @@ void sky_rsp_close(SkyRSP *receiver) {
     release_api();
     pthread_cond_destroy(&receiver->ready);
     pthread_mutex_destroy(&receiver->lock);
+    free(receiver->wide_ring);
     free(receiver);
 }
 
@@ -267,6 +319,18 @@ int sky_rsp_discover(SkyRSPDevice *devices, unsigned capacity, unsigned *count) 
     (void)devices; (void)capacity; *count = 0; return SKY_RSP_NO_SDK;
 }
 int sky_rsp_open(const char *serial, SkyRSP **receiver) { (void)serial; *receiver = 0; return SKY_RSP_NO_SDK; }
+int sky_rsp_start_tv(SkyRSP *receiver, uint32_t frequency, uint32_t sample_rate, int antenna) {
+    (void)receiver; (void)frequency; (void)sample_rate; (void)antenna; return SKY_RSP_NO_SDK;
+}
+int sky_rsp_start_sensors(SkyRSP *receiver, uint32_t frequency, int antenna) {
+    (void)receiver; (void)frequency; (void)antenna; return SKY_RSP_NO_SDK;
+}
+int sky_rsp_start_gps(SkyRSP *receiver, int antenna) {
+    (void)receiver; (void)antenna; return SKY_RSP_NO_SDK;
+}
+int sky_rsp_start_balloon(SkyRSP *receiver, uint32_t frequency, int antenna) {
+    (void)receiver; (void)frequency; (void)antenna; return SKY_RSP_NO_SDK;
+}
 int sky_rsp_start(SkyRSP *receiver, uint32_t frequency, uint32_t sample_rate, int antenna, unsigned decimation) {
     (void)receiver; (void)frequency; (void)sample_rate; (void)antenna; (void)decimation; return SKY_RSP_NO_SDK;
 }

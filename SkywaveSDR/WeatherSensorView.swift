@@ -10,6 +10,7 @@ struct WeatherSensorView: View {
     @StateObject private var receiver = WeatherSensorReceiver()
     @AppStorage("weatherSensorDecoderPath") private var decoderPath = ""
     @State private var band: WeatherSensorBand = .uhf433
+    @State private var antenna = ReceiverAntenna.a
     @State private var selection: WeatherSensorReading.Key?
     @State private var metric: WeatherSensorMetric = .temperature
     @State private var choosingFile = false
@@ -22,6 +23,7 @@ struct WeatherSensorView: View {
     }
 
     private var decoder: URL? { WeatherSensorReceiver.executable(preferredPath: decoderPath) }
+    private var device: RadioDevice? { session.receiverForService(receiverChoice.requestedID) { _ in true } }
 
     private var stations: [WeatherSensorSeries] {
         receiver.sensors.values.filter { $0.id.band == band }
@@ -53,6 +55,7 @@ struct WeatherSensorView: View {
             .padding(22)
         }
         .frame(minWidth: 820, minHeight: 610)
+        .onAppear { antenna = session.selectedAntenna == .highZ ? .a : session.selectedAntenna }
         .onChange(of: band) { selection = nil }
         .onDisappear {
             listeningTask?.cancel()
@@ -140,21 +143,33 @@ struct WeatherSensorView: View {
                     }
                 } else {
                     Button("Listen", systemImage: "dot.radiowaves.left.and.right") {
-                        guard let decoder else { return }
+                        guard let decoder, let device else { return }
                         let selectedBand = band
-                        receiverChoice.external(session: session) { id in
+                        let selectedAntenna = antenna
+                        receiverChoice.run(on: device, session: session) { id in
                             selection = nil
                             listeningTask = Task {
-                                await receiver.start(band: selectedBand, decoder: decoder, session: session, receiverID: id)
+                                await receiver.start(band: selectedBand, decoder: decoder, session: session,
+                                                     receiverID: id, antenna: selectedAntenna)
                             }
                         }
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(decoder == nil || session.scanning)
+                    .disabled(decoder == nil || device == nil || session.scanning)
                 }
             }
-            ServiceReceiverPicker(session: session, choice: $receiverChoice,
-                                  assigned: session.externalReceiver(for: "Backyard Weather Sensors"), rtlOnly: true)
+            HStack(spacing: 14) {
+                ServiceReceiverPicker(session: session, choice: $receiverChoice,
+                                      assigned: session.externalReceiver(for: "Backyard Weather Sensors"))
+                if (session.externalReceiver(for: "Backyard Weather Sensors") ?? device)?.family == .sdrplay {
+                    Picker("Input", selection: $antenna) {
+                        Text("Antenna A").tag(ReceiverAntenna.a)
+                        Text("Antenna B").tag(ReceiverAntenna.b)
+                    }
+                    .fixedSize()
+                    .disabled(receiver.busy)
+                }
+            }
             if let otherReceiver = session.externalReceiverName, otherReceiver != "Backyard Weather Sensors" {
                 Label("\(otherReceiver) is using the USB receiver.", systemImage: "exclamationmark.circle")
                     .foregroundStyle(.orange)
