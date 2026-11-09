@@ -1,0 +1,31 @@
+import AVFoundation
+
+/// The audio engine pulls samples at its own cadence instead of scheduling USB-sized buffers.
+final class RadioAudio {
+    private let engine = AVAudioEngine()
+    private let samples: AudioSampleBuffer
+    private var source: AVAudioSourceNode?
+    init(sampleRate: Double = 48_000, replaySeconds: Int = 0) {
+        samples = AudioSampleBuffer(channels: 2, sampleRate: Int(sampleRate), prebufferSeconds: sampleRate == 44_100 ? 0.5 : 0.15, capacitySeconds: sampleRate == 44_100 ? 3 : 1, replaySeconds: replaySeconds)
+        let buffer = samples
+        let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2)!
+        let node = AVAudioSourceNode(format: format) { _, _, frames, audioBuffers in
+            let buffers = UnsafeMutableAudioBufferListPointer(audioBuffers)
+            if buffers.count == 2, let left = buffers[0].mData, let right = buffers[1].mData {
+                buffer.render(into: left.assumingMemoryBound(to: Float.self), right: right.assumingMemoryBound(to: Float.self), frames: Int(frames))
+            }
+            return noErr
+        }
+        source = node
+        engine.attach(node)
+        engine.connect(node, to: engine.mainMixerNode, format: format)
+    }
+    func start() throws { try engine.start() }
+    func stop() { engine.stop(); samples.reset() }
+    func flush() { samples.reset() }
+    func write(_ audio: [Float], volume: Float) { samples.write(audio, volume: volume) }
+    func enableReplay() { samples.enableReplay(seconds: 60) }
+    func startReplay() { samples.startReplay() }
+    func goLive() { samples.goLive() }
+    func stats() -> AudioBufferStats { samples.stats() }
+}

@@ -1,0 +1,258 @@
+import Combine
+import Darwin
+import Foundation
+
+enum GPSSignalIQFormat: String, CaseIterable, Identifiable {
+    case cs8 = "CS8"
+    case cs16 = "CS16"
+
+    var id: Self { self }
+    var label: String { self == .cs8 ? "Signed 8-bit I/Q" : "Signed 16-bit I/Q" }
+}
+
+enum GPSSignalPocketSDR {
+    static func executable(preferredPath: String) -> URL? {
+        let manager = FileManager.default
+        if !preferredPath.isEmpty {
+            return manager.isExecutableFile(atPath: preferredPath) ? URL(fileURLWithPath: preferredPath) : nil
+        }
+        let relative = "gps-lab/runtime/bin/pocket_trk"
+        var locations: [URL] = []
+        if let path = Bundle.main.object(forInfoDictionaryKey: "SkywaveDeveloperToolsPath") as? String {
+            locations.append(URL(fileURLWithPath: path).appendingPathComponent(relative))
+        }
+        var parent = Bundle.main.bundleURL.deletingLastPathComponent()
+        while parent.path != "/" {
+            if parent.lastPathComponent == ".build" {
+                locations.append(parent.appendingPathComponent("tools/" + relative))
+                break
+            }
+            parent.deleteLastPathComponent()
+        }
+        locations += ["/opt/homebrew/bin/pocket_trk", "/opt/local/bin/pocket_trk", "/usr/local/bin/pocket_trk"]
+            .map { URL(fileURLWithPath: $0) }
+        return locations.first { manager.isExecutableFile(atPath: $0.path) }
+    }
+
+    static func arguments(input: URL?, format: GPSSignalIQFormat, rate: Double, gain: Int) -> [String] {
+        let sampleRate = String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), rate)
+        let common = ["-sig", "L1CA", "-prn", "1-32", "-f", sampleRate, "-fo", "1575.42", "-fmt", format.rawValue,
+                      "-fd", "10000", "-nmea", "position.nmea", "-log", "tracking.csv"]
+        if let input { return common + [input.path] }
+        return common + ["-driver", "rtlsdr", "-gain", String(gain), "-bw", "2"]
+    }
+}
+
+@MainActor
+final class GPSSignalReceiver: ObservableObject {
+    enum Source: String { case live = "RTL-SDR · Live", iq = "I/Q recording", nmea = "Imported NMEA", example = "Example data" }
+
+    @Published private(set) var busy = false
+    @Published private(set) var status = "Ready to listen for GPS L1 signals."
+    @Published private(set) var problem = false
+    @Published private(set) var fix: GPSSignalFix?
+    @Published private(set) var satellites: [GPSSignalSatellite] = []
+    @Published private(set) var source: Source?
+
+    private var parsed = GPSSignalData()
+    private var process: Process?
+    private var run: Task<Void, Never>?
+    private var stopping = false
+
+    func start(executable: URL, session: RadioSession, input: URL? = nil,
+               format: GPSSignalIQFormat = .cs8, rate: Double = 2.4, gain: Int = 30) {
+        guard !busy else { return }
+        let live = input == nil
+        if live {
+            let devices = session.radio.snapshot().devices
+            guard devices.count == 1, devices.first?.id == session.selectedDevice else {
+                session.radio.discover()
+                showError("Connect and select one RTL-SDR for GPS reception.")
+                return
+            }
+        }
+        guard rate.isFinite, (1.0...20.0).contains(rate) else {
+            showError("Enter a recording sample rate between 1 and 20 MS/s.")
+            return
+        }
+        reset(source: live ? .live : .iq)
+        status = live ? "Opening the RTL-SDR at 1575.42 MHz…" : "Opening the recorded signal…"
+        busy = true
+        stopping = false
+        run = Task { [self, session] in
+            var acquired = false
+            let accessed = input?.startAccessingSecurityScopedResource() ?? false
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent("Skywave-GPS-\(UUID())", isDirectory: true)
+            defer {
+                if acquired { session.restoreAfterExternalReceiver() }
+                if accessed { input?.stopAccessingSecurityScopedResource() }
+                try? FileManager.default.removeItem(at: root)
+                process = nil
+                busy = false
+                stopping = false
+                run = nil
+            }
+            if live {
+                acquired = await session.releaseForExternalReceiver("GPS Signal Lab")
+                guard acquired else {
+                    if stopping { status = "GPS reception stopped." }
+                    else { showError("The USB receiver is busy. Stop the other receiver mode and try again.") }
+                    return
+                }
+            }
+            if stopping { status = "GPS reception stopped."; return }
+
+            do {
+                try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+                let child = Process()
+                child.executableURL = executable
+                child.currentDirectoryURL = root
+                child.arguments = GPSSignalPocketSDR.arguments(input: input, format: format, rate: rate, gain: gain)
+                child.standardInput = FileHandle.nullDevice
+                child.standardOutput = FileHandle.nullDevice
+                let errorFile = root.appendingPathComponent("decoder-errors.txt")
+                try Data().write(to: errorFile)
+                let errors = try FileHandle(forWritingTo: errorFile)
+                defer { try? errors.close() }
+                child.standardError = errors
+                let lib = executable.deletingLastPathComponent().deletingLastPathComponent()
+                    .appendingPathComponent("lib/SoapySDR/modules0.8")
+                if FileManager.default.fileExists(atPath: lib.path) {
+                    var environment = ProcessInfo.processInfo.environment
+                    environment["SOAPY_SDR_PLUGIN_PATH"] = lib.path
+                    child.environment = environment
+                }
+                try child.run()
+                process = child
+                var tracking = LineReader(url: root.appendingPathComponent("tracking.csv"))
+                var nmea = LineReader(url: root.appendingPathComponent("position.nmea"))
+                status = "Searching for GPS L1 C/A signals. A cold fix can take several minutes."
+                repeat {
+                    tracking.read { parsed.ingestTracking($0) }
+                    nmea.read { parsed.ingestNMEA($0) }
+                    refresh(live: live)
+                    if !stopping {
+                        if fix != nil { status = "GPS position fix received." }
+                        else if !satellites.isEmpty { status = "Tracking satellites · waiting for a position fix." }
+                        else { status = "Searching for GPS L1 C/A signals. A cold fix can take several minutes." }
+                    }
+                    if child.isRunning { try? await Task.sleep(for: .milliseconds(350)) }
+                } while child.isRunning
+                child.waitUntilExit()
+                tracking.read(drain: true) { parsed.ingestTracking($0) }
+                nmea.read(drain: true) { parsed.ingestNMEA($0) }
+                refresh(live: live)
+                if stopping { status = "GPS reception stopped." }
+                else if child.terminationStatus != 0 || live {
+                    let handle = try? FileHandle(forReadingFrom: errorFile)
+                    defer { try? handle?.close() }
+                    let bytes = (try? handle?.read(upToCount: 8_192)) ?? Data()
+                    let detail = String(decoding: bytes, as: UTF8.self).split(whereSeparator: \.isNewline).last
+                    showError(detail.map { "GPS decoder stopped · \($0.prefix(170))" }
+                              ?? "GPS decoder stopped (exit \(child.terminationStatus)).")
+                } else {
+                    status = fix == nil ? "Recording complete · no position fix decoded." : "Recording complete · GPS position fix decoded."
+                }
+            } catch {
+                showError("Couldn’t run the GPS decoder. \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func stop() {
+        guard busy, !stopping else { return }
+        stopping = true
+        status = "Stopping GPS reception…"
+        guard let child = process, child.isRunning else { return }
+        child.interrupt()
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard self?.process === child, child.isRunning else { return }
+            child.terminate()
+            try? await Task.sleep(for: .seconds(2))
+            guard self?.process === child, child.isRunning else { return }
+            kill(child.processIdentifier, SIGKILL)
+        }
+    }
+
+    func importNMEA(_ url: URL) {
+        guard !busy else { return }
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            let limit = 4 * 1024 * 1024
+            let data = try handle.read(upToCount: limit + 1) ?? Data()
+            guard data.count <= limit else { throw CocoaError(.fileReadTooLarge) }
+            reset(source: .nmea)
+            for line in String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline) {
+                parsed.ingestNMEA(String(line))
+            }
+            refresh(live: false)
+            status = fix != nil || !satellites.isEmpty ? "Loaded \(url.lastPathComponent)." : "No valid GPS fix or satellite report found in this NMEA file."
+        } catch {
+            showError("Couldn’t read the NMEA file. \(error.localizedDescription)")
+        }
+    }
+
+    func loadExample() {
+        guard !busy else { return }
+        reset(source: .example)
+        let example = ["GPGGA,123519,3748.246,N,12224.738,W,1,06,0.9,25.2,M,-30.2,M,,",
+                       "GPGSA,A,3,03,06,10,14,22,29,,,,,,,1.4,0.9,1.1,1",
+                       "GPGSV,2,1,07,03,19,178,32,06,62,083,44,10,40,251,39,14,33,312,37",
+                       "GPGSV,2,2,07,22,59,151,42,29,21,035,33,31,09,282,25"]
+        for line in example {
+            let checksum = line.utf8.reduce(UInt8(0), ^)
+            parsed.ingestNMEA("$" + line + String(format: "*%02X", checksum))
+        }
+        refresh(live: false)
+        status = "Example satellite measurements and position."
+    }
+
+    func showError(_ message: String) {
+        problem = true
+        status = message
+    }
+
+    private func reset(source: Source) {
+        self.source = source
+        parsed = GPSSignalData()
+        satellites = []
+        fix = nil
+        problem = false
+    }
+
+    private func refresh(live: Bool) {
+        let updated = parsed.satellites(live: live)
+        if updated != satellites { satellites = updated }
+        let updatedFix = parsed.currentFix(live: live)
+        if updatedFix != fix { fix = updatedFix }
+    }
+
+    private struct LineReader {
+        let url: URL
+        private var handle: FileHandle?
+        private var pending = Data()
+
+        init(url: URL) { self.url = url }
+
+        mutating func read(drain: Bool = false, receive: (String) -> Void) {
+            if handle == nil { handle = try? FileHandle(forReadingFrom: url) }
+            guard let handle else { return }
+            repeat {
+                guard let chunk = try? handle.read(upToCount: 131_072), !chunk.isEmpty else { return }
+                pending.append(chunk)
+                guard let end = pending.lastIndex(of: 10) else {
+                    if pending.count > 4096 { pending.removeAll() }
+                    continue
+                }
+                for line in String(decoding: pending[..<end], as: UTF8.self).split(whereSeparator: \.isNewline) {
+                    receive(String(line))
+                }
+                pending = Data(pending[pending.index(after: end)...])
+            } while drain
+        }
+    }
+}

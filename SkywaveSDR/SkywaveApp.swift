@@ -1,0 +1,1027 @@
+import SwiftUI
+import Combine
+import AppKit
+
+final class SkywaveAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Xcode launches can retain the icon from an earlier development build.
+        if let url=Bundle.main.url(forResource:"AppIcon",withExtension:"icns"),
+           let icon=NSImage(contentsOf:url) {
+            NSApplication.shared.applicationIconImage=icon
+        }
+    }
+}
+
+@main
+struct SkywaveApp: App {
+    @NSApplicationDelegateAdaptor(SkywaveAppDelegate.self) private var appDelegate
+    @StateObject private var session = RadioSession()
+    @StateObject private var fccRefresh = FCCIndexRefreshController()
+    var body: some Scene {
+        Window("Skywave SDR", id:"receiver") { ReceiverView(session:session) }
+            .defaultSize(width: 1100, height: 760)
+        Window("Receiver Setup", id: "receiver-setup") { ReceiverSetupView(session: session) }
+            .defaultSize(width: 760, height: 660)
+        Window("Local Listening Guide", id: "listening-guide") { LocalListeningGuideView(session: session, refresh: fccRefresh) }
+            .defaultSize(width: 1050, height: 740)
+        Window("Transmission Inbox", id: "transmission-inbox") { TransmissionInboxView(inbox: session.transmissionInbox) }
+            .defaultSize(width: 870, height: 590)
+        Window("Live Aircraft Map", id: "aircraft-map") { AircraftMapView(session: session) }
+            .defaultSize(width: 1050, height: 760)
+        Window("Live Ship Map", id: "ais-map") { AISMapView(session: session) }
+            .defaultSize(width: 1050, height: 760)
+        Window("Marine Warning Inbox", id: "navtex-inbox") { NAVTEXInboxView(session: session) }
+            .defaultSize(width: 960, height: 700)
+        Window("Weather Balloon Tracker", id: "balloon-tracker") { BalloonTrackerView(session: session) }
+            .defaultSize(width: 1080, height: 760)
+        Window("Cockpit Weather", id: "uat-weather") { UATWeatherView(session: session) }
+            .defaultSize(width: 1080, height: 760)
+        Window("Local APRS Map", id: "aprs-map") { APRSMapView(session: session) }
+            .defaultSize(width: 1060, height: 740)
+        Window("Aircraft Data Inbox", id: "vdl-inbox") { VDLInboxView(session: session) }
+            .defaultSize(width: 1000, height: 720)
+        Window("Shortwave Weather Fax", id: "weather-fax") { WeatherFaxView(session: session) }
+            .defaultSize(width: 1000, height: 760)
+        Window("GPS Signal Lab", id: "gps-lab") { GPSSignalLabView(session: session) }
+            .defaultSize(width: 1000, height: 740)
+        Window("Channel Activity Calendar", id: "activity-calendar") { ChannelActivityCalendarView(session: session) }
+            .defaultSize(width: 1030, height: 710)
+        Window("Scan My Pins", id: "scan-pins") { PinnedScanView(session: session) }.defaultSize(width: 660, height: 540)
+        Window("Antenna A/B Test", id: "antenna-test") { AntennaTestView(session: session) }.defaultSize(width: 920, height: 710)
+        Window("Broadcast FM Scan",id:"fm-scan") { FMScanView(session:session) }
+            .defaultSize(width:1100,height:600)
+        Window("HD Radio Weather",id:"hd-weather") { HDWeatherView(session:session) }.defaultSize(width:1000,height:800)
+        Window("GOES Satellite Weather", id: "goes-weather") { GOESWeatherView(session: session) }
+            .defaultSize(width: 1080, height: 760)
+        Window("Backyard Weather Sensors", id: "weather-sensors") { WeatherSensorView(session: session) }
+            .defaultSize(width: 1020, height: 720)
+        Window("WSPR Propagation Map", id: "wspr") { WSPRView(session: session) }
+            .defaultSize(width: 1050, height: 760)
+        Window("Nearby Public Safety Radio",id:"nearby-radio") { NearbyRadioView(session: session, refresh: fccRefresh) }
+            .defaultSize(width: 1200, height: 750)
+        Window("U.S. Frequency Allocations", id: "us-spectrum-chart") { SpectrumChartView(chart: .allocations) }
+            .defaultSize(width: 1120, height: 780)
+        Window("ARRL Amateur Band Chart", id: "arrl-spectrum-chart") { SpectrumChartView(chart: .amateur) }
+            .defaultSize(width: 1120, height: 780)
+        Window("GMRS Radio",id:"gmrs-radio") { PersonalRadioView(session:session,service:.gmrs) }.defaultSize(width:900,height:850)
+        Window("FRS Radio",id:"frs-radio") { PersonalRadioView(session:session,service:.frs) }.defaultSize(width:900,height:800)
+        Window("Wi-Fi", id: "wifi") { WiFiView() }.defaultSize(width: 1060, height: 820)
+        Window("Bluetooth", id: "bluetooth") { BluetoothView() }.defaultSize(width: 1060, height: 820)
+        Window("Amateur Radio", id: "amateur-radio") { AmateurRadioView(session: session) }
+            .defaultSize(width: 810, height: 740)
+        Window("Railroad Radio",id:"railroad-radio") { PersonalRadioView(session:session,service:.railroad) }.defaultSize(width:1000,height:900)
+        Window("Marine VHF", id: "marine-vhf") { PersonalRadioView(session: session, service: .marine) }
+            .defaultSize(width: 1040, height: 870)
+        Window("MURS Radio",id:"murs-radio") { PersonalRadioView(session:session,service:.murs) }.defaultSize(width:900,height:750)
+        Window("CB Radio",id:"cb-radio") { CBRadioView(session:session) }
+            .defaultSize(width:850,height:850)
+        Window("Broadcast AM Scan",id:"am-scan") { AMScanView(session:session) }
+            .defaultSize(width:760,height:570)
+    }
+}
+struct ReceiverView: View {
+    @ObservedObject var session: RadioSession
+    @Environment(\.openWindow) private var openWindow
+    private var radio: any ScanRadio { session.radio }
+    @State private var state = RadioSnapshot()
+    @State private var frequency = "100.000"
+    @State private var rows: [[Float]] = []
+    @State private var frozenWaterfall: FrozenWaterfall?
+    @State private var waterfallPin: PinnedStation?
+    @State private var waterfallZoom = 1.0
+    @State private var spectrumDisplay = SpectrumDisplay.live
+
+    private enum SpectrumDisplay: String, CaseIterable {
+        case live = "Live Spectrum & Waterfall"
+        case fullFM = "Full FM Spectrum"
+    }
+
+    private struct FrozenWaterfall {
+        let snapshot: RadioSnapshot
+        let rows: [[Float]]
+    }
+    @State private var forceMono = false
+    @State private var hdProgram: UInt32 = 0
+    @State private var mode = ReceiverMode.broadcastFM
+    @State private var weatherExpanded = false
+    @AppStorage("PinnedStationsExpanded") private var pinsExpanded = true
+    @AppStorage("HasOpenedReceiverSetup") private var hasOpenedReceiverSetup = false
+    @State private var pinToEdit: PinnedStation?
+    @State private var pinToRemove: PinnedStation?
+    @State private var confirmingPinRemoval = false
+    @State private var pinRemovalError: String?
+    @State private var showingDetails = false
+    @State private var inputError: String?
+    private let timer = Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()
+
+    private var hz: UInt32? {
+        guard let mhz = Double(frequency), mhz.isFinite, mhz >= 0.5, mhz <= 1766 else { return nil }
+        return UInt32((mhz * 1_000_000).rounded())
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                sidebar
+                Divider()
+                VStack(alignment: .leading, spacing: 12) {
+                    if let band = session.activeBand { scanBanner(band) }
+                    if let name = session.externalReceiverName { externalReceiverBanner(name) }
+                    pinnedSection
+                    tuningControls
+                    if !session.scanning { stationDetails }
+                    spectrumPanel
+                }
+                .padding(18)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            Divider()
+            statusBar
+        }
+        .frame(minWidth: 900, minHeight: 680)
+        .preferredColorScheme(.dark)
+        .sheet(item: $pinToEdit) { station in
+            PinnedStationEditor(session: session, station: station)
+        }
+        .alert("Remove this pinned station?", isPresented: $confirmingPinRemoval, presenting: pinToRemove) { station in
+            Button("Remove Pin", role: .destructive) {
+                do {
+                    try session.removePin(station.id)
+                    pinRemovalError = nil
+                } catch {
+                    pinRemovalError = error.localizedDescription
+                }
+                pinToRemove = nil
+            }
+            Button("Cancel", role: .cancel) { pinToRemove = nil }
+        } message: { station in
+            Text("\(station.name) · \(station.frequencyLabel)")
+        }
+        .onAppear {
+            radio.discover()
+            if !hasOpenedReceiverSetup {
+                hasOpenedReceiverSetup = true
+                openWindow(id: "receiver-setup")
+            }
+        }
+        .onDisappear { session.cancelScan(); radio.stop() }
+        .onChange(of: session.tuneRequest) { _, request in
+            guard let request else { return }
+            mode = request.mode
+            frequency = frequencyText(request.frequency)
+            hdProgram = radio.settings().program
+            inputError = nil
+        }
+        .onReceive(timer) { _ in
+            let next = radio.snapshot()
+            if next.tuneEpoch != state.tuneEpoch || next.tunedFrequency != state.tunedFrequency
+                || next.mode != state.mode || (state.running && !next.running) {
+                rows.removeAll()
+            }
+            if next.running, next.frame != state.frame, !next.spectrum.isEmpty {
+                let waterfallBins = next.activitySpectrum.isEmpty ? next.spectrum : next.activitySpectrum
+                rows.insert(waterfallBins, at: 0)
+                if rows.count > 100 { rows.removeLast() }
+            }
+            state = next
+        }
+    }
+
+    private var sidebar: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("WORKSPACE").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Label("Receiver Desk", systemImage: "waveform")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+                    .background(.cyan.opacity(0.13), in: RoundedRectangle(cornerRadius: 7))
+                    .foregroundStyle(.cyan)
+                    .accessibilityAddTraits(.isSelected)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    shortcut("Receiver Setup", icon: "cable.connector", window: "receiver-setup")
+                    shortcut("Local Listening Guide", icon: "map", window: "listening-guide")
+                    shortcut("Transmission Inbox", icon: "tray", window: "transmission-inbox")
+                    shortcut("Activity Calendar", icon: "calendar", window: "activity-calendar")
+                    shortcut("WSPR Propagation Map", icon: "globe.americas", window: "wspr")
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    sectionTitle("Scan")
+                    shortcut("Broadcast FM", icon: "magnifyingglass", window: "fm-scan")
+                    shortcut("Broadcast AM", icon: "magnifyingglass", window: "am-scan")
+                    shortcut("Scan My Pins", icon: "pin.circle", window: "scan-pins")
+                    shortcut("Antenna A/B Test", icon: "antenna.radiowaves.left.and.right", window: "antenna-test")
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    sectionTitle("Weather")
+                    DisclosureGroup("NOAA WX1–7", isExpanded: $weatherExpanded) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(WeatherChannel.all) { channel in
+                                weatherPreset(channel.name, value: channel.frequency, mode: .weather)
+                            }
+                        }
+                        .padding(.top, 4)
+                    }
+                    .padding(.horizontal, 8)
+                    weatherPreset("Aviation WX", value: 128_125_000, mode: .aviationAM)
+                    shortcut("HD Weather", icon: "cloud.rain", window: "hd-weather")
+                    shortcut("GOES Satellite Weather", icon: "globe.americas.fill", window: "goes-weather")
+                    shortcut("Backyard Sensors", icon: "thermometer.medium", window: "weather-sensors")
+                    shortcut("Marine Warning Inbox", icon: "envelope", window: "navtex-inbox")
+                    shortcut("Weather Balloon Tracker", icon: "balloon", window: "balloon-tracker")
+                    shortcut("Cockpit Weather", icon: "cloud.rain", window: "uat-weather")
+                    shortcut("Shortwave Weather Fax", icon: "photo.on.rectangle", window: "weather-fax")
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    sectionTitle("Positioning")
+                    shortcut("Live Aircraft Map", icon: "airplane", window: "aircraft-map")
+                    shortcut("Live Ship Map", icon: "sailboat", window: "ais-map")
+                    shortcut("Local APRS Map", icon: "antenna.radiowaves.left.and.right", window: "aprs-map")
+                    shortcut("Aircraft Data Inbox", icon: "envelope", window: "vdl-inbox")
+                    shortcut("GPS Signal Lab", icon: "location.north.line", window: "gps-lab")
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    sectionTitle("Channel Lists")
+                    shortcut("CB Radio", icon: "radio", window: "cb-radio")
+                    shortcut("GMRS", icon: "radio", window: "gmrs-radio")
+                    shortcut("FRS", icon: "radio", window: "frs-radio")
+                    shortcut("MURS", icon: "radio", window: "murs-radio")
+                    shortcut("Railroad", icon: "tram", window: "railroad-radio")
+                    shortcut("Marine VHF", icon: "radio", window: "marine-vhf")
+                    shortcut("Amateur Radio", icon: "antenna.radiowaves.left.and.right", window: "amateur-radio")
+                    shortcut("Wi-Fi", icon: "wifi", window: "wifi")
+                    shortcut("Bluetooth", icon: "antenna.radiowaves.left.and.right", window: "bluetooth")
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    sectionTitle("Nearby")
+                    shortcut("FCC Radio Listings", icon: "location", window: "nearby-radio")
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    sectionTitle("Spectrum")
+                    shortcut("U.S. Allocations", icon: "chart.bar.xaxis", window: "us-spectrum-chart")
+                    shortcut("ARRL Band Chart", icon: "antenna.radiowaves.left.and.right", window: "arrl-spectrum-chart")
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(width: 192)
+        .background(.regularMaterial)
+    }
+
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func shortcut(_ title: String, icon: String, window: String) -> some View {
+        Button { openWindow(id: window) } label: {
+            Label(title, systemImage: icon)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .help("Open \(title)")
+    }
+
+    private func weatherPreset(_ title: String, value: UInt32, mode presetMode: ReceiverMode) -> some View {
+        Button { tunePreset(value, mode: presetMode) } label: {
+            HStack {
+                Text(title)
+                Spacer(minLength: 4)
+                Text(frequencyText(value)).monospacedDigit().foregroundStyle(.secondary)
+            }
+            .padding(6)
+            .background(mode == presetMode && hz == value ? Color.cyan.opacity(0.15) : .clear,
+                        in: RoundedRectangle(cornerRadius: 5))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .disabled(session.scanning || state.devices.isEmpty)
+        .help("Tune \(title) to \(frequencyText(value)) MHz")
+    }
+
+    private var pinnedSection: some View {
+        DisclosureGroup(isExpanded: $pinsExpanded) {
+            if let error = pinRemovalError ?? session.pinError {
+                Text(error).font(.caption).foregroundStyle(.orange).padding(.top, 6)
+            }
+            if session.pinnedStations.isEmpty && pinRemovalError == nil && session.pinError == nil {
+                Text("Pin a scan result or radio channel to keep it here.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .padding(.top, 6)
+            } else if !session.pinnedStations.isEmpty {
+                ScrollView {
+                    VStack(spacing: 3) {
+                        ForEach(session.pinnedStations) { station in
+                            HStack(spacing: 8) {
+                                Text(station.name).fontWeight(.medium).lineLimit(1)
+                                if station.name != station.mode.rawValue {
+                                    Text(station.mode.rawValue).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                                Spacer(minLength: 8)
+                                Text(station.frequencyLabel).monospacedDigit()
+                                Button("Tune") {
+                                    session.listen(station.frequency, mode: station.mode)
+                                }
+                                .disabled(session.scanning || state.devices.isEmpty)
+                                .help("Listen to \(station.name) on \(station.frequencyLabel)")
+                                Button("Edit") {
+                                    pinToEdit = station
+                                }
+                                .help("Edit \(station.name)")
+                                .accessibilityLabel("Edit pinned station \(station.name)")
+                                Button {
+                                    pinToRemove = station
+                                    confirmingPinRemoval = true
+                                } label: {
+                                    Label("Remove Pin", systemImage: "trash").labelStyle(.iconOnly)
+                                }
+                                .help("Remove \(station.name)")
+                                .accessibilityLabel("Remove pinned station \(station.name)")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .padding(.horizontal, 5)
+                        }
+                    }
+                    .padding(.top, 4)
+                }
+                .frame(height: CGFloat(min(session.pinnedStations.count, 3)) * 26 + 4)
+            }
+        } label: {
+            Label("Pinned Stations", systemImage: "pin.fill").font(.subheadline.weight(.semibold))
+        }
+        .padding(8)
+        .background(.quaternary.opacity(0.2), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var tuningPin: PinnedStation? {
+        guard let hz else { return nil }
+        var stationName = ""
+        if state.running && state.tunedFrequency == hz && state.mode == mode {
+            switch mode {
+            case .broadcastFM: stationName = state.rds.station
+            case .hdRadio: stationName = state.hd.station
+            default: break
+            }
+        }
+        stationName = stationName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return PinnedStation(frequency: hz, mode: mode, name: stationName.isEmpty ? mode.rawValue : stationName)
+    }
+
+    private var pinTuningButton: some View {
+        let station = tuningPin
+        let pinned = station.map { session.isPinned($0) } ?? false
+        return Button(pinned ? "Pinned" : "Add to Pinned", systemImage: pinned ? "pin.fill" : "pin") {
+            guard let station, !session.isPinned(station) else { return }
+            session.togglePin(station)
+            pinsExpanded = true
+        }
+        .disabled(station == nil || pinned)
+        .help(pinned ? "This frequency and mode are already pinned" : "Save the entered frequency and selected mode")
+    }
+
+    private var tuningControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .bottom, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(session.scanning ? "LISTENING FREQUENCY" : "FREQUENCY")
+                        .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    TextField("Frequency in MHz", text: $frequency)
+                        .labelsHidden()
+                        .accessibilityLabel("Frequency in MHz")
+                        .font(.system(size: 32, weight: .medium, design: .monospaced))
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 224)
+                        .onSubmit { tune() }
+                }
+                Text("MHz").foregroundStyle(.secondary).padding(.bottom, 6)
+                Button("Tune") { tune() }.padding(.bottom, 3)
+                pinTuningButton.padding(.bottom, 3)
+                Spacer()
+                Button(state.running ? "Stop" : "Start") {
+                    if state.running { radio.stop() }
+                    else if let hz {
+                        inputError = nil
+                        rows.removeAll()
+                        radio.start(device: session.selectedDevice, frequency: hz)
+                    } else { showFrequencyError() }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!state.running && state.devices.isEmpty)
+                .padding(.bottom, 3)
+            }
+            .disabled(session.scanning)
+
+            HStack(spacing: 10) {
+                Picker("Mode", selection: Binding(get: { mode }, set: { value in
+                    mode = value
+                    hdProgram = 0
+                    radio.selectHDProgram(0)
+                    radio.setMode(value)
+                })) {
+                    ForEach(ReceiverMode.allCases.filter { $0 != .adsb && $0 != .ais }) { Text($0.rawValue).tag($0) }
+                }
+                .frame(width: 248)
+                .disabled(session.scanning)
+                Spacer()
+                Button(state.replaying ? "Go Live" : "Replay", systemImage: state.replaying ? "forward.end" : "gobackward") {
+                    if state.replaying { radio.goLive() }
+                    else { radio.startReplay() }
+                }
+                .disabled(session.scanning || session.muted || !state.running || state.replaySeconds == 0)
+                .help("Replay up to 60 seconds of audio from this tuning")
+                Toggle("Mute", isOn: $session.muted).toggleStyle(.button)
+                Slider(value: $session.volume, in: 0...1) { Text("Volume") }
+                    .frame(maxWidth: 160)
+                Text("\(Int(session.volume * 100))%").monospacedDigit().frame(width: 38)
+                Button {
+                    showingDetails.toggle()
+                } label: {
+                    Label("Receiver Details", systemImage: "slider.horizontal.3").labelStyle(.iconOnly)
+                }
+                .accessibilityLabel("Receiver Details")
+                .help("Receiver selection and diagnostics")
+                .popover(isPresented: $showingDetails) { receiverDetails }
+            }
+        }
+    }
+
+    private var receiverDetails: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Receiver Details").font(.headline)
+            HStack {
+                Picker("Device", selection: $session.selectedDevice) {
+                    if state.devices.isEmpty { Text("No receiver detected").tag(UInt32(0)) }
+                    ForEach(state.devices) { Text("\($0.name) · \($0.id)").tag($0.id) }
+                }
+                Button("Refresh") { radio.discover() }
+            }
+            .disabled(state.running || session.scanning)
+            Toggle("Force Mono", isOn: $forceMono)
+                .disabled(mode != .broadcastFM || session.scanning)
+                .onChange(of: forceMono) { _, value in radio.setForceMono(value) }
+            Text(String(format: "Sample rate %.3f MS/s", Double(state.inputRate) / 1_000_000))
+            if !state.audioDiagnostics.isEmpty { Text(state.audioDiagnostics) }
+            if mode == .hdRadio, let lower = state.hd.lowerMER, let upper = state.hd.upperMER {
+                Text(String(format: "Digital signal quality %.1f / %.1f dB", lower, upper))
+                Text("Audio frames \(state.hd.audioFrames) · damaged \(state.hd.damagedFrames)")
+            }
+        }
+        .padding(16)
+        .frame(width: 360, alignment: .leading)
+    }
+
+    @ViewBuilder private var stationDetails: some View {
+        if mode == .hdRadio {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(state.hd.station.isEmpty ? "HD Radio" : state.hd.station).font(.headline)
+                    Text(state.running ? state.hd.status : "Stopped").foregroundStyle(.secondary)
+                    Spacer()
+                    Picker("Program", selection: Binding(get: { hdProgram }, set: { value in
+                        hdProgram = value
+                        radio.selectHDProgram(value)
+                    })) {
+                        ForEach(Array(Set(state.hd.programs + [hdProgram])).sorted(), id: \.self) { program in
+                            Text("HD\(program + 1)").tag(program)
+                        }
+                    }
+                    .frame(width: 150)
+                }
+                let track = [state.hd.artist, state.hd.title].filter { !$0.isEmpty }.joined(separator: " — ")
+                if !track.isEmpty { Text(track).lineLimit(1).foregroundStyle(.secondary) }
+            }
+        } else if mode == .broadcastFM {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(state.rds.station.isEmpty ? "Broadcast FM" : state.rds.station).font(.headline)
+                    Spacer()
+                    if let pi = state.rds.pi { Text(String(format: "PI %04X", pi)).monospaced() }
+                    if state.running {
+                        Text(state.stereoLocked && !forceMono ? "Stereo" : "Mono")
+                        Text(state.rds.receiving ? "RDS" : "Waiting for RDS")
+                    }
+                }
+                if !state.rds.text.isEmpty {
+                    Text(state.rds.text).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+        }
+    }
+
+    private func scanBanner(_ band: ScanBand) -> some View {
+        let title: String
+        let status: String
+        let progress: Double
+        switch band {
+        case .fm: (title, status, progress) = ("FM scan", session.scanStatus, session.progress)
+        case .am: (title, status, progress) = ("AM scan", session.amStatus, session.amProgress)
+        case .weather: (title, status, progress) = ("HD weather search", session.weatherSearchStatus, session.weatherSearchProgress)
+        case .pins: (title, status, progress) = ("Pinned scan", session.pinScanStatus, 0)
+        case .antenna: (title, status, progress) = ("Antenna test", session.antennaStatus, session.antennaProgress)
+        case .fullFM: (title, status, progress) = ("Full FM sweep", session.fullFMStatus, session.fullFMProgress)
+        case .aircraft: (title, status, progress) = ("Aircraft tracking", session.aircraftStatus, 0)
+        case .ais: (title, status, progress) = ("Ship tracking", session.aisStatus, 0)
+        case .wspr: (title, status, progress) = ("WSPR reception", session.wsprReceiverStatus, 0)
+        case .navtex: (title, status, progress) = ("NAVTEX reception", session.navtexReceiverStatus, 0)
+        case .aprs: (title, status, progress) = ("APRS reception", session.aprsStatus, 0)
+        case .weatherFax: (title, status, progress) = ("Weather fax reception", session.weatherFaxStatus, 0)
+        case .activity(let service): (title, status, progress) = ("\(service.rawValue) activity monitor", session.activityStatus, 0)
+        }
+        return HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("\(title) is using the tuner").font(.headline)
+                Text(status).font(.caption).lineLimit(1)
+            }
+            Spacer()
+            if band == .aircraft {
+                Button("Stop Tracking", action: session.stopAircraftTracking)
+            } else if band == .ais {
+                Button("Stop Tracking", action: session.stopAISTracking)
+            } else if band == .wspr {
+                Button("Stop WSPR", action: session.stopWSPRListening)
+            } else if band == .navtex {
+                Button("Stop NAVTEX", action: session.stopNAVTEXListening)
+            } else if band == .aprs {
+                Button("Stop APRS", action: session.stopAPRSListening)
+            } else if band == .weatherFax {
+                Button("Stop Weather Fax", action: session.stopWeatherFax)
+            } else if case .activity = band {
+                Button("Stop Monitor", action: session.cancelScan)
+            } else {
+                if band != .pins {
+                    ProgressView(value: progress).frame(width: 88).accessibilityLabel(title + " progress")
+                }
+                Button("Stop Scan", action: session.cancelScan)
+            }
+        }
+        .padding(9)
+        .background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func externalReceiverBanner(_ name: String) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("\(name) is using the tuner").font(.headline)
+                Text("Stop reception in that window to resume here.").font(.caption)
+            }
+            Spacer()
+        }
+        .padding(9)
+        .background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var spectrumPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Picker("View", selection: $spectrumDisplay) {
+                    ForEach(SpectrumDisplay.allCases, id: \.self) { view in
+                        Text(view.rawValue).tag(view)
+                    }
+                }
+                .frame(width: 250)
+                Spacer()
+                if spectrumDisplay == .fullFM {
+                    Button("Refresh Full Band", action: session.refreshFullFMSpectrum)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(session.scanning)
+                }
+            }
+            if spectrumDisplay == .fullFM {
+                fullFMSpectrumPanel
+            } else {
+                signalDisplays
+            }
+        }
+    }
+
+    private var fullFMSpectrumPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("FM broadcast band · 88–108 MHz").font(.headline)
+            Text("Refresh sweeps the band once. Listening pauses during the sweep and resumes afterward.")
+                .font(.caption).foregroundStyle(.secondary)
+            if let sweep = session.fullFMSpectrum {
+                SpectrumView(bins: sweep.bins)
+                    .frame(minHeight: 235, maxHeight: .infinity)
+                    .accessibilityLabel("Full FM spectrum snapshot, 88 to 108 MHz")
+                HStack {
+                    Text("88 MHz")
+                    Spacer()
+                    Text("93")
+                    Spacer()
+                    Text("98")
+                    Spacer()
+                    Text("103")
+                    Spacer()
+                    Text("108 MHz")
+                }
+                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Text("Captured \(sweep.capturedAt.formatted(date: .omitted, time: .standard)) · \(sweep.duration.formatted(.number.precision(.fractionLength(1)))) s sweep · relative dBFS")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                ContentUnavailableView("No FM Snapshot", systemImage: "waveform",
+                                       description: Text("Choose Refresh Full Band to capture the entire FM broadcast band."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            if session.activeBand != .fullFM {
+                Text(session.fullFMStatus).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var signalDisplays: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text("Spectrum").font(.headline)
+                Spacer()
+                Text("Relative dBFS").font(.caption).foregroundStyle(.secondary)
+            }
+            let tuningPosition = state.running && state.inputRate > 0 && !state.spectrum.isEmpty
+                ? 0.5 - Double(state.tunerOffset) / Double(state.inputRate) : nil
+            SpectrumView(bins: state.running ? state.spectrum : [], tuningPosition: tuningPosition)
+                .frame(minHeight: 125, maxHeight: .infinity)
+                .accessibilityLabel("Live spectrum")
+            HStack {
+                if state.running, state.inputRate > 0 {
+                    Text(String(format: "−%.3f MHz", Double(state.inputRate) / 2_000_000))
+                    Spacer()
+                    Text(state.tunerOffset == 0 ? "Center frequency" : "Tuned station: −128 kHz from center")
+                    Spacer()
+                    Text(String(format: "+%.3f MHz", Double(state.inputRate) / 2_000_000))
+                } else {
+                    Text(state.devices.isEmpty ? "Connect a receiver and refresh the device list." : "Start the receiver to see the live signal.")
+                }
+            }
+            .font(.caption).foregroundStyle(.secondary)
+            let waterfallReference = frozenWaterfall?.snapshot ?? state
+            let displayed = frozenWaterfall?.rows ?? rows
+            let viewport = WaterfallViewport(frequency: waterfallReference.tunedFrequency,
+                                             offset: waterfallReference.tunerOffset, rate: waterfallReference.inputRate,
+                                             mode: waterfallReference.mode, bins: displayed.first?.count ?? 0, zoom: waterfallZoom)
+            HStack {
+                Text("Waterfall").font(.headline)
+                if frozenWaterfall != nil { Text("Frozen").font(.caption).foregroundStyle(.orange) }
+                Spacer()
+                if let waterfallPin {
+                    Text(waterfallPin.frequencyLabel).font(.caption.monospacedDigit())
+                    StationPinButton(session: session, station: waterfallPin)
+                }
+                if let viewport {
+                    Text(String(format: "%.1f kHz", viewport.span / 1_000)).font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Button {
+                        waterfallZoom = viewport.zoomFactor(multiplier: 2)
+                    } label: {
+                        Label("Zoom Out", systemImage: "minus.magnifyingglass").labelStyle(.iconOnly)
+                    }
+                    .help("Zoom out within the service and captured range")
+                    .disabled(viewport.span >= viewport.maximumSpan - 0.01)
+                    Button {
+                        waterfallZoom = viewport.zoomFactor(multiplier: 0.5)
+                    } label: {
+                        Label("Zoom In", systemImage: "plus.magnifyingglass").labelStyle(.iconOnly)
+                    }
+                    .help("Zoom in around the tuned frequency")
+                    .disabled(viewport.span <= viewport.minimumSpan + 0.01)
+                    Button("Fit") { waterfallZoom = 1 }
+                        .help("Fit the available service range")
+                        .disabled(viewport.span >= viewport.maximumSpan - 0.01)
+                }
+                Button(frozenWaterfall == nil ? "Freeze" : "Resume") {
+                    if frozenWaterfall != nil { frozenWaterfall = nil }
+                    else { frozenWaterfall = FrozenWaterfall(snapshot: state, rows: rows) }
+                }
+                .disabled(frozenWaterfall == nil && (rows.isEmpty || session.scanning))
+                .controlSize(.small)
+            }
+            .padding(.top, 3)
+            if let viewport { waterfallScale(viewport: viewport) }
+            GeometryReader { geometry in
+                if let viewport {
+                    WaterfallView(rows: displayed, horizontalRange: viewport.normalized)
+                        .contentShape(Rectangle())
+                        .gesture(SpatialTapGesture().onEnded { tap in
+                            guard geometry.size.width > 0, geometry.size.height > 0 else { return }
+                            tuneWaterfall(x: tap.location.x / geometry.size.width, y: tap.location.y / geometry.size.height,
+                                          viewport: viewport)
+                        })
+                } else if !displayed.isEmpty {
+                    Text("The tuned frequency is outside the waterfall range for this mode.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    WaterfallView(rows: [])
+                }
+            }
+            .frame(minHeight: 145, maxHeight: .infinity)
+            .accessibilityLabel("Signal history, newest at the top")
+            .help("Click a signal to tune. Freeze holds the waterfall for inspection.")
+        }
+    }
+
+    private func waterfallScale(viewport: WaterfallViewport) -> some View {
+        GeometryReader { geometry in
+            ForEach(0...4, id: \.self) { tick in
+                let fraction = Double(tick) / 4
+                let frequency = viewport.frequency(at: fraction)
+                let decimals = viewport.span < 40_000 ? 5 : 3
+                let alignment: HorizontalAlignment = tick == 0 ? .leading : tick == 4 ? .trailing : .center
+                VStack(alignment: alignment, spacing: 2) {
+                    Text(String(format: "%.*f MHz", decimals, frequency / 1_000_000))
+                        .fixedSize()
+                    Rectangle()
+                        .fill(.secondary.opacity(0.6))
+                        .frame(width: 1, height: 4)
+                        .accessibilityHidden(true)
+                }
+                .frame(width: tick == 0 || tick == 4 ? geometry.size.width : nil,
+                       alignment: tick == 0 ? .leading : tick == 4 ? .trailing : .center)
+                .position(x: tick == 0 || tick == 4 ? geometry.size.width / 2 : geometry.size.width * fraction,
+                          y: geometry.size.height / 2)
+            }
+        }
+        .font(.caption.monospacedDigit())
+        .foregroundStyle(.secondary)
+        .frame(height: 22)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Waterfall frequency scale")
+    }
+
+    private func tuneWaterfall(x: CGFloat, y: CGFloat, viewport: WaterfallViewport) {
+        guard !session.scanning, (0..<1).contains(x), (0..<1).contains(y) else { return }
+        let reference = frozenWaterfall?.snapshot ?? state
+        let history = frozenWaterfall?.rows ?? rows
+        let rowIndex = Int(y * 100)
+        guard history.indices.contains(rowIndex) else { return }
+        let bins = history[rowIndex]
+        guard !bins.isEmpty else { return }
+        let binWidth = Double(reference.inputRate) / Double(bins.count)
+        let atClick = viewport.frequency(at: Double(x))
+        let columns = WaterfallColumns(binCount: bins.count, normalized: viewport.normalized)
+        let column = min(columns.count - 1, Int(x * CGFloat(columns.count)))
+        let sourceBins = columns.bins(in: column)
+        func center(of index: Int) -> Double {
+            viewport.capture.lowerBound + (Double(index) + 0.5) * binWidth
+        }
+        let peak = sourceBins.filter { viewport.visible.contains(center(of: $0)) }
+            .max { bins[$0] < bins[$1] }
+        let estimated = peak.map { center(of: $0) } ?? atClick
+        let bandPlan: [UInt32]
+        switch reference.mode {
+        case .broadcastFM, .hdRadio: bandPlan = FMScanSignal.frequencies
+        case .broadcastAM: bandPlan = AMScanSignal.frequencies
+        case .cbAM: bandPlan = CBChannel.all.map(\.frequency)
+        case .gmrsFM: bandPlan = (PersonalRadioChannel.shared + PersonalRadioChannel.inputs).map(\.frequency)
+        case .frsFM: bandPlan = PersonalRadioChannel.shared.map(\.frequency)
+        case .mursFM: bandPlan = PersonalRadioChannel.murs.map(\.frequency)
+        case .railroadFM: bandPlan = PersonalRadioChannel.railroad.map(\.frequency)
+        case .marineFM: bandPlan = PersonalRadioChannel.marine.map(\.frequency)
+        case .amateurFM, .amateurUSB:
+            bandPlan = AmateurPreset.allCases.filter { $0.mode == reference.mode }.map(\.frequency)
+        case .weather: bandPlan = WeatherChannel.all.map(\.frequency)
+        default: bandPlan = [reference.tunedFrequency]
+        }
+        let closest = bandPlan.filter { viewport.available.contains(Double($0)) }
+            .min { abs(Double($0) - estimated) < abs(Double($1) - estimated) }
+        let halfBin = binWidth / 2
+        let rounded: Double
+        if let closest, abs(Double(closest) - estimated) <= halfBin + 1_000 {
+            rounded = Double(closest)
+        } else {
+            let roundedKHz = (estimated / 1_000).rounded() * 1_000
+            rounded = min(floor(viewport.available.upperBound), max(ceil(viewport.available.lowerBound), roundedKHz))
+        }
+        guard (500_000...1_766_000_000).contains(rounded) else { return }
+        let frequency = UInt32(rounded)
+        let station = PinnedStation(frequency: frequency, mode: reference.mode, name: "Waterfall signal")
+        waterfallPin = station
+        session.listen(frequency, mode: station.mode)
+    }
+
+    private var statusBar: some View {
+        HStack(spacing: 10) {
+            Label(state.devices.first { $0.id == session.selectedDevice }?.name ?? "No receiver detected",
+                  systemImage: "cable.connector")
+            Spacer()
+            Text(inputError ?? state.status)
+                .foregroundStyle(inputError == nil ? Color.secondary : Color.orange)
+                .lineLimit(1)
+            Circle().fill(state.running ? .green : .gray).frame(width: 7, height: 7)
+                .accessibilityHidden(true)
+            Text(session.externalReceiverName != nil ? "In use" : session.scanning ? "Scanning" : state.running ? "Receiving" : "Stopped")
+        }
+        .font(.caption)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(.regularMaterial)
+    }
+
+    private func frequencyText(_ value: UInt32) -> String {
+        // Keep channel steps finer than 1 kHz intact when tuning from another window.
+        let precision = value.isMultiple(of: 1_000) ? 3 : 6
+        let formatted = String(format: "%.*f", precision, Double(value) / 1_000_000)
+        return precision == 3 ? formatted : formatted.replacingOccurrences(of: "0+$", with: "", options: .regularExpression)
+    }
+
+    private func tunePreset(_ value: UInt32, mode presetMode: ReceiverMode) {
+        guard !session.scanning else { return }
+        radio.selectHDProgram(0)
+        session.listen(value, mode: presetMode)
+    }
+
+    private func tune() {
+        guard !session.scanning else { return }
+        guard let hz else { showFrequencyError(); return }
+        inputError = nil
+        hdProgram = 0
+        radio.selectHDProgram(0)
+        radio.tune(hz)
+    }
+
+    private func showFrequencyError() {
+        inputError = "Enter a frequency from 0.5 to 1766 MHz."
+    }
+}
+struct SpectrumView: View {
+    let bins: [Float]
+    var tuningPosition: Double? = nil
+    var body: some View {
+        Canvas { context, size in
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(white: 0.055)))
+            for db in stride(from: -80, through: 0, by: 20) {
+                let y = CGFloat(-db)/90 * size.height
+                var line = Path(); line.move(to: CGPoint(x: 0, y: y)); line.addLine(to: CGPoint(x: size.width, y: y))
+                context.stroke(line, with: .color(.white.opacity(0.12)), lineWidth: 1)
+                context.draw(Text("\(db)").font(.caption2).foregroundColor(.gray), at: CGPoint(x: 18, y: y+8))
+            }
+            if let tuningPosition {
+                let x = CGFloat(tuningPosition) * size.width
+                var marker = Path()
+                marker.move(to: CGPoint(x: x, y: 0))
+                marker.addLine(to: CGPoint(x: x, y: size.height))
+                context.stroke(marker, with: .color(.white.opacity(0.5)),
+                               style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+            }
+            guard bins.count > 1 else { return }
+            var path = Path()
+            for (i, db) in bins.enumerated() {
+                let point = CGPoint(x: CGFloat(i)/CGFloat(bins.count-1)*size.width, y: CGFloat(min(90,max(0,-db)))/90*size.height)
+                if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
+            }
+            context.stroke(path, with: .color(.cyan), lineWidth: 1.5)
+        }.clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+}
+struct WaterfallView: View {
+    let rows: [[Float]]
+    var historyDepth = 100
+    var horizontalRange: ClosedRange<Double> = 0...1
+    var body: some View {
+        Canvas { context, size in
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(white: 0.035)))
+            let rowHeight = size.height / CGFloat(historyDepth)
+            for (y, bins) in rows.prefix(historyDepth).enumerated() where !bins.isEmpty {
+                let columns = WaterfallColumns(binCount: bins.count, normalized: horizontalRange)
+                let columnWidth = size.width / CGFloat(columns.count)
+                for x in 0..<columns.count {
+                    let db = bins[columns.bins(in: x)].max() ?? -120
+                    let strength = Double(min(1, max(0, (db+85)/65)))
+                    let rect = CGRect(x: CGFloat(x) * columnWidth, y: CGFloat(y) * rowHeight,
+                                      width: columnWidth + 0.5, height: rowHeight + 0.5)
+                    context.fill(Path(rect), with: .color(Color(hue: 0.68-strength*0.55, saturation: 0.9, brightness: 0.12+strength*0.88)))
+                }
+            }
+        }.clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+struct StationPinButton: View {
+    @ObservedObject var session: RadioSession
+    let station: PinnedStation
+    var showLabel = false
+
+    var body: some View {
+        let pinned = session.isPinned(station)
+        let action = pinned ? "Remove Pin" : "Add to Pinned"
+        Button {
+            session.togglePin(station)
+        } label: {
+            Label(action, systemImage: pinned ? "pin.fill" : "pin")
+                .labelStyle(PinLabelStyle(showTitle: showLabel))
+                .foregroundStyle(pinned ? Color.cyan : Color.secondary)
+        }
+        .buttonStyle(.borderless)
+        .help("\(action) · \(station.name) · \(station.frequencyLabel)")
+        .accessibilityLabel("\(action), \(station.name), \(station.frequencyLabel)")
+    }
+}
+
+private struct PinLabelStyle: LabelStyle {
+    let showTitle: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 4) {
+            configuration.icon
+            if showTitle { configuration.title }
+        }
+    }
+}
+
+@MainActor
+func stationPinMenu(session: RadioSession, station: PinnedStation) -> some View {
+    let pinned = session.isPinned(station)
+    return Button(pinned ? "Remove Pin" : "Add to Pinned", systemImage: pinned ? "pin.slash" : "pin") {
+        session.togglePin(station)
+    }
+}
+
+private struct PinnedStationEditor: View {
+    let session: RadioSession
+    let station: PinnedStation
+    @Environment(\.dismiss) private var dismiss
+    @State private var name: String
+    @State private var frequency: String
+    @State private var mode: ReceiverMode
+    @State private var error: String?
+    @State private var confirmingRemoval = false
+    @FocusState private var editingName: Bool
+
+    init(session: RadioSession, station: PinnedStation) {
+        self.session = session
+        self.station = station
+        _name = State(initialValue: station.name)
+        _frequency = State(initialValue: station.frequencyMHz)
+        _mode = State(initialValue: station.mode)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Edit Pinned Station").font(.title2.bold())
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
+                GridRow {
+                    Text("Name")
+                    TextField("Name", text: $name).labelsHidden().focused($editingName)
+                }
+                GridRow {
+                    Text("Frequency (MHz)")
+                    TextField("Frequency in MHz", text: $frequency).labelsHidden()
+                }
+                GridRow {
+                    Text("Mode")
+                    Picker("Mode", selection: $mode) {
+                        ForEach(ReceiverMode.allCases.filter { $0 != .adsb && $0 != .ais }) { Text($0.rawValue).tag($0) }
+                    }
+                    .labelsHidden()
+                }
+            }
+            .textFieldStyle(.roundedBorder)
+            if let error {
+                Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
+            }
+            HStack {
+                Button("Remove Pin", role: .destructive) { confirmingRemoval = true }
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save", action: save).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(22)
+        .frame(width: 430)
+        .onAppear { editingName = true }
+        .alert("Remove this pinned station?", isPresented: $confirmingRemoval) {
+            Button("Remove Pin", role: .destructive, action: remove)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(station.name)
+        }
+    }
+
+    private func remove() {
+        do {
+            try session.removePin(station.id)
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func save() {
+        do {
+            try session.editPin(station.id, name: name, frequencyMHz: frequency, mode: mode)
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}

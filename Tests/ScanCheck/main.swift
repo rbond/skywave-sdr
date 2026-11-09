@@ -1,0 +1,412 @@
+import Foundation
+
+final class FakeRadio: ScanRadio, @unchecked Sendable {
+    var frequency: UInt32=94_900_000
+    var mode=ReceiverMode.hdRadio
+    var program: UInt32=1
+    var running=true
+    var muted=false
+    var audioVolume:Float=0.25
+    var audioMuted=false
+    var squelch:Float=0
+    var personalGate:Float=0
+    var epoch=0
+    var frame=0
+    var measuring = false
+    func setRFMeasurement(_ enabled: Bool) { measuring = enabled }
+    var audioTapForEpochEpoch: Int?
+    func setAudioTap(epoch: Int, receive: @escaping @Sendable ([Float], Date) -> Void) { audioTapForEpochEpoch = epoch }
+    func clearAudioTap() { audioTapForEpochEpoch = nil }
+    static let captureSampleRate = 20
+    var recordingEnabled = false
+    private var capture: TransmissionCapture?
+    func setTransmissionCapture(_ enabled: Bool) { recordingEnabled = enabled }
+    func transmissionCapture(epoch: Int) -> TransmissionCapture? {
+        guard recordingEnabled, self.epoch == epoch else { return nil }
+        return capture
+    }
+    var weather=false
+    var digitalLock=false
+    var fail=false
+    var signals: [UInt32] = []
+    func discover() {}
+    func tune(_ f: UInt32) { frequency=f }
+    func tune(_ f: UInt32,mode: ReceiverMode?) { frequency=f; if let mode { self.mode=mode } }
+    func scanTune(_ f: UInt32, mode: ReceiverMode) -> Int {
+        frequency = f
+        self.mode = mode
+        epoch += 1
+        capture = recordingEnabled ? TransmissionCapture(sampleRate: Self.captureSampleRate) : nil
+        return epoch
+    }
+    func settings()->(frequency:UInt32,mode:ReceiverMode,program:UInt32,running:Bool) { (frequency,mode,program,running) }
+    func setScanMuted(_ value:Bool) { muted=value }
+    func selectHDProgram(_ value:UInt32) { program=value }
+    func setMode(_ value:ReceiverMode) { mode=value }
+    func setForceMono(_ value:Bool) {}
+    func setAudio(volume:Float,muted:Bool) { audioVolume=volume; audioMuted=muted }
+    func setCBSquelch(_ value:Float) { squelch=value }
+    func setPersonalSquelch(_ value:Float) { personalGate=value }
+    func start(device:UInt32,frequency:UInt32) { running=true; self.frequency=frequency }
+    func stop() { running=false }
+    func snapshot()->RadioSnapshot {
+        var result=RadioSnapshot()
+        result.running=running && !fail; result.status=fail ? "Disconnected" : "Receiving"
+        frame += 1
+        result.frame = frame
+        result.mode = mode
+        result.tunedFrequency=frequency; result.tuneEpoch=epoch
+        result.spectrum=[Float](repeating:-75,count:256)
+        for i in 124...132 { result.spectrum[i] = -35 }
+        result.hd.synchronized=digitalLock
+        if weather && mode == .hdRadio {
+            let data=try! Data(contentsOf:URL(fileURLWithPath:"SkywaveSDR/Assets.xcassets/AppIcon.appiconset/icon_16x16@1x.png"))
+            result.hd.weather.accept(type:13,sequence:1,timestamp:Date().timeIntervalSince1970,north:40,west: -80,south:30,east: -70,name:"test",data:data)
+        }
+        result.devices = [RadioDevice(id: 0, name: "Test receiver")]
+        result.tunerOffset = mode.tunerOffset
+        result.activitySpectrum = [Float](repeating: -85, count: 8192)
+        for signal in signals {
+            let bin = 4096 + Int((Double(Int64(signal) - Int64(frequency) - Int64(result.tunerOffset)) / 250).rounded())
+            if result.activitySpectrum.indices.contains(bin) { result.activitySpectrum[bin] = -40 }
+        }
+        if measuring {
+            result.rfReading = RFReading.measure(result.activitySpectrum, rate: result.inputRate,
+                                                offset: result.tunerOffset, wide: false)
+        }
+        result.carrierMargin=30
+        result.rds.pi=0x1234; result.rds.station="TEST FM"; result.rds.text="Scan test"
+        return result
+    }
+}
+@main struct ScanChecks {
+    @MainActor static func main() async {
+        precondition(FMScanSignal.frequencies.count==100 && FMScanSignal.frequencies.first==88_100_000 && FMScanSignal.frequencies.last==107_900_000)
+        precondition(FMScanSignal.margin([Float](repeating:-75,count:256))==0)
+        var spur=[Float](repeating:-75,count:256); spur[128] = -10
+        precondition(FMScanSignal.margin(spur)==0,"Single DC spur mistaken for station")
+        let database = URL(fileURLWithPath: ".build/scan-check-\(UUID().uuidString).sqlite")
+        defer { try? FileManager.default.removeItem(at: database) }
+        let inboxFolder = database.deletingPathExtension().appendingPathExtension("clips")
+        defer { try? FileManager.default.removeItem(at: inboxFolder) }
+        let fake = FakeRadio()
+        let session = RadioSession(radio: fake, pinDatabaseURL: database, transmissionFolder: inboxFolder)
+        let released = await session.releaseForExternalReceiver("Weather Sensor Test")
+        precondition(released && !fake.running && session.externalReceiverName == "Weather Sensor Test")
+        let duplicate = await session.releaseForExternalReceiver("Satellite Test")
+        precondition(!duplicate, "Two tools acquired the same tuner")
+        session.startScan(threshold: 12, rdsSeconds: 0)
+        precondition(session.activeBand == nil && !fake.running, "A scan interrupted the external receiver")
+        session.restoreAfterExternalReceiver()
+        precondition(!session.scanning && session.externalReceiverName == nil && fake.running &&
+                     fake.frequency == 94_900_000 && fake.mode == .hdRadio && fake.program == 1)
+        fake.running = false
+        let releasedWhileStopped = await session.releaseForExternalReceiver("Satellite Test")
+        precondition(releasedWhileStopped)
+        session.restoreAfterExternalReceiver()
+        precondition(!fake.running, "External mode resumed a previously stopped receiver")
+        fake.running = true
+        precondition(session.startWSPRListening(frequency: 14_095_600) { _, _ in })
+        for _ in 0..<100 where fake.audioTapForEpochEpoch == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        precondition(session.activeBand == .wspr && fake.frequency == 14_095_600 && fake.mode == .amateurUSB &&
+                     fake.audioTapForEpochEpoch == fake.epoch && fake.muted)
+        let duringWSPR = await session.releaseForExternalReceiver("Weather Sensor Test")
+        precondition(!duringWSPR)
+        session.stopWSPRListening()
+        for _ in 0..<100 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
+        precondition(fake.audioTapForEpochEpoch == nil && fake.running && fake.frequency == 94_900_000 &&
+                     fake.mode == .hdRadio && !fake.muted)
+        precondition(session.startNAVTEXListening { _, _ in })
+        for _ in 0..<100 where fake.audioTapForEpochEpoch == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        precondition(session.activeBand == .navtex && fake.frequency == 516_300 && fake.mode == .amateurUSB &&
+                     fake.audioTapForEpochEpoch == fake.epoch && fake.muted)
+        session.startAISTracking()
+        precondition(session.activeBand == .navtex, "AIS interrupted NAVTEX")
+        session.stopNAVTEXListening()
+        for _ in 0..<100 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
+        precondition(fake.audioTapForEpochEpoch == nil && fake.running && fake.frequency == 94_900_000 && !fake.muted)
+        session.startAISTracking()
+        for _ in 0..<100 where fake.mode != .ais { try? await Task.sleep(for: .milliseconds(10)) }
+        precondition(session.activeBand == .ais && fake.frequency == 162_000_000 && fake.mode == .ais && fake.muted)
+        precondition(!session.startNAVTEXListening { _, _ in }, "NAVTEX interrupted AIS")
+        session.stopAISTracking()
+        for _ in 0..<100 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
+        precondition(fake.running && fake.frequency == 94_900_000 && fake.mode == .hdRadio && !fake.muted)
+        session.startScan(threshold:12,rdsSeconds:0)
+        try? await Task.sleep(for:.seconds(1.2))
+        precondition(session.results.first?.rds.station=="TEST FM","Station result missing")
+        session.cancelScan()
+        for _ in 0..<100 where session.scanning { try? await Task.sleep(for:.milliseconds(10)) }
+        precondition(!session.scanning && fake.frequency==94_900_000 && fake.mode == .hdRadio && fake.program==1 && fake.running && !fake.muted,"Cancellation did not restore listening settings")
+        fake.running=false
+        session.startScan(threshold:12,rdsSeconds:0)
+        try? await Task.sleep(for:.milliseconds(100)); session.cancelScan()
+        for _ in 0..<100 where session.scanning { try? await Task.sleep(for:.milliseconds(10)) }
+        precondition(!fake.running && !fake.muted && fake.mode == .hdRadio,"Stopped receiver not restored")
+        fake.fail=true
+        session.startScan(threshold:12,rdsSeconds:0)
+        for _ in 0..<100 where session.scanning { try? await Task.sleep(for:.milliseconds(10)) }
+        precondition(!session.scanning && !fake.muted && session.scanStatus.contains("Disconnected"),"Receiver failure not handled")
+        fake.fail=false; fake.running=true
+        session.startAMScan(threshold:15)
+        try? await Task.sleep(for:.seconds(1.2))
+        precondition(session.amResults.first?.id==540_000 && session.amResults.first?.rds.pi==nil,"AM scan candidate/mode incorrect")
+        precondition(session.activeBand == .am && fake.mode == .broadcastAM,"AM scan uses wrong decoder")
+        session.startScan(threshold:12,rdsSeconds:0)
+        precondition(session.activeBand == .am,"Second scan took over the tuner")
+        session.cancelScan()
+        for _ in 0..<100 where session.scanning { try? await Task.sleep(for:.milliseconds(10)) }
+        precondition(fake.mode == .hdRadio && !fake.muted,"AM did not restore prior mode")
+        session.listen(810_000,mode:.broadcastAM)
+        precondition(fake.frequency==810_000 && fake.mode == .broadcastAM && session.tuneRequest?.mode == .broadcastAM,"AM result tuning failed")
+        precondition(AMScanSignal.frequencies.count==117 && AMScanSignal.frequencies.first==540_000 && AMScanSignal.frequencies.last==1_700_000)
+        var seed:UInt64=42
+        func noise()->Double { seed=seed &* 6364136223846793005 &+ 1; return (Double(seed>>32)/Double(UInt32.max)-0.5)*0.02 }
+        func rf(station:Bool)->[UInt8] {
+            var bytes:[UInt8]=[]
+            for n in 0..<8192 {
+                let t=Double(n)/2048000, p = -2*Double.pi*128000*Double(n)/2048000
+                let envelope=station ? 0.35*(1+0.3*sin(2*Double.pi*1000*t)) : 0
+                let adjacent = -2*Double.pi*118000*t
+                let i=0.15+envelope*cos(p)+0.1*cos(adjacent)+noise()
+                let q=envelope*sin(p)+0.1*sin(adjacent)+noise()
+                bytes += [UInt8(max(0,min(255,127.5+127*i))),UInt8(max(0,min(255,127.5+127*q)))]
+            }
+            return bytes
+        }
+        let good=AMScanSignal.margin(RTLRadio.spectrum(rf(station:true),fftSize:8192,binCount:8192))
+        let empty=AMScanSignal.margin(RTLRadio.spectrum(rf(station:false),fftSize:8192,binCount:8192))
+        precondition(good>25 && empty<15,"AM carrier detection failed: \(good), \(empty)")
+        session.volume=0.6; session.muted=true; session.cbSquelch=18
+        precondition(fake.audioVolume==0.6 && fake.audioMuted && fake.squelch==18,"Shared audio controls not propagated")
+        session.listen(CBChannel.all[18].frequency,mode:.cbAM)
+        precondition(fake.frequency==27_185_000 && fake.mode == .cbAM && session.tuneRequest?.mode == .cbAM,"CB channel did not sync main tuning")
+        session.personalSquelch=15
+        precondition(fake.personalGate==15 && fake.squelch==18,"Personal and CB squelch settings mixed")
+        for service in PersonalRadioService.allCases {
+            session.listen(service.channels[0].frequency,mode:service.mode)
+            precondition(fake.frequency==service.channels[0].frequency && fake.mode==service.mode && session.tuneRequest?.mode==service.mode,"Personal radio routing failed")
+        }
+        let original=fake.frequency, originalMode=fake.mode
+        fake.digitalLock=true
+        session.findWeatherStation(frequencies:[88_100_000],lockSeconds:0.1,weatherSeconds:0.2,persist:false)
+        for _ in 0..<100 where session.scanning { try? await Task.sleep(for:.milliseconds(10)) }
+        precondition(!session.scanning && fake.frequency==original && fake.mode==originalMode && session.weatherSearchStatus.contains("No image"),"HD lock alone counted as weather")
+        session.findWeatherStation(frequencies:[88_100_000],persist:false)
+        try? await Task.sleep(for:.milliseconds(50)); session.cancelScan()
+        for _ in 0..<100 where session.scanning { try? await Task.sleep(for:.milliseconds(10)) }
+        precondition(fake.frequency==original && fake.mode==originalMode && !fake.muted,"Weather cancellation failed")
+        fake.weather=true
+        session.findWeatherStation(frequencies:[88_100_000],persist:false)
+        for _ in 0..<100 where session.scanning { try? await Task.sleep(for:.milliseconds(10)) }
+        precondition(!session.scanning && session.weatherPreset==88_100_000 && fake.frequency==88_100_000 && fake.mode == .hdRadio && !fake.muted,"Weather discovery failed")
+        let cb = ActivityService.cb.bands[0]
+        precondition(cb.channels.count == 40 && ActivityService.murs.bands.count == 2)
+        precondition(ActivityService.frs.bands.flatMap(\.channels).count == 22)
+        precondition(ActivityService.gmrs.bands.flatMap(\.channels).count == 30)
+        let listening = fake.settings()
+        fake.signals = [462_562_500, 467_550_000]
+        session.monitorActivity(.gmrs)
+        for _ in 0..<200 where session.activityLevels[467_550_000] == nil {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        precondition((session.activityLevels[462_562_500] ?? 0) >= ActivityBand.activeThreshold)
+        precondition((session.activityLevels[467_550_000] ?? 0) >= ActivityBand.activeThreshold)
+        precondition((session.activityLevels[467_575_000] ?? 0) < ActivityBand.activeThreshold)
+        session.cancelScan()
+        for _ in 0..<100 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
+        precondition(fake.frequency == listening.frequency && fake.mode == listening.mode && !fake.muted)
+        session.monitorActivity(.cb)
+        session.listenFromActivity(27_185_000, service: .cb)
+        for _ in 0..<100 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
+        precondition(fake.frequency == 27_185_000 && fake.mode == .cbAM && !fake.muted)
+        let calling = PinnedStation(frequency: 462_562_500, mode: .gmrsFM, name: "Calling")
+        let quiet = PinnedStation(frequency: 462_587_500, mode: .gmrsFM, name: "Quiet")
+        let saved = fake.settings()
+        fake.signals = [calling.frequency]
+        session.scanPins([quiet, calling], priority: [calling.id], threshold: 14)
+        for _ in 0..<150 where session.pinScanHit == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        precondition(session.pinScanHit == calling.id && !fake.muted, "Pinned scan did not pause and open audio")
+        fake.signals = []
+        for _ in 0..<250 where session.pinScanHit != nil { try? await Task.sleep(for: .milliseconds(10)) }
+        precondition(session.pinScanHit == nil && fake.muted, "Pinned scan did not resume after quiet")
+        session.cancelScan()
+        for _ in 0..<100 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
+        precondition(fake.frequency == saved.frequency && fake.mode == saved.mode && !fake.muted && !fake.measuring)
+        precondition(session.transmissionInbox.clips.isEmpty, "Pinned scan recorded without opt-in")
+        await session.channelActivity.flush()
+        let recent = DateInterval(start: Date().addingTimeInterval(-7_200), end: Date().addingTimeInterval(3_600))
+        let history = try! await session.channelActivity.read(calling.id, during: recent)
+        let total = history.map(\.totals).reduce(into: ChannelActivityTotals()) { $0.add($1) }
+        precondition(total.active > 0 && total.monitored > total.active,
+                     "Scan My Pins did not log both active and quiet time without recording")
+        let unchecked = PinnedStation.ID(frequency: 162_550_000, mode: .weather)
+        let uncheckedHistory = try! await session.channelActivity.read(unchecked, during: recent)
+        precondition(uncheckedHistory.isEmpty, "The scan attributed monitored time to an unchecked channel")
+        await checkChannelActivityStorage()
+
+        fake.signals = [calling.frequency]
+        session.scanPins([calling], priority: [], threshold: 14, recordActivity: true)
+        for _ in 0..<100 where session.pinScanHit != calling.id { try? await Task.sleep(for: .milliseconds(10)) }
+        precondition(session.pinScanHit == calling.id && fake.recordingEnabled)
+        let recordingEpoch = fake.epoch
+        guard let capture = fake.transmissionCapture(epoch: recordingEpoch) else {
+            preconditionFailure("Pinned scan did not attach a capture buffer to the tuned channel")
+        }
+
+        // Feed a single decoded audio batch across two boundaries and into the final clip.
+        // The receiver continues to report the same active signal the entire time.
+        let framesPerClip = FakeRadio.captureSampleRate * TransmissionCapture.maximumSeconds
+        let first = [Float](repeating: 0.1, count: framesPerClip * 2)
+        let second = [Float](repeating: 0.4, count: framesPerClip * 2)
+        let tail = [Float](repeating: 0.7, count: FakeRadio.captureSampleRate * 2)
+        capture.append(first + second + tail)
+        for _ in 0..<200 where session.transmissionInbox.clips.count < 2 {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        precondition(session.transmissionInbox.clips.count == 2 && session.scanning && session.pinScanHit == calling.id,
+                     "Continuous signal did not save two clips while the scan stayed active")
+        precondition(fake.epoch == recordingEpoch, "Rolling clips retuned the active channel")
+        session.cancelScan()
+        for _ in 0..<200 where session.scanning || session.transmissionInbox.clips.count < 3 {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        precondition(!session.scanning && !fake.recordingEnabled && fake.frequency == saved.frequency && fake.mode == saved.mode,
+                     "Stopping capture did not restore previous reception")
+        let clips = session.transmissionInbox.clips
+        precondition(clips.count == 3 && clips.allSatisfy { $0.frequency == calling.frequency && $0.mode == calling.mode },
+                     "Stopping capture did not save the partial clip with the right channel")
+        let archive = TransmissionArchive(folder: inboxFolder)
+        var clipsBySample: [Int16: (duration: TimeInterval, count: Int)] = [:]
+        for clip in clips {
+            let url = await archive.audioURL(clip.id)
+            let pcm = try! Data(contentsOf: url).dropFirst(44)
+            let samples = pcm.withUnsafeBytes { bytes in
+                stride(from: 0, to: bytes.count, by: 2).map {
+                    Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: $0, as: Int16.self))
+                }
+            }
+            guard let firstSample = samples.first, samples.allSatisfy({ $0 == firstSample }) else {
+                preconditionFailure("A clip contained missing audio or samples from another segment")
+            }
+            clipsBySample[firstSample] = (clip.duration, samples.count)
+        }
+        for (value, expectedCount) in [(Float(0.1), first.count), (0.4, second.count), (0.7, tail.count)] {
+            let expectedSample = Int16(value * Float(Int16.max))
+            let expectedDuration = Double(expectedCount / 2) / Double(FakeRadio.captureSampleRate)
+            precondition(clipsBySample[expectedSample]?.count == expectedCount
+                         && clipsBySample[expectedSample]?.duration == expectedDuration,
+                         "Clip audio was lost, duplicated, or truncated across a rollover")
+        }
+        print("PASS: opt-in recording, two gapless rolls on a continuous channel, and partial clip on stop")
+
+        // An existing clip from the previous two-minute format must still load.
+        let legacyAudio = TransmissionAudio(samples: [Int16](repeating: 1, count: 30 * 2 * FakeRadio.captureSampleRate),
+                                            sampleRate: FakeRadio.captureSampleRate)
+        let legacyClip = TransmissionClip(id: UUID(), stationName: "Older clip", frequency: calling.frequency,
+                                          mode: calling.mode, capturedAt: Date.distantPast, duration: legacyAudio.duration,
+                                          audioBytes: legacyAudio.samples.count * MemoryLayout<Int16>.size)
+        try! await archive.save(legacyClip, audio: legacyAudio)
+        let reloaded = try! await archive.list()
+        precondition(reloaded.contains { $0.id == legacyClip.id }, "Shorter recording segments hid a previously saved clip")
+
+        session.togglePin(calling)
+        fake.signals = [calling.frequency]
+        session.measureAntenna(.pins, second: false)
+        for _ in 0..<150 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
+        precondition(session.antennaA[calling.id]?.margin ?? 0 > 14)
+        session.togglePin(calling)
+        session.togglePin(quiet)
+        fake.signals = []
+        session.measureAntenna(.pins, second: true)
+        for _ in 0..<150 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
+        precondition(session.antennaB[calling.id]?.margin == 0 && session.antennaB[quiet.id] == nil,
+                     "Run B did not reuse run A's channel list")
+        print("PASS: pinned scanner hold and resume, restoration, and paired antenna runs")
+        // Each retained slice starts where the preceding slice ends on the 8 kHz grid.
+        var nextEdge = FullFMSpectrum.lowerHz
+        for slice in FullFMSpectrum.slices {
+            let captureEdge = slice.center - 1_024_000
+            precondition(captureEdge + UInt32(slice.source.lowerBound) * FullFMSpectrum.binWidth == nextEdge)
+            nextEdge = captureEdge + UInt32(slice.source.upperBound) * FullFMSpectrum.binWidth
+        }
+        precondition(nextEdge == FullFMSpectrum.upperHz)
+        var setupBins = [Float](repeating: -85, count: FullFMSpectrum.binCount)
+        for frequency: UInt32 in [88_100_000, 107_900_000] {
+            let center = Int((frequency - FullFMSpectrum.lowerHz) / FullFMSpectrum.binWidth)
+            for bin in (center - 4)...(center + 4) { setupBins[bin] = -45 }
+        }
+        let setupSweep = FullFMSpectrum(bins: setupBins, capturedAt: Date(), duration: 4)
+        let setupCandidates = Set(SetupFMCandidate.from(setupSweep).map(\.id))
+        precondition(setupCandidates == [88_100_000, 107_900_000], "Setup did not pick the two strong edge stations")
+        let beforeFullSweep = fake.settings()
+        session.refreshFullFMSpectrum()
+        for _ in 0..<700 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
+        precondition(session.fullFMSpectrum?.bins.count == 2_500 && !session.scanning)
+        precondition(fake.frequency == beforeFullSweep.frequency && fake.mode == beforeFullSweep.mode && !fake.muted)
+        let completed = session.fullFMSpectrum?.capturedAt
+        session.refreshFullFMSpectrum()
+        session.cancelScan()
+        for _ in 0..<100 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
+        precondition(session.fullFMSpectrum?.capturedAt == completed && !fake.muted)
+        print("PASS: full FM coverage, stitched snapshot, restore and cancellation")
+        let beforeTracking = fake.settings()
+        session.startAircraftTracking()
+        for _ in 0..<100 where fake.mode != .adsb { try? await Task.sleep(for: .milliseconds(10)) }
+        precondition(session.activeBand == .aircraft && fake.frequency == 1_090_000_000 && fake.muted)
+        session.listen(94_900_000)
+        precondition(fake.frequency == 1_090_000_000, "A tuning request interrupted aircraft tracking")
+        session.stopAircraftTracking()
+        for _ in 0..<100 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
+        precondition(fake.frequency == beforeTracking.frequency && fake.mode == beforeTracking.mode &&
+                     fake.running == beforeTracking.running && !fake.muted)
+        print("PASS: aircraft tuner ownership and restoration")
+        print("PASS: band activity channel coverage, offset mapping, sweep, cancellation and listen handoff")
+        print("PASS: weather discovery, HD lock without image, cancellation and restoration")
+        print("PASS: GMRS/FRS/MURS tuning and independent squelch")
+        print("PASS: shared volume/mute/squelch and CB channel routing")
+        print("PASS: AM band plan, carrier detection with DC/adjacent interference, scan ownership, metadata isolation, restoration and result tuning")
+        print("PASS: US band plan, signal/DC screening, RDS results, cancellation/settings restoration, stopped receiver restoration, failure cleanup")
+    }
+
+    @MainActor private static func checkChannelActivityStorage() async {
+        let url = URL(fileURLWithPath: ".build/channel-activity-\(UUID().uuidString).sqlite")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/New_York")!
+        let boundary = calendar.date(from: DateComponents(year: 2026, month: 11, day: 7, hour: 15))!
+        let period = DateInterval(start: boundary.addingTimeInterval(-3_600), duration: 7_200)
+        let pin = PinnedStation.ID(frequency: 146_520_000, mode: .amateurFM)
+        let otherMode = PinnedStation.ID(frequency: pin.frequency, mode: .broadcastFM)
+        let log = ChannelActivityLog(url: url)
+        log.note(pin, period: DateInterval(start: boundary.addingTimeInterval(-0.2), duration: 0.4),
+                 active: true, calendar: calendar)
+        log.note(pin, period: DateInterval(start: boundary.addingTimeInterval(4), duration: 0.3),
+                 active: false, calendar: calendar)
+        log.note(otherMode, period: DateInterval(start: boundary, duration: 0.3),
+                 active: true, calendar: calendar)
+        await log.flush()
+        let reopened = ChannelActivityLog(url: url)
+        let buckets = try! await reopened.read(pin, during: period)
+        precondition(buckets.count == 2 && buckets[1].start == boundary,
+                     "Stored activity did not split at the local hour boundary")
+        precondition(abs(buckets[0].totals.active - 0.2) < 0.001)
+        precondition(abs(buckets[1].totals.active - 0.2) < 0.001 &&
+                     abs(buckets[1].totals.monitored - 0.5) < 0.001,
+                     "Persisted coverage included a gap or another mode")
+
+        var observation = ChannelActivityObservation()
+        let instant = ContinuousClock.now
+        precondition(observation.measure(frame: 1, active: true, time: boundary, instant: instant) == nil)
+        precondition(observation.measure(frame: 1, active: true, time: boundary.addingTimeInterval(0.1),
+                                         instant: instant.advanced(by: .milliseconds(100))) == nil)
+        let valid = observation.measure(frame: 2, active: false, time: boundary.addingTimeInterval(0.2),
+                                        instant: instant.advanced(by: .milliseconds(200)))
+        precondition(valid?.1 == true && abs((valid?.0.duration ?? 0) - 0.2) < 0.001)
+        precondition(observation.measure(frame: 3, active: true, time: boundary.addingTimeInterval(1),
+                                         instant: instant.advanced(by: .seconds(1))) == nil,
+                     "A receiver gap was counted as monitored time")
+        print("PASS: pin scan activity without recording, durable hourly buckets, quiet coverage, stale-frame gaps")
+    }
+
+}

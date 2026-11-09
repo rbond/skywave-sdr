@@ -1,0 +1,9 @@
+.build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+.DS_Store
+/Data/FCC/FCCNearby.sqlite
+/Data/FCC/l_LMpriv.zip
+/Vendor/hd-install/
+/Vendor/hd-runtime/

@@ -1,0 +1,70 @@
+import Foundation
+
+/// Stateful stereo wideband FM: 2.048 MHz IQ -> 256 kHz channel -> 48 kHz audio.
+struct FMDemodulator {
+    static func taps(count: Int, cutoff: Double, rate: Double) -> [Float] {
+        let middle = Double(count - 1) / 2
+        var result = (0..<count).map { i -> Float in
+            let x = Double(i) - middle
+            let sinc = x == 0 ? 2 * cutoff / rate : sin(2 * .pi * cutoff / rate * x) / (.pi * x)
+            return Float(sinc * (0.54 - 0.46 * cos(2 * .pi * Double(i) / Double(count - 1))))
+        }
+        let sum = result.reduce(0, +)
+        for i in result.indices { result[i] /= sum }
+        return result
+    }
+    let mode: ReceiverMode
+    init(mode: ReceiverMode = .broadcastFM, frequency: UInt32 = 0) {
+        self.mode = mode
+        narrow = NFMDemodulator(isAM: mode.isAM, narrow: mode.narrowVoice(at: frequency),
+                                 personal: mode.isPersonalFM, upperSideband: mode == .amateurUSB)
+    }
+    private var narrow = NFMDemodulator()
+    private var rds = RDSDecoder()
+    var rdsInfo: RDSInfo { rds.info }
+    private let channel = taps(count: 161, cutoff: 100_000, rate: 2_048_000)
+    private var stereo = FMStereoDecoder()
+    var forceMono: Bool { get { stereo.forceMono } set { stereo.forceMono = newValue } }
+    var stereoLocked: Bool { mode == .broadcastFM && stereo.stereoLocked }
+    private var iRing = [Float](repeating: 0, count: 161)
+    private var qRing = [Float](repeating: 0, count: 161)
+    private var position = 0, phase = 0, mixerPhase = 0
+    private static let mixerCos = (0..<16).map { Float(cos(2 * Double.pi * Double($0)/16)) }
+    private static let mixerSin = (0..<16).map { Float(sin(2 * Double.pi * Double($0)/16)) }
+    private var previousI: Float = 0, previousQ: Float = 0
+    mutating func process(_ bytes: [UInt8], count: Int) -> [Float] {
+        var output: [Float] = []
+        output.reserveCapacity(count / 40)
+        for index in stride(from: 0, to: count - 1, by: 2) {
+            let real = (Float(bytes[index]) - 127.5) / 128
+            let imag = (Float(bytes[index+1]) - 127.5) / 128
+            if mode.tunerOffset != 0 {
+                let c = Self.mixerCos[mixerPhase], s = Self.mixerSin[mixerPhase]
+                iRing[position] = real*c-imag*s; qRing[position] = real*s+imag*c
+                mixerPhase = (mixerPhase+1)%16
+            } else { iRing[position] = real; qRing[position] = imag }
+            position = (position + 1) % 161
+            phase += 1
+            if phase != 8 { continue }
+            phase = 0
+            var i: Float = 0, q: Float = 0
+            for k in channel.indices {
+                let p = (position + 160 - k) % 161
+                i += channel[k] * iRing[p]; q += channel[k] * qRing[p]
+            }
+            if mode == .weather || mode.isAM || mode.isPersonalFM || mode == .amateurUSB {
+                output.append(contentsOf: narrow.push(i:i,q:q))
+                continue
+            }
+            let cross = previousI*q - previousQ*i
+            let dot = previousI*i + previousQ*q
+            let sample = atan2(cross, dot) * Float(256_000 / (2 * Double.pi * 75_000))
+            previousI = i; previousQ = q
+            rds.push(sample)
+            if let frame = stereo.push(sample) {
+                output.append(frame.left); output.append(frame.right)
+            }
+        }
+        return output
+    }
+}
