@@ -230,13 +230,13 @@ final class WeatherSensorReceiver: ObservableObject {
         return paths.first(where: FileManager.default.isExecutableFile(atPath:)).map { URL(fileURLWithPath: $0) }
     }
 
-    func start(band: WeatherSensorBand, decoder: URL, session: RadioSession) async {
+    func start(band: WeatherSensorBand, decoder: URL, session: RadioSession, receiverID: UInt32? = nil) async {
         guard !busy, !Task.isCancelled else { return }
         busy = true
         problem = false
         stopRequested = false
         status = "Connecting to the USB receiver…"
-        let acquired = await session.releaseForExternalReceiver("Backyard Weather Sensors")
+        let acquired = await session.releaseForExternalReceiver("Backyard Weather Sensors", receiverID: receiverID)
         guard acquired else {
             finish("The USB receiver is busy or unavailable.", error: true)
             return
@@ -250,7 +250,7 @@ final class WeatherSensorReceiver: ObservableObject {
         let child = Process()
         let output = Pipe()
         child.executableURL = decoder
-        child.arguments = ["-c", "0", "-d", String(session.selectedDevice), "-f", String(band.rawValue),
+        child.arguments = ["-c", "0", "-d", String(session.externalReceiverDevice?.id ?? session.selectedDevice), "-f", String(band.rawValue),
                            "-s", "250000", "-C", "si", "-M", "time:unix:usec", "-F", "json", "-F", "log"]
         child.standardInput = FileHandle.nullDevice
         child.standardOutput = output

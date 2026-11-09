@@ -115,8 +115,14 @@ struct ReceiverView: View {
     private let timer = Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()
 
     private var hz: UInt32? {
-        guard let mhz = Double(frequency), mhz.isFinite, mhz >= 0.5, mhz <= 1766 else { return nil }
-        return UInt32((mhz * 1_000_000).rounded())
+        guard let mhz = Double(frequency), mhz.isFinite, (0.001...2000).contains(mhz) else { return nil }
+        let hz = UInt32((mhz * 1_000_000).rounded())
+        return tuningRange.contains(hz) ? hz : nil
+    }
+
+    private var tuningRange: ClosedRange<UInt32> {
+        let family = session.listeningReceiver?.family ?? .rtlSDR
+        return family == .sdrplay && session.selectedAntenna == .highZ ? 1_000...30_000_000 : family.frequencyRange
     }
 
     var body: some View {
@@ -130,7 +136,7 @@ struct ReceiverView: View {
                     LocationProfileControls(session: session)
                     pinnedSection
                     tuningControls
-                    if !session.scanning { stationDetails }
+                    if !session.listeningBusy { stationDetails }
                     spectrumPanel
                 }
                 .padding(18)
@@ -176,6 +182,7 @@ struct ReceiverView: View {
         }
         .onReceive(timer) { _ in
             let next = radio.snapshot()
+            session.updateReceiverSelection(next.devices)
             if next.tuneEpoch != state.tuneEpoch || next.tunedFrequency != state.tunedFrequency
                 || next.mode != state.mode || (state.running && !next.running) {
                 rows.removeAll()
@@ -308,7 +315,7 @@ struct ReceiverView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
-        .disabled(session.scanning || state.devices.isEmpty)
+        .disabled(session.listeningBusy || state.devices.isEmpty)
         .help("Tune \(title) to \(frequencyText(value)) MHz")
     }
 
@@ -335,7 +342,7 @@ struct ReceiverView: View {
                                 Button("Tune") {
                                     session.listen(station.frequency, mode: station.mode)
                                 }
-                                .disabled(session.scanning || state.devices.isEmpty)
+                                .disabled(session.listeningBusy || state.devices.isEmpty)
                                 .help("Listen to \(station.name) on \(station.frequencyLabel)")
                                 Button("Edit") {
                                     pinToEdit = station
@@ -397,7 +404,7 @@ struct ReceiverView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .bottom, spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(session.scanning ? "LISTENING FREQUENCY" : "FREQUENCY")
+                    Text(session.listeningBusy ? "LISTENING FREQUENCY" : "FREQUENCY")
                         .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     TextField("Frequency in MHz", text: $frequency)
                         .labelsHidden()
@@ -414,7 +421,12 @@ struct ReceiverView: View {
                 Button(state.running ? "Stop" : "Start") {
                     if state.running { radio.stop() }
                     else if let hz {
+                        if let issue = session.receptionIssue(hz, mode: mode) {
+                            inputError = issue
+                            return
+                        }
                         inputError = nil
+                        session.clearReceiverRequestError()
                         rows.removeAll()
                         radio.start(device: session.selectedDevice, frequency: hz)
                     } else { showFrequencyError() }
@@ -423,7 +435,7 @@ struct ReceiverView: View {
                 .disabled(!state.running && state.devices.isEmpty)
                 .padding(.bottom, 3)
             }
-            .disabled(session.scanning)
+            .disabled(session.listeningBusy)
 
             HStack(spacing: 10) {
                 Picker("Mode", selection: Binding(get: { mode }, set: { value in
@@ -432,16 +444,19 @@ struct ReceiverView: View {
                     radio.selectHDProgram(0)
                     radio.setMode(value)
                 })) {
-                    ForEach(ReceiverMode.allCases.filter { $0 != .adsb && $0 != .ais }) { Text($0.rawValue).tag($0) }
+                    ForEach(ReceiverMode.allCases.filter { $0 != .adsb && $0 != .ais }) { option in
+                        let supported = session.listeningReceiver?.family.supports(option) != false
+                        Text(supported ? option.rawValue : "\(option.rawValue) (RTL-SDR)").tag(option).disabled(!supported)
+                    }
                 }
                 .frame(width: 248)
-                .disabled(session.scanning)
+                .disabled(session.listeningBusy)
                 Spacer()
                 Button(state.replaying ? "Go Live" : "Replay", systemImage: state.replaying ? "forward.end" : "gobackward") {
                     if state.replaying { radio.goLive() }
                     else { radio.startReplay() }
                 }
-                .disabled(session.scanning || session.muted || !state.running || state.replaySeconds == 0)
+                .disabled(session.listeningBusy || session.muted || !state.running || state.replaySeconds == 0)
                 .help("Replay up to 60 seconds of audio from this tuning")
                 Toggle("Mute", isOn: $session.muted).toggleStyle(.button)
                 Slider(value: $session.volume, in: 0...1) { Text("Volume") }
@@ -463,15 +478,22 @@ struct ReceiverView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Receiver Details").font(.headline)
             HStack {
-                Picker("Device", selection: $session.selectedDevice) {
+                Picker("Device", selection: Binding(get: { session.selectedDevice }, set: session.selectReceiver)) {
                     if state.devices.isEmpty { Text("No receiver detected").tag(UInt32(0)) }
-                    ForEach(state.devices) { Text("\($0.name) · \($0.id)").tag($0.id) }
+                    ForEach(state.devices) { Text($0.name).tag($0.id) }
                 }
+                .disabled(state.running || session.scanning)
                 Button("Refresh") { radio.discover() }
+                    .disabled(session.scanning)
             }
-            .disabled(state.running || session.scanning)
+            if session.listeningReceiver?.family == .sdrplay {
+                Picker("Antenna input", selection: Binding(get: { session.selectedAntenna }, set: session.selectAntenna)) {
+                    ForEach(ReceiverAntenna.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+                .disabled(state.running || session.scanning)
+            }
             Toggle("Force Mono", isOn: $forceMono)
-                .disabled(mode != .broadcastFM || session.scanning)
+                .disabled(mode != .broadcastFM || session.listeningBusy)
                 .onChange(of: forceMono) { _, value in radio.setForceMono(value) }
             Text(String(format: "Sample rate %.3f MS/s", Double(state.inputRate) / 1_000_000))
             if !state.audioDiagnostics.isEmpty { Text(state.audioDiagnostics) }
@@ -530,7 +552,9 @@ struct ReceiverView: View {
         case .fm: (title, status, progress) = ("FM scan", session.scanStatus, session.progress)
         case .am: (title, status, progress) = ("AM scan", session.amStatus, session.amProgress)
         case .weather: (title, status, progress) = ("HD weather search", session.weatherSearchStatus, session.weatherSearchProgress)
-        case .pins: (title, status, progress) = ("Pinned scan", session.pinScanStatus, 0)
+        case .pins:
+            let receiver = session.backgroundScanReceiver?.name
+            (title, status, progress) = (receiver.map { "Background scan · \($0)" } ?? "Pinned scan", session.pinScanStatus, 0)
         case .antenna: (title, status, progress) = ("Antenna test", session.antennaStatus, session.antennaProgress)
         case .fullFM: (title, status, progress) = ("Full FM sweep", session.fullFMStatus, session.fullFMProgress)
         case .aircraft: (title, status, progress) = ("Aircraft tracking", session.aircraftStatus, 0)
@@ -540,10 +564,11 @@ struct ReceiverView: View {
         case .aprs: (title, status, progress) = ("APRS reception", session.aprsStatus, 0)
         case .weatherFax: (title, status, progress) = ("Weather fax reception", session.weatherFaxStatus, 0)
         case .activity(let service): (title, status, progress) = ("\(service.rawValue) activity monitor", session.activityStatus, 0)
+        case .channel(let service): (title, status, progress) = ("\(service) reception", session.channelSnapshot(owner: service).status, 0)
         }
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text("\(title) is using the tuner").font(.headline)
+                Text(session.assignedReceiver.map { "\(title) · \($0.name)" } ?? title).font(.headline)
                 Text(status).font(.caption).lineLimit(1)
             }
             Spacer()
@@ -561,6 +586,8 @@ struct ReceiverView: View {
                 Button("Stop Weather Fax", action: session.stopWeatherFax)
             } else if case .activity = band {
                 Button("Stop Monitor", action: session.cancelScan)
+            } else if case .channel = band {
+                Button("Stop Listening", action: session.cancelScan)
             } else {
                 if band != .pins {
                     ProgressView(value: progress).frame(width: 88).accessibilityLabel(title + " progress")
@@ -575,8 +602,8 @@ struct ReceiverView: View {
     private func externalReceiverBanner(_ name: String) -> some View {
         HStack {
             VStack(alignment: .leading, spacing: 3) {
-                Text("\(name) is using the tuner").font(.headline)
-                Text("Stop reception in that window to resume here.").font(.caption)
+                Text(session.externalReceiverDevice.map { "\(name) · \($0.name)" } ?? name).font(.headline)
+                if session.listeningBusy { Text("Stop reception in that window to resume here.").font(.caption) }
             }
             Spacer()
         }
@@ -704,7 +731,7 @@ struct ReceiverView: View {
                     if frozenWaterfall != nil { frozenWaterfall = nil }
                     else { frozenWaterfall = FrozenWaterfall(snapshot: state, rows: rows) }
                 }
-                .disabled(frozenWaterfall == nil && (rows.isEmpty || session.scanning))
+                .disabled(frozenWaterfall == nil && (rows.isEmpty || session.listeningBusy))
                 .controlSize(.small)
             }
             .padding(.top, 3)
@@ -761,7 +788,7 @@ struct ReceiverView: View {
     }
 
     private func tuneWaterfall(x: CGFloat, y: CGFloat, viewport: WaterfallViewport) {
-        guard !session.scanning, (0..<1).contains(x), (0..<1).contains(y) else { return }
+        guard !session.listeningBusy, (0..<1).contains(x), (0..<1).contains(y) else { return }
         let reference = frozenWaterfall?.snapshot ?? state
         let history = frozenWaterfall?.rows ?? rows
         let rowIndex = Int(y * 100)
@@ -804,8 +831,7 @@ struct ReceiverView: View {
             let roundedKHz = (estimated / 1_000).rounded() * 1_000
             rounded = min(floor(viewport.available.upperBound), max(ceil(viewport.available.lowerBound), roundedKHz))
         }
-        guard (500_000...1_766_000_000).contains(rounded) else { return }
-        let frequency = UInt32(rounded)
+        guard let frequency = UInt32(exactly: rounded), tuningRange.contains(frequency) else { return }
         let station = PinnedStation(frequency: frequency, mode: reference.mode, name: "Waterfall signal")
         waterfallPin = station
         session.listen(frequency, mode: station.mode)
@@ -813,15 +839,23 @@ struct ReceiverView: View {
 
     private var statusBar: some View {
         HStack(spacing: 10) {
-            Label(state.devices.first { $0.id == session.selectedDevice }?.name ?? "No receiver detected",
-                  systemImage: "cable.connector")
+            if state.devices.count > 1 {
+                Picker("Listening receiver", selection: Binding(get: { session.selectedDevice }, set: session.selectReceiver)) {
+                    ForEach(state.devices) { Text($0.name).tag($0.id) }
+                }
+                .disabled(state.running || session.scanning)
+                .fixedSize()
+            } else {
+                Label(state.devices.first?.name ?? "No receiver detected", systemImage: "cable.connector")
+            }
             Spacer()
-            Text(inputError ?? state.status)
-                .foregroundStyle(inputError == nil ? Color.secondary : Color.orange)
+            let issue = inputError ?? session.receiverRequestError
+            Text(issue ?? state.status)
+                .foregroundStyle(issue == nil ? Color.secondary : Color.orange)
                 .lineLimit(1)
             Circle().fill(state.running ? .green : .gray).frame(width: 7, height: 7)
                 .accessibilityHidden(true)
-            Text(session.externalReceiverName != nil ? "In use" : session.scanning ? "Scanning" : state.running ? "Receiving" : "Stopped")
+            Text(session.externalReceiverName != nil ? "In use" : session.listeningBusy ? "Scanning" : state.running ? "Receiving" : "Stopped")
         }
         .font(.caption)
         .padding(.horizontal, 14)
@@ -837,22 +871,26 @@ struct ReceiverView: View {
     }
 
     private func tunePreset(_ value: UInt32, mode presetMode: ReceiverMode) {
-        guard !session.scanning else { return }
+        guard !session.listeningBusy else { return }
         radio.selectHDProgram(0)
         session.listen(value, mode: presetMode)
     }
 
     private func tune() {
-        guard !session.scanning else { return }
+        guard !session.listeningBusy else { return }
         guard let hz else { showFrequencyError(); return }
+        if let issue = session.receptionIssue(hz, mode: mode) { inputError = issue; return }
         inputError = nil
+        session.clearReceiverRequestError()
         hdProgram = 0
         radio.selectHDProgram(0)
         radio.tune(hz)
     }
 
     private func showFrequencyError() {
-        inputError = "Enter a frequency from 0.5 to 1766 MHz."
+        let lower = Double(tuningRange.lowerBound) / 1_000_000
+        let upper = Double(tuningRange.upperBound) / 1_000_000
+        inputError = "Enter a frequency from \(lower.formatted()) to \(upper.formatted()) MHz for this receiver."
     }
 }
 struct SpectrumView: View {

@@ -3,6 +3,7 @@ import SwiftUI
 
 @MainActor
 struct APRSMapView: View {
+    @State private var receiverChoice = ServiceReceiverChoice()
     @ObservedObject var session: RadioSession
     @State private var stations: [String: Station] = [:]
     @State private var recent: [APRSPacket] = []
@@ -33,11 +34,13 @@ struct APRSMapView: View {
                 Button("Load Sample Packets", action: loadSamples).disabled(listening)
                 Button(listening ? "Stop Listening" : "Start Listening",
                        systemImage: listening ? "stop.fill" : "dot.radiowaves.left.and.right") {
-                    if listening { session.stopAPRSListening() } else { start() }
+                    if listening { session.stopAPRSListening() }
+                    else { receiverChoice.tune(APRSDecoder.frequency, mode: .amateurFM, session: session, action: start) }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(session.scanning && !listening)
             }
+            ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: listening ? session.assignedReceiver : nil)
             Text(sample ? "Sample packets · preview only" : session.aprsStatus)
                 .font(.callout).foregroundStyle(sample ? Color.orange : Color.secondary)
             HSplitView {
@@ -136,14 +139,14 @@ struct APRSMapView: View {
         CLLocationCoordinate2D(latitude: position.latitude, longitude: position.longitude)
     }
 
-    private func start() {
+    private func start(receiverID: UInt32?) {
         let token = UUID()
         let decoder = APRSDecoder { packet in
             Task { @MainActor in
                 if run == token { receive(packet) }
             }
         }
-        guard session.startAPRSListening(onAudio: { samples, date in decoder.append(samples, endingAt: date) }) else { return }
+        guard session.startAPRSListening(receiverID: receiverID, onAudio: { samples, date in decoder.append(samples, endingAt: date) }) else { return }
         if sample { clear() }
         sample = false
         run = token

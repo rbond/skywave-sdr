@@ -1,0 +1,142 @@
+import Foundation
+import IOKit
+
+final class SDRplayReceiver: IQReceiverBackend, @unchecked Sendable {
+    static let firstDeviceID: UInt32 = 1 << 31
+    private var ids: [String: UInt32] = [:]
+    private var nextID = firstDeviceID
+    private let lock = NSLock()
+
+    static var usbReceiverPresent: Bool {
+        var iterator: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOUSBHostDevice"), &iterator) == KERN_SUCCESS else { return false }
+        defer { IOObjectRelease(iterator) }
+        while true {
+            let device = IOIteratorNext(iterator)
+            guard device != 0 else { return false }
+            let vendor = IORegistryEntryCreateCFProperty(device, "idVendor" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber
+            IOObjectRelease(device)
+            if vendor?.intValue == 0x1df7 { return true }
+        }
+    }
+
+    func discover() throws -> [RadioDevice] {
+        var devices = [SkyRSPDevice](repeating: SkyRSPDevice(), count: 16)
+        var count: UInt32 = 0
+        try Self.check(sky_rsp_discover(&devices, UInt32(devices.count), &count), action: "find receivers")
+        lock.lock(); defer { lock.unlock() }
+        return devices.prefix(Int(count)).compactMap { device in
+            guard device.available != 0 else { return nil }
+            let serial = withUnsafeBytes(of: device.serial) { bytes in
+                String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+            }
+            let id: UInt32
+            if let existing = ids[serial] {
+                id = existing
+            } else {
+                id = nextID
+                ids[serial] = id
+                nextID += 1
+            }
+            return RadioDevice(id: id, name: "SDRplay RSP2 / RSP2pro", family: .sdrplay, identity: "sdrplay:\(serial)")
+        }
+    }
+
+    func open(device: UInt32, antenna: ReceiverAntenna) throws -> any IQReceiverConnection {
+        let serial = lock.withLock { ids.first(where: { $0.value == device })?.key }
+        guard let serial else {
+            throw RadioError.message("Refresh the receiver list before opening the RSP2pro.")
+        }
+        var handle: OpaquePointer?
+        try Self.check(sky_rsp_open(serial, &handle), action: "open the receiver")
+        guard let handle else { throw RadioError.message("Couldn’t open the RSP2pro.") }
+        return SDRplayConnection(handle: handle, antenna: antenna)
+    }
+
+    static func check(_ status: Int32, action: String) throws {
+        switch status {
+        case 0: return
+        case Int32(SKY_RSP_NO_SDK): throw RadioError.message("This Skywave build needs the SDRplay Hardware API SDK to enable RSP2pro support.")
+        case Int32(SKY_RSP_NO_DRIVER): throw RadioError.message("Install the SDRplay Hardware API 3.15 for macOS, then refresh the receiver list.")
+        case Int32(SKY_RSP_VERSION): throw RadioError.message("The installed SDRplay API version does not match this Skywave build.")
+        case Int32(SKY_RSP_UNAVAILABLE): throw RadioError.message("The RSP2pro is unavailable. Check USB and close other SDR apps.")
+        case Int32(SKY_RSP_TIMEOUT): throw RadioError.message("The RSP2pro stopped delivering samples. Check its USB connection.")
+        case Int32(SKY_RSP_REMOVED): throw RadioError.message("The RSP2pro disconnected or reported a hardware failure.")
+        case 14, 24: throw RadioError.message("The SDRplay API service is unavailable or incompatible. Check the Hardware API installation.")
+        default: throw RadioError.message("SDRplay couldn’t \(action) (API error \(status)).")
+        }
+    }
+}
+
+private final class SDRplayConnection: IQReceiverConnection, @unchecked Sendable {
+    private let handle: OpaquePointer
+    private let antenna: ReceiverAntenna
+    private var frequency: UInt32 = 0
+    private var sampleRate: UInt32 = 0
+
+    init(handle: OpaquePointer, antenna: ReceiverAntenna) {
+        self.handle = handle
+        self.antenna = antenna
+    }
+
+    func configure(frequency: UInt32, sampleRate: UInt32) throws {
+        guard ReceiverFamily.sdrplay.frequencyRange.contains(frequency) else {
+            throw RadioError.message("The requested tuner center is outside the RSP2pro’s tuning range.")
+        }
+        guard sampleRate >= 2_000_000 || sampleRate == ReceiverMode.hdRadio.radioRate else {
+            throw RadioError.message("This mode requires a sample rate that the RSP2pro adapter doesn’t support yet.")
+        }
+        guard antenna != .highZ || frequency <= 30_000_000 else {
+            throw RadioError.message("Choose Antenna A or B for frequencies above 30 MHz.")
+        }
+        self.frequency = frequency
+        self.sampleRate = sampleRate
+    }
+
+    func read(_ receive: @escaping (UnsafeMutablePointer<UInt8>, Int) -> Bool) throws {
+        // The RSP2pro ADC runs at 2 MS/s or above. Decimate by two for nrsc5's exact rate.
+        let decimation: UInt32 = sampleRate == ReceiverMode.hdRadio.radioRate ? 2 : 1
+        let started = sky_rsp_start(handle, frequency, sampleRate * decimation, antenna.rawValue, decimation)
+        if started == Int32(SKY_RSP_CANCELLED) { return }
+        try SDRplayReceiver.check(started, action: "start streaming")
+        defer { sky_rsp_finish(handle) }
+        let count = 65_536
+        let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: count)
+        defer { buffer.deallocate() }
+        while true {
+            let status = sky_rsp_read(handle, buffer, UInt32(count))
+            if status == Int32(SKY_RSP_CANCELLED) { return }
+            try SDRplayReceiver.check(status, action: "read samples")
+            if !receive(buffer, count) { return }
+        }
+    }
+
+    func cancel() { sky_rsp_cancel(handle) }
+    func close() { sky_rsp_close(handle) }
+}
+
+final class USBReceivers: IQReceiverBackend, @unchecked Sendable {
+    private let rtl = RTLReceiver()
+    private let rsp = SDRplayReceiver()
+
+    func discover() throws -> [RadioDevice] {
+        let rtlResult = Result { try rtl.discover() }
+        let rtlDevices = (try? rtlResult.get()) ?? []
+        guard SDRplayReceiver.usbReceiverPresent else { return try rtlResult.get() }
+        do {
+            let rspDevices = try rsp.discover()
+            guard !rtlDevices.isEmpty || !rspDevices.isEmpty else {
+                throw RadioError.message("The SDRplay device isn’t available. Close other SDR apps and check the Hardware API service.")
+            }
+            return rtlDevices + rspDevices
+        } catch {
+            if rtlDevices.isEmpty { throw error }
+            return rtlDevices
+        }
+    }
+
+    func open(device: UInt32, antenna: ReceiverAntenna) throws -> any IQReceiverConnection {
+        let backend: any IQReceiverBackend = device >= SDRplayReceiver.firstDeviceID ? rsp : rtl
+        return try backend.open(device: device, antenna: antenna)
+    }
+}

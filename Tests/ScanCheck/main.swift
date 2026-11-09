@@ -27,8 +27,11 @@ final class FakeRadio: ScanRadio, @unchecked Sendable {
     }
     var weather=false
     var digitalLock=false
+    var fmStereoLocked = false
     var fail=false
     var signals: [UInt32] = []
+    var devices = [RadioDevice(id: 0, name: "Test receiver")]
+    var startedDevice: UInt32?
     func discover() {}
     func tune(_ f: UInt32) { frequency=f }
     func tune(_ f: UInt32,mode: ReceiverMode?) { frequency=f; if let mode { self.mode=mode } }
@@ -47,7 +50,7 @@ final class FakeRadio: ScanRadio, @unchecked Sendable {
     func setAudio(volume:Float,muted:Bool) { audioVolume=volume; audioMuted=muted }
     func setCBSquelch(_ value:Float) { squelch=value }
     func setPersonalSquelch(_ value:Float) { personalGate=value }
-    func start(device:UInt32,frequency:UInt32) { running=true; self.frequency=frequency }
+    func start(device:UInt32,frequency:UInt32) { startedDevice=device; running=true; self.frequency=frequency }
     func stop() { running=false }
     func snapshot()->RadioSnapshot {
         var result=RadioSnapshot()
@@ -59,11 +62,12 @@ final class FakeRadio: ScanRadio, @unchecked Sendable {
         result.spectrum=[Float](repeating:-75,count:256)
         for i in 124...132 { result.spectrum[i] = -35 }
         result.hd.synchronized=digitalLock
+        result.stereoLocked = mode == .broadcastFM && fmStereoLocked
         if weather && mode == .hdRadio {
             let data=try! Data(contentsOf:URL(fileURLWithPath:"SkywaveSDR/Assets.xcassets/AppIcon.appiconset/icon_16x16@1x.png"))
             result.hd.weather.accept(type:13,sequence:1,timestamp:Date().timeIntervalSince1970,north:40,west: -80,south:30,east: -70,name:"test",data:data)
         }
-        result.devices = [RadioDevice(id: 0, name: "Test receiver")]
+        result.devices = devices
         result.tunerOffset = mode.tunerOffset
         result.activitySpectrum = [Float](repeating: -85, count: 8192)
         for signal in signals {
@@ -82,6 +86,7 @@ final class FakeRadio: ScanRadio, @unchecked Sendable {
 @main struct ScanChecks {
     @MainActor static func main() async throws {
         try checkLocationProfiles()
+        await checkBackgroundPinScan()
         precondition(FMScanSignal.frequencies.count==100 && FMScanSignal.frequencies.first==88_100_000 && FMScanSignal.frequencies.last==107_900_000)
         precondition(FMScanSignal.margin([Float](repeating:-75,count:256))==0)
         var spur=[Float](repeating:-75,count:256); spur[128] = -10
@@ -175,8 +180,8 @@ final class FakeRadio: ScanRadio, @unchecked Sendable {
             }
             return bytes
         }
-        let good=AMScanSignal.margin(RTLRadio.spectrum(rf(station:true),fftSize:8192,binCount:8192))
-        let empty=AMScanSignal.margin(RTLRadio.spectrum(rf(station:false),fftSize:8192,binCount:8192))
+        let good=AMScanSignal.margin(ReceiverRadio.spectrum(rf(station:true),fftSize:8192,binCount:8192))
+        let empty=AMScanSignal.margin(ReceiverRadio.spectrum(rf(station:false),fftSize:8192,binCount:8192))
         precondition(good>25 && empty<15,"AM carrier detection failed: \(good), \(empty)")
         session.volume=0.6; session.muted=true; session.cbSquelch=18
         precondition(fake.audioVolume==0.6 && fake.audioMuted && fake.squelch==18,"Shared audio controls not propagated")
@@ -375,6 +380,78 @@ final class FakeRadio: ScanRadio, @unchecked Sendable {
         override func integer(forKey defaultName: String) -> Int { selected }
         override func set(_ value: Int, forKey defaultName: String) { selected = value }
         override func data(forKey defaultName: String) -> Data? { nil }
+    }
+
+    @MainActor private static func checkBackgroundPinScan() async {
+        let url = URL(fileURLWithPath: ".build/background-pins-\(UUID().uuidString).sqlite")
+        let inbox = url.deletingPathExtension().appendingPathExtension("clips")
+        defer {
+            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: inbox)
+        }
+        let rtl = RadioDevice(id: 0, name: "RTL-SDR V4")
+        let rsp = RadioDevice(id: SDRplayReceiver.firstDeviceID, name: "RSP2pro", family: .sdrplay)
+        let listening = FakeRadio()
+        listening.devices = [rtl, rsp]
+        listening.running = false
+        let scanner = FakeRadio()
+        scanner.running = false
+        scanner.fmStereoLocked = true
+        let session = RadioSession(radio: listening, preferences: ProfilePreferences(), pinDatabaseURL: url,
+                                   transmissionFolder: inbox, backgroundRadio: scanner)
+        session.updateReceiverSelection(listening.devices)
+        session.selectReceiver(rsp.id)
+        precondition(session.receptionIssue(94_900_000, mode: .hdRadio) == nil)
+        precondition(session.receptionIssue(162_000_000, mode: .ais) != nil)
+        session.listen(94_900_000)
+        let pin = PinnedStation(frequency: 99_100_000, mode: .broadcastFM, name: "Background FM")
+        session.scanPins([pin], priority: [], threshold: 12, recordActivity: true)
+        for _ in 0..<100 where session.pinScanHit == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        precondition(session.backgroundScanReceiver == rtl && session.pinScanHit == pin.id && scanner.recordingEnabled)
+        precondition(scanner.startedDevice == rtl.id && scanner.frequency == pin.frequency && scanner.muted)
+        precondition(!session.listeningBusy && listening.startedDevice == rsp.id && listening.frequency == 94_900_000 && !listening.muted)
+        session.listen(101_100_000)
+        session.cancelScan()
+        for _ in 0..<100 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
+        precondition(listening.running && listening.frequency == 101_100_000 && !scanner.running && !session.scanning)
+        print("PASS: independent listening and recording scan receivers, retune and cancellation")
+
+        session.startScan(threshold: 12, rdsSeconds: 0)
+        for _ in 0..<100 where session.results.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+        precondition(session.backgroundScanReceiver == rtl && session.results.first?.id == 88_100_000)
+        precondition(listening.frequency == 101_100_000 && !listening.muted)
+        session.cancelScan()
+        for _ in 0..<100 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
+        session.startAMScan(threshold: 12, receiverID: rtl.id)
+        for _ in 0..<100 where scanner.mode != .broadcastAM { try? await Task.sleep(for: .milliseconds(10)) }
+        precondition(session.backgroundScanReceiver == rtl && scanner.frequency == 540_000 && listening.frequency == 101_100_000)
+        session.cancelScan()
+        for _ in 0..<100 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
+
+        session.monitorActivity(.gmrs)
+        for _ in 0..<100 where session.activityWaterfalls.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+        precondition(session.backgroundScanReceiver == rtl && !session.activityWaterfalls.isEmpty)
+        session.listenFromActivity(462_562_500, service: .gmrs)
+        for _ in 0..<100 where session.channelReceiver(owner: "GMRS") == nil || !scanner.running {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        precondition(session.channelReceiver(owner: "GMRS") == rtl && scanner.frequency == 462_562_500 && !scanner.muted)
+        session.listenOnChannel(462_587_500, mode: .gmrsFM, owner: "GMRS")
+        precondition(scanner.frequency == 462_587_500 && listening.frequency == 101_100_000 && !listening.muted)
+        session.stopChannel(owner: "GMRS")
+        for _ in 0..<100 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
+        precondition(!scanner.running && listening.running)
+
+        session.startAISTracking()
+        for _ in 0..<100 where !scanner.running { try? await Task.sleep(for: .milliseconds(10)) }
+        precondition(session.backgroundScanReceiver == rtl && scanner.mode == .ais && listening.mode == .broadcastFM)
+        session.stopAISTracking()
+        for _ in 0..<100 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
+        let helperStarted = await session.releaseForExternalReceiver("GOES Satellite Weather")
+        precondition(helperStarted && session.externalReceiverDevice == rtl && !session.listeningBusy && listening.running)
+        session.restoreAfterExternalReceiver()
+        precondition(!session.scanning && listening.frequency == 101_100_000)
+        print("PASS: independent FM/AM scans, band monitor handoff, channel audio, native decoding, and RTL-only helper leases")
     }
 
     @MainActor private static func checkLocationProfiles() throws {

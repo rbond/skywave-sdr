@@ -36,6 +36,7 @@ struct ReceiverSetupView: View {
         }
         .onReceive(Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()) { _ in
             receiver = session.radio.snapshot()
+            session.updateReceiverSelection(receiver.devices)
             if !receiver.running, !session.scanning, receiver.devices.isEmpty,
                Date().timeIntervalSince(lastDiscovery) >= 3 {
                 checkHardware()
@@ -50,18 +51,34 @@ struct ReceiverSetupView: View {
                     Label("1. Check your receiver", systemImage: "checkmark.circle").font(.headline)
                     Spacer()
                     Button("Check Again") { checkHardware() }
-                        .disabled(receiver.running || session.scanning || checking)
+                        .disabled(session.scanning || checking)
                 }
                 if receiver.devices.isEmpty {
                     Text(checking ? "Looking for USB receivers…" : "No receiver detected")
                         .font(.subheadline.weight(.medium))
-                    Text("Plug in a supported RTL-SDR. If it’s already connected, quit other SDR apps, reconnect the dongle, and check again.")
+                    Text("Plug in an RTL-SDR or SDRplay RSP2pro. If it’s already connected, quit other SDR apps and check again.")
                         .foregroundStyle(.secondary).font(.callout)
                 } else {
-                    Picker("USB receiver", selection: $session.selectedDevice) {
+                    Picker("USB receiver", selection: Binding(get: { session.selectedDevice }, set: session.selectReceiver)) {
                         ForEach(receiver.devices) { Text($0.name).tag($0.id) }
                     }
                     .disabled(receiver.running || session.scanning)
+                    if receiver.devices.count > 1 {
+                        ForEach(receiver.devices) { device in
+                            HStack {
+                                Text(device.name)
+                                Spacer()
+                                Text(receiverRole(device)).foregroundStyle(.secondary)
+                            }
+                            .font(.callout)
+                        }
+                    }
+                    if session.listeningReceiver?.family == .sdrplay {
+                        Picker("Antenna input", selection: Binding(get: { session.selectedAntenna }, set: session.selectAntenna)) {
+                            ForEach(ReceiverAntenna.allCases, id: \.self) { Text($0.label).tag($0) }
+                        }
+                        .disabled(receiver.running || session.scanning)
+                    }
                     Text(receiver.running && !receiver.spectrum.isEmpty ? "Samples are arriving from the receiver." : "Receiver detected. Run Find FM Stations to verify reception.")
                         .foregroundStyle(.secondary).font(.callout)
                 }
@@ -69,6 +86,12 @@ struct ReceiverSetupView: View {
             }
             .padding(5)
         }
+    }
+
+    private func receiverRole(_ device: RadioDevice) -> String {
+        if session.backgroundScanReceiver?.id == device.id { return "Background scan" }
+        if session.selectedDevice == device.id { return receiver.running ? "Listening" : "Selected for listening" }
+        return "Available"
     }
 
     private var findStation: some View {
@@ -82,11 +105,15 @@ struct ReceiverSetupView: View {
                     } else {
                         Button("Find FM Stations", action: session.refreshFullFMSpectrum)
                             .buttonStyle(.borderedProminent)
-                            .disabled(receiver.devices.isEmpty || session.scanning)
+                            .disabled(receiver.devices.isEmpty || session.scanning ||
+                                      (session.listeningReceiver?.family == .sdrplay && session.selectedAntenna == .highZ))
                     }
                 }
                 Text("Skywave measures the FM band once. Listening pauses during the sweep.")
                     .foregroundStyle(.secondary).font(.callout)
+                if session.listeningReceiver?.family == .sdrplay && session.selectedAntenna == .highZ {
+                    Text("Choose Antenna A or B to scan broadcast FM.").font(.callout).foregroundStyle(.secondary)
+                }
                 if sweeping {
                     ProgressView(value: session.fullFMProgress)
                     Text(session.fullFMStatus).font(.caption)

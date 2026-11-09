@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct WSPRView: View {
+    @State private var receiverChoice = ServiceReceiverChoice()
     @ObservedObject var session: RadioSession
     @AppStorage("WSPRReceiverGrid") private var receiverGrid = ""
     @AppStorage("WSPRDecoderPath") private var decoderPath = ""
@@ -94,7 +95,8 @@ struct WSPRView: View {
                 .disabled(importBusy)
             Button(running ? "Stop Listening" : "Start Listening",
                    systemImage: running ? "stop.fill" : "dot.radiowaves.left.and.right") {
-                if running { stop() } else { start() }
+                if running { stop() }
+                else { receiverChoice.tune(band.rawValue, mode: .amateurUSB, session: session, action: start) }
             }
             .buttonStyle(.borderedProminent)
             .disabled(!running && (session.scanning || decoderURL == nil))
@@ -103,6 +105,7 @@ struct WSPRView: View {
 
     private var controls: some View {
         HStack(spacing: 10) {
+            ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: running ? session.assignedReceiver : nil)
             Picker("Band", selection: $band) {
                 ForEach(WSPRBand.allCases) { band in Text(band.label).tag(band) }
             }
@@ -305,7 +308,7 @@ struct WSPRView: View {
         resultStatus = nil
     }
 
-    private func start() {
+    private func start(receiverID: UInt32?) {
         guard let decoderURL else { return }
         do {
             let decoder = try WSPRDecoder(executable: decoderURL)
@@ -320,7 +323,7 @@ struct WSPRView: View {
                     }
                 }
             }
-            if session.startWSPRListening(frequency: frequency, onAudio: { samples, time in
+            if session.startWSPRListening(frequency: frequency, receiverID: receiverID, onAudio: { samples, time in
                 capture.append(samples, endingAt: time)
             }) {
                 liveRun = id

@@ -51,10 +51,14 @@ struct AmateurRadioView: View {
     @ObservedObject var session: RadioSession
     @State private var receiver = RadioSnapshot()
     @State private var rows: [[Float]] = []
+    @State private var receiverChoice = ServiceReceiverChoice()
+    private let owner = "Amateur Radio"
+    private var secondary: Bool { session.channelReceiver(owner: owner) != nil }
+    private var busy: Bool { session.scanning && !secondary }
     private let timer = Timer.publish(every: 0.1, on: .main, in: .common).autoconnect()
 
     private var listening: AmateurPreset? {
-        guard receiver.running, !session.scanning else { return nil }
+        guard receiver.running, !session.listeningBusy else { return nil }
         return AmateurPreset.allCases.first { $0.matches(frequency: receiver.tunedFrequency, mode: receiver.mode) }
     }
 
@@ -64,18 +68,18 @@ struct AmateurRadioView: View {
                 HStack {
                     Label("Amateur Radio", systemImage: "antenna.radiowaves.left.and.right").font(.title.bold())
                     Spacer()
-                    if listening != nil {
-                        Button("Stop", action: session.radio.stop)
+                    if listening != nil || secondary {
+                        Button("Stop") { session.stopChannel(owner: owner) }
                     }
-                    Toggle("Mute", isOn: $session.muted).toggleStyle(.button)
-                    Slider(value: $session.volume, in: 0...1) { Text("Volume") }
-                        .frame(width: 140)
+                    ChannelAudioControls(session: session, owner: owner)
                 }
-                Text("U.S. FM calling frequencies and the 20-meter maritime net. Choose a preset to listen on the shared receiver.")
+                ServiceReceiverPicker(session: session, choice: $receiverChoice,
+                                      assigned: secondary ? session.assignedReceiver : listening != nil ? session.listeningReceiver : nil)
+                Text("U.S. FM calling frequencies and the 20-meter maritime net.")
                     .foregroundStyle(.secondary)
-                if session.scanning {
-                    Text("A scan or monitor is using the tuner.").font(.callout).foregroundStyle(.orange)
-                } else if receiver.devices.isEmpty {
+                if let issue = session.receiverRequestError {
+                    Text(issue).font(.callout).foregroundStyle(.orange)
+                } else if session.availableReceivers.isEmpty {
                     HStack {
                         Text(receiver.status).font(.callout).foregroundStyle(.secondary)
                         Button("Check Receiver", action: session.radio.discover)
@@ -101,16 +105,16 @@ struct AmateurRadioView: View {
         }
         .frame(minWidth: 690, minHeight: 590)
         .onAppear {
-            receiver = session.radio.snapshot()
-            if receiver.devices.isEmpty && !receiver.running { session.radio.discover() }
+            receiver = session.channelSnapshot(owner: owner)
         }
+        .onDisappear { if secondary { session.stopChannel(owner: owner) } }
         .onReceive(timer) { _ in
-            let next = session.radio.snapshot()
-            if !next.running || session.scanning || next.tuneEpoch != receiver.tuneEpoch ||
+            let next = session.channelSnapshot(owner: owner)
+            if !next.running || session.listeningBusy || next.tuneEpoch != receiver.tuneEpoch ||
                 next.mode != receiver.mode || next.tunedFrequency != receiver.tunedFrequency {
                 rows.removeAll()
             }
-            if !session.scanning, next.running, next.frame != receiver.frame, !next.spectrum.isEmpty,
+            if !session.listeningBusy, next.running, next.frame != receiver.frame, !next.spectrum.isEmpty,
                AmateurPreset.allCases.contains(where: { $0.matches(frequency: next.tunedFrequency, mode: next.mode) }) {
                 rows.insert(next.spectrum, at: 0)
                 if rows.count > 40 { rows.removeLast() }
@@ -130,16 +134,16 @@ struct AmateurRadioView: View {
                 Text(preset.station.frequencyLabel).font(.title3.monospacedDigit())
                 StationPinButton(session: session, station: preset.station)
                 Button(listening == preset ? "Listening" : "Listen") {
-                    session.listen(preset.frequency, mode: preset.mode)
+                    listen(preset.frequency, mode: preset.mode)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(session.scanning || receiver.devices.isEmpty || listening == preset)
+                .disabled(busy || session.availableReceivers.isEmpty || listening == preset)
             }
             if preset == .maritimeMobile && listening == preset {
                 let offset = Int(receiver.tunedFrequency) - Int(preset.frequency)
                 HStack {
                     Stepper(String(format: "Fine tuning · %+d Hz", offset)) { fineTune(25) } onDecrement: { fineTune(-25) }
-                    Button("Reset") { session.listen(preset.frequency, mode: preset.mode) }
+                    Button("Reset") { listen(preset.frequency, mode: preset.mode) }
                         .disabled(offset == 0)
                 }
                 .font(.callout)
@@ -152,12 +156,20 @@ struct AmateurRadioView: View {
     }
 
     private func fineTune(_ step: Int) {
-        let current = session.radio.settings()
+        let current = session.channelSettings(owner: owner)
         let preset = AmateurPreset.maritimeMobile
-        guard !session.scanning, current.running,
+        guard !busy, current.running,
               preset.matches(frequency: current.frequency, mode: current.mode) else { return }
         let center = Int(preset.frequency)
         let frequency = min(center + 1_000, max(center - 1_000, Int(current.frequency) + step))
-        session.listen(UInt32(frequency), mode: preset.mode)
+        listen(UInt32(frequency), mode: preset.mode)
+    }
+
+    private func listen(_ frequency: UInt32, mode: ReceiverMode) {
+        let id = receiverChoice.requestedID ?? (listening != nil && !secondary ? session.listeningReceiver?.id : nil)
+        let device = session.receiverForChannel(frequency, mode: mode, owner: owner, requestedID: id)
+        receiverChoice.run(on: device, session: session, continuing: listening != nil) { id in
+            session.listenOnChannel(frequency, mode: mode, owner: owner, receiverID: id)
+        }
     }
 }

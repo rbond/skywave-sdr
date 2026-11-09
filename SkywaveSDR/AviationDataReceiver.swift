@@ -36,7 +36,7 @@ final class AviationDataReceiver: ObservableObject {
 
     func report(_ message: String) { if !active { status = message } }
 
-    func start(_ mode: AviationDataMode, folder: String, session: RadioSession,
+    func start(_ mode: AviationDataMode, folder: String, session: RadioSession, receiverID: UInt32? = nil,
                received: @escaping @MainActor ([String]) -> Void) {
         guard !active else { return }
         guard let decoder = Self.program(mode.helper, folder: folder),
@@ -53,8 +53,8 @@ final class AviationDataReceiver: ObservableObject {
         let id = UUID()
         runID = id
         launch = Task {
-            let acquired = await session.releaseForExternalReceiver(mode.name)
-            guard acquired else {
+            let acquired = await session.releaseForExternalReceiver(mode.name, receiverID: receiverID)
+            guard acquired, let assigned = session.externalReceiverDevice else {
                 active = false
                 status = stopping ? "Reception stopped." : "The tuner is in use. Stop the current radio mode first."
                 return
@@ -79,7 +79,7 @@ final class AviationDataReceiver: ObservableObject {
             child.executableURL = decoder
             child.standardOutput = output
             child.standardError = diagnostics
-            let device = String(session.selectedDevice)
+            let device = String(assigned.id)
             do {
                 switch mode {
                 case .datalink:

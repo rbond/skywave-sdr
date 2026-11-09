@@ -3,6 +3,7 @@ import MapKit
 import SwiftUI
 
 struct AISMapView: View {
+    @State private var receiverChoice = ServiceReceiverChoice()
     @ObservedObject var session: RadioSession
     @State private var vessels: [AISVessel] = []
     @State private var counts = [0, 0]
@@ -32,18 +33,21 @@ struct AISMapView: View {
                     if running {
                         session.stopAISTracking()
                     } else {
-                        session.startAISTracking()
-                        if running {
-                            vessels = []
-                            counts = [0, 0]
-                            selected = nil
-                            fitted = false
+                        receiverChoice.tune(AISSignalDecoder.frequency, mode: .ais, session: session) { id in
+                            session.startAISTracking(receiverID: id)
+                            if running {
+                                vessels = []
+                                counts = [0, 0]
+                                selected = nil
+                                fitted = false
+                            }
                         }
                     }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(session.scanning && !running)
             }
+            ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: running ? session.assignedReceiver : nil)
             Text(session.aisStatus).font(.callout).foregroundStyle(.secondary)
             antennaGuide
             HStack(spacing: 14) {
@@ -173,7 +177,7 @@ struct AISMapView: View {
 
     private func refreshTracks() {
         guard running else { return }
-        let snapshot = session.radio.snapshot()
+        let snapshot = session.snapshot(for: .ais)
         guard snapshot.mode == .ais, snapshot.running else { return }
         vessels = snapshot.aisVessels
         counts = snapshot.aisChannelCounts

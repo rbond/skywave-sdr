@@ -70,14 +70,15 @@ final class BalloonReceiver: ObservableObject {
     private var stopRequested = false
     private var captureTask: Task<Void, Never>?
 
-    func start(frequency: UInt32, tools: BalloonDecoderTools, session: RadioSession) {
+    func start(frequency: UInt32, tools: BalloonDecoderTools, session: RadioSession, receiverID: UInt32? = nil) {
         guard !busy else { return }
         busy = true
         failed = false
         stopRequested = false
         status = "Connecting to the receiver…"
         captureTask = Task {
-            guard await session.releaseForExternalReceiver("Weather Balloon Tracker") else {
+            guard await session.releaseForExternalReceiver("Weather Balloon Tracker", receiverID: receiverID),
+                  let device = session.externalReceiverDevice else {
                 finish(Task.isCancelled ? "Reception stopped." : "Stop the current receiver activity and try again.",
                        failed: !Task.isCancelled)
                 return
@@ -89,7 +90,7 @@ final class BalloonReceiver: ObservableObject {
             }
             let messages = Pipe()
             let diagnostics = Pipe()
-            let chain = tools.chain(frequency: frequency, device: session.selectedDevice, messages: messages, diagnostics: diagnostics)
+            let chain = tools.chain(frequency: frequency, device: device.id, messages: messages, diagnostics: diagnostics)
             do {
                 for stage in chain {
                     try stage.run()

@@ -7,15 +7,21 @@ Native macOS receiver preview for Apple silicon. Open `SkywaveSDR.xcodeproj` in 
 - RTL-SDR discovery and direct USB reception using the libraries in the app bundle.
 - Frequency entry in MHz, automatic gain, 2.048 MS/s acquisition.
 - Windowed 1024-point complex FFT, relative dBFS spectrum and scrolling waterfall.
-- RadioSource contract separates the receiver from the user interface. SDRplay adapter is planned. Stereo broadcast FM audio is implemented with 48 kHz two-channel playback, pilot lock, automatic mono fallback, Force Mono, 75 µs de-emphasis, volume and mute. Tune to the exact frequency of a local FM station (typically 88–108 MHz). NOAA narrowband FM, aviation AM, amateur FM, and amateur upper sideband are available.
+- The receiver adapters share the same audio and spectrum processing. Stereo broadcast FM audio is implemented with 48 kHz two-channel playback, pilot lock, automatic mono fallback, Force Mono, 75 µs de-emphasis, volume and mute. NOAA narrowband FM, aviation AM, amateur FM, and amateur upper sideband are available.
 
 Close other SDR applications before pressing Start. The development build bundles the USB and HD libraries. It targets the current Apple silicon test Mac. See the dependency notes before distributing it.
 
-Spectrum bins show relative digital levels, not calibrated antenna power. Frequency controls currently use a broad V4 range; device-reported capabilities and more hardware controls remain to be added. USB reception uses continuously queued asynchronous reads; retuning cancels and drains transfers before restarting.
+Spectrum bins show relative digital levels. The listening receiver determines the tuning range. USB reception uses continuously queued asynchronous reads. Retuning cancels and drains transfers before restarting.
 
 ## Getting started
 
-**Receiver Setup** checks for an RTL-SDR, suggests FM candidates from a quick sweep, and offers an offline demo with synthetic audio. **Local Listening Guide** brings together scan hits, nearby FCC license candidates, and radio presets. **Scan My Pins** can optionally record activity to **Transmission Inbox**, where clips can be played or exported as WAV files.
+**Receiver Setup** lists USB receivers, suggests FM candidates from a quick sweep on the selected receiver, and offers an offline demo with synthetic audio. **Local Listening Guide** brings together scan hits, nearby FCC license candidates, and radio presets. **Scan My Pins** can optionally record activity to **Transmission Inbox**, where clips can be played or exported as WAV files.
+
+### SDRplay RSP2pro preview
+
+Install the [SDRplay Hardware API 3.15 for macOS](https://sdrplay.com/download/hardware-api-macos/) before building and running. Xcode uses the installed SDK headers when available. Skywave loads the separately installed SDRplay runtime at launch when the radio is detected. In **Receiver Setup**, choose the RSP2pro and select Antenna A, Antenna B, or High-Z for frequencies up to 30 MHz. Use A or B for **Find FM Stations** and **HD Radio / IBOC**. AIS and RTL-specific external helpers require the RTL-SDR in this preview.
+
+With both receivers connected, use the **Receiver** picker in scan, radio channel, and live decoder windows. **Auto** prefers a compatible spare receiver. The window shows which radio it is using and asks before taking over a receiver that is playing in Receiver Desk. **Scan My Pins** can record on the spare receiver, and a channel opened on the spare receiver has its own mute and volume controls.
 
 **Channel Lists → Amateur Radio** offers U.S. FM simplex calling presets at 146.520 and 446.000 MHz, plus the 14.300 MHz Maritime Mobile Service Net in upper sideband. Each preset has its own antenna guide. The maritime preset supports 25 Hz fine tuning.
 
@@ -29,7 +35,7 @@ Spectrum bins show relative digital levels, not calibrated antenna power. Freque
 - **Workspace → WSPR Propagation Map** listens in upper sideband on the selected amateur band. It decodes complete two-minute UTC slots with WSJT-X's `wsprd`, maps reported grid squares, and saves spots locally. An optional receiver grid enables path distances. Use an HF antenna for the selected band. The window also imports WSJT-X spot logs and 12 kHz WAV recordings.
 - **Weather → Backyard Sensors** listens on either 433.92 or 915 MHz with `rtl_433` and displays supported sensors by model and radio ID. Select the frequency on the sensor label or in its manual. The window shows the readings the sensor actually sends and charts recent samples. A demo and JSON Lines import are available without a receiver.
 
-Each live mode uses the shared tuner until you stop it or close its window. Skywave then returns to the previous listening state. The three decoder helpers run as separate programs. This Mac's development build can use the project-local copies in `.build`; the windows also let you choose a compatible helper from an existing installation. The helpers are outside the app bundle. [SatDump releases](https://github.com/SatDump/SatDump/releases) · [WSJT-X releases](https://github.com/WSJTX/wsjtx/releases) · [rtl_433 releases](https://github.com/merbanan/rtl_433/releases)
+Each live mode reserves its receiver until you stop it or close its window. GOES and Backyard Sensors can use a spare RTL-SDR while Receiver Desk plays through the RSP2pro. The three decoder helpers run as separate programs. This Mac's development build can use the project-local copies in `.build`. The windows also let you choose a compatible helper from an existing installation. [SatDump releases](https://github.com/SatDump/SatDump/releases) · [WSJT-X releases](https://github.com/WSJTX/wsjtx/releases) · [rtl_433 releases](https://github.com/merbanan/rtl_433/releases)
 
 ## Marine reception
 
@@ -87,9 +93,9 @@ These are seven shared frequencies, not seven transmitters guaranteed to be audi
 
 Choose **HD Radio / IBOC** in Mode, tune a local HD-equipped FM station, and start reception. The HD panel shows digital acquisition/lock, available HD programs, station name, artist/title where transmitted, signal-quality measurements and decoded audio counters. The Program picker selects HD1 or discovered supplemental services. Acquisition can take several seconds. This mode is digital-only; automatic analog/digital blending, artwork and AM IBOC are not implemented.
 
-Skywave retains control of USB acquisition. HD mode changes the receiver rate to 1,488,375 IQ samples/s and feeds raw samples to the project-local nrsc5 decoder. Digital PCM plays at 44.1 kHz through a stereo queue with a 500 ms prebuffer and 3-second capacity to absorb decoder bursts. Returning to analog restores 2.048 MS/s reception and 48 kHz audio. Spectrum span updates with the active receiver rate. Program changes flush old audio; retuning/mode changes drain USB, replace the decoder and rebuild playback at the appropriate rate.
+Skywave feeds the nrsc5 decoder 1,488,375 IQ samples/s. The RTL-SDR captures at that rate. The RSP2pro captures at twice that rate and decimates by two through the SDRplay API. Digital PCM plays at 44.1 kHz through a stereo queue with a 500 ms prebuffer and 3-second capacity to absorb decoder bursts. Returning to analog restores 2.048 MS/s reception and 48 kHz audio. Spectrum span updates with the active receiver rate. Program changes flush old audio; retuning/mode changes drain USB, replace the decoder and rebuild playback at the appropriate rate.
 
-See [local dependency/build details](Vendor/HD-DEPENDENCIES.md). The sample-broadcast test decoded KUT, HD1/HD2 and metadata; live reception is not yet verified on the user's antenna.
+See [local dependency/build details](Vendor/HD-DEPENDENCIES.md). The sample-broadcast test decoded KUT, HD1/HD2 and metadata. A live RSP2pro test on 94.9 MHz with Antenna B decoded BULL HD1 and HD2.
 
 ## Aviation WX preset
 

@@ -3,6 +3,7 @@ import MapKit
 import SwiftUI
 
 struct AircraftMapView: View {
+    @State private var receiverChoice = ServiceReceiverChoice()
     @ObservedObject var session: RadioSession
     @State private var tracks: [AircraftTrack] = []
     @State private var messageCount = 0
@@ -38,18 +39,21 @@ struct AircraftMapView: View {
                     if running {
                         session.stopAircraftTracking()
                     } else {
-                        session.startAircraftTracking()
-                        if running {
-                            tracks = []
-                            messageCount = 0
-                            selected = nil
-                            fittedFirstPosition = false
+                        receiverChoice.tune(AircraftSignalDecoder.frequency, mode: .adsb, session: session) { id in
+                            session.startAircraftTracking(receiverID: id)
+                            if running {
+                                tracks = []
+                                messageCount = 0
+                                selected = nil
+                                fittedFirstPosition = false
+                            }
                         }
                     }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(session.scanning && !running)
             }
+            ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: running ? session.assignedReceiver : nil)
             Text(session.aircraftStatus).font(.callout).foregroundStyle(.secondary)
             AntennaGuideView(topic: .aircraft)
             HStack(spacing: 14) {
@@ -244,7 +248,7 @@ struct AircraftMapView: View {
 
     private func refreshTracks() {
         guard running else { return }
-        let snapshot = session.radio.snapshot()
+        let snapshot = session.snapshot(for: .aircraft)
         guard snapshot.mode == .adsb else { return }
         tracks = snapshot.aircraft
         messageCount = snapshot.aircraftMessages

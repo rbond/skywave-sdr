@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct GOESWeatherView: View {
+    @State private var receiverChoice = ServiceReceiverChoice()
     @ObservedObject var session: RadioSession
     @StateObject private var receiver = GOESWeatherReceiver()
     @AppStorage("GOESSatDumpPath") private var satDumpPath = ""
@@ -35,12 +36,16 @@ struct GOESWeatherView: View {
                 Button(receiver.active ? "Stop Reception" : "Start Reception") {
                     if receiver.active { receiver.stop() }
                     else if let executable {
-                        receiver.start(executable: executable, gain: Int(gain), session: session)
+                        receiverChoice.external(session: session) { id in
+                            receiver.start(executable: executable, gain: Int(gain), session: session, receiverID: id)
+                        }
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!receiver.active && (executable == nil || session.externalReceiverName != nil))
+                .disabled(!receiver.active && (executable == nil || session.scanning))
             }
+            ServiceReceiverPicker(session: session, choice: $receiverChoice,
+                                  assigned: session.externalReceiver(for: "GOES Satellite Weather"), rtlOnly: true)
 
             DisclosureGroup("Receiver Setup", isExpanded: $settingsExpanded) {
                 VStack(alignment: .leading, spacing: 9) {
@@ -286,10 +291,10 @@ private final class GOESWeatherReceiver: ObservableObject {
         setFolder(folder, live: false)
     }
 
-    func start(executable: URL, gain: Int, session: RadioSession) {
+    func start(executable: URL, gain: Int, session: RadioSession, receiverID: UInt32? = nil) {
         guard !active else { return }
-        let devices = session.radio.snapshot().devices
-        guard devices.count == 1, devices.first?.id == session.selectedDevice else {
+        let devices = session.radio.snapshot().devices.filter { $0.family == .rtlSDR }
+        guard devices.count == 1, session.receiverForExternal(receiverID) != nil else {
             showError("Connect and select exactly one RTL-SDR for satellite reception.")
             return
         }
@@ -299,7 +304,7 @@ private final class GOESWeatherReceiver: ObservableObject {
         log = ""
         status = "Preparing the RTL-SDR for GOES reception…"
         Task { [self] in
-            guard await session.releaseForExternalReceiver("GOES Satellite Weather") else {
+            guard await session.releaseForExternalReceiver("GOES Satellite Weather", receiverID: receiverID) else {
                 active = false
                 showError("The receiver is busy. Stop the current scan or receiver mode and try again.")
                 return

@@ -6,17 +6,25 @@ struct CBRadioView: View {
     @State private var channel=19
     @State private var state=RadioSnapshot()
     @State private var rows:[[Float]]=[]
+    @State private var receiverChoice = ServiceReceiverChoice()
+    private let owner = ActivityService.cb.rawValue
     private var preset: CBChannel { CBChannel.all[channel-1] }
-    private var active: Bool { !session.scanning && state.running && state.mode == .cbAM }
+    private var monitoring: Bool { session.activeBand == .activity(.cb) }
+    private var secondary: Bool { session.channelReceiver(owner: owner) != nil }
+    private var busy: Bool { session.scanning && !monitoring && !secondary }
+    private var active: Bool { !monitoring && !session.listeningBusy && state.running && state.mode == .cbAM }
     var body: some View {
         ScrollView {
         VStack(alignment:.leading,spacing:16) {
             HStack {
                 Text("CB Radio").font(.title.bold())
                 Spacer()
-                Text(session.scanning ? "Scanner is using the tuner" : active ? (state.squelchOpen ? "Receiving" : "Squelched") : state.running ? "Receiver on another band" : "Stopped")
+                Text(monitoring ? "Monitoring CB channels" : busy ? "Receiver in use" : active ? (state.squelchOpen ? "Receiving" : "Squelched") : "Stopped")
                     .foregroundStyle(active && state.squelchOpen ? .green : .secondary)
             }
+            ServiceReceiverPicker(session: session, choice: $receiverChoice,
+                                  assigned: monitoring || secondary ? session.assignedReceiver : active ? session.listeningReceiver : nil)
+            if let issue = session.receiverRequestError { Text(issue).font(.callout).foregroundStyle(.orange) }
             AntennaGuideView(topic: .cb)
             HStack {
                 Text("CHANNEL \(channel)").font(.title2.bold())
@@ -26,28 +34,26 @@ struct CBRadioView: View {
             HStack {
                 Text("Mode: AM").font(.headline)
                 Spacer()
-                Button(active ? "Stop" : "Listen") {
-                    if active { session.radio.stop() } else { session.listen(preset.frequency,mode:.cbAM) }
-                }.buttonStyle(.borderedProminent).disabled(session.scanning || state.devices.isEmpty)
+                Button(active || secondary ? "Stop" : "Listen") {
+                    if active || secondary { session.stopChannel(owner: owner) } else { listen(preset.frequency) }
+                }.buttonStyle(.borderedProminent).disabled(busy || session.availableReceivers.isEmpty)
                 StationPinButton(session: session, station: PinnedStation(
                     frequency: preset.frequency, mode: .cbAM, name: "CB CH \(preset.id)"
                 ), showLabel: true)
-                Toggle("Mute",isOn:$session.muted).toggleStyle(.button)
-                Text("Volume")
-                Slider(value:$session.volume,in:0...1).frame(width:150)
-                Text("\(Int(session.volume*100))%").monospacedDigit().frame(width:40)
+                ChannelAudioControls(session: session, owner: owner)
             }
             HStack {
                 Text("Squelch")
                 Slider(value:$session.cbSquelch,in:0...35,step:1)
                 Text(session.cbSquelch==0 ? "Off" : "\(Int(session.cbSquelch)) dB").frame(width:55)
             }
-            VoiceBandActivityView(session: session, service: .cb, devicesAvailable: !state.devices.isEmpty,
+            VoiceBandActivityView(session: session, service: .cb, devicesAvailable: !session.availableReceivers.isEmpty,
+                                  receiverChoice: $receiverChoice,
                                   selected: preset.frequency) { frequency in
                 guard let item = CBChannel.all.first(where: { $0.frequency == frequency }) else { return }
                 channel = item.id
                 rows.removeAll()
-                session.listenFromActivity(frequency, service: .cb)
+                listen(frequency)
             }
             if active {
                 SpectrumView(bins: state.spectrum).frame(height: 160)
@@ -58,16 +64,25 @@ struct CBRadioView: View {
         }.padding(20)
         }.frame(minWidth: 850, minHeight: 720)
         .preferredColorScheme(.dark)
-        .onAppear { session.radio.discover() }
+        .onDisappear { if secondary { session.stopChannel(owner: owner) } }
         .onReceive(Timer.publish(every:0.05,on:.main,in:.common).autoconnect()) { _ in
-            let next=session.radio.snapshot()
-            if !session.scanning, next.mode == .cbAM, let item=CBChannel.all.first(where:{$0.frequency == next.tunedFrequency}) { channel=item.id }
-            if !session.scanning && next.running && next.mode == .cbAM && next.frame != state.frame {
+            let next=session.channelSnapshot(owner: owner)
+            if !monitoring && !session.listeningBusy, next.mode == .cbAM, let item=CBChannel.all.first(where:{$0.frequency == next.tunedFrequency}) { channel=item.id }
+            if !monitoring && !session.listeningBusy && next.running && next.mode == .cbAM && next.frame != state.frame {
                 if next.tunedFrequency != state.tunedFrequency { rows=[] }
                 if !next.spectrum.isEmpty { rows.insert(next.spectrum,at:0); if rows.count>100 { rows.removeLast() } }
             }
-            if session.scanning || next.mode != .cbAM { rows=[] }
+            if monitoring || session.listeningBusy || next.mode != .cbAM { rows=[] }
             state=next
+        }
+    }
+
+    private func listen(_ frequency: UInt32) {
+        if monitoring { session.listenFromActivity(frequency, service: .cb); return }
+        let id = receiverChoice.requestedID ?? (active && !secondary ? session.listeningReceiver?.id : nil)
+        let device = session.receiverForChannel(frequency, mode: .cbAM, owner: owner, requestedID: id)
+        receiverChoice.run(on: device, session: session, continuing: active) { id in
+            session.listenOnChannel(frequency, mode: .cbAM, owner: owner, receiverID: id)
         }
     }
 }

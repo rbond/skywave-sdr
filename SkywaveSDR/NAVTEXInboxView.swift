@@ -113,6 +113,7 @@ private final class NAVTEXInbox: ObservableObject {
 
 @MainActor
 struct NAVTEXInboxView: View {
+    @State private var receiverChoice = ServiceReceiverChoice()
     @ObservedObject var session: RadioSession
     @StateObject private var inbox = NAVTEXInbox()
     @State private var run: UUID?
@@ -188,11 +189,13 @@ struct NAVTEXInboxView: View {
                 Button("Import Text…", systemImage: "square.and.arrow.down") { importing = true }
                 Button(listening ? "Stop Listening" : "Start Listening",
                        systemImage: listening ? "stop.fill" : "dot.radiowaves.left.and.right") {
-                    if listening { stop() } else { start() }
+                    if listening { stop() }
+                    else { receiverChoice.tune(NAVTEXDecoder.dialFrequency, mode: .amateurUSB, session: session, action: start) }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(session.scanning && !listening)
             }
+            ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: listening ? session.assignedReceiver : nil)
             Text(session.navtexReceiverStatus)
                 .font(.callout)
                 .foregroundStyle(.secondary)
@@ -292,7 +295,7 @@ struct NAVTEXInboxView: View {
         .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
     }
 
-    private func start() {
+    private func start(receiverID: UInt32?) {
         let id = UUID()
         let decoder = NAVTEXDecoder { decoded in
             Task { @MainActor in
@@ -300,7 +303,7 @@ struct NAVTEXInboxView: View {
                 inbox.add([decoded])
             }
         }
-        if session.startNAVTEXListening(onAudio: { samples, time in
+        if session.startNAVTEXListening(receiverID: receiverID, onAudio: { samples, time in
             decoder.append(samples, endingAt: time)
         }) { run = id }
     }

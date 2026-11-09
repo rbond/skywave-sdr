@@ -5,6 +5,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct BalloonTrackerView: View {
+    @State private var receiverChoice = ServiceReceiverChoice()
     @ObservedObject var session: RadioSession
     @StateObject private var receiver = BalloonReceiver()
     @AppStorage("SkywaveBalloonFrequency") private var frequency = "403.000"
@@ -37,6 +38,8 @@ struct BalloonTrackerView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
+            ServiceReceiverPicker(session: session, choice: $receiverChoice,
+                                  assigned: session.externalReceiver(for: "Weather Balloon Tracker"), rtlOnly: true)
             controls
             guide
             if let track {
@@ -88,9 +91,11 @@ struct BalloonTrackerView: View {
                    systemImage: receiver.busy ? "stop.fill" : "dot.radiowaves.left.and.right") {
                 if receiver.busy { receiver.stop() }
                 else if let tunedHz, let tools {
-                    selected = nil
-                    camera = .automatic
-                    receiver.start(frequency: tunedHz, tools: tools, session: session)
+                    receiverChoice.external(session: session) { id in
+                        selected = nil
+                        camera = .automatic
+                        receiver.start(frequency: tunedHz, tools: tools, session: session, receiverID: id)
+                    }
                 }
             }
             .buttonStyle(.borderedProminent)

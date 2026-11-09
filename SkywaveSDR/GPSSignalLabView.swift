@@ -3,6 +3,7 @@ import SwiftUI
 
 @MainActor
 struct GPSSignalLabView: View {
+    @State private var receiverChoice = ServiceReceiverChoice()
     @ObservedObject var session: RadioSession
     @StateObject private var receiver = GPSSignalReceiver()
     @AppStorage("GPSSignalPocketSDRPath") private var decoderPath = ""
@@ -18,6 +19,8 @@ struct GPSSignalLabView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 header
+                ServiceReceiverPicker(session: session, choice: $receiverChoice,
+                                      assigned: session.externalReceiver(for: "GPS Signal Lab"), rtlOnly: true)
                 status
                 setup
                 HStack(alignment: .top, spacing: 14) {
@@ -54,8 +57,10 @@ struct GPSSignalLabView: View {
                    systemImage: receiver.busy ? "stop.fill" : "dot.radiowaves.left.and.right") {
                 if receiver.busy { receiver.stop() }
                 else if let executable {
-                    selected = nil
-                    receiver.start(executable: executable, session: session, gain: Int(gain))
+                    receiverChoice.external(session: session) { id in
+                        selected = nil
+                        receiver.start(executable: executable, session: session, gain: Int(gain), receiverID: id)
+                    }
                 }
             }
             .buttonStyle(.borderedProminent)

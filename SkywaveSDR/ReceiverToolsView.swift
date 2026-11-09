@@ -7,6 +7,7 @@ struct PinnedScanView: View {
     @State private var priority: Set<PinnedStation.ID> = []
     @State private var threshold = 14.0
     @AppStorage("RecordPinnedScanActivity") private var recordActivity = false
+    @State private var receiverChoice = ServiceReceiverChoice()
     private var running: Bool { session.activeBand == .pins }
     private var selected: [PinnedStation] { session.pinnedStations.filter { !excluded.contains($0.id) } }
 
@@ -21,6 +22,7 @@ struct PinnedScanView: View {
             }
             Text("Skywave pauses for active signals and checks priority stations twice per rotation. A continuous station can keep the scanner listening.")
                 .foregroundStyle(.secondary)
+            ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: running ? session.assignedReceiver : nil)
             HStack {
                 Slider(value: $threshold, in: 6...35, step: 1) { Text("Signal threshold") }
                     .frame(maxWidth: 310).disabled(running)
@@ -28,7 +30,13 @@ struct PinnedScanView: View {
                 Spacer()
                 Button(running ? "Stop Scan" : recordActivity ? "Start & Record" : "Start Scan") {
                     if running { session.cancelScan() }
-                    else { session.scanPins(selected, priority: priority, threshold: Float(threshold), recordActivity: recordActivity) }
+                    else {
+                        let device = session.receiverForPinScan(selected, requestedID: receiverChoice.requestedID)
+                        receiverChoice.run(on: device, session: session) { id in
+                            session.scanPins(selected, priority: priority, threshold: Float(threshold),
+                                             recordActivity: recordActivity, receiverID: id)
+                        }
+                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(!running && (session.scanning || selected.isEmpty))
@@ -106,6 +114,7 @@ private struct ScanRecordingOption: View {
 
 struct AntennaTestView: View {
     @ObservedObject var session: RadioSession
+    @State private var receiverChoice = ServiceReceiverChoice()
     @State private var plan = AntennaPlan.fm
     @State private var selection: PinnedStation.ID?
     private var running: Bool { session.activeBand == .antenna }
@@ -119,6 +128,7 @@ struct AntennaTestView: View {
             Label("Antenna A/B Test", systemImage: "antenna.radiowaves.left.and.right").font(.title2.bold())
             Text("Measure antenna A, swap to antenna B, then repeat the same channels. Keep the same receiver and test location.")
                 .foregroundStyle(.secondary)
+            ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: session.antennaReceiver)
             HStack {
                 Picker("Channel list", selection: $plan) {
                     ForEach(AntennaPlan.allCases) { Text($0.rawValue).tag($0) }
@@ -131,9 +141,9 @@ struct AntennaTestView: View {
                 if running {
                     Button("Stop Test", action: session.cancelScan)
                 } else {
-                    Button(hasA ? "Redo A" : "Run A") { session.measureAntenna(plan, second: false) }
+                    Button(hasA ? "Redo A" : "Run A") { measure(second: false) }
                         .disabled(session.scanning || plan.targets(pins: session.pinnedStations).isEmpty)
-                    Button(hasB ? "Redo B" : "Run B") { session.measureAntenna(plan, second: true) }
+                    Button(hasB ? "Redo B" : "Run B") { measure(second: true) }
                         .buttonStyle(.borderedProminent)
                         .disabled(session.scanning || !hasA)
                 }
@@ -169,6 +179,13 @@ struct AntennaTestView: View {
     private struct Bar: Identifiable {
         let id: String
         let margin: Float
+    }
+
+    private func measure(second: Bool) {
+        let device = session.receiverForAntennaTest(plan, second: second, requestedID: receiverChoice.requestedID)
+        receiverChoice.run(on: device, session: session) { id in
+            session.measureAntenna(plan, second: second, receiverID: id)
+        }
     }
 
     private func comparisonChart(_ target: AntennaTarget) -> some View {

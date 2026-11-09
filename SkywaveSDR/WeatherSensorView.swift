@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct WeatherSensorView: View {
+    @State private var receiverChoice = ServiceReceiverChoice()
     @ObservedObject var session: RadioSession
     @StateObject private var receiver = WeatherSensorReceiver()
     @AppStorage("weatherSensorDecoderPath") private var decoderPath = ""
@@ -141,15 +142,19 @@ struct WeatherSensorView: View {
                     Button("Listen", systemImage: "dot.radiowaves.left.and.right") {
                         guard let decoder else { return }
                         let selectedBand = band
-                        selection = nil
-                        listeningTask = Task {
-                            await receiver.start(band: selectedBand, decoder: decoder, session: session)
+                        receiverChoice.external(session: session) { id in
+                            selection = nil
+                            listeningTask = Task {
+                                await receiver.start(band: selectedBand, decoder: decoder, session: session, receiverID: id)
+                            }
                         }
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(decoder == nil || session.externalReceiverName != nil)
+                    .disabled(decoder == nil || session.scanning)
                 }
             }
+            ServiceReceiverPicker(session: session, choice: $receiverChoice,
+                                  assigned: session.externalReceiver(for: "Backyard Weather Sensors"), rtlOnly: true)
             if let otherReceiver = session.externalReceiverName, otherReceiver != "Backyard Weather Sensors" {
                 Label("\(otherReceiver) is using the USB receiver.", systemImage: "exclamationmark.circle")
                     .foregroundStyle(.orange)

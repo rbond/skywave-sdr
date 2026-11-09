@@ -42,7 +42,7 @@ final class PinnedStationDatabase {
                 guard sqlite3_step(query) == SQLITE_ROW else { throw databaseError() }
                 return sqlite3_column_int(query, 0)
             }
-            guard version <= 2 else {
+            guard version <= 3 else {
                 throw RadioError.message("The pinned stations database was created by a newer Skywave version.")
             }
             if version == 0 {
@@ -63,19 +63,24 @@ final class PinnedStationDatabase {
                         name TEXT NOT NULL COLLATE NOCASE UNIQUE CHECK (length(trim(name)) > 0)
                     );
                     INSERT INTO location_profiles (id, name) VALUES (\(LocationProfile.defaultID), 'Default');
+                    """)
+            }
+            if version < 3 {
+                let profile = version < 2 ? String(LocationProfile.defaultID) : "profile_id"
+                try execute("""
                     ALTER TABLE pinned_stations RENAME TO previous_pinned_stations;
                     CREATE TABLE pinned_stations (
                         position INTEGER PRIMARY KEY,
                         profile_id INTEGER NOT NULL REFERENCES location_profiles(id),
-                        frequency_hz INTEGER NOT NULL CHECK (frequency_hz BETWEEN 500000 AND 1766000000),
+                        frequency_hz INTEGER NOT NULL CHECK (frequency_hz BETWEEN 1000 AND 2000000000),
                         mode TEXT NOT NULL,
                         name TEXT NOT NULL CHECK (length(trim(name)) > 0),
                         UNIQUE (profile_id, frequency_hz, mode)
                     );
                     INSERT INTO pinned_stations (position, profile_id, frequency_hz, mode, name)
-                        SELECT position, \(LocationProfile.defaultID), frequency_hz, mode, name FROM previous_pinned_stations;
+                        SELECT position, \(profile), frequency_hz, mode, name FROM previous_pinned_stations;
                     DROP TABLE previous_pinned_stations;
-                    PRAGMA user_version = 2;
+                    PRAGMA user_version = 3;
                     """)
             }
             if version == 0, let legacyData {

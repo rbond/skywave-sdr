@@ -5,12 +5,17 @@ struct FMScanView: View {
     @ObservedObject var session: RadioSession
     @State private var threshold = 12.0
     @State private var dwell = 6.0
-    @State private var hasReceiver = false
+    @State private var receiverChoice = ServiceReceiverChoice()
+    private let owner = "Broadcast FM"
+    private var scanning: Bool { session.activeBand == .fm }
+    private var listening: Bool { session.channelReceiver(owner: owner) != nil }
     @State private var selection: UInt32?
     var body: some View {
         VStack(alignment:.leading,spacing:14) {
             Text("Broadcast FM Scan").font(.title2.bold())
-            Text("US FM band · One tuner: listening pauses while scanning and resumes afterward.").foregroundStyle(.secondary)
+            Text("US FM band · 88.1–107.9 MHz · RDS and stereo detection").foregroundStyle(.secondary)
+            ServiceReceiverPicker(session: session, choice: $receiverChoice,
+                                  assigned: scanning || listening ? session.assignedReceiver : nil)
             HStack {
                 Text("Signal threshold")
                 Slider(value:$threshold,in:6...25,step:1).frame(width:140)
@@ -20,11 +25,16 @@ struct FMScanView: View {
                     Text("3 seconds").tag(3.0); Text("6 seconds").tag(6.0); Text("12 seconds").tag(12.0)
                 }.labelsHidden().frame(width:120)
                 Spacer()
-                Button(session.scanning && session.activeBand == .fm ? "Stop Scan" : "Start Scan") {
-                    if session.scanning { session.cancelScan() }
-                    else { session.startScan(threshold:Float(threshold),rdsSeconds:dwell) }
+                Button(scanning ? "Stop Scan" : "Start Scan") {
+                    if scanning { session.cancelScan() }
+                    else {
+                        let device = session.receiverForBroadcastScan(.fm, requestedID: receiverChoice.requestedID)
+                        receiverChoice.run(on: device, session: session) { id in
+                            session.startScan(threshold: Float(threshold), rdsSeconds: dwell, receiverID: id)
+                        }
+                    }
                 }.buttonStyle(.borderedProminent)
-                .disabled((session.scanning && session.activeBand != .fm) || (!session.scanning && !hasReceiver))
+                .disabled(!scanning && (session.scanning || session.availableReceivers.isEmpty))
             }
             ProgressView(value:session.progress)
             Text(session.scanStatus).font(.callout)
@@ -43,14 +53,21 @@ struct FMScanView: View {
                 Text("Signal is an estimate. Candidates may include interference; RDS confirms a broadcast identity.")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("Listen to Selected") { if let selection { session.listen(selection) } }
-                    .disabled(session.scanning || selection == nil)
+                if listening {
+                    ChannelAudioControls(session: session, owner: owner)
+                    Button("Stop Listening") { session.stopChannel(owner: owner) }
+                }
+                Button("Listen to Selected") {
+                    guard let selection else { return }
+                    let device = session.receiverForChannel(selection, mode: .broadcastFM, owner: owner,
+                                                            requestedID: receiverChoice.requestedID)
+                    receiverChoice.run(on: device, session: session, continuing: listening) { id in
+                        session.listenOnChannel(selection, mode: .broadcastFM, owner: owner, receiverID: id)
+                    }
+                }
+                .disabled((session.scanning && !listening) || selection == nil)
             }
         }.padding(20).frame(minWidth:1000,minHeight:530)
-        .onAppear { hasReceiver = !session.radio.snapshot().devices.isEmpty }
-        .onReceive(Timer.publish(every:0.5,on:.main,in:.common).autoconnect()) { _ in
-            hasReceiver = !session.radio.snapshot().devices.isEmpty
-        }
-        .onDisappear { if session.activeBand == .fm { session.cancelScan() } }
+        .onDisappear { if scanning || listening { session.cancelScan() } }
     }
 }

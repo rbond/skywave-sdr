@@ -78,6 +78,7 @@ private final class VDLArchive: ObservableObject {
 
 @MainActor
 struct VDLInboxView: View {
+    @State private var receiverChoice = ServiceReceiverChoice()
     @ObservedObject var session: RadioSession
     @StateObject private var receiver = AviationDataReceiver()
     @StateObject private var archive = VDLArchive()
@@ -122,14 +123,18 @@ struct VDLInboxView: View {
                 Button(receiver.active ? "Stop Listening" : "Start Listening") {
                     if receiver.active { receiver.stop() }
                     else {
-                        receiver.start(.datalink, folder: helperFolder, session: session) { lines in
-                            archive.add(lines.compactMap { VDLMessage.decode($0, source: "Received") })
+                        receiverChoice.external(session: session) { id in
+                            receiver.start(.datalink, folder: helperFolder, session: session, receiverID: id) { lines in
+                                archive.add(lines.compactMap { VDLMessage.decode($0, source: "Received") })
+                            }
                         }
                     }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(session.scanning && !receiver.active)
             }
+            ServiceReceiverPicker(session: session, choice: $receiverChoice,
+                                  assigned: session.externalReceiver(for: AviationDataMode.datalink.name), rtlOnly: true)
             Text(receiver.status).font(.callout).foregroundStyle(.secondary)
             if !importStatus.isEmpty { Text(importStatus).font(.callout).foregroundStyle(.secondary) }
             if let error = archive.storageError { Text(error).font(.callout).foregroundStyle(.orange) }

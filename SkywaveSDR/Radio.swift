@@ -1,14 +1,45 @@
 import Foundation
-import Darwin
 
-private typealias RTLCancel = @convention(c) (OpaquePointer) -> Int32
-private typealias RTLCallback = @convention(c) (UnsafeMutablePointer<UInt8>?, UInt32, UnsafeMutableRawPointer?) -> Void
-private final class RTLStreamContext {
-    let receive: (UnsafeMutablePointer<UInt8>, Int) -> Void
-    init(_ receive: @escaping (UnsafeMutablePointer<UInt8>, Int) -> Void) { self.receive = receive }
+enum ReceiverFamily: Equatable, Sendable {
+    case rtlSDR, sdrplay
+
+    var frequencyRange: ClosedRange<UInt32> {
+        switch self {
+        case .rtlSDR: 500_000...1_766_000_000
+        case .sdrplay: 1_000...2_000_000_000
+        }
+    }
+
+    func supports(_ mode: ReceiverMode) -> Bool {
+        self == .rtlSDR || mode != .ais
+    }
 }
 
-struct RadioDevice: Identifiable, Sendable { let id: UInt32; let name: String }
+enum ReceiverAntenna: Int32, CaseIterable, Sendable {
+    case a, b, highZ
+
+    var label: String {
+        switch self {
+        case .a: "Antenna A"
+        case .b: "Antenna B"
+        case .highZ: "High-Z (up to 30 MHz)"
+        }
+    }
+}
+
+struct RadioDevice: Identifiable, Equatable, Sendable {
+    let id: UInt32
+    let name: String
+    let family: ReceiverFamily
+    let identity: String
+
+    init(id: UInt32, name: String, family: ReceiverFamily = .rtlSDR, identity: String? = nil) {
+        self.id = id
+        self.name = name
+        self.family = family
+        self.identity = identity ?? "rtl:\(id):\(name)"
+    }
+}
 struct RadioSnapshot: Sendable {
     var devices: [RadioDevice] = []
     var status = "Ready to discover receivers"
@@ -45,6 +76,8 @@ protocol RadioSource: Sendable {
     func snapshot() -> RadioSnapshot
 }
 protocol ScanRadio: RadioSource {
+    func setAntenna(_ antenna: ReceiverAntenna)
+    func setMonitoringAudio(_ enabled: Bool)
     func setCBSquelch(_ threshold: Float)
     func startReplay()
     func goLive()
@@ -65,6 +98,8 @@ protocol ScanRadio: RadioSource {
     func tune(_ frequency: UInt32, mode: ReceiverMode?)
 }
 extension ScanRadio { func setCBSquelch(_ threshold: Float) {}
+    func setAntenna(_ antenna: ReceiverAntenna) {}
+    func setMonitoringAudio(_ enabled: Bool) {}
     func startReplay() {}
     func goLive() {}
     func setRFMeasurement(_ enabled: Bool) {}
@@ -74,8 +109,11 @@ extension ScanRadio { func setCBSquelch(_ threshold: Float) {}
     func setTransmissionCapture(_ enabled: Bool) {}
     func transmissionCapture(epoch: Int) -> TransmissionCapture? { nil }
     func setPersonalSquelch(_ threshold: Float) {} }
-final class RTLRadio: ScanRadio, @unchecked Sendable {
+final class ReceiverRadio: ScanRadio, @unchecked Sendable {
+    private let backend: any IQReceiverBackend
+    private var monitorAudio: Bool
     private let queue = DispatchQueue(label: "skywave.radio", qos: .userInitiated)
+    private let discoveryQueue = DispatchQueue(label: "skywave.radio.discovery", qos: .userInitiated)
     private let lock = NSLock()
     private var state = RadioSnapshot()
     private var stopping = false
@@ -84,6 +122,13 @@ final class RTLRadio: ScanRadio, @unchecked Sendable {
     private var audioTapForEpoch: (epoch: Int, receive: @Sendable ([Float], Date) -> Void)?
     private var captureTransmissions = false
     private var activeTransmissionCapture: (epoch: Int, buffer: TransmissionCapture)?
+
+    init(backend: any IQReceiverBackend = USBReceivers(), monitorAudio: Bool = true) {
+        self.backend = backend
+        self.monitorAudio = monitorAudio
+    }
+    func independentReceiver() -> ReceiverRadio { ReceiverRadio(backend: backend, monitorAudio: false) }
+    func setMonitoringAudio(_ enabled: Bool) { lock.withLock { monitorAudio = enabled } }
 
     func setTransmissionCapture(_ enabled: Bool) {
         lock.lock(); defer { lock.unlock() }
@@ -120,8 +165,10 @@ final class RTLRadio: ScanRadio, @unchecked Sendable {
         lock.unlock()
         playback?.goLive()
     }
-    private var activeHandle: OpaquePointer?
-    private var cancelStream: RTLCancel?
+    private var activeConnection: (any IQReceiverConnection)?
+    private var activeDeviceID: UInt32?
+    private var antenna = ReceiverAntenna.a
+    func setAntenna(_ antenna: ReceiverAntenna) { lock.lock(); self.antenna = antenna; lock.unlock() }
     private var requestedHDProgram: UInt32 = 0
     func selectHDProgram(_ value: UInt32) { lock.lock(); requestedHDProgram = value; lock.unlock() }
     private var requestedMode: ReceiverMode = .broadcastFM
@@ -154,30 +201,28 @@ final class RTLRadio: ScanRadio, @unchecked Sendable {
         lock.lock(); audioVolume = volume; audioMuted = muted; lock.unlock()
         if muted { goLive() }
     }
-    private var library: UnsafeMutableRawPointer?
     private func update(_ body: (inout RadioSnapshot) -> Void) { lock.lock(); defer { lock.unlock() }; body(&state) }
     func snapshot() -> RadioSnapshot { lock.lock(); defer { lock.unlock() }; return state }
-    private func symbol<T>(_ name: String, _ type: T.Type) throws -> T {
-        if library == nil,
-           let url = Bundle.main.privateFrameworksURL?.appendingPathComponent("librtlsdr.0.dylib") {
-            library = dlopen(url.path, RTLD_NOW | RTLD_LOCAL)
-        }
-        guard let library else {
-            throw RadioError.message("Skywave’s bundled USB driver couldn’t load. Check that you’re running the complete app on a supported Mac.")
-        }
-        guard let pointer = dlsym(library, name) else {
-            throw RadioError.message("Skywave’s bundled USB driver is missing a required function.")
-        }
-        return unsafeBitCast(pointer, to: type)
-    }
     func discover() {
-        queue.async { [self] in
+        discoveryQueue.async { [self] in
             do {
-                let count = try symbol("rtlsdr_get_device_count", (@convention(c) () -> UInt32).self)
-                let name = try symbol("rtlsdr_get_device_name", (@convention(c) (UInt32) -> UnsafePointer<CChar>?).self)
-                let devices = (0..<count()).map { RadioDevice(id: $0, name: name($0).map { String(cString: $0) } ?? "RTL-SDR") }
-                update { $0.devices = devices; $0.status = devices.isEmpty ? "No RTL-SDR found. Check USB connection." : "Select a receiver and start reception" }
-            } catch { update { $0.status = error.localizedDescription } }
+                let devices = try backend.discover()
+                update { state in
+                    let active = state.devices.first { $0.id == activeDeviceID }
+                    state.devices = devices
+                    if let active, !devices.contains(where: { $0.id == active.id }) {
+                        state.devices.append(active)
+                        state.devices.sort { $0.id < $1.id }
+                    }
+                    if !state.running {
+                        state.status = devices.isEmpty ? "No supported receiver found. Check the USB connection." : "Select a receiver and start reception"
+                    }
+                }
+            } catch {
+                update { state in
+                    if !state.running { state.devices = []; state.status = error.localizedDescription }
+                }
+            }
         }
     }
     func tune(_ frequency: UInt32, mode: ReceiverMode? = nil) { lock.lock(); requestedFrequency = frequency; if let mode { requestedMode = mode }; lock.unlock() }
@@ -185,29 +230,22 @@ final class RTLRadio: ScanRadio, @unchecked Sendable {
     func stop() {
         lock.lock(); defer { lock.unlock() }
         stopping = true
-        if let handle = activeHandle, let cancel = cancelStream { _ = cancel(handle) }
+        activeConnection?.cancel()
     }
     func start(device: UInt32, frequency: UInt32) {
         lock.lock()
         guard !state.running else { lock.unlock(); return }
         state.hd = HDInfo(); state.stereoLocked = false; state.rds = RDSInfo(); state.running = true; stopping = false; requestedFrequency = frequency
+        activeDeviceID = device
+        let selectedAntenna = antenna
         lock.unlock()
         queue.async { [self] in
-            var handle: OpaquePointer?
             do {
-                let open = try symbol("rtlsdr_open", (@convention(c) (UnsafeMutablePointer<OpaquePointer?>, UInt32) -> Int32).self)
-                let close = try symbol("rtlsdr_close", (@convention(c) (OpaquePointer) -> Int32).self)
-                let rate = try symbol("rtlsdr_set_sample_rate", (@convention(c) (OpaquePointer, UInt32) -> Int32).self)
-                let frequencySetter = try symbol("rtlsdr_set_center_freq", (@convention(c) (OpaquePointer, UInt32) -> Int32).self)
-                let gain = try symbol("rtlsdr_set_tuner_gain_mode", (@convention(c) (OpaquePointer, Int32) -> Int32).self)
-                let reset = try symbol("rtlsdr_reset_buffer", (@convention(c) (OpaquePointer) -> Int32).self)
-                let read = try symbol("rtlsdr_read_async", (@convention(c) (OpaquePointer, RTLCallback?, UnsafeMutableRawPointer?, UInt32, UInt32) -> Int32).self)
-                let cancel = try symbol("rtlsdr_cancel_async", RTLCancel.self)
-                guard open(&handle, device) == 0, let handle else { throw RadioError.message("Cannot open receiver. Quit other SDR apps, reconnect the USB receiver, then retry.") }
-                lock.lock(); activeHandle = handle; cancelStream = cancel; lock.unlock()
+                let connection = try backend.open(device: device, antenna: selectedAntenna)
+                lock.lock(); activeConnection = connection; lock.unlock()
                 defer {
-                    lock.lock(); activeHandle = nil; cancelStream = nil; lock.unlock()
-                    _ = close(handle)
+                    lock.lock(); activeConnection = nil; lock.unlock()
+                    connection.close()
                 }
                 while true {
                     lock.lock()
@@ -218,10 +256,7 @@ final class RTLRadio: ScanRadio, @unchecked Sendable {
                     lock.unlock()
                     if quit { break }
                     let inputRate = currentMode.radioRate
-                    guard rate(handle,inputRate) == 0, gain(handle,0) == 0,
-                          frequencySetter(handle,tuned+currentMode.tunerOffset) == 0, reset(handle) == 0 else {
-                        throw RadioError.message("Receiver configuration failed")
-                    }
+                    try connection.configure(frequency: tuned + currentMode.tunerOffset, sampleRate: inputRate)
                     let isAircraft = currentMode == .adsb
                     let isAIS = currentMode == .ais
                     let hasAudio = !isAircraft && !isAIS
@@ -231,7 +266,7 @@ final class RTLRadio: ScanRadio, @unchecked Sendable {
                     lock.unlock()
                     let transmission = shouldCaptureTransmissions
                         ? TransmissionCapture(sampleRate: Int(currentMode.audioRate)) : nil
-                    let playback = hasAudio ? RadioAudio(sampleRate: currentMode.audioRate, replaySeconds: captureReplay ? 60 : 0) : nil
+                    let playback = hasAudio && lock.withLock({ monitorAudio }) ? RadioAudio(sampleRate: currentMode.audioRate, replaySeconds: captureReplay ? 60 : 0) : nil
                     try playback?.start()
                     lock.lock()
                     activePlayback = playback
@@ -270,7 +305,7 @@ final class RTLRadio: ScanRadio, @unchecked Sendable {
                         $0.replaySeconds = 0; $0.replaying = false
                         $0.status = "Receiving · \(currentMode.rawValue) · automatic gain"
                     }
-                    let context = RTLStreamContext { [self] pointer, length in
+                    let receive: (UnsafeMutablePointer<UInt8>, Int) -> Bool = { [self] pointer, length in
                         lock.lock()
                         let shouldCancel = stopping || requestedFrequency != tuned || requestedMode != currentMode || requestedEpoch != epoch
                         currentVolume = (audioMuted || scanMuted) ? 0 : audioVolume
@@ -281,8 +316,8 @@ final class RTLRadio: ScanRadio, @unchecked Sendable {
                         let program = requestedHDProgram
                         let audioTap = audioTapForEpoch.flatMap { $0.epoch == epoch ? $0.receive : nil }
                         lock.unlock()
-                        if shouldCancel { _ = cancel(handle); return }
-                        guard length >= 2048, length % 2 == 0 else { return }
+                        if shouldCancel { return false }
+                        guard length >= 2048, length % 2 == 0 else { return true }
                         let receivedAt = audioTap.map { _ in Date() }
                         let bytes = Array(UnsafeBufferPointer(start:pointer,count:length))
                         if !hasAudio {
@@ -307,10 +342,9 @@ final class RTLRadio: ScanRadio, @unchecked Sendable {
                                 }
                                 lastFrame = now
                             }
-                            return
+                            return true
                         }
-                        guard let playback else { return }
-                        if !captureReplay && shouldCaptureReplay {
+                        if let playback, !captureReplay && shouldCaptureReplay {
                             playback.enableReplay()
                             captureReplay = true
                         }
@@ -319,7 +353,7 @@ final class RTLRadio: ScanRadio, @unchecked Sendable {
                         if let hd {
                             hd.select(program)
                             do { try hd.process(bytes) }
-                            catch { streamError = error; _ = cancel(handle); return }
+                            catch { streamError = error; return false }
                         } else {
                             decoder.forceMono = mono
                             var audio=decoder.process(bytes,count:length)
@@ -331,7 +365,7 @@ final class RTLRadio: ScanRadio, @unchecked Sendable {
                                 carrierMargin=currentMode.isPersonalFM ? VoiceSignalMeter.margin(detailed) : AMScanSignal.margin(detailed)
                                 audio=squelch.process(audio,margin:carrierMargin,threshold:threshold)
                             }
-                            playback.write(audio,volume:currentVolume)
+                            playback?.write(audio,volume:currentVolume)
                         }
                         let processingMS = (ProcessInfo.processInfo.systemUptime-processingStart)*1000
                         if Date().timeIntervalSince(lastFrame) > 0.05 {
@@ -340,7 +374,7 @@ final class RTLRadio: ScanRadio, @unchecked Sendable {
                                 activitySpectrum = Self.spectrum(bytes, fftSize: 8192, binCount: 8192)
                             }
                             let amMargin = currentMode == .broadcastAM ? AMScanSignal.margin(activitySpectrum) : carrierMargin
-                            let audioStats = playback.stats()
+                            let audioStats = playback?.stats() ?? AudioBufferStats()
                             let reading: RFReading?
                             if measure {
                                 let wide = currentMode == .broadcastFM || currentMode == .hdRadio
@@ -362,23 +396,20 @@ final class RTLRadio: ScanRadio, @unchecked Sendable {
                             }
                             lastFrame = Date()
                         }
+                        return true
                     }
-                    let result = withExtendedLifetime(context) {
-                        read(handle,{ pointer,length,opaque in
-                            guard let pointer, let opaque else { return }
-                            Unmanaged<RTLStreamContext>.fromOpaque(opaque).takeUnretainedValue().receive(pointer,Int(length))
-                        },Unmanaged.passUnretained(context).toOpaque(),16,131072)
-                    }
+                    let result = Result { try connection.read(receive) }
                     if let streamError { throw streamError }
                     lock.lock()
                     let finished = stopping, retune = requestedFrequency != tuned || requestedMode != currentMode || requestedEpoch != epoch
                     lock.unlock()
                     if finished { break }
-                    guard result == 0, retune else { throw RadioError.message("USB stream ended (\(result)). Check the receiver connection.") }
+                    try result.get()
+                    guard retune else { throw RadioError.message("Receiver stream ended. Check the USB connection.") }
                 }
                 update { $0.status = "Reception stopped" }
             } catch { update { $0.status = error.localizedDescription } }
-            update { $0.running = false }
+            update { state in activeDeviceID = nil; state.running = false }
         }
     }
     // Windowed complex FFT. Values are relative dBFS, not calibrated RF power.

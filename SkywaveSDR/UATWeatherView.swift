@@ -83,6 +83,7 @@ private final class UATWeatherStore: ObservableObject {
 
 @MainActor
 struct UATWeatherView: View {
+    @State private var receiverChoice = ServiceReceiverChoice()
     @ObservedObject var session: RadioSession
     @StateObject private var receiver = AviationDataReceiver()
     @StateObject private var weather = UATWeatherStore()
@@ -122,17 +123,21 @@ struct UATWeatherView: View {
                 Button(receiver.active ? "Stop Listening" : "Start Listening") {
                     if receiver.active { receiver.stop() }
                     else {
-                        if weather.source != "Live" { weather.reset("Live") }
-                        importStatus = ""
-                        receiver.start(.weather, folder: helperFolder, session: session) { lines in
-                            let received = Date()
-                            weather.ingest(lines.compactMap { UATDecoder.decode($0, received: received) }, now: received)
+                        receiverChoice.external(session: session) { id in
+                            if weather.source != "Live" { weather.reset("Live") }
+                            importStatus = ""
+                            receiver.start(.weather, folder: helperFolder, session: session, receiverID: id) { lines in
+                                let received = Date()
+                                weather.ingest(lines.compactMap { UATDecoder.decode($0, received: received) }, now: received)
+                            }
                         }
                     }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(session.scanning && !receiver.active)
             }
+            ServiceReceiverPicker(session: session, choice: $receiverChoice,
+                                  assigned: session.externalReceiver(for: AviationDataMode.weather.name), rtlOnly: true)
             Text(receiver.status).font(.callout).foregroundStyle(.secondary)
             if !importStatus.isEmpty { Text(importStatus).font(.callout).foregroundStyle(.secondary) }
             HSplitView {

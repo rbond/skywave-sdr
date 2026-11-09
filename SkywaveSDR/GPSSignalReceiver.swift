@@ -60,12 +60,12 @@ final class GPSSignalReceiver: ObservableObject {
     private var stopping = false
 
     func start(executable: URL, session: RadioSession, input: URL? = nil,
-               format: GPSSignalIQFormat = .cs8, rate: Double = 2.4, gain: Int = 30) {
+               format: GPSSignalIQFormat = .cs8, rate: Double = 2.4, gain: Int = 30, receiverID: UInt32? = nil) {
         guard !busy else { return }
         let live = input == nil
         if live {
-            let devices = session.radio.snapshot().devices
-            guard devices.count == 1, devices.first?.id == session.selectedDevice else {
+            let devices = session.radio.snapshot().devices.filter { $0.family == .rtlSDR }
+            guard devices.count == 1, session.receiverForExternal(receiverID) != nil else {
                 session.radio.discover()
                 showError("Connect and select one RTL-SDR for GPS reception.")
                 return
@@ -93,7 +93,7 @@ final class GPSSignalReceiver: ObservableObject {
                 run = nil
             }
             if live {
-                acquired = await session.releaseForExternalReceiver("GPS Signal Lab")
+                acquired = await session.releaseForExternalReceiver("GPS Signal Lab", receiverID: receiverID)
                 guard acquired else {
                     if stopping { status = "GPS reception stopped." }
                     else { showError("The USB receiver is busy. Stop the other receiver mode and try again.") }

@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct WeatherFaxView: View {
+    @State private var receiverChoice = ServiceReceiverChoice()
     @ObservedObject var session: RadioSession
     @State private var stationID = WeatherFaxStation.allCases[0].id
     @State private var carrier = WeatherFaxStation.allCases[0].carriers[0]
@@ -34,11 +35,16 @@ struct WeatherFaxView: View {
                 Spacer()
                 Button(listening ? "Stop Listening" : "Start Listening",
                        systemImage: listening ? "stop.fill" : "dot.radiowaves.left.and.right") {
-                    if listening { session.stopWeatherFax() } else { start() }
+                    if listening { session.stopWeatherFax() }
+                    else {
+                        receiverChoice.tune(carrier - 1_900, mode: .amateurUSB, session: session) { id in start(receiverID: id) }
+                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(!listening && (session.scanning || scheduled != nil))
             }
+            ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: listening ? session.assignedReceiver : nil)
+                .disabled(scheduled != nil)
             HStack {
                 Picker("Station", selection: $stationID) {
                     ForEach(WeatherFaxStation.allCases) { item in
@@ -134,14 +140,14 @@ struct WeatherFaxView: View {
         return formatter.string(from: date)
     }
 
-    private func start(scheduledCapture: Bool = false) {
+    private func start(receiverID: UInt32?, scheduledCapture: Bool = false) {
         let token = UUID()
         let next = WeatherFaxDecoder { event in
             Task { @MainActor in
                 if run == token { handle(event) }
             }
         }
-        guard session.startWeatherFax(frequency: carrier - 1_900, onAudio: { samples, _ in next.append(samples) }) else {
+        guard session.startWeatherFax(frequency: carrier - 1_900, receiverID: receiverID, onAudio: { samples, _ in next.append(samples) }) else {
             status = session.weatherFaxStatus
             return
         }
@@ -165,7 +171,12 @@ struct WeatherFaxView: View {
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             scheduled = nil
             scheduledTime = nil
-            start(scheduledCapture: true)
+            let device = session.receiverForTuning(carrier - 1_900, mode: .amateurUSB, requestedID: receiverChoice.requestedID)
+            if let device, device.id == session.listeningReceiver?.id, session.radio.snapshot().running {
+                status = "Scheduled capture skipped because its receiver was in use."
+                return
+            }
+            start(receiverID: device?.id ?? receiverChoice.requestedID, scheduledCapture: true)
         }
         status = "Scheduled for \(utc(next)). Leave this window open."
     }
