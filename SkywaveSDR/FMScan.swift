@@ -55,24 +55,78 @@ struct PinnedStation: Codable, Identifiable {
 @MainActor
 final class RadioSession: ObservableObject {
     let radio: any ScanRadio
+    private let preferences: UserDefaults
+    private static let activeProfileKey = "ActiveLocationProfile"
     private var pinDatabase: PinnedStationDatabase?
+    @Published private(set) var locationProfiles: [LocationProfile] = []
+    @Published private(set) var activeProfileID = LocationProfile.defaultID
     @Published private(set) var pinnedStations: [PinnedStation] = []
     @Published private(set) var pinError: String?
+
+    var activeProfile: LocationProfile? { locationProfiles.first { $0.id == activeProfileID } }
 
     init(radio: any ScanRadio = RTLRadio(), preferences: UserDefaults = .standard, pinDatabaseURL: URL? = nil,
          transmissionFolder: URL? = nil, channelActivityURL: URL? = nil) {
         self.radio = radio
+        self.preferences = preferences
         transmissionInbox = TransmissionInbox(folder: transmissionFolder)
         channelActivity = ChannelActivityLog(url: channelActivityURL,
                                              inMemory: pinDatabaseURL != nil && channelActivityURL == nil)
         do {
             let url = try pinDatabaseURL ?? PinnedStationDatabase.defaultURL()
             let database = try PinnedStationDatabase(url: url, legacyData: preferences.data(forKey: "PinnedStations"))
-            pinnedStations = try database.load()
+            let profiles = try database.loadProfiles()
+            let savedID = Int64(preferences.integer(forKey: Self.activeProfileKey))
+            let id = profiles.contains { $0.id == savedID } ? savedID : LocationProfile.defaultID
+            pinnedStations = try database.load(profileID: id)
+            locationProfiles = profiles
+            activeProfileID = id
             pinDatabase = database
         } catch {
             pinError = "Couldn’t load pinned stations. \(error.localizedDescription)"
         }
+    }
+
+    func selectProfile(_ id: Int64) {
+        guard activeBand != .pins, id != activeProfileID, let pinDatabase,
+              locationProfiles.contains(where: { $0.id == id }) else { return }
+        do {
+            let pins = try pinDatabase.load(profileID: id)
+            activateProfile(id, pins: pins)
+        } catch {
+            pinError = "Couldn’t load the profile. \(error.localizedDescription)"
+        }
+    }
+
+    func createProfile(name: String) throws {
+        guard activeBand != .pins else { throw RadioError.message("Stop scanning pins before changing profiles.") }
+        guard let pinDatabase else { throw RadioError.message("The pinned stations database is unavailable.") }
+        let profile = try pinDatabase.createProfile(name: validProfileName(name))
+        locationProfiles.append(profile)
+        activateProfile(profile.id, pins: [])
+    }
+
+    func renameProfile(_ id: Int64, to name: String) throws {
+        guard let pinDatabase else { throw RadioError.message("The pinned stations database is unavailable.") }
+        guard let index = locationProfiles.firstIndex(where: { $0.id == id }) else {
+            throw RadioError.message("This profile is unavailable.")
+        }
+        let name = try validProfileName(name)
+        try pinDatabase.renameProfile(id, to: name)
+        locationProfiles[index] = LocationProfile(id: id, name: name)
+    }
+
+    private func validProfileName(_ name: String) throws -> String {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !name.contains("\0") else { throw RadioError.message("Enter a profile name.") }
+        return name
+    }
+
+    private func activateProfile(_ id: Int64, pins: [PinnedStation]) {
+        pinnedStations = pins
+        activeProfileID = id
+        preferences.set(Int(id), forKey: Self.activeProfileKey)
+        pinError = nil
     }
 
     func isPinned(_ station: PinnedStation) -> Bool {
@@ -85,7 +139,7 @@ final class RadioSession: ObservableObject {
             if isPinned(station) {
                 try removePin(station.id)
             } else {
-                try pinDatabase.insert(station)
+                try pinDatabase.insert(station, profileID: activeProfileID)
                 pinnedStations.append(station)
             }
             pinError = nil
@@ -96,7 +150,7 @@ final class RadioSession: ObservableObject {
 
     func removePin(_ id: PinnedStation.ID) throws {
         guard let pinDatabase else { throw RadioError.message("The pinned stations database is unavailable.") }
-        try pinDatabase.remove(id)
+        try pinDatabase.remove(id, profileID: activeProfileID)
         pinnedStations.removeAll { $0.id == id }
         pinError = nil
     }
@@ -116,7 +170,7 @@ final class RadioSession: ObservableObject {
             throw RadioError.message("A station is already pinned at this frequency and mode.")
         }
         guard let pinDatabase else { throw RadioError.message("The pinned stations database is unavailable.") }
-        try pinDatabase.update(id, to: station)
+        try pinDatabase.update(id, to: station, profileID: activeProfileID)
         pinnedStations[index] = station
         pinError = nil
     }

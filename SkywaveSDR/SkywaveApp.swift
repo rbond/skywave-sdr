@@ -127,6 +127,7 @@ struct ReceiverView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     if let band = session.activeBand { scanBanner(band) }
                     if let name = session.externalReceiverName { externalReceiverBanner(name) }
+                    LocationProfileControls(session: session)
                     pinnedSection
                     tuningControls
                     if !session.scanning { stationDetails }
@@ -165,6 +166,7 @@ struct ReceiverView: View {
             }
         }
         .onDisappear { session.cancelScan(); radio.stop() }
+        .onChange(of: session.activeProfileID) { _, _ in pinRemovalError = nil }
         .onChange(of: session.tuneRequest) { _, request in
             guard let request else { return }
             mode = request.mode
@@ -316,7 +318,7 @@ struct ReceiverView: View {
                 Text(error).font(.caption).foregroundStyle(.orange).padding(.top, 6)
             }
             if session.pinnedStations.isEmpty && pinRemovalError == nil && session.pinError == nil {
-                Text("Pin a scan result or radio channel to keep it here.")
+                Text("Pin a scan result or radio channel to save it in this profile.")
                     .font(.caption).foregroundStyle(.secondary)
                     .padding(.top, 6)
             } else if !session.pinnedStations.isEmpty {

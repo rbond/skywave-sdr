@@ -80,7 +80,8 @@ final class FakeRadio: ScanRadio, @unchecked Sendable {
     }
 }
 @main struct ScanChecks {
-    @MainActor static func main() async {
+    @MainActor static func main() async throws {
+        try checkLocationProfiles()
         precondition(FMScanSignal.frequencies.count==100 && FMScanSignal.frequencies.first==88_100_000 && FMScanSignal.frequencies.last==107_900_000)
         precondition(FMScanSignal.margin([Float](repeating:-75,count:256))==0)
         var spur=[Float](repeating:-75,count:256); spur[128] = -10
@@ -367,6 +368,61 @@ final class FakeRadio: ScanRadio, @unchecked Sendable {
         print("PASS: shared volume/mute/squelch and CB channel routing")
         print("PASS: AM band plan, carrier detection with DC/adjacent interference, scan ownership, metadata isolation, restoration and result tuning")
         print("PASS: US band plan, signal/DC screening, RDS results, cancellation/settings restoration, stopped receiver restoration, failure cleanup")
+    }
+
+    private final class ProfilePreferences: UserDefaults {
+        private var selected = 0
+        override func integer(forKey defaultName: String) -> Int { selected }
+        override func set(_ value: Int, forKey defaultName: String) { selected = value }
+        override func data(forKey defaultName: String) -> Data? { nil }
+    }
+
+    @MainActor private static func checkLocationProfiles() throws {
+        let database = URL(fileURLWithPath: ".build/profiles-\(UUID().uuidString).sqlite")
+        let inbox = database.deletingPathExtension().appendingPathExtension("clips")
+        defer {
+            try? FileManager.default.removeItem(at: database)
+            try? FileManager.default.removeItem(at: inbox)
+        }
+        var handle: OpaquePointer?
+        precondition(sqlite3_open(database.path, &handle) == SQLITE_OK)
+        precondition(sqlite3_exec(handle, """
+            CREATE TABLE pinned_stations (position INTEGER PRIMARY KEY, frequency_hz INTEGER NOT NULL,
+                mode TEXT NOT NULL, name TEXT NOT NULL, UNIQUE (frequency_hz, mode));
+            INSERT INTO pinned_stations VALUES (3, 94900000, '\(ReceiverMode.broadcastFM.rawValue)', 'Home FM');
+            INSERT INTO pinned_stations VALUES (7, 810000, '\(ReceiverMode.broadcastAM.rawValue)', 'Home AM');
+            PRAGMA user_version = 1;
+            """, nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(handle)
+
+        let preferences = ProfilePreferences()
+        let session = RadioSession(radio: FakeRadio(), preferences: preferences, pinDatabaseURL: database, transmissionFolder: inbox)
+        precondition(session.activeProfile?.name == "Default")
+        precondition(session.pinnedStations.map(\.name) == ["Home FM", "Home AM"])
+        let marietta = session.activeProfileID
+        try session.renameProfile(marietta, to: "Marietta")
+        try session.createProfile(name: " Baltimore ")
+        precondition(session.activeProfile?.name == "Baltimore" && session.pinnedStations.isEmpty)
+        let baltimore = session.activeProfileID
+        do {
+            try session.createProfile(name: "marietta")
+            preconditionFailure("A duplicate profile name was accepted")
+        } catch {
+            precondition(session.activeProfileID == baltimore && session.locationProfiles.count == 2)
+        }
+        let pin = PinnedStation(frequency: 94_900_000, mode: .broadcastFM, name: "Baltimore FM")
+        session.togglePin(pin)
+        try session.editPin(pin.id, name: "Trip FM", frequencyMHz: "94.9", mode: .broadcastFM)
+        session.selectProfile(marietta)
+        precondition(session.pinnedStations.map(\.name) == ["Home FM", "Home AM"])
+        session.selectProfile(baltimore)
+        let reopened = RadioSession(radio: FakeRadio(), preferences: preferences, pinDatabaseURL: database, transmissionFolder: inbox)
+        precondition(reopened.activeProfileID == baltimore && reopened.pinnedStations.map(\.name) == ["Trip FM"])
+        try reopened.removePin(pin.id)
+        precondition(reopened.pinnedStations.isEmpty)
+        reopened.selectProfile(marietta)
+        precondition(reopened.activeProfile?.name == "Marietta" && reopened.pinnedStations.map(\.name) == ["Home FM", "Home AM"])
+        print("PASS: location profile migration, switching, independent pin edits, and relaunch")
     }
 
     @MainActor private static func checkChannelActivityStorage() async {

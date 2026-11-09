@@ -12,7 +12,13 @@ struct PinnedScanView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label("Scan My Pins", systemImage: "pin.circle").font(.title2.bold())
+            HStack {
+                Label("Scan My Pins", systemImage: "pin.circle").font(.title2.bold())
+                Spacer()
+                if let profile = session.activeProfile {
+                    Label(profile.name, systemImage: "mappin.circle").foregroundStyle(.secondary)
+                }
+            }
             Text("Skywave pauses for active signals and checks priority stations twice per rotation. A continuous station can keep the scanner listening.")
                 .foregroundStyle(.secondary)
             HStack {
@@ -64,6 +70,10 @@ struct PinnedScanView: View {
         }
         .padding(20)
         .frame(minWidth: 580, minHeight: 420)
+        .onChange(of: session.activeProfileID) { _, _ in
+            excluded.removeAll()
+            priority.removeAll()
+        }
         .onDisappear { if running { session.cancelScan() } }
     }
 }
