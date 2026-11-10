@@ -70,7 +70,10 @@ final class SDRplayReceiver: IQReceiverBackend, @unchecked Sendable {
 }
 
 private final class SDRplayConnection: IQReceiverConnection, @unchecked Sendable {
-    private enum Capture { case radio, television, sensors, gps, balloon }
+    private enum Capture {
+        case radio, television, sensors, balloon
+        case gps(biasT: Bool)
+    }
     private let handle: OpaquePointer
     private let antenna: ReceiverAntenna
     private var frequency: UInt32 = 0
@@ -111,9 +114,10 @@ private final class SDRplayConnection: IQReceiverConnection, @unchecked Sendable
         capture = .sensors
     }
 
-    func configureGPS() throws {
+    func configureGPS(biasT: Bool, gain _: Int) throws {
         guard antenna != .highZ else { throw RadioError.message("Choose Antenna A or B for GPS L1.") }
-        capture = .gps
+        guard !biasT || antenna == .b else { throw RadioError.message("Bias-T requires Antenna B.") }
+        capture = .gps(biasT: biasT)
     }
 
     func configureBalloon(frequency: UInt32) throws {
@@ -134,7 +138,7 @@ private final class SDRplayConnection: IQReceiverConnection, @unchecked Sendable
         case .radio: started = sky_rsp_start(handle, frequency, sampleRate * decimation, antenna.rawValue, decimation)
         case .television: started = sky_rsp_start_tv(handle, frequency, sampleRate, antenna.rawValue)
         case .sensors: started = sky_rsp_start_sensors(handle, frequency, antenna.rawValue)
-        case .gps: started = sky_rsp_start_gps(handle, antenna.rawValue)
+        case .gps(let biasT): started = sky_rsp_start_gps(handle, antenna.rawValue, biasT ? 1 : 0)
         case .balloon: started = sky_rsp_start_balloon(handle, frequency, antenna.rawValue)
         }
         if started == Int32(SKY_RSP_CANCELLED) { return }

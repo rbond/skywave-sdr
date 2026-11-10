@@ -69,7 +69,8 @@ final class AviationDataReceiver: ObservableObject {
         let id = UUID()
         runID = id
         launch = Task {
-            let acquired = await session.releaseForExternalReceiver(mode.name, receiverID: device.id)
+            let acquired = await session.releaseForExternalReceiver(mode.name, receiverID: device.id,
+                                                                    frequency: mode.frequency)
             guard acquired, let assigned = session.externalReceiverDevice else {
                 active = false
                 status = stopping ? "Reception stopped." : "The tuner is in use. Stop the current radio mode first."

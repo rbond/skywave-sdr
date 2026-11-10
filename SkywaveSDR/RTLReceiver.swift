@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 
 final class RTLReceiver: IQReceiverBackend, @unchecked Sendable {
+    static let gpsBiasTProductName = "Blog V4"
     private var library: UnsafeMutableRawPointer?
     private let lock = NSLock()
 
@@ -44,12 +45,16 @@ final class RTLReceiver: IQReceiverBackend, @unchecked Sendable {
         let reset = try symbol("rtlsdr_reset_buffer", RTLConnection.DeviceOperation.self)
         let read = try symbol("rtlsdr_read_async", RTLConnection.Read.self)
         let cancel = try symbol("rtlsdr_cancel_async", RTLConnection.DeviceOperation.self)
+        let usbStrings = try? symbol("rtlsdr_get_usb_strings", RTLConnection.USBStrings.self)
+        let tunerGain = try? symbol("rtlsdr_set_tuner_gain", RTLConnection.SetGain.self)
+        let biasT = try? symbol("rtlsdr_set_bias_tee", RTLConnection.SetGain.self)
         var handle: OpaquePointer?
         guard open(&handle, device) == 0, let handle else {
             throw RadioError.message("Cannot open RTL-SDR. Quit other SDR apps, reconnect the USB receiver, then retry.")
         }
         return RTLConnection(handle: handle, close: close, rate: rate, tune: tune, gain: gain,
-                             reset: reset, read: read, cancel: cancel)
+                             reset: reset, read: read, cancel: cancel, usbStrings: usbStrings,
+                             tunerGain: tunerGain, biasT: biasT)
     }
 
     deinit { if let library { dlclose(library) } }
@@ -59,6 +64,8 @@ private final class RTLConnection: IQReceiverConnection, @unchecked Sendable {
     typealias DeviceOperation = @convention(c) (OpaquePointer) -> Int32
     typealias SetUnsigned = @convention(c) (OpaquePointer, UInt32) -> Int32
     typealias SetGain = @convention(c) (OpaquePointer, Int32) -> Int32
+    typealias USBStrings = @convention(c) (OpaquePointer, UnsafeMutablePointer<CChar>?,
+                                           UnsafeMutablePointer<CChar>?, UnsafeMutablePointer<CChar>?) -> Int32
     typealias Callback = @convention(c) (UnsafeMutablePointer<UInt8>?, UInt32, UnsafeMutableRawPointer?) -> Void
     typealias Read = @convention(c) (OpaquePointer, Callback?, UnsafeMutableRawPointer?, UInt32, UInt32) -> Int32
 
@@ -75,9 +82,15 @@ private final class RTLConnection: IQReceiverConnection, @unchecked Sendable {
     private let reset: DeviceOperation
     private let readAsync: Read
     private let cancelAsync: DeviceOperation
+    private let usbStrings: USBStrings?
+    private let setTunerGain: SetGain?
+    private let setBiasT: SetGain?
+    private let biasLock = NSLock()
+    private var gpsBiasTEnabled = false
 
     init(handle: OpaquePointer, close: DeviceOperation, rate: SetUnsigned, tune: SetUnsigned,
-         gain: SetGain, reset: DeviceOperation, read: Read, cancel: DeviceOperation) {
+         gain: SetGain, reset: DeviceOperation, read: Read, cancel: DeviceOperation,
+         usbStrings: USBStrings?, tunerGain: SetGain?, biasT: SetGain?) {
         self.handle = handle
         closeDevice = close
         setRate = rate
@@ -86,6 +99,26 @@ private final class RTLConnection: IQReceiverConnection, @unchecked Sendable {
         self.reset = reset
         readAsync = read
         cancelAsync = cancel
+        self.usbStrings = usbStrings
+        setTunerGain = tunerGain
+        setBiasT = biasT
+    }
+
+    func configureGPS(biasT: Bool, gain: Int) throws {
+        var product = [CChar](repeating: 0, count: 256)
+        guard biasT, usbStrings?(handle, nil, &product, nil) == 0,
+              product.starts(with: RTLReceiver.gpsBiasTProductName.utf8CString),
+              let setTunerGain, let setBiasT else {
+            throw RadioError.message("GPS antenna power requires a supported RTL-SDR Blog V4.")
+        }
+        try configure(frequency: GPSSignalPocketSDR.frequency, sampleRate: GPSSignalPocketSDR.rtlSampleRate)
+        guard setGain(handle, 1) == 0, setTunerGain(handle, Int32(gain * 10)) == 0 else {
+            throw RadioError.message("Couldn’t set the RTL-SDR’s GPS gain.")
+        }
+        gpsBiasTEnabled = true
+        guard setBiasT(handle, 1) == 0 else {
+            throw RadioError.message("Couldn’t turn on the RTL-SDR’s antenna power.")
+        }
     }
 
     func configure(frequency: UInt32, sampleRate: UInt32) throws {
@@ -97,7 +130,7 @@ private final class RTLConnection: IQReceiverConnection, @unchecked Sendable {
 
     func read(_ receive: @escaping (UnsafeMutablePointer<UInt8>, Int) -> Bool) throws {
         let stream = Stream { [self] pointer, count in
-            if !receive(pointer, count) { cancel() }
+            if !receive(pointer, count) { _ = cancelAsync(handle) }
         }
         let result = withExtendedLifetime(stream) {
             readAsync(handle, { pointer, length, context in
@@ -110,6 +143,19 @@ private final class RTLConnection: IQReceiverConnection, @unchecked Sendable {
         }
     }
 
-    func cancel() { _ = cancelAsync(handle) }
-    func close() { _ = closeDevice(handle) }
+    func cancel() {
+        _ = cancelAsync(handle)
+        disableGPSBiasT()
+    }
+
+    func close() {
+        disableGPSBiasT()
+        _ = closeDevice(handle)
+    }
+
+    private func disableGPSBiasT() {
+        biasLock.withLock {
+            if gpsBiasTEnabled, setBiasT?(handle, 0) == 0 { gpsBiasTEnabled = false }
+        }
+    }
 }

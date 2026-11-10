@@ -5,6 +5,7 @@ import SwiftUI
 struct GPSSignalLabView: View {
     @State private var receiverChoice = ServiceReceiverChoice()
     @State private var antenna = ReceiverAntenna.a
+    @State private var biasT = false
     @ObservedObject var session: RadioSession
     @StateObject private var receiver = GPSSignalReceiver()
     @AppStorage("GPSSignalPocketSDRPath") private var decoderPath = ""
@@ -18,9 +19,14 @@ struct GPSSignalLabView: View {
     private var device: RadioDevice? {
         session.receiverForService(receiverChoice.requestedID) { GPSSignalReceiver.supports($0, in: session) }
     }
-    private var usesSDRplay: Bool {
-        (session.externalReceiver(for: "GPS Signal Lab") ?? device)?.family == .sdrplay
+    private var selectedReceiver: RadioDevice? {
+        session.externalReceiver(for: "GPS Signal Lab") ?? device
     }
+    private var usesSDRplay: Bool { selectedReceiver?.family == .sdrplay }
+    private var usesRTLWithBiasT: Bool {
+        selectedReceiver?.family == .rtlSDR && selectedReceiver?.name == RTLReceiver.gpsBiasTProductName
+    }
+    private var canPowerAntenna: Bool { usesRTLWithBiasT || (usesSDRplay && antenna == .b) }
 
     var body: some View {
         ScrollView {
@@ -31,6 +37,12 @@ struct GPSSignalLabView: View {
                                           assigned: session.externalReceiver(for: "GPS Signal Lab"),
                                           compatible: { GPSSignalReceiver.supports($0, in: session) })
                     if usesSDRplay { SDRplayAntennaPicker(antenna: $antenna).disabled(receiver.busy) }
+                    if usesSDRplay || usesRTLWithBiasT {
+                        Toggle(usesSDRplay ? "Power active antenna (4.7 V)" : "Power active antenna (4.5 V)", isOn: $biasT)
+                            .disabled(receiver.busy || !canPowerAntenna)
+                            .help(usesSDRplay ? "Bias-T supplies power over the coax on Port B."
+                                              : "Bias-T supplies power over the RTL-SDR Blog V4’s coax.")
+                    }
                 }
                 status
                 setup
@@ -47,6 +59,10 @@ struct GPSSignalLabView: View {
         }
         .frame(minWidth: 810, minHeight: 620)
         .onAppear { antenna = session.selectedAntenna == .highZ ? .a : session.selectedAntenna }
+        .onChange(of: antenna) { _, input in
+            if usesSDRplay && input != .b { biasT = false }
+        }
+        .onChange(of: selectedReceiver?.identity) { _, _ in biasT = false }
         .onDisappear { receiver.stop() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in receiver.stop() }
     }
@@ -70,9 +86,11 @@ struct GPSSignalLabView: View {
                 if receiver.busy { receiver.stop() }
                 else if let executable, let device {
                     let input = antenna
+                    let powerAntenna = canPowerAntenna && biasT
                     receiverChoice.run(on: device, session: session) { id in
                         selected = nil
-                        receiver.start(executable: executable, session: session, gain: Int(gain), receiverID: id, antenna: input)
+                        receiver.start(executable: executable, session: session, gain: Int(gain), receiverID: id,
+                                       antenna: input, biasT: powerAntenna)
                     }
                 }
             }
@@ -103,7 +121,7 @@ struct GPSSignalLabView: View {
     private var setup: some View {
         DisclosureGroup(isExpanded: $receiverSetup) {
             VStack(alignment: .leading, spacing: 9) {
-                Text("Place a GPS L1 antenna where it has a clear view of the sky. If it is an active antenna, power it using a compatible external bias tee. A first position fix can take several minutes while the receiver collects satellite data.")
+                Text("Place a GPS L1 antenna where it has a clear view of the sky. For a compatible active antenna, use the receiver’s Bias-T or a compatible external bias tee. A first position fix can take several minutes.")
                     .foregroundStyle(.secondary)
                 HStack(spacing: 12) {
                     Button("Choose Pocket SDR Decoder…", action: chooseDecoder).disabled(receiver.busy)

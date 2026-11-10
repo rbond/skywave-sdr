@@ -17,6 +17,7 @@ struct SkywaveApp: App {
     @NSApplicationDelegateAdaptor(SkywaveAppDelegate.self) private var appDelegate
     @StateObject private var session = RadioSession()
     @StateObject private var fccRefresh = FCCIndexRefreshController()
+    @StateObject private var repeaterDirectory = AmateurRepeaterDirectory()
     var body: some Scene {
         Window("Skywave SDR", id:"receiver") { ReceiverView(session:session) }
             .defaultSize(width: 1100, height: 760)
@@ -59,6 +60,10 @@ struct SkywaveApp: App {
             .defaultSize(width: 1050, height: 760)
         Window("Nearby Public Safety Radio",id:"nearby-radio") { NearbyRadioView(session: session, refresh: fccRefresh) }
             .defaultSize(width: 1200, height: 750)
+        Window("Nearby Amateur Repeaters", id: "nearby-repeaters") {
+            NearbyRepeatersView(session: session, directory: repeaterDirectory)
+        }
+        .defaultSize(width: 980, height: 660)
         Window("U.S. Frequency Allocations", id: "us-spectrum-chart") { SpectrumChartView(chart: .allocations) }
             .defaultSize(width: 1120, height: 780)
         Window("ARRL Amateur Band Chart", id: "arrl-spectrum-chart") { SpectrumChartView(chart: .amateur) }
@@ -273,6 +278,7 @@ struct ReceiverView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     sectionTitle("Nearby")
                     shortcut("FCC Radio Listings", icon: "location", window: "nearby-radio")
+                    shortcut("Amateur Repeaters", icon: "antenna.radiowaves.left.and.right", window: "nearby-repeaters")
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
@@ -403,19 +409,34 @@ struct ReceiverView: View {
         .help(pinned ? "This frequency and mode are already pinned" : "Save the entered frequency and selected mode")
     }
 
+    private var foregroundActivityFrequency: UInt32? {
+        if session.externalReceiverName != nil { return session.externalReceiverFrequency }
+        return state.running && state.tunedFrequency > 0 ? state.tunedFrequency : nil
+    }
+
     private var tuningControls: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .bottom, spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(session.listeningBusy ? "LISTENING FREQUENCY" : "FREQUENCY")
                         .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                    TextField("Frequency in MHz", text: $frequency)
-                        .labelsHidden()
-                        .accessibilityLabel("Frequency in MHz")
-                        .font(.system(size: 32, weight: .medium, design: .monospaced))
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 224)
-                        .onSubmit { tune() }
+                    Group {
+                        if session.listeningBusy {
+                            let readout = foregroundActivityFrequency.map(frequencyText) ?? "—"
+                            Text(readout)
+                                .accessibilityLabel("Listening frequency in MHz")
+                                .accessibilityValue(readout)
+                                .padding(.leading, 5)
+                        } else {
+                            TextField("Frequency in MHz", text: $frequency)
+                                .labelsHidden()
+                                .accessibilityLabel("Frequency in MHz")
+                                .textFieldStyle(.roundedBorder)
+                                .onSubmit { tune() }
+                        }
+                    }
+                    .font(.system(size: 32, weight: .medium, design: .monospaced))
+                    .frame(width: 224, alignment: .leading)
                 }
                 Text("MHz").foregroundStyle(.secondary).padding(.bottom, 6)
                 Button("Tune") { tune() }.padding(.bottom, 3)
@@ -574,6 +595,12 @@ struct ReceiverView: View {
                 Text(status).font(.caption).lineLimit(1)
             }
             Spacer()
+            if session.backgroundScanReceiver != nil {
+                let snapshot = session.snapshot(for: band)
+                if snapshot.running, snapshot.tunedFrequency > 0 {
+                    Text("\(frequencyText(snapshot.tunedFrequency)) MHz").monospacedDigit()
+                }
+            }
             if band == .aircraft {
                 Button("Stop Tracking", action: session.stopAircraftTracking)
             } else if band == .ais {
@@ -608,6 +635,9 @@ struct ReceiverView: View {
                 if session.listeningBusy { Text("Stop reception in that window to resume here.").font(.caption) }
             }
             Spacer()
+            if !session.listeningBusy, let frequency = session.externalReceiverFrequency {
+                Text("\(frequencyText(frequency)) MHz").monospacedDigit()
+            }
         }
         .padding(9)
         .background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
@@ -684,10 +714,12 @@ struct ReceiverView: View {
                 .frame(minHeight: 125, maxHeight: .infinity)
                 .accessibilityLabel("Live spectrum")
             HStack {
-                if state.running, state.inputRate > 0 {
+                if state.running, state.inputRate > 0, state.tunedFrequency > 0 {
                     Text(String(format: "−%.3f MHz", Double(state.inputRate) / 2_000_000))
                     Spacer()
-                    Text(state.tunerOffset == 0 ? "Center frequency" : "Tuned station: −128 kHz from center")
+                    let tuned = "\(frequencyText(state.tunedFrequency)) MHz"
+                    Text(state.tunerOffset == 0 ? "\(tuned) center" : "\(tuned) tuned · −\(state.tunerOffset / 1_000) kHz from center")
+                        .monospacedDigit()
                     Spacer()
                     Text(String(format: "+%.3f MHz", Double(state.inputRate) / 2_000_000))
                 } else {

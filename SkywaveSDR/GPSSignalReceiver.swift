@@ -11,6 +11,9 @@ enum GPSSignalIQFormat: String, CaseIterable, Identifiable {
 }
 
 enum GPSSignalPocketSDR {
+    static let frequency: UInt32 = 1_575_420_000
+    static let rtlSampleRate: UInt32 = 2_400_000
+
     static func executable(preferredPath: String) -> URL? {
         let manager = FileManager.default
         if !preferredPath.isEmpty {
@@ -36,7 +39,8 @@ enum GPSSignalPocketSDR {
 
     static func arguments(input: URL?, format: GPSSignalIQFormat, rate: Double, gain: Int) -> [String] {
         let sampleRate = String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), rate)
-        let common = ["-sig", "L1CA", "-prn", "1-32", "-f", sampleRate, "-fo", "1575.42", "-fmt", format.rawValue,
+        let centerMHz = String(Double(frequency) / 1_000_000)
+        let common = ["-sig", "L1CA", "-prn", "1-32", "-f", sampleRate, "-fo", centerMHz, "-fmt", format.rawValue,
                       "-fd", "10000", "-nmea", "position.nmea", "-log", "tracking.csv"]
         if let input { return common + [input.path] }
         return common + ["-driver", "rtlsdr", "-gain", String(gain), "-bw", "2"]
@@ -69,7 +73,7 @@ final class GPSSignalReceiver: ObservableObject {
 
     func start(executable: URL, session: RadioSession, input: URL? = nil,
                format: GPSSignalIQFormat = .cs8, rate: Double = 2.4, gain: Int = 30,
-               receiverID: UInt32? = nil, antenna: ReceiverAntenna = .a) {
+               receiverID: UInt32? = nil, antenna: ReceiverAntenna = .a, biasT: Bool = false) {
         guard !busy else { return }
         let live = input == nil
         let device = live ? session.receiverForService(receiverID) { Self.supports($0, in: session) } : nil
@@ -103,6 +107,7 @@ final class GPSSignalReceiver: ObservableObject {
             }
             if live {
                 acquired = await session.releaseForExternalReceiver("GPS Signal Lab", receiverID: device?.id,
+                                                                     frequency: GPSSignalPocketSDR.frequency,
                                                                      compatible: { Self.supports($0, in: session) })
                 guard acquired else {
                     if stopping { status = "GPS reception stopped." }
@@ -118,7 +123,7 @@ final class GPSSignalReceiver: ObservableObject {
                 child.executableURL = executable
                 child.currentDirectoryURL = root
                 let source: (pipe: Pipe, feed: IQPipeFeed, radio: ReceiverRadio, deviceID: UInt32)?
-                if sdrplay, let device {
+                if let device, sdrplay || biasT {
                     let pipe = Pipe()
                     guard let radio = session.radio as? ReceiverRadio,
                           fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
@@ -127,7 +132,9 @@ final class GPSSignalReceiver: ObservableObject {
                     source = (pipe, IQPipeFeed(), radio, device.id)
                     child.standardInput = pipe
                     child.arguments = GPSSignalPocketSDR.arguments(input: URL(fileURLWithPath: "/dev/stdin"),
-                                                                   format: .cs16, rate: 2.048, gain: gain)
+                                                                   format: sdrplay ? .cs16 : .cs8,
+                                                                   rate: sdrplay ? 2.048 : Double(GPSSignalPocketSDR.rtlSampleRate) / 1_000_000,
+                                                                   gain: gain)
                 } else {
                     source = nil
                     child.standardInput = FileHandle.nullDevice
@@ -152,7 +159,10 @@ final class GPSSignalReceiver: ObservableObject {
                 let feedTask = source.map { source in
                     Task.detached(priority: .utility) {
                         source.feed.stream(radio: source.radio, device: source.deviceID, antenna: antenna,
-                                           to: source.pipe.fileHandleForWriting) { try $0.configureGPS() }
+                                           to: source.pipe.fileHandleForWriting,
+                                           transform: sdrplay ? nil : Self.signedRTLSamples) {
+                            try $0.configureGPS(biasT: biasT, gain: gain)
+                        }
                     }
                 }
                 var tracking = LineReader(url: root.appendingPathComponent("tracking.csv"))
@@ -191,6 +201,12 @@ final class GPSSignalReceiver: ObservableObject {
                 showError("Couldn’t run the GPS decoder. \(error.localizedDescription)")
             }
         }
+    }
+
+    private nonisolated static func signedRTLSamples(_ buffer: UnsafeMutablePointer<UInt8>, _ count: Int) -> Data {
+        // RTL offset-binary bytes become Pocket SDR's signed 8-bit I/Q.
+        for index in 0..<count { buffer[index] ^= 0x80 }
+        return Data(bytesNoCopy: buffer, count: count, deallocator: .none)
     }
 
     func stop() {

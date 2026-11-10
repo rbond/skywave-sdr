@@ -97,14 +97,16 @@ final class FakeRadio: ScanRadio, @unchecked Sendable {
         defer { try? FileManager.default.removeItem(at: inboxFolder) }
         let fake = FakeRadio()
         let session = RadioSession(radio: fake, pinDatabaseURL: database, transmissionFolder: inboxFolder)
-        let released = await session.releaseForExternalReceiver("Weather Sensor Test")
-        precondition(released && !fake.running && session.externalReceiverName == "Weather Sensor Test")
-        let duplicate = await session.releaseForExternalReceiver("Satellite Test")
-        precondition(!duplicate, "Two tools acquired the same tuner")
+        let released = await session.releaseForExternalReceiver("Weather Sensor Test", frequency: 433_920_000)
+        precondition(released && !fake.running && session.externalReceiverName == "Weather Sensor Test" &&
+                     session.externalReceiverFrequency == 433_920_000)
+        let duplicate = await session.releaseForExternalReceiver("Satellite Test", frequency: 1_694_100_000)
+        precondition(!duplicate && session.externalReceiverFrequency == 433_920_000,
+                     "A second tool changed the active receiver assignment")
         session.startScan(threshold: 12, rdsSeconds: 0)
         precondition(session.activeBand == nil && !fake.running, "A scan interrupted the external receiver")
         session.restoreAfterExternalReceiver()
-        precondition(!session.scanning && session.externalReceiverName == nil && fake.running &&
+        precondition(!session.scanning && session.externalReceiverName == nil && session.externalReceiverFrequency == nil && fake.running &&
                      fake.frequency == 94_900_000 && fake.mode == .hdRadio && fake.program == 1)
         fake.running = false
         let releasedWhileStopped = await session.releaseForExternalReceiver("Satellite Test")
@@ -447,10 +449,11 @@ final class FakeRadio: ScanRadio, @unchecked Sendable {
         precondition(session.backgroundScanReceiver == rtl && scanner.mode == .ais && listening.mode == .broadcastFM)
         session.stopAISTracking()
         for _ in 0..<100 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
-        let helperStarted = await session.releaseForExternalReceiver("GOES Satellite Weather")
-        precondition(helperStarted && session.externalReceiverDevice == rtl && !session.listeningBusy && listening.running)
+        let helperStarted = await session.releaseForExternalReceiver("GOES Satellite Weather", frequency: 1_694_100_000)
+        precondition(helperStarted && session.externalReceiverDevice == rtl && !session.listeningBusy && listening.running &&
+                     session.externalReceiverFrequency == 1_694_100_000 && listening.frequency == 101_100_000)
         session.restoreAfterExternalReceiver()
-        precondition(!session.scanning && listening.frequency == 101_100_000)
+        precondition(!session.scanning && session.externalReceiverFrequency == nil && listening.frequency == 101_100_000)
         print("PASS: independent FM/AM scans, band monitor handoff, channel audio, native decoding, and helper leases")
     }
 

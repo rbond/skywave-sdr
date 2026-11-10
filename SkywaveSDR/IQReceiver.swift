@@ -10,7 +10,7 @@ protocol IQReceiverConnection: Sendable {
     func configure(frequency: UInt32, sampleRate: UInt32) throws
     func configureBroadcastTV(frequency: UInt32, sampleRate: UInt32) throws
     func configureWeatherSensors(frequency: UInt32) throws
-    func configureGPS() throws
+    func configureGPS(biasT: Bool, gain: Int) throws
     func configureBalloon(frequency: UInt32) throws
     // The driver keeps ownership of the buffer. Return false to finish the stream.
     func read(_ receive: @escaping (UnsafeMutablePointer<UInt8>, Int) -> Bool) throws
@@ -27,7 +27,7 @@ extension IQReceiverConnection {
         throw RadioError.message("This receiver does not provide the Backyard Sensors sample format.")
     }
 
-    func configureGPS() throws {
+    func configureGPS(biasT: Bool, gain: Int) throws {
         throw RadioError.message("This receiver does not provide the GPS Signal Lab sample format.")
     }
 

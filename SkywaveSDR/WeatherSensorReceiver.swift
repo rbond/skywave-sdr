@@ -239,7 +239,8 @@ final class WeatherSensorReceiver: ObservableObject {
         problem = false
         stopRequested = false
         status = "Connecting to the USB receiver…"
-        let acquired = await session.releaseForExternalReceiver("Backyard Weather Sensors", receiverID: receiverID)
+        let acquired = await session.releaseForExternalReceiver("Backyard Weather Sensors", receiverID: receiverID,
+                                                                frequency: UInt32(band.rawValue))
         guard acquired else {
             finish("The USB receiver is busy or unavailable.", error: true)
             return
@@ -298,7 +299,10 @@ final class WeatherSensorReceiver: ObservableObject {
             let stream = output.fileHandleForReading
             var pending = Data()
             var lastDiagnostic = ""
-            while let chunk = try? stream.read(upToCount: 8_192), !chunk.isEmpty {
+            while true {
+                // Read each available batch without waiting for a full buffer or decoder exit.
+                let chunk = stream.availableData
+                guard !chunk.isEmpty else { break }
                 pending.append(chunk)
                 let lines = pending.split(separator: 10, omittingEmptySubsequences: false)
                 let readings = lines.dropLast().compactMap { line -> WeatherSensorReading? in

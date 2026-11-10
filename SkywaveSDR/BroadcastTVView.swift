@@ -179,6 +179,7 @@ struct BroadcastTVView: View {
         livePacketErrors = nil
         let decoder = decoder
         let selectedChannel = channel
+        let frequency = BroadcastTV.frequency(for: selectedChannel)
         let inputAntenna = antenna
         let work = BroadcastTVJob()
         job = work
@@ -194,7 +195,8 @@ struct BroadcastTVView: View {
                 let folder = try makeWorkFolder()
                 try work.checkCancellation()
                 guard let radio = session.radio as? ReceiverRadio,
-                      await session.releaseForExternalReceiver(owner, receiverID: receiverID, compatible: BroadcastTV.compatible) else {
+                      await session.releaseForExternalReceiver(owner, receiverID: receiverID, frequency: frequency,
+                                                               compatible: BroadcastTV.compatible) else {
                     throw RadioError.message("The selected TV receiver is unavailable. Stop the other service and try again.")
                 }
                 defer { session.restoreAfterExternalReceiver() }
@@ -203,7 +205,7 @@ struct BroadcastTVView: View {
                 let playback = Task { await followLivePlayback(in: folder, label: label) }
                 defer { playback.cancel() }
                 try await work.stream(radio: radio, device: receiverID, antenna: inputAntenna,
-                                      frequency: BroadcastTV.frequency(for: selectedChannel), program: program,
+                                      frequency: frequency, program: program,
                                       decoder: decoder, folder: folder)
             } catch is CancellationError {
                 status = "Live TV stopped."
@@ -336,13 +338,15 @@ struct BroadcastTVView: View {
     private func capture(on receiverID: UInt32, antenna: ReceiverAntenna, channel: Int, to iq: URL,
                          job: BroadcastTVJob) async throws {
         try job.checkCancellation()
+        let frequency = BroadcastTV.frequency(for: channel)
         guard let radio = session.radio as? ReceiverRadio,
-              await session.releaseForExternalReceiver(owner, receiverID: receiverID, compatible: BroadcastTV.compatible) else {
+              await session.releaseForExternalReceiver(owner, receiverID: receiverID, frequency: frequency,
+                                                       compatible: BroadcastTV.compatible) else {
             throw RadioError.message("The selected TV receiver is unavailable. Stop the other service and try again.")
         }
         defer { session.restoreAfterExternalReceiver() }
         status = "Capturing RF channel \(channel) on \(antenna.label)…"
-        try await job.capture(radio: radio, device: receiverID, antenna: antenna, frequency: BroadcastTV.frequency(for: channel), to: iq)
+        try await job.capture(radio: radio, device: receiverID, antenna: antenna, frequency: frequency, to: iq)
     }
 
     private func play(_ program: BroadcastTVProgram) {

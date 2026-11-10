@@ -291,6 +291,7 @@ final class RadioSession: ObservableObject {
     private var task: Task<Void,Never>?
     @Published private(set) var externalReceiverName: String?
     @Published private(set) var externalReceiverDevice: RadioDevice?
+    @Published private(set) var externalReceiverFrequency: UInt32?
     private var externalReceiverRestore: (() -> Void)?
 
     func externalReceiver(for name: String) -> RadioDevice? {
@@ -298,6 +299,7 @@ final class RadioSession: ObservableObject {
     }
 
     func releaseForExternalReceiver(_ name: String, receiverID: UInt32? = nil,
+                                    frequency: UInt32? = nil,
                                     compatible: (RadioDevice) -> Bool = { _ in true }) async -> Bool {
         guard !scanning, !Task.isCancelled, let device = receiverForService(receiverID, compatible: compatible) else { return false }
         let saved = radio.settings()
@@ -320,6 +322,7 @@ final class RadioSession: ObservableObject {
             restoreAfterExternalReceiver()
             return false
         }
+        externalReceiverFrequency = frequency
         return true
     }
 
@@ -329,6 +332,7 @@ final class RadioSession: ObservableObject {
         restore()
         externalReceiverName = nil
         externalReceiverDevice = nil
+        externalReceiverFrequency = nil
         backgroundScanReceiver = nil
         scanning = false
     }

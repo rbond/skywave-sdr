@@ -212,6 +212,8 @@ struct GOESWeatherView: View {
 }
 
 private enum GOESSatDump {
+    static let frequency: UInt32 = 1_694_100_000
+
     static let downloadURL = URL(string: "https://github.com/SatDump/SatDump/releases/tag/1.2.2")!
     static let noaaURL = URL(string: "https://www.goes-r.gov/users/hrit-links.html")!
     private static let goesPlugin = "libgoes_support.dylib"
@@ -252,7 +254,7 @@ private enum GOESSatDump {
         let source = piped ? ["--source", "file", "--file_path", "/dev/stdin", "--baseband_type", "cu8"]
                            : ["--source", "rtlsdr", "--gain", String(gain)]
         return ["live", "goes_hrit", output.path] + source + ["--samplerate", "2400000",
-                "--frequency", "1694100000", "--tle_override", trackingFile.path, "--timeout", "14400"]
+                "--frequency", String(frequency), "--tle_override", trackingFile.path, "--timeout", "14400"]
     }
 
     static func prepare(executable: URL, directory: URL, piped: Bool = false) throws -> URL {
@@ -333,6 +335,7 @@ private final class GOESWeatherReceiver: ObservableObject {
         status = "Preparing \(device.name) for GOES reception…"
         Task { [self] in
             guard await session.releaseForExternalReceiver("GOES Satellite Weather", receiverID: device.id,
+                                                           frequency: GOESSatDump.frequency,
                                                            compatible: { Self.supports($0, in: session) }) else {
                 active = false
                 showError("The receiver is busy. Stop the current scan or receiver mode and try again.")
@@ -386,7 +389,7 @@ private final class GOESWeatherReceiver: ObservableObject {
                     feedTask = Task.detached(priority: .utility) {
                         source.feed.stream(radio: source.radio, device: device.id, antenna: antenna,
                                            to: source.pipe.fileHandleForWriting) {
-                            try $0.configure(frequency: 1_694_100_000, sampleRate: 2_400_000)
+                            try $0.configure(frequency: GOESSatDump.frequency, sampleRate: 2_400_000)
                         }
                         if source.feed.error != nil {
                             await self.interruptDecoder(identity: identity)

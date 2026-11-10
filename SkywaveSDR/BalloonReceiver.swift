@@ -136,6 +136,7 @@ final class BalloonReceiver: ObservableObject {
         status = "Connecting to the receiver…"
         captureTask = Task {
             guard await session.releaseForExternalReceiver("Weather Balloon Tracker", receiverID: receiverID,
+                                                            frequency: frequency,
                                                             compatible: { $0.family == .sdrplay || tools.tuner != nil }),
                   let device = session.externalReceiverDevice else {
                 finish(Task.isCancelled ? "Reception stopped." : "Stop the current receiver activity and try again.",

@@ -206,7 +206,7 @@ static void event_callback(sdrplay_api_EventT event, sdrplay_api_TunerSelectT tu
 }
 
 static int start_stream(SkyRSP *receiver, uint32_t frequency, uint32_t sample_rate, int antenna,
-                        unsigned decimation, sdrplay_api_Bw_MHzT bandwidth, unsigned sample_bytes) {
+                        unsigned decimation, sdrplay_api_Bw_MHzT bandwidth, unsigned sample_bytes, int bias_t) {
     int wideband = sample_bytes == 4 && decimation == 1;
     pthread_mutex_lock(&receiver->lock);
     receiver->head = receiver->count = 0;
@@ -232,7 +232,7 @@ static int start_stream(SkyRSP *receiver, uint32_t frequency, uint32_t sample_ra
     channel->ctrlParams.agc.enable = sdrplay_api_AGC_50HZ;
     channel->rsp2TunerParams.antennaSel = antenna == 1 ? sdrplay_api_Rsp2_ANTENNA_B : sdrplay_api_Rsp2_ANTENNA_A;
     channel->rsp2TunerParams.amPortSel = antenna == 2 ? sdrplay_api_Rsp2_AMPORT_1 : sdrplay_api_Rsp2_AMPORT_2;
-    channel->rsp2TunerParams.biasTEnable = 0;
+    channel->rsp2TunerParams.biasTEnable = bias_t && antenna == 1;
 
     receiver->callbacks = (sdrplay_api_CallbackFnsT){.StreamACbFn = stream_callback, .EventCbFn = event_callback};
     int result = api.Init(receiver->device.dev, &receiver->callbacks, receiver);
@@ -244,24 +244,24 @@ int sky_rsp_start(SkyRSP *receiver, uint32_t frequency, uint32_t sample_rate, in
     sdrplay_api_Bw_MHzT bandwidth = sdrplay_api_BW_1_536;
     if (decimation == 2) bandwidth = sdrplay_api_BW_0_600;
     if (decimation == 16) bandwidth = sdrplay_api_BW_0_200;
-    return start_stream(receiver, frequency, sample_rate, antenna, decimation, bandwidth, 2);
+    return start_stream(receiver, frequency, sample_rate, antenna, decimation, bandwidth, 2, 0);
 }
 
 int sky_rsp_start_tv(SkyRSP *receiver, uint32_t frequency, uint32_t sample_rate, int antenna) {
-    return start_stream(receiver, frequency, sample_rate, antenna, 1, sdrplay_api_BW_8_000, 4);
+    return start_stream(receiver, frequency, sample_rate, antenna, 1, sdrplay_api_BW_8_000, 4, 0);
 }
 
 int sky_rsp_start_sensors(SkyRSP *receiver, uint32_t frequency, int antenna) {
     // The SDRplay API filters and decimates 2 MS/s to the decoder's 250 kS/s input.
-    return start_stream(receiver, frequency, 2000000, antenna, 8, sdrplay_api_BW_0_200, 4);
+    return start_stream(receiver, frequency, 2000000, antenna, 8, sdrplay_api_BW_0_200, 4, 0);
 }
 
-int sky_rsp_start_gps(SkyRSP *receiver, int antenna) {
-    return start_stream(receiver, 1575420000, 2048000, antenna, 1, sdrplay_api_BW_1_536, 4);
+int sky_rsp_start_gps(SkyRSP *receiver, int antenna, int bias_t) {
+    return start_stream(receiver, 1575420000, 2048000, antenna, 1, sdrplay_api_BW_1_536, 4, bias_t);
 }
 
 int sky_rsp_start_balloon(SkyRSP *receiver, uint32_t frequency, int antenna) {
-    return start_stream(receiver, frequency, 2304000, antenna, 16, sdrplay_api_BW_0_200, 4);
+    return start_stream(receiver, frequency, 2304000, antenna, 16, sdrplay_api_BW_0_200, 4, 0);
 }
 
 int sky_rsp_read(SkyRSP *receiver, uint8_t *buffer, unsigned bytes) {
@@ -294,6 +294,12 @@ void sky_rsp_cancel(SkyRSP *receiver) {
 
 void sky_rsp_finish(SkyRSP *receiver) {
     if (receiver->streaming) {
+        sdrplay_api_Rsp2TunerParamsT *tuner = &receiver->params->rxChannelA->rsp2TunerParams;
+        if (tuner->biasTEnable) {
+            tuner->biasTEnable = 0;
+            api.Update(receiver->device.dev, receiver->device.tuner, sdrplay_api_Update_Rsp2_BiasTControl,
+                       sdrplay_api_Update_Ext1_None);
+        }
         api.Uninit(receiver->device.dev);
         receiver->streaming = 0;
     }
@@ -325,8 +331,8 @@ int sky_rsp_start_tv(SkyRSP *receiver, uint32_t frequency, uint32_t sample_rate,
 int sky_rsp_start_sensors(SkyRSP *receiver, uint32_t frequency, int antenna) {
     (void)receiver; (void)frequency; (void)antenna; return SKY_RSP_NO_SDK;
 }
-int sky_rsp_start_gps(SkyRSP *receiver, int antenna) {
-    (void)receiver; (void)antenna; return SKY_RSP_NO_SDK;
+int sky_rsp_start_gps(SkyRSP *receiver, int antenna, int bias_t) {
+    (void)receiver; (void)antenna; (void)bias_t; return SKY_RSP_NO_SDK;
 }
 int sky_rsp_start_balloon(SkyRSP *receiver, uint32_t frequency, int antenna) {
     (void)receiver; (void)frequency; (void)antenna; return SKY_RSP_NO_SDK;
