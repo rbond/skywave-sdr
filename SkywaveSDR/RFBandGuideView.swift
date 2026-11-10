@@ -25,6 +25,14 @@ struct RFBand: Identifiable {
         return "\(Int(lowerGHz))–\(Int(upperGHz)) GHz"
     }
 
+    var pickerFrequency: String {
+        switch id {
+        case "UHF": "0.3–1 GHz"
+        case "THz": "0.3–1 THz"
+        default: frequency
+        }
+    }
+
     var wavelength: String {
         let longest = 0.299_792_458 / lowerGHz
         let shortest = 0.299_792_458 / upperGHz
@@ -128,37 +136,40 @@ struct RFBand: Identifiable {
 
 struct RFBandGuideView: View {
     @State private var selected = RFBand.all[3]
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 7), count: 7)
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
     private let exampleColumns = Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: 2)
     private let reference = URL(string: "https://explorers.larc.nasa.gov/APSMEX26/SMEX/pdf_files/Prog05a_SOMA%20Spectrum%20Guidance%20Document%20for%20AO%20Proposers.pdf#page=12")!
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 15) {
-                HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Label("Spectrum", systemImage: "antenna.radiowaves.left.and.right")
-                            .font(.caption.weight(.semibold)).foregroundStyle(.cyan)
-                        Text("RF Band Guide").font(.title.bold())
-                        Text("Radar and microwave band names · 3 MHz to 1 THz")
-                            .font(.callout).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Link(destination: reference) {
-                        Label("NASA Band Reference", systemImage: "arrow.up.right")
-                    }
-                    .font(.callout)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("RF Band Guide").font(.title.bold())
+                    Text("Select a band to see its frequencies and examples.")
+                        .font(.callout).foregroundStyle(.secondary)
                 }
-                Divider()
-                bandStrip("HF through UHF", unit: "MHz", range: 0.003...1, ticks: [0.003, 0.03, 0.3, 1])
-                bandStrip("Microwave and beyond", unit: "GHz", range: 1...1_000, ticks: [1, 2, 4, 10, 27, 40, 110, 300, 1_000])
-                LazyVGrid(columns: columns, spacing: 7) {
-                    ForEach(RFBand.all) { band in bandButton(band) }
+                Spacer()
+                Link(destination: reference) {
+                    Label("NASA Band Reference", systemImage: "arrow.up.right")
                 }
+                .font(.callout)
+            }
+            Divider()
+            bandStrip("HF through UHF", unit: "MHz", range: 0.003...1, ticks: [0.003, 0.03, 0.3, 1])
+            bandStrip("Microwave and beyond", unit: "GHz", range: 1...1_000, ticks: [1, 2, 4, 10, 27, 40, 110, 300, 1_000])
+            HStack(alignment: .top, spacing: 12) {
+                ScrollView {
+                    LazyVGrid(columns: columns, spacing: 6) {
+                        ForEach(RFBand.all) { band in bandButton(band) }
+                    }
+                }
+                .frame(width: 244)
+                .accessibilityLabel("Choose a band")
                 selectionDetails
             }
-            .padding(22)
+            .frame(maxHeight: .infinity, alignment: .topLeading)
         }
+        .padding(18)
         .frame(minWidth: 720, minHeight: 450)
         .background(Color(red: 21.0 / 255, green: 27.0 / 255, blue: 35.0 / 255))
         .preferredColorScheme(.dark)
@@ -180,12 +191,16 @@ struct RFBandGuideView: View {
                             let left = width * RFBand.scalePosition(band.lowerGHz, within: range)
                             let right = width * RFBand.scalePosition(band.upperGHz, within: range)
                             let active = selected.id == band.id
-                            Text(band.id)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(active ? Color.black : Color.primary)
-                                .frame(width: max(0, right - left - 1), height: 31)
-                                .background(active ? Color.cyan : bandColor(band).opacity(0.32))
-                                .position(x: (left + right) / 2, y: 15.5)
+                            Button { selected = band } label: {
+                                Text(band.id)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(active ? Color.black : Color.primary)
+                                    .frame(width: max(0, right - left - 1), height: 31)
+                                    .background(active ? Color.cyan : bandColor(band).opacity(0.32))
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .position(x: (left + right) / 2, y: 15.5)
                         }
                     }
                     .frame(width: width, height: 31)
@@ -219,12 +234,12 @@ struct RFBandGuideView: View {
         return Button { selected = band } label: {
             VStack(alignment: .leading, spacing: 2) {
                 Text(band.id).font(.subheadline.weight(.semibold))
-                Text(band.frequency)
+                Text(band.pickerFrequency)
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     .lineLimit(1).minimumScaleFactor(0.82)
             }
             .padding(.horizontal, 8)
-            .frame(maxWidth: .infinity, minHeight: 49, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
             .background(active ? Color.cyan.opacity(0.17) : bandColor(band).opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
             .overlay {
                 RoundedRectangle(cornerRadius: 6).strokeBorder(active ? Color.cyan : Color.secondary.opacity(0.30))
@@ -237,47 +252,42 @@ struct RFBandGuideView: View {
     }
 
     private var selectionDetails: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 14) {
-                Text(selected.id)
-                    .font(.title3.weight(.bold)).foregroundStyle(.black)
-                    .frame(minWidth: 48, minHeight: 42)
-                    .background(.cyan, in: RoundedRectangle(cornerRadius: 6))
-                    .accessibilityLabel("Selected band \(selected.id)")
-                detail("Frequency", selected.frequency).frame(minWidth: 117, alignment: .leading)
-                detail("Free-space wavelength", selected.wavelength).frame(minWidth: 145, alignment: .leading)
-                Spacer()
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("\(selected.id) band examples")
+                    .font(.headline).accessibilityAddTraits(.isHeader)
+                Text("\(selected.frequency) · Free-space wavelength \(selected.wavelength)")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Divider()
-            Text("Examples").font(.headline).accessibilityAddTraits(.isHeader)
-            LazyVGrid(columns: exampleColumns, alignment: .leading, spacing: 12) {
-                ForEach(selected.examples) { example in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(example.title).font(.callout.weight(.semibold))
-                        Text(example.frequency).font(.caption.monospacedDigit()).foregroundStyle(.cyan)
-                        Text(example.use).font(.callout).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    LazyVGrid(columns: exampleColumns, alignment: .leading, spacing: 10) {
+                        ForEach(selected.examples) { example in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(example.title).font(.callout.weight(.semibold))
+                                Text(example.frequency).font(.caption.monospacedDigit()).foregroundStyle(.cyan)
+                                Text(example.use).font(.callout).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                            .background(.quaternary.opacity(0.40), in: RoundedRectangle(cornerRadius: 6))
+                            .accessibilityElement(children: .combine)
+                        }
                     }
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-                    .background(.quaternary.opacity(0.40), in: RoundedRectangle(cornerRadius: 6))
-                    .accessibilityElement(children: .combine)
+                    Text(selected.lowerGHz >= 2
+                         ? "This band is above the direct tuning ranges of the RTL-SDR V4 and RSP2pro. It takes dedicated hardware or a suitable downconverter to receive these frequencies."
+                         : "These examples include U.S. channel plans. Frequencies and services can vary by region.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
+                .padding(.trailing, 5)
             }
-            Text(selected.lowerGHz >= 2
-                 ? "This band is above the direct tuning ranges of the RTL-SDR V4 and RSP2pro. It takes dedicated hardware or a suitable downconverter to receive these frequencies."
-                 : "These examples include U.S. channel plans. Frequencies and services can vary by region.")
-                .font(.caption).foregroundStyle(.secondary)
+            .id(selected.id)
         }
         .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(.quaternary.opacity(0.30), in: RoundedRectangle(cornerRadius: 8))
-    }
-
-    private func detail(_ title: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(value).font(.callout.weight(.medium)).monospacedDigit()
-        }
     }
 
     private func bandColor(_ band: RFBand) -> Color {
