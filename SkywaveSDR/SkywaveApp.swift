@@ -2,8 +2,12 @@ import SwiftUI
 import Combine
 import AppKit
 
+@MainActor
 final class SkywaveAppDelegate: NSObject, NSApplicationDelegate {
+    let spaceWeatherAlerts = SpaceWeatherAlerts()
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        spaceWeatherAlerts.start()
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
         SkywaveLog.event(.app, "Skywave launched (version \(version), build \(build)).")
@@ -27,7 +31,9 @@ struct SkywaveApp: App {
     @StateObject private var fccRefresh = FCCIndexRefreshController()
     @StateObject private var repeaterDirectory = AmateurRepeaterDirectory()
     var body: some Scene {
-        Window("Skywave SDR", id:"receiver") { ReceiverView(session:session) }
+        Window("Skywave SDR", id:"receiver") {
+            ReceiverView(session: session, spaceWeatherAlerts: appDelegate.spaceWeatherAlerts)
+        }
             .defaultSize(width: 1100, height: 760)
             .commands {
                 CommandGroup(after: .help) {
@@ -83,16 +89,26 @@ struct SkywaveApp: App {
             .defaultSize(width: 1120, height: 780)
         Window("RF Band Guide", id: "rf-band-guide") { RFBandGuideView() }
             .defaultSize(width: 880, height: 520)
+        Window("Space Weather & HF Propagation", id: "space-weather") {
+            SpaceWeatherView(alerts: appDelegate.spaceWeatherAlerts)
+        }
+        Window("FT8 & FT4 Activity Map", id: "ft-activity") { FTActivityView(session: session) }
+            .defaultSize(width: 1020, height: 780)
         Window("Cellular Explorer", id: "cellular-explorer") { CellularExplorerView(session: session) }
             .defaultSize(width: 980, height: 820)
         Window("GMRS Radio",id:"gmrs-radio") { PersonalRadioView(session:session,service:.gmrs) }.defaultSize(width:900,height:850)
         Window("FRS Radio",id:"frs-radio") { PersonalRadioView(session:session,service:.frs) }.defaultSize(width:900,height:800)
         Window("Wi-Fi", id: "wifi") { WiFiView() }.defaultSize(width: 1060, height: 820)
         Window("Bluetooth", id: "bluetooth") { BluetoothView() }.defaultSize(width: 1060, height: 820)
+        #if !SKYWAVE_WITHOUT_ATSC
         Window("Broadcast TV", id: "broadcast-tv") { BroadcastTVView(session: session) }
             .defaultSize(width: 1040, height: 650)
+        #endif
         Window("Amateur Radio", id: "amateur-radio") { AmateurRadioView(session: session) }
+        Window("Shortwave Guide", id: "shortwave-guide") { ShortwaveGuideView(session: session) }
             .defaultSize(width: 810, height: 740)
+        Window("Digital Voice Hotspot", id: "digital-voice-hotspot") { PiStarMonitorView() }
+            .defaultSize(width: 980, height: 690)
         Window("Meshtastic Explorer", id: "meshtastic-explorer") { MeshtasticExplorerView(session: session) }
             .defaultSize(width: 940, height: 680)
         Window("Railroad Radio",id:"railroad-radio") { PersonalRadioView(session:session,service:.railroad) }.defaultSize(width:1000,height:900)
@@ -122,6 +138,7 @@ struct SkywaveApp: App {
 }
 struct ReceiverView: View {
     @ObservedObject var session: RadioSession
+    let spaceWeatherAlerts: SpaceWeatherAlerts
     @Environment(\.openWindow) private var openWindow
     private var radio: any ScanRadio { session.radio }
     @State private var state = RadioSnapshot()
@@ -206,13 +223,15 @@ struct ReceiverView: View {
             Text("\(station.name) · \(station.frequencyLabel)")
         }
         .onAppear {
+            session.receiverDeskOpened()
+            spaceWeatherAlerts.setOpenDashboard { [openWindow] in openWindow(id: "space-weather") }
             radio.discover()
             if !hasOpenedReceiverSetup {
                 hasOpenedReceiverSetup = true
                 openWindow(id: "receiver-setup")
             }
         }
-        .onDisappear { session.cancelScan(); radio.stop() }
+        .onDisappear { session.receiverDeskClosed() }
         .onChange(of: session.activeProfileID) { _, _ in pinRemovalError = nil }
         .onChange(of: session.tuneRequest) { _, request in
             guard let request else { return }
@@ -297,7 +316,9 @@ struct ReceiverView: View {
 
                 VStack(alignment: .leading, spacing: 4) {
                     sectionTitle("Channel Lists")
+                    #if !SKYWAVE_WITHOUT_ATSC
                     shortcut("Broadcast TV", icon: "tv", window: "broadcast-tv")
+                    #endif
                     shortcut("CB Radio", icon: "radio", window: "cb-radio")
                     shortcut("GMRS", icon: "radio", window: "gmrs-radio")
                     shortcut("FRS", icon: "radio", window: "frs-radio")
@@ -305,6 +326,8 @@ struct ReceiverView: View {
                     shortcut("Railroad", icon: "tram", window: "railroad-radio")
                     shortcut("Marine VHF", icon: "radio", window: "marine-vhf")
                     shortcut("Amateur Radio", icon: "antenna.radiowaves.left.and.right", window: "amateur-radio")
+                    shortcut("Shortwave Guide", icon: "radio", window: "shortwave-guide")
+                    shortcut("Digital Voice Hotspot", icon: "dot.radiowaves.left.and.right", window: "digital-voice-hotspot")
                     shortcut("Meshtastic Explorer", icon: "point.3.connected.trianglepath.dotted", window: "meshtastic-explorer")
                     shortcut("Wi-Fi", icon: "wifi", window: "wifi")
                     shortcut("Bluetooth", icon: "antenna.radiowaves.left.and.right", window: "bluetooth")
@@ -322,6 +345,12 @@ struct ReceiverView: View {
                     shortcut("ARRL Band Chart", icon: "antenna.radiowaves.left.and.right", window: "arrl-spectrum-chart")
                     shortcut("RF Band Guide", icon: "chart.bar.xaxis", window: "rf-band-guide")
                     shortcut("Cellular Explorer", icon: "cellularbars", window: "cellular-explorer")
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    sectionTitle("Space Weather")
+                    shortcut("Space Weather Now", icon: "sun.max", window: "space-weather")
+                    shortcut("FT8 & FT4 Activity Map", icon: "globe.americas", window: "ft-activity")
                 }
             }
             .padding(14)
@@ -621,6 +650,7 @@ struct ReceiverView: View {
         case .aircraft: (title, status, progress) = ("Aircraft tracking", session.aircraftStatus, 0)
         case .ais: (title, status, progress) = ("Ship tracking", session.aisStatus, 0)
         case .wspr: (title, status, progress) = ("WSPR reception", session.wsprReceiverStatus, 0)
+        case .ftDigital: (title, status, progress) = ("FT8 / FT4 reception", session.ftReceiverStatus, 0)
         case .navtex: (title, status, progress) = ("NAVTEX reception", session.navtexReceiverStatus, 0)
         case .aprs: (title, status, progress) = ("APRS reception", session.aprsStatus, 0)
         case .weatherFax: (title, status, progress) = ("Weather fax reception", session.weatherFaxStatus, 0)
@@ -646,6 +676,8 @@ struct ReceiverView: View {
                 Button("Stop Tracking", action: session.stopAISTracking)
             } else if band == .wspr {
                 Button("Stop WSPR", action: session.stopWSPRListening)
+            } else if band == .ftDigital {
+                Button("Stop Listening", action: session.stopFTListening)
             } else if band == .navtex {
                 Button("Stop NAVTEX", action: session.stopNAVTEXListening)
             } else if band == .aprs {

@@ -40,9 +40,23 @@ struct GPSNavigationData: Equatable {
         let hex: String
     }
 
+    struct BroadcastTime: Equatable {
+        let satellite: String
+        let secondsOfWeek: Int
+
+        func utc(offset: Int) -> String {
+            let seconds = (secondsOfWeek - offset + 86_400) % 86_400
+            return String(format: "%02d:%02d:%02d UTC", seconds / 3_600, seconds / 60 % 60, seconds % 60)
+        }
+    }
+
     private(set) var almanac: [String: Orbit] = [:]
     private(set) var ephemeris: [String: Orbit] = [:]
     private(set) var subframes: [Subframe] = []
+    private(set) var broadcastTime: BroadcastTime?
+    private var broadcastReceiverTime: Double?
+    private(set) var utcOffset: Int?
+    private(set) var utcOffsetChanging = false
     static let subframeLimit = 120
 
     mutating func ingest(_ line: String) {
@@ -72,6 +86,24 @@ struct GPSNavigationData: Equatable {
                   let how = UInt32(fields[7].dropFirst(6).prefix(6), radix: 16) else { return }
             let number = Int((how >> 2) & 7)
             guard (1...5).contains(number) else { return }
+            let nextSubframe = Int(how >> 7)
+            if nextSubframe < 100_800 {
+                // HOW names the start of the next six-second subframe.
+                let seconds = (nextSubframe * 6 + 604_794) % 604_800
+                if seconds != broadcastTime?.secondsOfWeek, broadcastReceiverTime.map({ time >= $0 }) ?? true {
+                    broadcastTime = BroadcastTime(satellite: satellite, secondsOfWeek: seconds)
+                    broadcastReceiverTime = time
+                }
+            }
+            if number == 4, UInt8(fields[7].dropFirst(12).prefix(2), radix: 16) == 0x78,
+               let offset = UInt8(fields[7].dropFirst(46).prefix(2), radix: 16),
+               let scheduled = UInt8(fields[7].dropFirst(52).prefix(2), radix: 16),
+               offset <= 64, scheduled <= 64 {
+                // LNAV page 18, after removing word parity. Use its integer
+                // UTC correction when it reports no pending leap change.
+                utcOffsetChanging = offset != scheduled
+                utcOffset = utcOffsetChanging ? nil : Int(offset)
+            }
             let id = (subframes.last?.id ?? 0) + 1
             subframes.append(Subframe(id: id, satellite: satellite, receiverTime: time, number: number,
                                       hex: String(fields[7])))

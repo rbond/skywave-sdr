@@ -2,6 +2,13 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Skywave connects to the Pi-Star hotspot address you enter to show digital voice activity and radio status.</string>
 	<key>SkywaveDeveloperToolsPath</key>
 	<string>$(PROJECT_DIR)/.build/tools</string>
 </dict>

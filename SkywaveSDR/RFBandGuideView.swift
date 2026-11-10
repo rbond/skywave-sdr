@@ -1,10 +1,23 @@
 import SwiftUI
 
 struct RFBand: Identifiable {
+    struct Example: Identifiable {
+        let title: String
+        let frequency: String
+        let use: String
+        var id: String { title }
+
+        init(_ title: String, _ frequency: String, _ use: String) {
+            self.title = title
+            self.frequency = frequency
+            self.use = use
+        }
+    }
+
     let id: String
     let lowerGHz: Double
     let upperGHz: Double
-    let examples: String
+    let examples: [Example]
 
     var frequency: String {
         if lowerGHz < 1 { return "\(Int((lowerGHz * 1_000).rounded()))–\(Int((upperGHz * 1_000).rounded())) MHz" }
@@ -21,20 +34,91 @@ struct RFBand: Identifiable {
     }
 
     static let all: [Self] = [
-        .init(id: "HF", lowerGHz: 0.003, upperGHz: 0.03, examples: "Amateur shortwave · Maritime Mobile Service Net"),
-        .init(id: "VHF", lowerGHz: 0.03, upperGHz: 0.3, examples: "FM broadcast · NOAA Weather Radio"),
-        .init(id: "UHF", lowerGHz: 0.3, upperGHz: 1, examples: "433 MHz sensors · GMRS"),
-        .init(id: "L", lowerGHz: 1, upperGHz: 2, examples: "GPS L1 · ADS-B · GOES HRIT"),
-        .init(id: "S", lowerGHz: 2, upperGHz: 4, examples: "2.4 GHz Wi-Fi · Spacecraft telemetry"),
-        .init(id: "C", lowerGHz: 4, upperGHz: 8, examples: "5 GHz Wi-Fi · Satellite downlinks"),
-        .init(id: "X", lowerGHz: 8, upperGHz: 12, examples: "Deep-space links · Imaging radar"),
-        .init(id: "Ku", lowerGHz: 12, upperGHz: 18, examples: "Satellite TV · Satellite links"),
-        .init(id: "K", lowerGHz: 18, upperGHz: 27, examples: "24 GHz radar · Satellite links"),
-        .init(id: "Ka", lowerGHz: 27, upperGHz: 40, examples: "Satellite broadband · High-rate spacecraft links"),
-        .init(id: "V", lowerGHz: 40, upperGHz: 75, examples: "60 GHz wireless links"),
-        .init(id: "W", lowerGHz: 75, upperGHz: 110, examples: "77 GHz automotive radar"),
-        .init(id: "mm", lowerGHz: 110, upperGHz: 300, examples: "Millimeter-wave sensing and research"),
-        .init(id: "THz", lowerGHz: 300, upperGHz: 1_000, examples: "Submillimeter astronomy · Spectroscopy")
+        .init(id: "HF", lowerGHz: 0.003, upperGHz: 0.03, examples: [
+            .init("International shortwave", "5.9–6.2 MHz", "An example broadcast band for overseas news and programming. Check Shortwave Guide for airtimes."),
+            .init("Amateur digital modes", "7.074 and 14.074 MHz", "Common FT8 frequencies on 40 and 20 meters. Open the FT8 & FT4 Activity Map to decode signals."),
+            .init("WWV time signals", "5, 10, 15 and 20 MHz", "Listen in AM for UTC announcements and second ticks. The best frequency varies with propagation."),
+            .init("Marine Mobile Service Net", "14.300 MHz", "Amateur radio voice traffic using upper sideband. Find the frequency under Amateur Radio."),
+            .init("CB radio", "26.965–27.405 MHz", "The U.S. 40-channel CB band includes AM voice. Open CB Radio to browse the channels."),
+            .init("Marine weather fax", "9.110 MHz", "A Boston weather chart carrier. Shortwave Weather Fax handles the tuning offset and decodes the chart.")
+        ]),
+        .init(id: "VHF", lowerGHz: 0.03, upperGHz: 0.3, examples: [
+            .init("FM broadcast", "88–108 MHz", "Local stations use wideband FM. Skywave can also display RDS and decode HD Radio where available."),
+            .init("Aviation voice", "118–137 MHz", "Air traffic control and pilot communications use AM. Listen for a nearby airport or an airborne aircraft."),
+            .init("Two-meter amateur radio", "144–148 MHz", "The U.S. band includes repeaters, simplex voice, and North American APRS on 144.390 MHz."),
+            .init("Marine voice and AIS", "156.800, 161.975 and 162.025 MHz", "Channel 16 carries voice. The other two channels carry the vessel reports used by Live Ship Map."),
+            .init("NOAA Weather Radio", "162.400–162.550 MHz", "Seven U.S. channels carry forecasts and alerts. Try the NOAA Weather presets."),
+            .init("Railroad voice", "160.215–161.565 MHz", "The U.S. railroad channel plan includes dispatch and yard communications. Open Railroad to browse channels.")
+        ]),
+        .init(id: "UHF", lowerGHz: 0.3, upperGHz: 1, examples: [
+            .init("Weather balloon telemetry", "Around 403 MHz", "Radiosondes send temperature, humidity, and position during a flight. Try Weather Balloon Tracker."),
+            .init("70-centimeter amateur radio", "420–450 MHz", "U.S. amateur repeaters and simplex channels share this band. Local band plans determine where to listen."),
+            .init("Wireless sensors", "433.92 and 915 MHz", "Some weather stations, thermometers, and door sensors use these frequencies. Try Backyard Sensors."),
+            .init("FRS and GMRS", "462 and 467 MHz", "Handheld and repeater channels carry short-range voice. Skywave lists both channel plans."),
+            .init("Over-the-air television", "470–608 MHz", "U.S. UHF TV RF channels 14–36. In the ATSC build, Broadcast TV uses the RSP2pro for playback."),
+            .init("UAT aviation data", "978 MHz", "U.S. aircraft and ground stations broadcast traffic and weather data. Try Cockpit Weather for FIS-B.")
+        ]),
+        .init(id: "L", lowerGHz: 1, upperGHz: 2, examples: [
+            .init("1090ES ADS-B", "1090 MHz", "Aircraft transmit position and altitude. Open Live Aircraft Map with an antenna tuned near 1090 MHz."),
+            .init("GPS L1", "1575.42 MHz", "GPS Signal Lab tracks the L1 C/A navigation signal with a suitable GPS antenna."),
+            .init("GOES weather imagery", "1694.1 MHz", "GOES-R satellites broadcast HRIT/EMWIN images and weather products. Use a directional antenna and filtered preamp."),
+            .init("Neutral hydrogen", "1420.406 MHz", "Radio astronomers use this spectral line to map neutral gas. Detection typically requires a directional antenna and averaging."),
+            .init("Earth imaging radar", "Around 1.257 GHz", "NISAR’s L-band radar measures surface changes over land and ice.")
+        ]),
+        .init(id: "S", lowerGHz: 2, upperGHz: 4, examples: [
+            .init("Wi-Fi and Bluetooth", "Around 2.4 GHz", "Home networks and wireless accessories share this band. Skywave’s Wi-Fi and Bluetooth views use the Mac’s radios."),
+            .init("Weather radar", "2.7–3.0 GHz", "U.S. NEXRAD radars measure precipitation and motion in storms."),
+            .init("Spacecraft communications", "Around 2.2 GHz", "Some spacecraft use S-band for telemetry, tracking, and command."),
+            .init("Earth imaging radar", "Around 3.2 GHz", "NISAR’s S-band radar complements its longer-wavelength L-band measurements.")
+        ]),
+        .init(id: "C", lowerGHz: 4, upperGHz: 8, examples: [
+            .init("Wi-Fi", "5 and 6 GHz", "Access points use channels around 5 GHz and, where available, in the 6 GHz band."),
+            .init("Weather radar", "Around 5.6 GHz", "Some weather radar networks use C-band to map rainfall and storm motion."),
+            .init("Satellite earth stations", "5.925–6.425 GHz", "An example C-band uplink range used by earth stations to send data to satellites.")
+        ]),
+        .init(id: "X", lowerGHz: 8, upperGHz: 12, examples: [
+            .init("Deep Space Network", "Around 8.4 GHz", "Ground stations receive telemetry and science data from distant spacecraft."),
+            .init("Marine radar", "Around 9.4 GHz", "Ship radars use reflected pulses to detect nearby vessels, land, and obstacles."),
+            .init("Satellite imaging radar", "Around 9.65 GHz", "Systems such as TerraSAR-X use short radar wavelengths for detailed surface imagery.")
+        ]),
+        .init(id: "Ku", lowerGHz: 12, upperGHz: 18, examples: [
+            .init("Direct-broadcast satellite TV", "12.2–12.7 GHz", "U.S. home satellite dishes receive TV programming in this part of Ku."),
+            .init("Satellite uplinks", "14–14.5 GHz", "An example range for ground terminals sending data to communications satellites."),
+            .init("Precipitation radar", "13.6 GHz", "NASA and JAXA’s GPM mission uses a Ku-band radar channel to profile rain and snow.")
+        ]),
+        .init(id: "K", lowerGHz: 18, upperGHz: 27, examples: [
+            .init("Speed and motion radar", "Around 24 GHz", "Used by some vehicle speed sensors, motion detectors, and short-range radars."),
+            .init("Atmospheric water vapor", "22.235 GHz", "A natural absorption line used in atmospheric measurements."),
+            .init("Satellite weather sensing", "23.8 GHz", "Microwave sounders measure brightness temperature to help estimate moisture and cloud conditions.")
+        ]),
+        .init(id: "Ka", lowerGHz: 27, upperGHz: 40, examples: [
+            .init("Satellite broadband", "Around 28–30 GHz", "Some broadband ground terminals use this part of Ka to transmit to satellites."),
+            .init("Deep Space Network", "Around 32 GHz", "Some spacecraft send science data back to Earth over a Ka-band downlink."),
+            .init("Precipitation radar", "35.5 GHz", "GPM pairs this Ka-band channel with a Ku-band channel to study rain and snow."),
+            .init("Radio astronomy", "35–40 GHz", "The lower portion of ALMA Band 1 falls here and supports observations of cold material in space.")
+        ]),
+        .init(id: "V", lowerGHz: 40, upperGHz: 75, examples: [
+            .init("60 GHz wireless", "Around 60 GHz", "WiGig and short wireless bridges use directional links for high data rates."),
+            .init("Atmospheric temperature", "Around 51–57 GHz", "Satellite sounders use oxygen absorption to estimate temperatures at different altitudes."),
+            .init("Fixed wireless backhaul", "71–75 GHz", "The lower portion of the 71–76 GHz fixed-link band sits here. Narrow beams can connect rooftops.")
+        ]),
+        .init(id: "W", lowerGHz: 75, upperGHz: 110, examples: [
+            .init("Automotive radar", "76–81 GHz", "Vehicle radars measure distance and relative speed for driver-assistance features."),
+            .init("Fixed wireless backhaul", "81–86 GHz", "Directional point-to-point links can carry data between buildings or network sites."),
+            .init("Cloud radar", "Around 94 GHz", "Research radars measure the vertical structure of clouds and precipitation."),
+            .init("Radio astronomy", "84–110 GHz", "This portion of ALMA Band 3 covers molecular lines used to study cold gas.")
+        ]),
+        .init(id: "mm", lowerGHz: 110, upperGHz: 300, examples: [
+            .init("Atmospheric oxygen", "118.75 GHz", "Research radiometers use this oxygen line to help estimate atmospheric temperature."),
+            .init("Atmospheric water vapor", "Around 183.31 GHz", "Satellite sounders use channels around this line to estimate humidity at different heights."),
+            .init("Radio astronomy", "211–275 GHz", "ALMA Band 6 observes molecular lines and dust emission in star-forming regions."),
+            .init("Short-range wireless research", "116–123 and 244–246 GHz", "Examples of U.S. Spectrum Horizons bands for devices and research above 95 GHz.")
+        ]),
+        .init(id: "THz", lowerGHz: 300, upperGHz: 1_000, examples: [
+            .init("Submillimeter astronomy", "602–720 and 787–950 GHz", "ALMA Bands 9 and 10 observe warm dust and molecular gas with specialized receivers."),
+            .init("Material spectroscopy", "Around 0.3–1 THz", "Lab instruments measure how materials absorb or transmit terahertz radiation."),
+            .init("Non-destructive imaging", "Sub-THz and THz frequencies", "Specialized instruments can examine layered materials such as coatings without cutting them.")
+        ])
     ]
 
     static func scalePosition(_ frequency: Double, within range: ClosedRange<Double>) -> Double {
@@ -45,6 +129,7 @@ struct RFBand: Identifiable {
 struct RFBandGuideView: View {
     @State private var selected = RFBand.all[3]
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 7), count: 7)
+    private let exampleColumns = Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: 2)
     private let reference = URL(string: "https://explorers.larc.nasa.gov/APSMEX26/SMEX/pdf_files/Prog05a_SOMA%20Spectrum%20Guidance%20Document%20for%20AO%20Proposers.pdf#page=12")!
 
     var body: some View {
@@ -152,15 +237,37 @@ struct RFBandGuideView: View {
     }
 
     private var selectionDetails: some View {
-        HStack(alignment: .top, spacing: 14) {
-            Text(selected.id)
-                .font(.title3.weight(.bold)).foregroundStyle(.black)
-                .frame(minWidth: 48, minHeight: 42)
-                .background(.cyan, in: RoundedRectangle(cornerRadius: 6))
-                .accessibilityLabel("Selected band \(selected.id)")
-            detail("Frequency", selected.frequency).frame(minWidth: 117, alignment: .leading)
-            detail("Free-space wavelength", selected.wavelength).frame(minWidth: 145, alignment: .leading)
-            detail("Examples", selected.examples).frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 14) {
+                Text(selected.id)
+                    .font(.title3.weight(.bold)).foregroundStyle(.black)
+                    .frame(minWidth: 48, minHeight: 42)
+                    .background(.cyan, in: RoundedRectangle(cornerRadius: 6))
+                    .accessibilityLabel("Selected band \(selected.id)")
+                detail("Frequency", selected.frequency).frame(minWidth: 117, alignment: .leading)
+                detail("Free-space wavelength", selected.wavelength).frame(minWidth: 145, alignment: .leading)
+                Spacer()
+            }
+            Divider()
+            Text("Examples").font(.headline).accessibilityAddTraits(.isHeader)
+            LazyVGrid(columns: exampleColumns, alignment: .leading, spacing: 12) {
+                ForEach(selected.examples) { example in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(example.title).font(.callout.weight(.semibold))
+                        Text(example.frequency).font(.caption.monospacedDigit()).foregroundStyle(.cyan)
+                        Text(example.use).font(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .background(.quaternary.opacity(0.40), in: RoundedRectangle(cornerRadius: 6))
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            Text(selected.lowerGHz >= 2
+                 ? "This band is above the direct tuning ranges of the RTL-SDR V4 and RSP2pro. It takes dedicated hardware or a suitable downconverter to receive these frequencies."
+                 : "These examples include U.S. channel plans. Frequencies and services can vary by region.")
+                .font(.caption).foregroundStyle(.secondary)
         }
         .padding(12)
         .background(.quaternary.opacity(0.30), in: RoundedRectangle(cornerRadius: 8))

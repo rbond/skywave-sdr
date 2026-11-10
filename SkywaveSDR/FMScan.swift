@@ -189,7 +189,10 @@ final class RadioSession: ObservableObject {
     } }
     @Published var channelVolume = 0.25 { didSet { backgroundRadio?.setAudio(volume: Float(channelVolume), muted: channelMuted) } }
     @Published var channelMuted = false { didSet { backgroundRadio?.setAudio(volume: Float(channelVolume), muted: channelMuted) } }
-    @Published var scanning = false
+    @Published var scanning = false {
+        didSet { if !scanning { restoreDeskPlayback = true } }
+    }
+    private var restoreDeskPlayback = true
     @Published private(set) var backgroundScanReceiver: RadioDevice?
     var assignedReceiver: RadioDevice? { scanning ? backgroundScanReceiver ?? listeningReceiver : nil }
     var listeningBusy: Bool { scanning && backgroundScanReceiver == nil }
@@ -339,7 +342,7 @@ final class RadioSession: ObservableObject {
         guard let restore = externalReceiverRestore else { return }
         externalReceiverRestore = nil
         if let name = externalReceiverName { SkywaveLog.event(.decoder, "\(name) released its receiver.") }
-        restore()
+        if restoreDeskPlayback { restore() }
         externalReceiverName = nil
         externalReceiverDevice = nil
         externalReceiverFrequency = nil
@@ -348,6 +351,7 @@ final class RadioSession: ObservableObject {
     }
 
     @Published private(set) var wsprReceiverStatus = "Choose an amateur band and start listening."
+    @Published private(set) var ftReceiverStatus = "Choose a mode and band, then start listening."
     @Published private(set) var navtexReceiverStatus = "Start listening for NAVTEX broadcasts on 518 kHz."
     @Published private(set) var aisStatus = "Start tracking to listen on both AIS channels."
     @Published private(set) var aprsStatus = "Start listening for APRS packets on 144.390 MHz."
@@ -391,6 +395,17 @@ final class RadioSession: ObservableObject {
 
     func stopWSPRListening() {
         if activeBand == .wspr { cancelScan() }
+    }
+
+    func startFTListening(frequency: UInt32, receiverID: UInt32?, antenna: ReceiverAntenna?,
+                          onAudio: @escaping @Sendable ([Float], Date) -> Void) -> Bool {
+        startDigitalReception(.ftDigital, frequency: frequency, mode: .amateurUSB, status: \.ftReceiverStatus,
+                              receiving: "Receiving USB audio in UTC-aligned slots.",
+                              receiverID: receiverID, antenna: antenna, onAudio: onAudio)
+    }
+
+    func stopFTListening() {
+        if activeBand == .ftDigital { cancelScan() }
     }
 
     func startNAVTEXListening(receiverID: UInt32? = nil, onAudio: @escaping @Sendable ([Float], Date) -> Void) -> Bool {
@@ -457,6 +472,17 @@ final class RadioSession: ObservableObject {
     }
 
     func cancelScan() { task?.cancel() }
+
+    func receiverDeskOpened() { restoreDeskPlayback = true }
+
+    func receiverDeskClosed() {
+        if listeningBusy {
+            restoreDeskPlayback = false
+        } else {
+            radio.stop()
+        }
+    }
+
     func listen(_ frequency: UInt32, mode: ReceiverMode = .broadcastFM) {
         guard !listeningBusy else { return }
         receiverRequestError = receptionIssue(frequency, mode: mode)
@@ -728,7 +754,7 @@ final class RadioSession: ObservableObject {
                 _ = radio.scanTune(saved.frequency, mode: saved.mode)
                 radio.setRFMeasurement(false)
                 radio.setScanMuted(false)
-                if backgroundDevice == nil, saved.running, !radio.snapshot().running {
+                if backgroundDevice == nil, saved.running, restoreDeskPlayback, !radio.snapshot().running {
                     radio.start(device: listeningID, frequency: saved.frequency)
                 }
                 pinScanHit = nil
@@ -744,7 +770,7 @@ final class RadioSession: ObservableObject {
             }
             if let antenna { radio.setAntenna(antenna) }
             await operation()
-            if backgroundDevice != nil || changingListeningAntenna || !saved.running {
+            if backgroundDevice != nil || changingListeningAntenna || !saved.running || !restoreDeskPlayback {
                 radio.stop()
                 await radio.waitUntilStopped()
                 if backgroundDevice != nil { radio.setMonitoringAudio(false) }
@@ -1083,7 +1109,7 @@ final class RadioSession: ObservableObject {
             } else if activityListenFrequency == nil {
                 _ = radio.scanTune(saved.frequency, mode: saved.mode)
                 radio.selectHDProgram(saved.program)
-                if saved.running {
+                if saved.running && restoreDeskPlayback {
                     if !radio.snapshot().running { radio.start(device: device.id, frequency: saved.frequency) }
                 } else {
                     radio.stop()
@@ -1126,7 +1152,7 @@ final class RadioSession: ObservableObject {
                 if !found && background == nil {
                     _ = radio.scanTune(saved.frequency,mode:saved.mode)
                     radio.selectHDProgram(saved.program)
-                    if saved.running {
+                    if saved.running && restoreDeskPlayback {
                         if !radio.snapshot().running { radio.start(device: device.id, frequency: saved.frequency) }
                     } else {
                         radio.stop()
@@ -1265,7 +1291,7 @@ final class RadioSession: ObservableObject {
 }
 
 enum ScanBand: Equatable {
-    case fm, am, weather, pins, antenna, fullFM, cellular, aircraft, wspr, ais, navtex, aprs, weatherFax, meshtastic
+    case fm, am, weather, pins, antenna, fullFM, cellular, aircraft, wspr, ftDigital, ais, navtex, aprs, weatherFax, meshtastic
     case activity(ActivityService), channel(String)
 
     var logName: String {

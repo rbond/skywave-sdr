@@ -101,6 +101,8 @@ final class GPSSignalReceiver: ObservableObject {
     @Published private(set) var fix: GPSSignalFix?
     @Published private(set) var satellites: [GPSSignalSatellite] = []
     @Published private(set) var navigation = GPSNavigationData()
+    @Published private(set) var broadcastTime: GPSNavigationData.BroadcastTime?
+    @Published private(set) var utcClock: GPSUTCClock?
     @Published private(set) var spectrum: GPSSignalSpectrum?
     @Published private(set) var source: Source?
 
@@ -329,6 +331,8 @@ final class GPSSignalReceiver: ObservableObject {
         parsed = GPSSignalData()
         satellites = []
         navigation = GPSNavigationData()
+        broadcastTime = nil
+        utcClock = nil
         spectrum = nil
         fix = nil
         problem = false
@@ -340,6 +344,12 @@ final class GPSSignalReceiver: ObservableObject {
         let updatedFix = parsed.currentFix(live: live)
         if updatedFix != fix { fix = updatedFix }
         if parsed.navigation != navigation { navigation = parsed.navigation }
+        let time = parsed.currentBroadcastTime(live: live)
+        if broadcastTime != time { broadcastTime = time }
+        if live, let clock = parsed.liveClock(), utcClock != clock,
+           utcClock.map({ clock.receivedAt >= $0.receivedAt }) ?? true {
+            utcClock = clock
+        }
     }
 
     private func updateSpectrum(from tap: GPSSpectrumTap?) {

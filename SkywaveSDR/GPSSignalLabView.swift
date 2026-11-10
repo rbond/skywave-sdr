@@ -34,6 +34,7 @@ struct GPSSignalLabView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 header
+                utcReadout
                 HStack(spacing: 14) {
                     ServiceReceiverPicker(session: session, choice: $receiverChoice,
                                           assigned: session.externalReceiver(for: "GPS Signal Lab"),
@@ -125,6 +126,45 @@ struct GPSSignalLabView: View {
             }
         }
         .font(.callout)
+    }
+
+    @ViewBuilder private var utcReadout: some View {
+        if let clock = receiver.utcClock {
+            TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                let now = ContinuousClock.now
+                let source = clock.satellite.map { "\($0) · satellite time" } ?? "UTC from the position fix"
+                let holdover = !receiver.busy || !clock.isFresh(at: now)
+                utcRow(clock.text(at: now), detail: holdover ? "Running from last GPS update · " + source : source)
+            }
+        } else {
+            utcSnapshot
+        }
+    }
+
+    private var utcSnapshot: some View {
+        let offset = receiver.navigation.utcOffset
+        let satellite = receiver.broadcastTime
+        let transmittedUTC = satellite.flatMap { sample in offset.map { sample.utc(offset: $0) } }
+        let fixUTC = receiver.fix?.utc
+        let time = transmittedUTC ?? fixUTC.flatMap { $0.isEmpty ? nil : $0 }
+        let detail: String
+        if let satellite, transmittedUTC != nil {
+            detail = "\(satellite.satellite) · last decoded subframe transmit time"
+        } else {
+            detail = time != nil ? "UTC from the position fix" : "Waiting for satellite time or a position fix"
+        }
+        return utcRow(time, detail: detail)
+    }
+
+    private func utcRow(_ time: String?, detail: String) -> some View {
+        HStack(spacing: 14) {
+            Label("GPS UTC", systemImage: "clock").font(.headline)
+            Text(time ?? "—").font(.title2.monospacedDigit().bold()).textSelection(.enabled)
+            Text(detail).font(.caption).foregroundStyle(.secondary)
+            Spacer()
+        }
+        .padding(11)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
     }
 
     private var setup: some View {

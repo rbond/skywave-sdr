@@ -37,6 +37,10 @@ final class FCCArchive {
         return publication
     }
 
+    func lines(_ member: String, receive: @escaping (UnsafeBufferPointer<UInt8>) throws -> Void) throws {
+        try rows(member, columns: 1) { try receive($0.bytes(0)) }
+    }
+
     fileprivate func rows(_ member: String, columns: Int32, receive: @escaping (FCCRow) throws -> Void) throws {
         let context = FCCRowContext(receive)
         let result = sk_fcc_zip_rows(handle, member, columns, { pointer, fields, count in

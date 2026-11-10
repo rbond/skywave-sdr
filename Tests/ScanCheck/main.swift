@@ -513,6 +513,29 @@ private final class TestSweepConnection: IQReceiverConnection, @unchecked Sendab
                      session.externalReceiverFrequency == 1_694_100_000 && listening.frequency == 101_100_000)
         session.restoreAfterExternalReceiver()
         precondition(!session.scanning && session.externalReceiverFrequency == nil && listening.frequency == 101_100_000)
+
+        let startedOnSpare = session.startFTListening(frequency: 14_074_000, receiverID: rtl.id, antenna: nil) { _, _ in }
+        precondition(startedOnSpare)
+        for _ in 0..<100 where !scanner.running { try? await Task.sleep(for: .milliseconds(10)) }
+        session.receiverDeskClosed()
+        precondition(!listening.running && scanner.running && session.activeBand == .ftDigital,
+                     "Closing Receiver Desk must leave the spare service running")
+        session.stopFTListening()
+        for _ in 0..<100 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
+        precondition(!scanner.running && !listening.running)
+
+        session.receiverDeskOpened()
+        session.listen(101_100_000)
+        let startedOnMain = session.startFTListening(frequency: 14_074_000, receiverID: rsp.id, antenna: nil) { _, _ in }
+        precondition(startedOnMain && session.listeningBusy)
+        for _ in 0..<100 where listening.frequency != 14_074_000 { try? await Task.sleep(for: .milliseconds(10)) }
+        precondition(listening.frequency == 14_074_000)
+        session.receiverDeskClosed()
+        precondition(listening.running && session.activeBand == .ftDigital,
+                     "Closing Receiver Desk must leave a foreground service running")
+        session.stopFTListening()
+        for _ in 0..<100 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
+        precondition(!listening.running, "A finished service must not restart closed Receiver Desk playback")
         print("PASS: independent FM/AM scans, band monitor handoff, channel audio, native decoding, and helper leases")
     }
 

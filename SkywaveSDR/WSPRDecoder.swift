@@ -176,16 +176,22 @@ struct WSPRRecording: Sendable {
 /// Sample counts preserve alignment even when USB callbacks arrive in bursts.
 final class WSPRCapture: @unchecked Sendable {
     private static let audioRate = 48_000
-    private static let cycleFrames = 120 * audioRate
+    private let cycleFrames: Int
+    private let sampleCount: Int
+    private let discontinuityFrames: Int
     private let lock = NSLock()
     private var framePosition: Int?
     private var cycleStart = 0
     private var samples: [Int16] = []
     private let onRecording: @Sendable (WSPRRecording) -> Void
 
-    init(onRecording: @escaping @Sendable (WSPRRecording) -> Void) {
+    init(slotSeconds: Double = 120, captureSeconds: Double = Double(WSPRRecording.captureSeconds),
+         clockTolerance: Double = 1, onRecording: @escaping @Sendable (WSPRRecording) -> Void) {
+        cycleFrames = Int(slotSeconds * Double(Self.audioRate))
+        sampleCount = Int(captureSeconds * Double(WSPRRecording.sampleRate))
+        discontinuityFrames = Int(clockTolerance * Double(Self.audioRate))
         self.onRecording = onRecording
-        samples.reserveCapacity(WSPRRecording.sampleCount)
+        samples.reserveCapacity(sampleCount)
     }
 
     func append(_ stereo: [Float], endingAt time: Date) {
@@ -193,7 +199,7 @@ final class WSPRCapture: @unchecked Sendable {
         guard frames > 0 else { return }
         let endFrame = Int((time.timeIntervalSince1970 * Double(Self.audioRate)).rounded())
         lock.lock()
-        if let position = framePosition, abs(position + frames - endFrame) > Self.audioRate {
+        if let position = framePosition, abs(position + frames - endFrame) > discontinuityFrames {
             // A clock change or an interrupted stream invalidates the current slot.
             framePosition = nil
             samples.removeAll(keepingCapacity: true)
@@ -201,13 +207,13 @@ final class WSPRCapture: @unchecked Sendable {
         let start = framePosition ?? endFrame - frames
         if framePosition == nil {
             // Skip the first partial slot, including initial tuner/USB settling.
-            cycleStart = (start / Self.cycleFrames + 1) * Self.cycleFrames
+            cycleStart = (start / cycleFrames + 1) * cycleFrames
         }
         let end = start + frames
         framePosition = end
-        var result: WSPRRecording?
-        if end > cycleStart {
-            let captureEnd = cycleStart + WSPRRecording.sampleCount * 4
+        var recordings: [WSPRRecording] = []
+        while end > cycleStart {
+            let captureEnd = cycleStart + sampleCount * 4
             let begin = max(start, cycleStart)
             let first = begin + (4 - (begin - cycleStart) % 4) % 4
             let last = min(end, captureEnd)
@@ -219,18 +225,17 @@ final class WSPRCapture: @unchecked Sendable {
                     samples.append(Int16((value * 32_767).rounded()))
                 }
             }
-            if end >= captureEnd {
-                if samples.count == WSPRRecording.sampleCount {
-                    result = WSPRRecording(start: Date(timeIntervalSince1970: Double(cycleStart / Self.audioRate)),
-                                           samples: samples)
-                }
-                samples = []
-                samples.reserveCapacity(WSPRRecording.sampleCount)
-                cycleStart += Self.cycleFrames
+            guard end >= captureEnd else { break }
+            if samples.count == sampleCount {
+                recordings.append(WSPRRecording(start: Date(timeIntervalSince1970: Double(cycleStart) / Double(Self.audioRate)),
+                                                samples: samples))
             }
+            samples = []
+            samples.reserveCapacity(sampleCount)
+            cycleStart += cycleFrames
         }
         lock.unlock()
-        if let result { onRecording(result) }
+        for recording in recordings { onRecording(recording) }
     }
 }
 

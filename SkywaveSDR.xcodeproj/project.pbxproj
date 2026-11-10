@@ -294,6 +294,7 @@
 					MINIZ_NO_ZLIB_COMPATIBLE_NAMES,
 				);
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = SkywaveReleaseInfo.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Skywave SDR";
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Skywave uses Bluetooth to show nearby advertising devices and signal strength when you scan.";
 				INFOPLIST_KEY_NSLocationUsageDescription = "Skywave uses location permission to look up nearby licensed radio transmitters or to show Wi-Fi network details when you scan.";
