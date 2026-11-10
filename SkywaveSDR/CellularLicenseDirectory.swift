@@ -135,6 +135,7 @@ final class CellularLicenseDirectory: ObservableObject {
             } catch is CancellationError {
                 status = ""
             } catch {
+                SkywaveLog.failure(.database, "Cellular county directory lookup failed.", error)
                 status = "County search failed. \(error.localizedDescription)"
             }
         }
@@ -150,11 +151,13 @@ final class CellularLicenseDirectory: ObservableObject {
                 let data = try await fetch(url)
                 try Task.checkCancellation()
                 try store(data, for: county)
+                SkywaveLog.event(.database, "Cellular license records saved for offline use.")
                 status = "\(county.label) is available offline."
                 completion(county.fips)
             } catch is CancellationError {
                 status = ""
             } catch {
+                SkywaveLog.failure(.database, "Cellular license download failed.", error)
                 status = "Download failed. \(error.localizedDescription)"
             }
         }

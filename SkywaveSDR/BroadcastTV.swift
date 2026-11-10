@@ -118,6 +118,9 @@ final class BroadcastTVJob: @unchecked Sendable {
             }
             defer { self.end() }
             process.waitUntilExit()
+            SkywaveLog.decoderExit("Broadcast TV helper", status: process.terminationStatus,
+                                   signaled: process.terminationReason == .uncaughtSignal,
+                                   expected: process.terminationStatus == 0 || self.lock.withLock { self.cancelled })
             try self.checkCancellation()
             guard process.terminationStatus == 0 else {
                 let details = (try? String(contentsOf: logURL, encoding: .utf8))?
@@ -163,8 +166,15 @@ final class BroadcastTVJob: @unchecked Sendable {
                 try? sampleWriter.close()
                 try? transport.fileHandleForReading.close()
                 try? transport.fileHandleForWriting.close()
-                for process in launched where process.isRunning { process.terminate() }
-                for process in launched { process.waitUntilExit() }
+                let shuttingDown = launched.filter(\.isRunning)
+                for process in shuttingDown { process.terminate() }
+                for process in launched {
+                    process.waitUntilExit()
+                    let name = process === encoder ? "Broadcast TV encoder" : "Broadcast TV decoder"
+                    SkywaveLog.decoderExit(name, status: process.terminationStatus,
+                                           signaled: process.terminationReason == .uncaughtSignal,
+                                           expected: shuttingDown.contains(process) || self.lock.withLock { self.cancelled })
+                }
                 try? decodeLog.close()
                 try? encodeLog.close()
             }

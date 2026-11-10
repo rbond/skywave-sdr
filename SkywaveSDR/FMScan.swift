@@ -330,12 +330,15 @@ final class RadioSession: ObservableObject {
             return false
         }
         externalReceiverFrequency = frequency
+        let path = foreground ? "listening receiver" : "spare receiver"
+        SkywaveLog.event(.decoder, "\(name) acquired the \(device.family) \(path).")
         return true
     }
 
     func restoreAfterExternalReceiver() {
         guard let restore = externalReceiverRestore else { return }
         externalReceiverRestore = nil
+        if let name = externalReceiverName { SkywaveLog.event(.decoder, "\(name) released its receiver.") }
         restore()
         externalReceiverName = nil
         externalReceiverDevice = nil
@@ -446,6 +449,7 @@ final class RadioSession: ObservableObject {
             } catch is CancellationError {
                 self[keyPath: status] = background == nil ? "Reception stopped · previous tuning restored." : "Reception stopped."
             } catch {
+                SkywaveLog.failure(.scan, "\(band.logName) reception failed.", error)
                 self[keyPath: status] = error.localizedDescription
             }
         }
@@ -588,6 +592,7 @@ final class RadioSession: ObservableObject {
             } catch is CancellationError {
                 aircraftStatus = background == nil ? "Tracking stopped · previous tuning restored." : "Tracking stopped."
             } catch {
+                SkywaveLog.failure(.scan, "Aircraft tracking failed.", error)
                 aircraftStatus = error.localizedDescription
             }
         }
@@ -626,6 +631,7 @@ final class RadioSession: ObservableObject {
             } catch is CancellationError {
                 fullFMStatus = "Sweep stopped · previous tuning restored."
             } catch {
+                SkywaveLog.failure(.scan, "Full FM sweep failed.", error)
                 fullFMStatus = error.localizedDescription
             }
         }
@@ -669,6 +675,7 @@ final class RadioSession: ObservableObject {
             } catch is CancellationError {
                 cellularStatus = "Sweep stopped."
             } catch {
+                SkywaveLog.failure(.scan, "Cellular sweep failed.", error)
                 cellularStatus = error.localizedDescription
             }
         }
@@ -711,6 +718,7 @@ final class RadioSession: ObservableObject {
         backgroundScanReceiver = backgroundDevice
         scanning = true
         activeBand = band
+        SkywaveLog.event(.scan, "\(band.logName) started on the \(backgroundDevice == nil ? "listening" : "spare") receiver.")
         radio.setScanMuted(silent)
         radio.setRFMeasurement(measureRF)
         task = Task { [self] in
@@ -728,6 +736,7 @@ final class RadioSession: ObservableObject {
                 scanning = false
                 backgroundScanReceiver = nil
                 task = nil
+                SkywaveLog.event(.scan, "\(band.logName) ended.")
             }
             if reopen {
                 radio.stop()
@@ -834,6 +843,7 @@ final class RadioSession: ObservableObject {
             } catch is CancellationError {
                 pinScanStatus = background ? "Background scan stopped." : "Scan stopped · previous tuning restored."
             } catch {
+                SkywaveLog.failure(.scan, "Pinned scan failed.", error)
                 pinScanStatus = error.localizedDescription
             }
         }
@@ -957,6 +967,7 @@ final class RadioSession: ObservableObject {
             } catch is CancellationError {
                 antennaStatus = "Run \(run) cancelled."
             } catch {
+                SkywaveLog.failure(.scan, "Antenna comparison failed.", error)
                 antennaStatus = error.localizedDescription
             }
         }
@@ -1063,6 +1074,7 @@ final class RadioSession: ObservableObject {
             } catch is CancellationError {
                 activityStatus = "Monitoring paused"
             } catch {
+                SkywaveLog.failure(.scan, "\(service.rawValue) activity monitor failed.", error)
                 activityError[service] = error.localizedDescription
             }
             if background != nil {
@@ -1167,6 +1179,7 @@ final class RadioSession: ObservableObject {
             } catch is CancellationError {
                 weatherSearchStatus=background == nil ? "Weather search stopped · previous tuning restored" : "Weather reception stopped."
             } catch {
+                SkywaveLog.failure(.scan, "HD Radio weather search failed.", error)
                 weatherSearchStatus="Weather search ended: \(error.localizedDescription)"
             }
             if background != nil {
@@ -1243,7 +1256,10 @@ final class RadioSession: ObservableObject {
                 status("Scan complete · \(count) candidates\(completion)",band:band)
             } catch is CancellationError {
                 status("Scan stopped · candidates kept\(completion)",band:band)
-            } catch { status("Scan ended: \(error.localizedDescription)",band:band) }
+            } catch {
+                SkywaveLog.failure(.scan, "\(band.logName) scan failed.", error)
+                status("Scan ended: \(error.localizedDescription)", band: band)
+            }
         }
     }
 }
@@ -1251,6 +1267,14 @@ final class RadioSession: ObservableObject {
 enum ScanBand: Equatable {
     case fm, am, weather, pins, antenna, fullFM, cellular, aircraft, wspr, ais, navtex, aprs, weatherFax, meshtastic
     case activity(ActivityService), channel(String)
+
+    var logName: String {
+        switch self {
+        case .channel: "Channel reception"
+        case .activity(let service): "\(service.rawValue) activity monitor"
+        default: String(describing: self)
+        }
+    }
 }
 struct AMScanSignal {
     static let frequencies: [UInt32] = (0..<117).map { 540_000+UInt32($0)*10_000 }

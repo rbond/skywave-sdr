@@ -200,6 +200,7 @@ final class GPSSignalReceiver: ObservableObject {
                     child.environment = environment
                 }
                 try child.run()
+                SkywaveLog.event(.decoder, "GPS decoder started (\(live ? "live" : "recording")).")
                 process = child
                 sampleFeed = source?.feed
                 let feedTask = source.map { source in
@@ -231,6 +232,9 @@ final class GPSSignalReceiver: ObservableObject {
                     if child.isRunning { try? await Task.sleep(for: .milliseconds(350)) }
                 } while child.isRunning
                 child.waitUntilExit()
+                SkywaveLog.decoderExit("GPS decoder", status: child.terminationStatus,
+                                       signaled: child.terminationReason == .uncaughtSignal,
+                                       expected: stopping || (!live && child.terminationStatus == 0))
                 source?.feed.cancel()
                 await feedTask?.value
                 tracking.read(drain: true) { parsed.ingestTracking($0) }
@@ -250,6 +254,7 @@ final class GPSSignalReceiver: ObservableObject {
                     status = fix == nil ? "Recording complete · no position fix decoded." : "Recording complete · GPS position fix decoded."
                 }
             } catch {
+                SkywaveLog.failure(.decoder, "Could not run the GPS decoder.", error)
                 showError("Couldn’t run the GPS decoder. \(error.localizedDescription)")
             }
         }

@@ -212,6 +212,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
             do {
                 let devices = try backend.discover()
                 update { state in
+                    let previous = state.devices
                     let active = state.devices.first { $0.id == activeDeviceID }
                     state.devices = devices
                     if let active, !devices.contains(where: { $0.id == active.id }) {
@@ -224,8 +225,14 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                     if !state.running {
                         state.status = devices.isEmpty ? "No supported receiver found. Check the USB connection." : "Select a receiver and start reception"
                     }
+                    if previous != state.devices {
+                        let rtl = state.devices.filter { $0.family == .rtlSDR }.count
+                        let rsp = state.devices.count - rtl
+                        SkywaveLog.event(.receiver, "Receiver inventory changed (RTL-SDR: \(rtl), SDRplay: \(rsp)).")
+                    }
                 }
             } catch {
+                SkywaveLog.failure(.receiver, "Receiver discovery failed.", error)
                 update { state in
                     if !state.running { state.devices = []; state.status = error.localizedDescription }
                 }
@@ -245,10 +252,13 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
         state.hd = HDInfo(); state.stereoLocked = false; state.rds = RDSInfo(); state.running = true; stopping = false; requestedFrequency = frequency
         activeDeviceID = device
         let selectedAntenna = antenna
+        let family = device >= SDRplayReceiver.firstDeviceID ? "SDRplay" : "RTL-SDR"
         lock.unlock()
         queue.async { [self] in
+            var stage = "opening the device"
             do {
                 let connection = try backend.open(device: device, antenna: selectedAntenna)
+                SkywaveLog.event(.receiver, "\(family) device opened.")
                 lock.lock(); activeConnection = connection; lock.unlock()
                 defer {
                     lock.lock(); activeConnection = nil; lock.unlock()
@@ -263,6 +273,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                     lock.unlock()
                     if quit { break }
                     let inputRate = currentMode.radioRate
+                    stage = "configuring \(currentMode.rawValue)"
                     try connection.configure(frequency: tuned + currentMode.tunerOffset, sampleRate: inputRate)
                     let isAircraft = currentMode == .adsb
                     let isAIS = currentMode == .ais
@@ -405,6 +416,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                         }
                         return true
                     }
+                    stage = "streaming \(currentMode.rawValue)"
                     let result = Result { try connection.read(receive) }
                     if let streamError { throw streamError }
                     lock.lock()
@@ -415,7 +427,11 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                     guard retune else { throw RadioError.message("Receiver stream ended. Check the USB connection.") }
                 }
                 update { $0.status = "Reception stopped" }
-            } catch { update { $0.status = error.localizedDescription } }
+                SkywaveLog.event(.receiver, "\(family) reception stopped.")
+            } catch {
+                SkywaveLog.failure(.receiver, "\(family) failed while \(stage).", error)
+                update { $0.status = error.localizedDescription }
+            }
             update { state in activeDeviceID = nil; state.running = false }
         }
     }

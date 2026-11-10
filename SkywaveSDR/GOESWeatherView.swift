@@ -399,6 +399,7 @@ private final class GOESWeatherReceiver: ObservableObject {
                 setFolder(archive, live: true)
                 status = "SatDump is running. Waiting for images from the 1694.1 MHz downlink. Reception stops after four hours."
             } catch {
+                SkywaveLog.failure(.decoder, "Could not start the satellite decoder.", error)
                 decoder = nil
                 pipe.fileHandleForReading.readabilityHandler = nil
                 process.terminationHandler = nil
@@ -432,6 +433,8 @@ private final class GOESWeatherReceiver: ObservableObject {
 
     private func finished(identity: ObjectIdentifier, code: Int32, session: RadioSession) async {
         guard let decoder, ObjectIdentifier(decoder) == identity else { return }
+        SkywaveLog.decoderExit("Satellite decoder", status: code, signaled: decoder.terminationReason == .uncaughtSignal,
+                               expected: stopRequested || code == 0)
         decoder.terminationHandler = nil
         sampleFeed?.cancel()
         await feedTask?.value

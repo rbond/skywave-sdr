@@ -32,6 +32,7 @@ final class MeshtasticNodeMonitor: ObservableObject {
             } catch is CancellationError {
                 status = "USB node disconnected."
             } catch {
+                SkywaveLog.failure(.decoder, "Meshtastic USB reception failed.", error)
                 status = error.localizedDescription
             }
         }

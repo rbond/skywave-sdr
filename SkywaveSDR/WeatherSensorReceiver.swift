@@ -282,6 +282,7 @@ final class WeatherSensorReceiver: ObservableObject {
                               "-C", "si", "-M", "time:unix:usec", "-F", "json", "-F", "log"]
             try child.run()
         } catch {
+            SkywaveLog.failure(.decoder, "Could not start the backyard sensor decoder.", error)
             session.restoreAfterExternalReceiver()
             finish("Couldn’t open rtl_433. \(error.localizedDescription)", error: true)
             return
@@ -331,6 +332,8 @@ final class WeatherSensorReceiver: ObservableObject {
             feedFinished.wait()
             let diagnostic = lastDiagnostic
             DispatchQueue.main.async {
+                SkywaveLog.decoderExit("Backyard sensor decoder", status: child.terminationStatus,
+                                       signaled: child.terminationReason == .uncaughtSignal, expected: self.stopRequested)
                 session.restoreAfterExternalReceiver()
                 if self.stopRequested {
                     self.finish("Listening stopped.")

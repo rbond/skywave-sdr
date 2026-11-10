@@ -322,7 +322,9 @@ final class WSPRDecoder: @unchecked Sendable {
     func submit(_ recording: WSPRRecording, frequency: UInt32, source: WSPRSpot.Source,
                 completion: @escaping @Sendable (Result<[WSPRSpot], Error>) -> Void) {
         queue.async { [self] in
-            completion(Result { try decode(recording, frequency: frequency, source: source) })
+            let result = Result { try decode(recording, frequency: frequency, source: source) }
+            if case .failure(let error) = result { SkywaveLog.failure(.decoder, "WSPR decoding failed.", error) }
+            completion(result)
         }
     }
 
@@ -360,6 +362,8 @@ final class WSPRDecoder: @unchecked Sendable {
             throw WSPRError.message("The WSPR decoder timed out.")
         }
         if process.terminationStatus != 0 {
+            SkywaveLog.decoderExit("WSPR decoder", status: process.terminationStatus,
+                                   signaled: process.terminationReason == .uncaughtSignal, expected: false)
             let details = (try? WSPRFiles.read(errors, maxBytes: 32_768))
                 .flatMap { String(data: $0, encoding: .utf8) }?
                 .split(whereSeparator: \.isNewline).first

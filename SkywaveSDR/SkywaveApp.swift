@@ -4,11 +4,19 @@ import AppKit
 
 final class SkywaveAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
+        SkywaveLog.event(.app, "Skywave launched (version \(version), build \(build)).")
         // Xcode launches can retain the icon from an earlier development build.
         if let url=Bundle.main.url(forResource:"AppIcon",withExtension:"icns"),
            let icon=NSImage(contentsOf:url) {
             NSApplication.shared.applicationIconImage=icon
         }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        SkywaveLog.event(.app, "Skywave quitting.")
+        SkywaveLog.shared.flush()
     }
 }
 
@@ -21,6 +29,11 @@ struct SkywaveApp: App {
     var body: some Scene {
         Window("Skywave SDR", id:"receiver") { ReceiverView(session:session) }
             .defaultSize(width: 1100, height: 760)
+            .commands {
+                CommandGroup(after: .help) {
+                    Button("Open Logs Folder", action: openLogsFolder)
+                }
+            }
         Window("Receiver Setup", id: "receiver-setup") { ReceiverSetupView(session: session) }
             .defaultSize(width: 760, height: 660)
         Window("Local Listening Guide", id: "listening-guide") { LocalListeningGuideView(session: session, refresh: fccRefresh) }
@@ -90,6 +103,21 @@ struct SkywaveApp: App {
             .defaultSize(width:850,height:850)
         Window("Broadcast AM Scan",id:"am-scan") { AMScanView(session:session) }
             .defaultSize(width:760,height:570)
+    }
+
+    private func openLogsFolder() {
+        do {
+            try SkywaveLog.prepareFolder()
+            guard NSWorkspace.shared.open(SkywaveLog.folder) else {
+                throw RadioError.message("Finder couldn’t open the folder.")
+            }
+        } catch {
+            SkywaveLog.failure(.app, "Could not open the logs folder.", error)
+            let alert = NSAlert()
+            alert.messageText = "Couldn’t open the logs folder"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+        }
     }
 }
 struct ReceiverView: View {

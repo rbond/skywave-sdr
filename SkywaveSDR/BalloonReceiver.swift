@@ -179,6 +179,7 @@ final class BalloonReceiver: ObservableObject {
                 }
                 status = "Listening for RS41 frames at \(String(format: "%.3f", Double(frequency) / 1e6)) MHz…"
             } catch {
+                SkywaveLog.failure(.decoder, "Could not start the weather balloon decoder.", error)
                 status = "Couldn’t start the RS41 receiver. \(error.localizedDescription)"
                 failed = true
                 // A pipe with no writer was never handed to a child. Close those endpoints here.
@@ -243,6 +244,10 @@ final class BalloonReceiver: ObservableObject {
             let detail = String(decoding: diagnosticData.suffix(4_096), as: UTF8.self)
                 .split(whereSeparator: \.isNewline).last.map(String.init)
             DispatchQueue.main.async {
+                for child in running {
+                    SkywaveLog.decoderExit("Weather balloon decoder stage", status: child.terminationStatus,
+                                           signaled: child.terminationReason == .uncaughtSignal, expected: self.stopRequested)
+                }
                 session.restoreAfterExternalReceiver()
                 if self.stopRequested { self.finish("Reception stopped.") }
                 else if self.failed { self.finish(self.status, failed: true) }

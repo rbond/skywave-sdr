@@ -220,19 +220,23 @@ final class AmateurRepeaterDirectory: ObservableObject {
         do {
             snapshot = try await Task.detached(priority: .utility) { try AmateurRepeaterSnapshot.cached() }.value
         } catch {
+            SkywaveLog.failure(.database, "Could not read the saved amateur repeater database.", error)
             self.error = "Couldn’t read the saved repeater list. Download a fresh copy."
         }
     }
 
     func refresh() {
         guard !busy else { return }
+        SkywaveLog.event(.database, "Amateur repeater database refresh started.")
         busy = true
         error = nil
         Task {
             defer { busy = false }
             do {
                 snapshot = try await AmateurRepeaterSnapshot.download()
+                SkywaveLog.event(.database, "Amateur repeater database updated (\(snapshot?.count ?? 0) repeaters).")
             } catch {
+                SkywaveLog.failure(.database, "Amateur repeater database refresh failed.", error)
                 self.error = "Couldn’t download the repeater list. \(error.localizedDescription)"
             }
         }

@@ -48,6 +48,7 @@ enum FCCIndexRefresh {
         try Task.checkCancellation()
         if http.statusCode == 304, let current { return .unchanged(current) }
         guard http.statusCode == 200 else {
+            SkywaveLog.event(.database, "FCC server returned HTTP \(http.statusCode).", level: .warning)
             throw RadioError.message("The FCC download failed (HTTP \(http.statusCode)).")
         }
         let fileSize = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
@@ -176,6 +177,7 @@ final class FCCIndexRefreshController: ObservableObject {
 
     func start() {
         guard task == nil else { return }
+        SkywaveLog.event(.database, "FCC database refresh started.")
         let id = UUID()
         runID = id
         stopping = false
@@ -203,10 +205,12 @@ final class FCCIndexRefreshController: ObservableObject {
             do {
                 switch try await work.value {
                 case .unchanged(let current):
+                    SkywaveLog.event(.database, "FCC database is already current.")
                     info = current
                     status = "The latest FCC snapshot is already in use."
                     if firstDownload { revision = UUID() }
                 case .updated(let current):
+                    SkywaveLog.event(.database, "FCC database updated (\(current.count) candidates).")
                     info = current
                     let action = firstDownload ? "installed" : "updated"
                     status = "FCC database \(action) · \(current.count.formatted()) licensed candidates."
@@ -214,8 +218,10 @@ final class FCCIndexRefreshController: ObservableObject {
                 }
             } catch {
                 if stopping || error is CancellationError {
+                    SkywaveLog.event(.database, "FCC database refresh canceled.")
                     status = firstDownload ? "FCC download canceled." : "FCC refresh canceled."
                 } else {
+                    SkywaveLog.failure(.database, "FCC database refresh failed.", error)
                     failed = true
                     status = error.localizedDescription + (info == nil ? "" : " The previous database is still available.")
                 }

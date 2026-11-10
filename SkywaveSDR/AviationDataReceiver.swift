@@ -139,6 +139,7 @@ final class AviationDataReceiver: ObservableObject {
                 }
                 status = mode == .weather ? "Listening for 978 MHz ground broadcasts." : "Listening on four U.S. VDL Mode 2 channels."
             } catch {
+                SkywaveLog.failure(.decoder, "Could not start \(mode.name).", error)
                 problem = "Could not start reception. \(error.localizedDescription)"
                 if processes.isEmpty { await finish(session) } else { terminate() }
             }
@@ -162,10 +163,13 @@ final class AviationDataReceiver: ObservableObject {
     }
 
     private func run(_ child: Process, id: UUID, session: RadioSession) throws {
+        let name = session.externalReceiverName ?? "Aviation data decoder"
         child.terminationHandler = { [weak self] process in
             let exitCode = process.terminationStatus
+            let signaled = process.terminationReason == .uncaughtSignal
             Task { @MainActor [weak self] in
                 guard let self, self.runID == id else { return }
+                SkywaveLog.decoderExit(name, status: exitCode, signaled: signaled, expected: self.stopping)
                 if !self.stopping, self.problem == nil {
                     self.problem = "The decoder exited (\(exitCode)). \(self.status)"
                 }

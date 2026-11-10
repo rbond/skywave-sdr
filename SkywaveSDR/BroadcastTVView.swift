@@ -1,5 +1,4 @@
 import AVKit
-import OSLog
 import SwiftUI
 
 struct BroadcastTVView: View {
@@ -21,7 +20,6 @@ struct BroadcastTVView: View {
     @State private var status = "Choose an RF channel and capture a short TV preview."
 
     private let owner = "Broadcast TV"
-    private let log = Logger(subsystem: "SkywaveSDR", category: "BroadcastTV")
     private var channel: Int { (2...36).contains(savedChannel) ? savedChannel : 34 }
     private var decoder: BroadcastTVDecoder {
         BroadcastTVDecoder(runtime: runtimePath.isEmpty ? BroadcastTV.defaultRuntime : URL(fileURLWithPath: runtimePath))
@@ -371,7 +369,7 @@ struct BroadcastTVView: View {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            log.error("TV conversion failed: \(error.localizedDescription, privacy: .public)")
+            SkywaveLog.failure(.decoder, "TV conversion failed.", error)
             throw RadioError.message("Decoded the program list, but could not play \(program.title) from this capture.")
         }
         let asset = AVURLAsset(url: movie)
@@ -388,6 +386,7 @@ struct BroadcastTVView: View {
     }
 
     private func show(_ error: Error) {
+        if !(error is CancellationError) { SkywaveLog.failure(.decoder, "Broadcast TV operation failed.", error) }
         status = error is CancellationError ? "TV preview cancelled." : error.localizedDescription
     }
 
