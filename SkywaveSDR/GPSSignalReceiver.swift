@@ -13,6 +13,7 @@ enum GPSSignalIQFormat: String, CaseIterable, Identifiable {
 enum GPSSignalPocketSDR {
     static let frequency: UInt32 = 1_575_420_000
     static let rtlSampleRate: UInt32 = 2_400_000
+    static let sdrplaySampleRate: UInt32 = 2_048_000
 
     static func executable(preferredPath: String) -> URL? {
         let manager = FileManager.default
@@ -37,13 +38,53 @@ enum GPSSignalPocketSDR {
         return locations.first { manager.isExecutableFile(atPath: $0.path) }
     }
 
-    static func arguments(input: URL?, format: GPSSignalIQFormat, rate: Double, gain: Int) -> [String] {
+    static func arguments(input: URL, format: GPSSignalIQFormat, rate: Double) -> [String] {
         let sampleRate = String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), rate)
         let centerMHz = String(Double(frequency) / 1_000_000)
-        let common = ["-sig", "L1CA", "-prn", "1-32", "-f", sampleRate, "-fo", centerMHz, "-fmt", format.rawValue,
-                      "-fd", "10000", "-nmea", "position.nmea", "-log", "tracking.csv"]
-        if let input { return common + [input.path] }
-        return common + ["-driver", "rtlsdr", "-gain", String(gain), "-bw", "2"]
+        return ["-sig", "L1CA", "-prn", "1-32", "-f", sampleRate, "-fo", centerMHz, "-fmt", format.rawValue,
+                "-fd", "10000", "-nmea", "position.nmea", "-log", "tracking.csv", input.path]
+    }
+}
+
+struct GPSSignalSpectrum {
+    static let historyDepth = 80
+    let sampleRate: UInt32
+    var rows: [[Float]] = []
+}
+
+private final class GPSSpectrumTap: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending: [[Float]] = []
+    // Only the IQ feed calls sample. The UI polls pending frames under the lock.
+    private var nextFrame = ContinuousClock.now
+
+    func sample(_ buffer: UnsafePointer<UInt8>, count: Int, signed16: Bool) {
+        let now = ContinuousClock.now
+        let fftSize = 4_096
+        let byteCount = fftSize * (signed16 ? 4 : 2)
+        guard now >= nextFrame, count >= byteCount else { return }
+        nextFrame = now + .milliseconds(125)
+
+        let bins: [Float]
+        if signed16 {
+            bins = ReceiverRadio.spectrum(signed16: UnsafeRawBufferPointer(start: buffer, count: byteCount),
+                                          fftSize: fftSize, binCount: 512)
+        } else {
+            let samples = Array(UnsafeBufferPointer(start: buffer, count: byteCount))
+            bins = ReceiverRadio.spectrum(samples, fftSize: fftSize, binCount: 512)
+        }
+        lock.withLock {
+            pending.append(bins)
+            if pending.count > GPSSignalSpectrum.historyDepth { pending.removeFirst() }
+        }
+    }
+
+    func drain() -> [[Float]] {
+        lock.withLock {
+            let rows = pending
+            pending.removeAll()
+            return rows
+        }
     }
 }
 
@@ -59,6 +100,8 @@ final class GPSSignalReceiver: ObservableObject {
     @Published private(set) var problem = false
     @Published private(set) var fix: GPSSignalFix?
     @Published private(set) var satellites: [GPSSignalSatellite] = []
+    @Published private(set) var navigation = GPSNavigationData()
+    @Published private(set) var spectrum: GPSSignalSpectrum?
     @Published private(set) var source: Source?
 
     private var parsed = GPSSignalData()
@@ -88,6 +131,9 @@ final class GPSSignalReceiver: ObservableObject {
         }
         let sdrplay = device?.family == .sdrplay
         reset(source: live ? (sdrplay ? .sdrplay : .live) : .iq)
+        let liveSampleRate = sdrplay ? GPSSignalPocketSDR.sdrplaySampleRate : GPSSignalPocketSDR.rtlSampleRate
+        let spectrumTap = live ? GPSSpectrumTap() : nil
+        if live { spectrum = GPSSignalSpectrum(sampleRate: liveSampleRate) }
         status = live ? "Opening \(device?.name ?? "the receiver") at 1575.42 MHz…" : "Opening the recorded signal…"
         busy = true
         stopping = false
@@ -123,7 +169,7 @@ final class GPSSignalReceiver: ObservableObject {
                 child.executableURL = executable
                 child.currentDirectoryURL = root
                 let source: (pipe: Pipe, feed: IQPipeFeed, radio: ReceiverRadio, deviceID: UInt32)?
-                if let device, sdrplay || biasT {
+                if let device {
                     let pipe = Pipe()
                     guard let radio = session.radio as? ReceiverRadio,
                           fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
@@ -133,12 +179,12 @@ final class GPSSignalReceiver: ObservableObject {
                     child.standardInput = pipe
                     child.arguments = GPSSignalPocketSDR.arguments(input: URL(fileURLWithPath: "/dev/stdin"),
                                                                    format: sdrplay ? .cs16 : .cs8,
-                                                                   rate: sdrplay ? 2.048 : Double(GPSSignalPocketSDR.rtlSampleRate) / 1_000_000,
-                                                                   gain: gain)
+                                                                   rate: Double(liveSampleRate) / 1_000_000)
                 } else {
+                    guard let input else { throw RadioError.message("Choose a GPS I/Q recording.") }
                     source = nil
                     child.standardInput = FileHandle.nullDevice
-                    child.arguments = GPSSignalPocketSDR.arguments(input: input, format: format, rate: rate, gain: gain)
+                    child.arguments = GPSSignalPocketSDR.arguments(input: input, format: format, rate: rate)
                 }
                 child.standardOutput = FileHandle.nullDevice
                 let errorFile = root.appendingPathComponent("decoder-errors.txt")
@@ -160,7 +206,11 @@ final class GPSSignalReceiver: ObservableObject {
                     Task.detached(priority: .utility) {
                         source.feed.stream(radio: source.radio, device: source.deviceID, antenna: antenna,
                                            to: source.pipe.fileHandleForWriting,
-                                           transform: sdrplay ? nil : Self.signedRTLSamples) {
+                                           transform: { buffer, count in
+                            spectrumTap?.sample(buffer, count: count, signed16: sdrplay)
+                            if sdrplay { return Data(bytesNoCopy: buffer, count: count, deallocator: .none) }
+                            return Self.signedRTLSamples(buffer, count)
+                        }) {
                             try $0.configureGPS(biasT: biasT, gain: gain)
                         }
                     }
@@ -172,6 +222,7 @@ final class GPSSignalReceiver: ObservableObject {
                     tracking.read { parsed.ingestTracking($0) }
                     nmea.read { parsed.ingestNMEA($0) }
                     refresh(live: live)
+                    updateSpectrum(from: spectrumTap)
                     if !stopping {
                         if fix != nil { status = "GPS position fix received." }
                         else if !satellites.isEmpty { status = "Tracking satellites · waiting for a position fix." }
@@ -185,6 +236,7 @@ final class GPSSignalReceiver: ObservableObject {
                 tracking.read(drain: true) { parsed.ingestTracking($0) }
                 nmea.read(drain: true) { parsed.ingestNMEA($0) }
                 refresh(live: live)
+                updateSpectrum(from: spectrumTap)
                 if stopping { status = "GPS reception stopped." }
                 else if let error = source?.feed.error { showError(error) }
                 else if child.terminationStatus != 0 || live {
@@ -271,6 +323,8 @@ final class GPSSignalReceiver: ObservableObject {
         self.source = source
         parsed = GPSSignalData()
         satellites = []
+        navigation = GPSNavigationData()
+        spectrum = nil
         fix = nil
         problem = false
     }
@@ -280,6 +334,18 @@ final class GPSSignalReceiver: ObservableObject {
         if updated != satellites { satellites = updated }
         let updatedFix = parsed.currentFix(live: live)
         if updatedFix != fix { fix = updatedFix }
+        if parsed.navigation != navigation { navigation = parsed.navigation }
+    }
+
+    private func updateSpectrum(from tap: GPSSpectrumTap?) {
+        guard let tap, var spectrum else { return }
+        let newRows = tap.drain()
+        guard !newRows.isEmpty else { return }
+        spectrum.rows.insert(contentsOf: newRows.reversed(), at: 0)
+        if spectrum.rows.count > GPSSignalSpectrum.historyDepth {
+            spectrum.rows.removeLast(spectrum.rows.count - GPSSignalSpectrum.historyDepth)
+        }
+        self.spectrum = spectrum
     }
 
     private struct LineReader {

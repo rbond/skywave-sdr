@@ -68,6 +68,10 @@ struct SkywaveApp: App {
             .defaultSize(width: 1120, height: 780)
         Window("ARRL Amateur Band Chart", id: "arrl-spectrum-chart") { SpectrumChartView(chart: .amateur) }
             .defaultSize(width: 1120, height: 780)
+        Window("RF Band Guide", id: "rf-band-guide") { RFBandGuideView() }
+            .defaultSize(width: 880, height: 520)
+        Window("Cellular Explorer", id: "cellular-explorer") { CellularExplorerView(session: session) }
+            .defaultSize(width: 980, height: 820)
         Window("GMRS Radio",id:"gmrs-radio") { PersonalRadioView(session:session,service:.gmrs) }.defaultSize(width:900,height:850)
         Window("FRS Radio",id:"frs-radio") { PersonalRadioView(session:session,service:.frs) }.defaultSize(width:900,height:800)
         Window("Wi-Fi", id: "wifi") { WiFiView() }.defaultSize(width: 1060, height: 820)
@@ -76,6 +80,8 @@ struct SkywaveApp: App {
             .defaultSize(width: 1040, height: 650)
         Window("Amateur Radio", id: "amateur-radio") { AmateurRadioView(session: session) }
             .defaultSize(width: 810, height: 740)
+        Window("Meshtastic Explorer", id: "meshtastic-explorer") { MeshtasticExplorerView(session: session) }
+            .defaultSize(width: 940, height: 680)
         Window("Railroad Radio",id:"railroad-radio") { PersonalRadioView(session:session,service:.railroad) }.defaultSize(width:1000,height:900)
         Window("Marine VHF", id: "marine-vhf") { PersonalRadioView(session: session, service: .marine) }
             .defaultSize(width: 1040, height: 870)
@@ -271,6 +277,7 @@ struct ReceiverView: View {
                     shortcut("Railroad", icon: "tram", window: "railroad-radio")
                     shortcut("Marine VHF", icon: "radio", window: "marine-vhf")
                     shortcut("Amateur Radio", icon: "antenna.radiowaves.left.and.right", window: "amateur-radio")
+                    shortcut("Meshtastic Explorer", icon: "point.3.connected.trianglepath.dotted", window: "meshtastic-explorer")
                     shortcut("Wi-Fi", icon: "wifi", window: "wifi")
                     shortcut("Bluetooth", icon: "antenna.radiowaves.left.and.right", window: "bluetooth")
                 }
@@ -285,6 +292,8 @@ struct ReceiverView: View {
                     sectionTitle("Spectrum")
                     shortcut("U.S. Allocations", icon: "chart.bar.xaxis", window: "us-spectrum-chart")
                     shortcut("ARRL Band Chart", icon: "antenna.radiowaves.left.and.right", window: "arrl-spectrum-chart")
+                    shortcut("RF Band Guide", icon: "chart.bar.xaxis", window: "rf-band-guide")
+                    shortcut("Cellular Explorer", icon: "cellularbars", window: "cellular-explorer")
                 }
             }
             .padding(14)
@@ -580,12 +589,14 @@ struct ReceiverView: View {
             (title, status, progress) = (receiver.map { "Background scan · \($0)" } ?? "Pinned scan", session.pinScanStatus, 0)
         case .antenna: (title, status, progress) = ("Antenna test", session.antennaStatus, session.antennaProgress)
         case .fullFM: (title, status, progress) = ("Full FM sweep", session.fullFMStatus, session.fullFMProgress)
+        case .cellular: (title, status, progress) = ("Cellular sweep", session.cellularStatus, session.cellularProgress)
         case .aircraft: (title, status, progress) = ("Aircraft tracking", session.aircraftStatus, 0)
         case .ais: (title, status, progress) = ("Ship tracking", session.aisStatus, 0)
         case .wspr: (title, status, progress) = ("WSPR reception", session.wsprReceiverStatus, 0)
         case .navtex: (title, status, progress) = ("NAVTEX reception", session.navtexReceiverStatus, 0)
         case .aprs: (title, status, progress) = ("APRS reception", session.aprsStatus, 0)
         case .weatherFax: (title, status, progress) = ("Weather fax reception", session.weatherFaxStatus, 0)
+        case .meshtastic: (title, status, progress) = ("Meshtastic RF monitor", session.meshtasticStatus, 0)
         case .activity(let service): (title, status, progress) = ("\(service.rawValue) activity monitor", session.activityStatus, 0)
         case .channel(let service): (title, status, progress) = ("\(service) reception", session.channelSnapshot(owner: service).status, 0)
         }
@@ -613,6 +624,8 @@ struct ReceiverView: View {
                 Button("Stop APRS", action: session.stopAPRSListening)
             } else if band == .weatherFax {
                 Button("Stop Weather Fax", action: session.stopWeatherFax)
+            } else if band == .meshtastic {
+                Button("Stop Monitor", action: session.stopMeshtasticMonitor)
             } else if case .activity = band {
                 Button("Stop Monitor", action: session.cancelScan)
             } else if case .channel = band {

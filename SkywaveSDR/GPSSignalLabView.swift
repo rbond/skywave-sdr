@@ -1,4 +1,5 @@
 import AppKit
+import MapKit
 import SwiftUI
 
 @MainActor
@@ -14,6 +15,7 @@ struct GPSSignalLabView: View {
     @State private var fileSampleRate = 2.4
     @State private var fileFormat: GPSSignalIQFormat = .cs8
     @State private var selected: Int?
+    @State private var mapCamera: MapCameraPosition = .automatic
 
     private var executable: URL? { GPSSignalPocketSDR.executable(preferredPath: decoderPath) }
     private var device: RadioDevice? {
@@ -54,6 +56,9 @@ struct GPSSignalLabView: View {
                     }
                     .frame(minWidth: 350, maxWidth: .infinity)
                 }
+                GPSNavigationView(data: receiver.navigation)
+                positionMap
+                spectrumPanel
             }
             .padding(18)
         }
@@ -63,6 +68,10 @@ struct GPSSignalLabView: View {
             if usesSDRplay && input != .b { biasT = false }
         }
         .onChange(of: selectedReceiver?.identity) { _, _ in biasT = false }
+        .onChange(of: receiver.fix) { previous, fix in
+            guard let fix, previous == nil || !mapCamera.positionedByUser else { return }
+            if previous?.latitude != fix.latitude || previous?.longitude != fix.longitude { centerMap(on: fix) }
+        }
         .onDisappear { receiver.stop() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in receiver.stop() }
     }
@@ -197,6 +206,86 @@ struct GPSSignalLabView: View {
         .background(.quaternary.opacity(0.17), in: RoundedRectangle(cornerRadius: 9))
     }
 
+    private var positionMap: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("Position Map", systemImage: "map").font(.headline)
+                Spacer()
+                if let fix = receiver.fix {
+                    Button("Center on Fix", systemImage: "scope") { centerMap(on: fix) }
+                }
+            }
+            if let fix = receiver.fix {
+                Map(position: $mapCamera, interactionModes: [.pan, .zoom]) {
+                    Marker(receiver.source == .example ? "Example position" : "GPS fix", coordinate: coordinate(fix))
+                        .tint(.orange)
+                }
+                .mapStyle(.standard(pointsOfInterest: .excludingAll))
+                .mapControls { MapScaleView() }
+                .frame(height: 320)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .accessibilityLabel("GPS position map")
+            } else {
+                ContentUnavailableView("Waiting for a Position Fix", systemImage: "mappin.and.ellipse",
+                                       description: Text("The map appears when the decoder reports a GPS position."))
+                    .frame(height: 145)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(.quaternary.opacity(0.17), in: RoundedRectangle(cornerRadius: 9))
+    }
+
+    private func coordinate(_ fix: GPSSignalFix) -> CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: fix.latitude, longitude: fix.longitude)
+    }
+
+    private func centerMap(on fix: GPSSignalFix) {
+        mapCamera = .region(MKCoordinateRegion(center: coordinate(fix), latitudinalMeters: 2_000, longitudinalMeters: 2_000))
+    }
+
+    private var spectrumPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("GPS L1 Spectrum", systemImage: "waveform").font(.headline)
+                Spacer()
+                if let spectrum = receiver.spectrum, !spectrum.rows.isEmpty {
+                    Text(receiver.busy ? "Relative dBFS" : "Last capture · Relative dBFS")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if let spectrum = receiver.spectrum, let bins = spectrum.rows.first {
+                SpectrumView(bins: bins, tuningPosition: 0.5)
+                    .frame(height: 135)
+                    .accessibilityLabel("GPS L1 spectrum")
+                HStack {
+                    let center = Double(GPSSignalPocketSDR.frequency)
+                    let halfSpan = Double(spectrum.sampleRate) / 2
+                    Text(String(format: "%.3f MHz", (center - halfSpan) / 1_000_000))
+                    Spacer()
+                    Text(String(format: "%.3f MHz", center / 1_000_000))
+                    Spacer()
+                    Text(String(format: "%.3f MHz", (center + halfSpan) / 1_000_000))
+                }
+                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Label("Waterfall · newest at the top", systemImage: "chart.bar.xaxis")
+                    .font(.caption).foregroundStyle(.secondary)
+                WaterfallView(rows: spectrum.rows, historyDepth: GPSSignalSpectrum.historyDepth)
+                    .frame(height: 100)
+                    .accessibilityLabel("GPS L1 waterfall")
+            } else {
+                Text(receiver.spectrum == nil ? "Start live GPS listening to see the spectrum and waterfall."
+                     : "Waiting for I/Q samples from the receiver.")
+                    .font(.callout).foregroundStyle(.secondary).padding(.vertical, 6)
+            }
+            Text("Use these plots to see interference and changes in the noise floor. For individual GPS signals, check satellite strength in dB-Hz above.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(.quaternary.opacity(0.17), in: RoundedRectangle(cornerRadius: 9))
+    }
+
     private var satellitePanel: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -213,7 +302,9 @@ struct GPSSignalLabView: View {
                     Text("PRN").frame(width: 45, alignment: .leading)
                     Text("Strength · dB-Hz").frame(maxWidth: .infinity, alignment: .leading)
                     Text("Doppler").frame(width: 70, alignment: .trailing)
+                    Text("Closing Speed").frame(width: 95, alignment: .trailing)
                 }
+                .padding(.horizontal, 3)
                 .font(.caption).foregroundStyle(.secondary)
                 ScrollView {
                     LazyVStack(spacing: 3) {
@@ -226,6 +317,9 @@ struct GPSSignalLabView: View {
                     }
                 }
                 .frame(height: 192)
+                Text("Estimated from raw Doppler · + closing · − moving away")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .help("The SDR’s frequency error can shift the estimated line-of-sight speed.")
             }
         }
         .padding(12)
@@ -233,7 +327,8 @@ struct GPSSignalLabView: View {
     }
 
     private func satelliteRow(_ satellite: GPSSignalSatellite) -> some View {
-        HStack(spacing: 8) {
+        let closingSpeed = satellite.doppler.map { Int(($0 * 299_792_458 / Double(GPSSignalPocketSDR.frequency)).rounded()) }
+        return HStack(spacing: 8) {
             Text(String(format: "G%02d", satellite.id))
                 .foregroundStyle(satellite.used ? Color.orange : Color.primary)
                 .frame(width: 45, alignment: .leading)
@@ -250,6 +345,8 @@ struct GPSSignalLabView: View {
             } else { Text("—").frame(maxWidth: .infinity, alignment: .leading) }
             Text(satellite.doppler.map { "\(Int($0.rounded())) Hz" } ?? "—")
                 .frame(width: 70, alignment: .trailing).foregroundStyle(.secondary)
+            Text(closingSpeed.map { "\($0.formatted(.number.sign(strategy: .always(includingZero: false)))) m/s" } ?? "—")
+                .frame(width: 95, alignment: .trailing).foregroundStyle(.secondary)
         }
         .font(.caption.monospacedDigit()).padding(.vertical, 5).padding(.horizontal, 3)
         .contentShape(Rectangle())

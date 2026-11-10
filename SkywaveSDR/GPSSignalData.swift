@@ -32,16 +32,19 @@ struct GPSSignalData {
     }
 
     private(set) var fix: GPSSignalFix?
+    private(set) var navigation = GPSNavigationData()
     private var fixReceivedAt = Date.distantPast
     private var skyReceivedAt = Date.distantPast
     private var tracked: [Int: Tracking] = [:]
     private var sky: [Int: GPSSignalSatellite] = [:]
     private var pendingSky: SkyReport?
     private var used: Set<Int> = []
+    private var usedReceivedAt = Date.distantPast
 
     mutating func ingestTracking(_ line: String, now: Date = .now) {
+        guard line.hasPrefix("$CH,") else { navigation.ingest(line); return }
         let fields = line.split(separator: ",", omittingEmptySubsequences: false)
-        guard fields.count > 10, fields[0] == "$CH", fields[5] == "L1CA",
+        guard fields.count > 10, fields[5] == "L1CA",
               let id = Int(fields[6]), (1...32).contains(id),
               let locked = Self.number(fields[7]), locked >= 0.5,
               let strength = Self.number(fields[8]), (0...80).contains(strength),
@@ -64,7 +67,9 @@ struct GPSSignalData {
             // GN talkers can report several constellations. System ID 1 is GPS.
             if fields.count > 18, !fields[18].isEmpty, fields[18] != "1" { return }
             guard fields.count > 14 else { return }
-            used = Set(fields[3...14].compactMap { Int($0) }.filter { (1...32).contains($0) })
+            used = fields[2] == "2" || fields[2] == "3"
+                ? Set(fields[3...14].compactMap { Int($0) }.filter { (1...32).contains($0) }) : []
+            usedReceivedAt = now
         case "GSV": updateSky(fields, now: now)
         default: break
         }
@@ -72,6 +77,7 @@ struct GPSSignalData {
 
     func satellites(now: Date = .now, live: Bool) -> [GPSSignalSatellite] {
         var satellites = !live || now.timeIntervalSince(skyReceivedAt) <= 8 ? sky : [:]
+        let showUsed = !live || (currentFix(now: now, live: true) != nil && now.timeIntervalSince(usedReceivedAt) <= 8)
         for (id, signal) in tracked where !live || now.timeIntervalSince(signal.receivedAt) <= 8 {
             var satellite = satellites[id] ?? GPSSignalSatellite(id: id)
             satellite.strength = signal.strength
@@ -80,7 +86,7 @@ struct GPSSignalData {
         }
         return satellites.values.map {
             var satellite = $0
-            satellite.used = used.contains(satellite.id)
+            satellite.used = showUsed && used.contains(satellite.id)
             return satellite
         }.sorted { $0.id < $1.id }
     }
@@ -92,7 +98,11 @@ struct GPSSignalData {
     private mutating func updateFix(_ fields: [Substring], now: Date) {
         guard fields.count > 10, let quality = Int(fields[6]),
               let count = Int(fields[7]), (0...32).contains(count) else { return }
-        guard quality > 0 else { fix = nil; return }
+        guard quality > 0 else {
+            fix = nil
+            used.removeAll()
+            return
+        }
         guard count >= 4, let latitude = Self.coordinate(fields[2], hemisphere: fields[3], latitude: true),
               let longitude = Self.coordinate(fields[4], hemisphere: fields[5], latitude: false) else { return }
         let time = Array(fields[1].prefix(6))

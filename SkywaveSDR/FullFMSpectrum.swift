@@ -13,11 +13,15 @@ struct FullFMSpectrum {
 
     // The regular 256-bin FFT covers 2.048 MHz. Use the middle of each capture
     // and discard the edges where the tuner filter can roll off.
-    static let slices: [Slice] = stride(from: 0, to: binCount, by: 200).map { start in
-        let count = min(200, binCount - start)
-        let center = lowerHz + UInt32(start + count / 2) * binWidth
-        let first = (256 - count) / 2
-        return Slice(center: center, source: first..<(first + count))
+    static let slices = slices(lowerHz: lowerHz, binCount: binCount)
+
+    static func slices(lowerHz: UInt32, binCount: Int) -> [Slice] {
+        stride(from: 0, to: binCount, by: 200).map { start in
+            let count = min(200, binCount - start)
+            let center = lowerHz + UInt32(start + count / 2) * binWidth
+            let first = 128 - count / 2
+            return Slice(center: center, source: first..<(first + count))
+        }
     }
 
     let bins: [Float]

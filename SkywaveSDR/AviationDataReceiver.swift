@@ -96,12 +96,13 @@ final class AviationDataReceiver: ObservableObject {
             child.executableURL = decoder
             child.standardOutput = output
             child.standardError = diagnostics
-            if mode == .datalink {
-                let input = piped ? String(mode.frequency) : String(assigned.id)
-                child.arguments = ["-J", "-G", "-E", "-g", "395", "-r", input,
-                                   "136.650", "136.700", "136.800", "136.975"]
-            }
             do {
+                let rtlIndex = piped ? nil : try session.rtlDeviceIndex(for: assigned)
+                if mode == .datalink {
+                    let input = String(rtlIndex ?? mode.frequency)
+                    child.arguments = ["-J", "-G", "-E", "-g", "395", "-r", input,
+                                       "136.650", "136.700", "136.800", "136.975"]
+                }
                 if piped {
                     let iq = Pipe()
                     guard let radio = session.radio as? ReceiverRadio,
@@ -118,7 +119,7 @@ final class AviationDataReceiver: ObservableObject {
                             try $0.configure(frequency: mode.frequency, sampleRate: mode.sampleRate)
                         }
                     }
-                } else if let tuner {
+                } else if let tuner, let rtlIndex {
                     let iq = Pipe()
                     streams.append(iq)
                     child.standardInput = iq
@@ -128,7 +129,7 @@ final class AviationDataReceiver: ObservableObject {
                     streams.append(tunerDiagnostics)
                     watch(tunerDiagnostics, lines: diagnosticLine)
                     capture.executableURL = tuner
-                    capture.arguments = ["-d", String(assigned.id), "-f", String(mode.frequency),
+                    capture.arguments = ["-d", String(rtlIndex), "-f", String(mode.frequency),
                                          "-s", String(mode.sampleRate), "-g", "45", "-"]
                     capture.standardOutput = iq
                     capture.standardError = tunerDiagnostics

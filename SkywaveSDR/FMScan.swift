@@ -298,6 +298,13 @@ final class RadioSession: ObservableObject {
         externalReceiverName == name ? externalReceiverDevice : nil
     }
 
+    func rtlDeviceIndex(for device: RadioDevice) throws -> UInt32 {
+        guard device.family == .rtlSDR, let radio = radio as? ReceiverRadio else {
+            throw RadioError.message("This receiver does not provide an RTL-SDR device index.")
+        }
+        return try radio.rtlDeviceIndex(for: device.id)
+    }
+
     func releaseForExternalReceiver(_ name: String, receiverID: UInt32? = nil,
                                     frequency: UInt32? = nil,
                                     compatible: (RadioDevice) -> Bool = { _ in true }) async -> Bool {
@@ -342,6 +349,17 @@ final class RadioSession: ObservableObject {
     @Published private(set) var aisStatus = "Start tracking to listen on both AIS channels."
     @Published private(set) var aprsStatus = "Start listening for APRS packets on 144.390 MHz."
     @Published private(set) var weatherFaxStatus = "Start listening for a shortwave chart."
+    @Published private(set) var meshtasticStatus = "Choose a frequency and start monitoring."
+
+    func startMeshtasticMonitor(frequency: UInt32, receiverID: UInt32?, antenna: ReceiverAntenna) {
+        _ = startDigitalReception(.meshtastic, frequency: frequency, mode: .amateurFM, status: \.meshtasticStatus,
+                                  receiving: "Monitoring RF activity around the selected frequency.",
+                                  receiverID: receiverID, antenna: antenna)
+    }
+
+    func stopMeshtasticMonitor() {
+        if activeBand == .meshtastic { cancelScan() }
+    }
 
     func startAPRSListening(receiverID: UInt32? = nil, antenna: ReceiverAntenna? = nil,
                             onAudio: @escaping @Sendable ([Float], Date) -> Void) -> Bool {
@@ -529,6 +547,9 @@ final class RadioSession: ObservableObject {
     @Published private(set) var fullFMSpectrum: FullFMSpectrum?
     @Published private(set) var fullFMStatus = "Refresh to capture the FM band."
     @Published private(set) var fullFMProgress = 0.0
+    @Published private(set) var cellularSweeps: [CellularSpectrum] = []
+    @Published private(set) var cellularStatus = "Ready to sweep."
+    @Published private(set) var cellularProgress = 0.0
     @Published private(set) var aircraftStatus = "Start tracking to listen for aircraft on 1090 MHz."
     private var recentAircraft: [UInt32: AircraftTrack] = [:]
 
@@ -596,24 +617,7 @@ final class RadioSession: ObservableObject {
                 for (index, slice) in FullFMSpectrum.slices.enumerated() {
                     fullFMStatus = String(format: "Sweeping %.1f MHz · %d of %d", Double(slice.center) / 1e6,
                                           index + 1, FullFMSpectrum.slices.count)
-                    let first = try await tuneForMeasurement(slice.center, mode: .broadcastFM)
-                    var frames: [[Float]] = []
-                    var lastFrame = first.frame
-                    let deadline = ContinuousClock.now + .seconds(2)
-                    while frames.count < 3 && ContinuousClock.now < deadline {
-                        try await pause(0.08)
-                        let reading = try measurementSnapshot(epoch: first.tuneEpoch)
-                        guard reading.frame != lastFrame else { continue }
-                        guard reading.inputRate == 2_048_000, reading.spectrum.count == 256 else {
-                            throw RadioError.message("Unexpected spectrum format during the sweep.")
-                        }
-                        lastFrame = reading.frame
-                        frames.append(reading.spectrum)
-                    }
-                    guard frames.count == 3 else { throw RadioError.message("Timed out waiting for FM sweep samples.") }
-                    for bin in slice.source {
-                        stitched.append(frames.map { $0[bin] }.sorted()[1])
-                    }
+                    stitched += try await captureSweepSlice(slice)
                     fullFMProgress = Double(index + 1) / Double(FullFMSpectrum.slices.count)
                 }
                 let captured = Date()
@@ -625,6 +629,73 @@ final class RadioSession: ObservableObject {
                 fullFMStatus = error.localizedDescription
             }
         }
+    }
+
+    func receiverForCellularSweep(_ band: CellularBand, requestedID: UInt32?, antenna: ReceiverAntenna) -> RadioDevice? {
+        receiverForService(requestedID) { device in
+            band.supports(device, antenna: antenna)
+        }
+    }
+
+    func startCellularSweep(_ band: CellularBand, repeating: Bool, receiverID: UInt32?, antenna: ReceiverAntenna) {
+        guard !scanning, let device = receiverForCellularSweep(band, requestedID: receiverID, antenna: antenna) else { return }
+        let background = serviceRadio(device)
+        let input = device.family == .sdrplay ? antenna : nil
+        let slices = band.slices
+        cellularSweeps = []
+        cellularProgress = 0
+        cellularStatus = "Starting \(band.rawValue) sweep…"
+        startMeasurementScan(.cellular, measureRF: false, receiver: background,
+                             backgroundDevice: background == nil ? nil : device, antenna: input) { [self] in
+            do {
+                repeat {
+                    try Task.checkCancellation()
+                    cellularProgress = 0
+                    let started = ContinuousClock.now
+                    var bins: [Float] = []
+                    bins.reserveCapacity(Int(band.width / FullFMSpectrum.binWidth))
+                    for (index, slice) in slices.enumerated() {
+                        cellularStatus = String(format: "Sweeping %.3f MHz · %d of %d",
+                                                Double(slice.center) / 1e6, index + 1, slices.count)
+                        bins += try await captureSweepSlice(slice, receiver: background, device: device, antenna: input)
+                        cellularProgress = Double(index + 1) / Double(slices.count)
+                    }
+                    let elapsed = started.duration(to: .now).components
+                    let duration = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+                    cellularSweeps = Array(([CellularSpectrum(band: band, bins: bins, duration: duration)] + cellularSweeps)
+                        .prefix(CellularSpectrum.historyDepth))
+                } while repeating
+                cellularStatus = "Sweep complete."
+            } catch is CancellationError {
+                cellularStatus = "Sweep stopped."
+            } catch {
+                cellularStatus = error.localizedDescription
+            }
+        }
+    }
+
+    func stopCellularSweep() {
+        if activeBand == .cellular { cancelScan() }
+    }
+
+    private func captureSweepSlice(_ slice: FullFMSpectrum.Slice, receiver: (any ScanRadio)? = nil,
+                                   device: RadioDevice? = nil, antenna: ReceiverAntenna? = nil) async throws -> [Float] {
+        let first = try await tuneForMeasurement(slice.center, mode: .broadcastFM, receiver: receiver, device: device, antenna: antenna)
+        var frames: [[Float]] = []
+        var lastFrame = first.frame
+        let deadline = ContinuousClock.now + .seconds(2)
+        while frames.count < 3 && ContinuousClock.now < deadline {
+            try await pause(0.08)
+            let reading = try measurementSnapshot(epoch: first.tuneEpoch, receiver: receiver)
+            guard reading.frame != lastFrame else { continue }
+            guard reading.inputRate == 2_048_000, reading.spectrum.count == 256 else {
+                throw RadioError.message("Unexpected spectrum format during the sweep.")
+            }
+            lastFrame = reading.frame
+            frames.append(reading.spectrum)
+        }
+        guard frames.count == 3 else { throw RadioError.message("Timed out waiting for spectrum samples.") }
+        return slice.source.map { bin in frames.map { $0[bin] }.sorted()[1] }
     }
 
     private func startMeasurementScan(_ band: ScanBand, measureRF: Bool = true,
@@ -647,10 +718,11 @@ final class RadioSession: ObservableObject {
                 if changingListeningAntenna { radio.setAntenna(previousAntenna) }
                 radio.selectHDProgram(saved.program)
                 _ = radio.scanTune(saved.frequency, mode: saved.mode)
-                if !saved.running { radio.stop() }
                 radio.setRFMeasurement(false)
                 radio.setScanMuted(false)
-                if reopen { radio.start(device: listeningID, frequency: saved.frequency) }
+                if backgroundDevice == nil, saved.running, !radio.snapshot().running {
+                    radio.start(device: listeningID, frequency: saved.frequency)
+                }
                 pinScanHit = nil
                 activeBand = nil
                 scanning = false
@@ -663,7 +735,7 @@ final class RadioSession: ObservableObject {
             }
             if let antenna { radio.setAntenna(antenna) }
             await operation()
-            if backgroundDevice != nil || changingListeningAntenna {
+            if backgroundDevice != nil || changingListeningAntenna || !saved.running {
                 radio.stop()
                 await radio.waitUntilStopped()
                 if backgroundDevice != nil { radio.setMonitoringAudio(false) }
@@ -999,7 +1071,11 @@ final class RadioSession: ObservableObject {
             } else if activityListenFrequency == nil {
                 _ = radio.scanTune(saved.frequency, mode: saved.mode)
                 radio.selectHDProgram(saved.program)
-                if !saved.running { radio.stop() }
+                if saved.running {
+                    if !radio.snapshot().running { radio.start(device: device.id, frequency: saved.frequency) }
+                } else {
+                    radio.stop()
+                }
             }
             let requested = activityListenFrequency
             activityListenFrequency = nil
@@ -1038,7 +1114,11 @@ final class RadioSession: ObservableObject {
                 if !found && background == nil {
                     _ = radio.scanTune(saved.frequency,mode:saved.mode)
                     radio.selectHDProgram(saved.program)
-                    if !saved.running { radio.stop() }
+                    if saved.running {
+                        if !radio.snapshot().running { radio.start(device: device.id, frequency: saved.frequency) }
+                    } else {
+                        radio.stop()
+                    }
                 }
                 radio.setScanMuted(false)
                 scanning=false; activeBand=nil; backgroundScanReceiver=nil; task=nil
@@ -1169,7 +1249,8 @@ final class RadioSession: ObservableObject {
 }
 
 enum ScanBand: Equatable {
-    case fm, am, weather, pins, antenna, fullFM, aircraft, wspr, ais, navtex, aprs, weatherFax, activity(ActivityService), channel(String)
+    case fm, am, weather, pins, antenna, fullFM, cellular, aircraft, wspr, ais, navtex, aprs, weatherFax, meshtastic
+    case activity(ActivityService), channel(String)
 }
 struct AMScanSignal {
     static let frequencies: [UInt32] = (0..<117).map { 540_000+UInt32($0)*10_000 }

@@ -6,6 +6,7 @@ struct RadioLocation: Sendable, Equatable {
     let latitude: Double
     let longitude: Double
     var label: String
+    var countyQuery: String? = nil
 }
 @MainActor
 final class NearbyLocation: NSObject, ObservableObject, @preconcurrency CLLocationManagerDelegate {
@@ -41,7 +42,7 @@ final class NearbyLocation: NSObject, ObservableObject, @preconcurrency CLLocati
             Task { @MainActor in
                 guard let self else { return }
                 guard let place=places?.first,let location=place.location else { self.finishError(error?.localizedDescription ?? "Place not found"); return }
-                self.fix=RadioLocation(latitude:location.coordinate.latitude,longitude:location.coordinate.longitude,label:self.label(place))
+                self.fix=self.resolvedLocation(location, place: place)
                 self.status="Location ready"; self.busy=false
             }
         }
@@ -62,14 +63,20 @@ final class NearbyLocation: NSObject, ObservableObject, @preconcurrency CLLocati
         geocoder.reverseGeocodeLocation(location) { [weak self] places,_ in
             Task { @MainActor in
                 guard let self else { return }
-                if let place=places?.first { self.fix=RadioLocation(latitude:location.coordinate.latitude,longitude:location.coordinate.longitude,label:self.label(place)) }
+                if let place=places?.first { self.fix=self.resolvedLocation(location, place: place) }
                 self.status="Location ready"; self.busy=false
             }
         }
     }
     func locationManager(_ manager: CLLocationManager,didFailWithError error:Error) { finishError(error.localizedDescription) }
-    private func label(_ place:CLPlacemark)->String {
-        [place.locality,place.subAdministrativeArea,place.administrativeArea,place.isoCountryCode].compactMap{$0}.joined(separator:", ")
+    private func resolvedLocation(_ location: CLLocation, place: CLPlacemark) -> RadioLocation {
+        let label = [place.locality, place.subAdministrativeArea, place.administrativeArea, place.isoCountryCode]
+            .compactMap { $0 }.joined(separator: ", ")
+        var result = RadioLocation(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude, label: label)
+        if place.isoCountryCode == "US", let county = place.subAdministrativeArea, let state = place.administrativeArea {
+            result.countyQuery = "\(county), \(state)"
+        }
+        return result
     }
     private func finishError(_ text:String) {
         waiting=false; busy=false; status=text; timeout?.cancel(); manager.stopUpdatingLocation()

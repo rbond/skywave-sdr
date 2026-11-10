@@ -129,6 +129,9 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
     func openIQ(device: UInt32, antenna: ReceiverAntenna) throws -> any IQReceiverConnection {
         try backend.open(device: device, antenna: antenna)
     }
+    func rtlDeviceIndex(for id: UInt32) throws -> UInt32 {
+        try backend.rtlDeviceIndex(for: id)
+    }
     func setMonitoringAudio(_ enabled: Bool) { lock.withLock { monitorAudio = enabled } }
 
     func setTransmissionCapture(_ enabled: Bool) {
@@ -212,6 +215,9 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                     let active = state.devices.first { $0.id == activeDeviceID }
                     state.devices = devices
                     if let active, !devices.contains(where: { $0.id == active.id }) {
+                        // The driver can report a different occurrence of an
+                        // identical USB identity when one dongle is unplugged.
+                        state.devices.removeAll { $0.family == active.family && $0.identity == active.identity }
                         state.devices.append(active)
                         state.devices.sort { $0.id < $1.id }
                     }
@@ -415,13 +421,23 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
     }
     // Windowed complex FFT. Values are relative dBFS, not calibrated RF power.
     static func spectrum(_ bytes: [UInt8], fftSize: Int = 1024, binCount: Int = 256) -> [Float] {
-        let n = fftSize
-        guard bytes.count >= n*2 else { return [] }
+        guard bytes.count >= fftSize * 2 else { return [] }
+        return spectrum(fftSize: fftSize, binCount: binCount) { (Float(bytes[$0]) - 127.5) / 128 }
+    }
+
+    static func spectrum(signed16 samples: UnsafeRawBufferPointer, fftSize: Int, binCount: Int) -> [Float] {
+        guard samples.count >= fftSize * 4 else { return [] }
+        return spectrum(fftSize: fftSize, binCount: binCount) {
+            Float(samples.loadUnaligned(fromByteOffset: $0 * 2, as: Int16.self)) / 32_768
+        }
+    }
+
+    private static func spectrum(fftSize n: Int, binCount: Int, sample: (Int) -> Float) -> [Float] {
         var real = [Float](repeating: 0, count: n), imag = real
         for i in 0..<n {
             let w = Float(0.5 - 0.5 * cos(2 * Double.pi * Double(i) / Double(n - 1)))
-            real[i] = (Float(bytes[2*i]) - 127.5) / 128 * w
-            imag[i] = (Float(bytes[2*i+1]) - 127.5) / 128 * w
+            real[i] = sample(2*i) * w
+            imag[i] = sample(2*i+1) * w
         }
         var j = 0
         for i in 1..<n {

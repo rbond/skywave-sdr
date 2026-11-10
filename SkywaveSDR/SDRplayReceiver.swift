@@ -163,6 +163,10 @@ final class USBReceivers: IQReceiverBackend, @unchecked Sendable {
     private let rtl = RTLReceiver()
     private let rsp = SDRplayReceiver()
 
+    func rtlDeviceIndex(for id: UInt32) throws -> UInt32 {
+        try rtl.rtlDeviceIndex(for: id)
+    }
+
     func discover() throws -> [RadioDevice] {
         let rtlResult = Result { try rtl.discover() }
         let rtlDevices = (try? rtlResult.get()) ?? []

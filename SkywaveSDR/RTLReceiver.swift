@@ -1,10 +1,30 @@
 import Darwin
 import Foundation
 
+struct RTLDeviceInventory {
+    private var ids: [String: UInt32] = [:]
+
+    mutating func resolve(_ enumerated: [RadioDevice]) -> [(device: RadioDevice, index: UInt32)] {
+        var occurrences: [String: Int] = [:]
+        return enumerated.map { entry in
+            let occurrence = occurrences[entry.identity, default: 0]
+            occurrences[entry.identity] = occurrence + 1
+            // A USB index can change when another dongle is removed. Use its
+            // serial identity where available, keeping identical entries distinct.
+            let key = "\(entry.identity)\0\(occurrence)"
+            let id = ids[key] ?? UInt32(ids.count)
+            ids[key] = id
+            return (RadioDevice(id: id, name: entry.name, identity: entry.identity), entry.id)
+        }
+    }
+}
+
 final class RTLReceiver: IQReceiverBackend, @unchecked Sendable {
     static let gpsBiasTProductName = "Blog V4"
     private var library: UnsafeMutableRawPointer?
     private let lock = NSLock()
+    private let inventoryLock = NSLock()
+    private var inventory = RTLDeviceInventory()
 
     private func symbol<T>(_ name: String, _ type: T.Type) throws -> T {
         lock.lock(); defer { lock.unlock() }
@@ -22,6 +42,19 @@ final class RTLReceiver: IQReceiverBackend, @unchecked Sendable {
     }
 
     func discover() throws -> [RadioDevice] {
+        try inventoryLock.withLock { try inventory.resolve(enumerate()).map(\.device) }
+    }
+
+    func rtlDeviceIndex(for id: UInt32) throws -> UInt32 {
+        try inventoryLock.withLock {
+            guard let entry = try inventory.resolve(enumerate()).first(where: { $0.device.id == id }) else {
+                throw RadioError.message("The selected RTL-SDR is no longer connected. Refresh the receiver list.")
+            }
+            return entry.index
+        }
+    }
+
+    private func enumerate() throws -> [RadioDevice] {
         let count = try symbol("rtlsdr_get_device_count", (@convention(c) () -> UInt32).self)
         let name = try symbol("rtlsdr_get_device_name", (@convention(c) (UInt32) -> UnsafePointer<CChar>?).self)
         let strings = try? symbol("rtlsdr_get_device_usb_strings", (@convention(c) (UInt32, UnsafeMutablePointer<CChar>?, UnsafeMutablePointer<CChar>?, UnsafeMutablePointer<CChar>?) -> Int32).self)
@@ -47,14 +80,16 @@ final class RTLReceiver: IQReceiverBackend, @unchecked Sendable {
         let cancel = try symbol("rtlsdr_cancel_async", RTLConnection.DeviceOperation.self)
         let usbStrings = try? symbol("rtlsdr_get_usb_strings", RTLConnection.USBStrings.self)
         let tunerGain = try? symbol("rtlsdr_set_tuner_gain", RTLConnection.SetGain.self)
+        let bandwidth = try? symbol("rtlsdr_set_tuner_bandwidth", RTLConnection.SetUnsigned.self)
         let biasT = try? symbol("rtlsdr_set_bias_tee", RTLConnection.SetGain.self)
         var handle: OpaquePointer?
-        guard open(&handle, device) == 0, let handle else {
+        let index = try rtlDeviceIndex(for: device)
+        guard open(&handle, index) == 0, let handle else {
             throw RadioError.message("Cannot open RTL-SDR. Quit other SDR apps, reconnect the USB receiver, then retry.")
         }
         return RTLConnection(handle: handle, close: close, rate: rate, tune: tune, gain: gain,
                              reset: reset, read: read, cancel: cancel, usbStrings: usbStrings,
-                             tunerGain: tunerGain, biasT: biasT)
+                             tunerGain: tunerGain, bandwidth: bandwidth, biasT: biasT)
     }
 
     deinit { if let library { dlclose(library) } }
@@ -84,13 +119,14 @@ private final class RTLConnection: IQReceiverConnection, @unchecked Sendable {
     private let cancelAsync: DeviceOperation
     private let usbStrings: USBStrings?
     private let setTunerGain: SetGain?
+    private let setBandwidth: SetUnsigned?
     private let setBiasT: SetGain?
     private let biasLock = NSLock()
     private var gpsBiasTEnabled = false
 
     init(handle: OpaquePointer, close: DeviceOperation, rate: SetUnsigned, tune: SetUnsigned,
          gain: SetGain, reset: DeviceOperation, read: Read, cancel: DeviceOperation,
-         usbStrings: USBStrings?, tunerGain: SetGain?, biasT: SetGain?) {
+         usbStrings: USBStrings?, tunerGain: SetGain?, bandwidth: SetUnsigned?, biasT: SetGain?) {
         self.handle = handle
         closeDevice = close
         setRate = rate
@@ -101,22 +137,30 @@ private final class RTLConnection: IQReceiverConnection, @unchecked Sendable {
         cancelAsync = cancel
         self.usbStrings = usbStrings
         setTunerGain = tunerGain
+        setBandwidth = bandwidth
         setBiasT = biasT
     }
 
     func configureGPS(biasT: Bool, gain: Int) throws {
-        var product = [CChar](repeating: 0, count: 256)
-        guard biasT, usbStrings?(handle, nil, &product, nil) == 0,
-              product.starts(with: RTLReceiver.gpsBiasTProductName.utf8CString),
-              let setTunerGain, let setBiasT else {
-            throw RadioError.message("GPS antenna power requires a supported RTL-SDR Blog V4.")
+        if biasT {
+            var product = [CChar](repeating: 0, count: 256)
+            guard usbStrings?(handle, nil, &product, nil) == 0,
+                  product.starts(with: RTLReceiver.gpsBiasTProductName.utf8CString), setBiasT != nil else {
+                throw RadioError.message("GPS antenna power requires a supported RTL-SDR Blog V4.")
+            }
         }
         try configure(frequency: GPSSignalPocketSDR.frequency, sampleRate: GPSSignalPocketSDR.rtlSampleRate)
-        guard setGain(handle, 1) == 0, setTunerGain(handle, Int32(gain * 10)) == 0 else {
+        guard setGain(handle, 1) == 0, setTunerGain?(handle, Int32(gain * 10)) == 0 else {
             throw RadioError.message("Couldn’t set the RTL-SDR’s GPS gain.")
         }
+        if !biasT {
+            guard setBandwidth?(handle, 2_000_000) == 0 else {
+                throw RadioError.message("Couldn’t set the RTL-SDR’s GPS bandwidth.")
+            }
+            return
+        }
         gpsBiasTEnabled = true
-        guard setBiasT(handle, 1) == 0 else {
+        guard setBiasT?(handle, 1) == 0 else {
             throw RadioError.message("Couldn’t turn on the RTL-SDR’s antenna power.")
         }
     }

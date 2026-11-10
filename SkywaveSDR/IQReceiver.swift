@@ -4,6 +4,13 @@ import Foundation
 protocol IQReceiverBackend: Sendable {
     func discover() throws -> [RadioDevice]
     func open(device: UInt32, antenna: ReceiverAntenna) throws -> any IQReceiverConnection
+    func rtlDeviceIndex(for id: UInt32) throws -> UInt32
+}
+
+extension IQReceiverBackend {
+    func rtlDeviceIndex(for id: UInt32) throws -> UInt32 {
+        throw RadioError.message("This receiver does not provide an RTL-SDR device index.")
+    }
 }
 
 protocol IQReceiverConnection: Sendable {

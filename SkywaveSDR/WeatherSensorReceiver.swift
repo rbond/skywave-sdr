@@ -253,9 +253,13 @@ final class WeatherSensorReceiver: ObservableObject {
 
         let child = Process()
         let output = Pipe()
-        let deviceID = session.externalReceiverDevice?.id ?? session.selectedDevice
+        guard let device = session.externalReceiverDevice else {
+            session.restoreAfterExternalReceiver()
+            finish("The USB receiver is unavailable.", error: true)
+            return
+        }
         let input: (pipe: Pipe, feed: IQPipeFeed, radio: ReceiverRadio)?
-        if session.externalReceiverDevice?.family == .sdrplay {
+        if device.family == .sdrplay {
             let pipe = Pipe()
             guard let radio = session.radio as? ReceiverRadio,
                   fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
@@ -270,12 +274,12 @@ final class WeatherSensorReceiver: ObservableObject {
             child.standardInput = FileHandle.nullDevice
         }
         child.executableURL = decoder
-        let source = input == nil ? ["-d", String(deviceID)] : ["-r", "cs16:-"]
-        child.arguments = ["-c", "0"] + source + ["-f", String(band.rawValue), "-s", "250000",
-                          "-C", "si", "-M", "time:unix:usec", "-F", "json", "-F", "log"]
         child.standardOutput = output
         child.standardError = output
         do {
+            let source = input == nil ? ["-d", String(try session.rtlDeviceIndex(for: device))] : ["-r", "cs16:-"]
+            child.arguments = ["-c", "0"] + source + ["-f", String(band.rawValue), "-s", "250000",
+                              "-C", "si", "-M", "time:unix:usec", "-F", "json", "-F", "log"]
             try child.run()
         } catch {
             session.restoreAfterExternalReceiver()
@@ -288,7 +292,7 @@ final class WeatherSensorReceiver: ObservableObject {
         let feedFinished = DispatchGroup()
         if let input {
             DispatchQueue.global(qos: .utility).async(group: feedFinished) {
-                input.feed.stream(radio: input.radio, device: deviceID, antenna: antenna,
+                input.feed.stream(radio: input.radio, device: device.id, antenna: antenna,
                                   to: input.pipe.fileHandleForWriting) {
                     try $0.configureWeatherSensors(frequency: UInt32(band.rawValue))
                 }

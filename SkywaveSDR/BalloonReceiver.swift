@@ -151,10 +151,10 @@ final class BalloonReceiver: ObservableObject {
             let messages = Pipe()
             let diagnostics = Pipe()
             let iq = Pipe()
-            let rtlDevice = device.family == .rtlSDR ? device.id : nil
             let feedFinished = DispatchGroup()
-            let chain = tools.chain(frequency: frequency, rtlDevice: rtlDevice, iq: iq, messages: messages, diagnostics: diagnostics)
             do {
+                let rtlDevice = device.family == .rtlSDR ? try session.rtlDeviceIndex(for: device) : nil
+                let chain = tools.chain(frequency: frequency, rtlDevice: rtlDevice, iq: iq, messages: messages, diagnostics: diagnostics)
                 let radio = session.radio as? ReceiverRadio
                 if rtlDevice == nil {
                     guard radio != nil, fcntl(iq.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {

@@ -83,8 +83,64 @@ final class FakeRadio: ScanRadio, @unchecked Sendable {
         return result
     }
 }
+
+private final class ReindexingRTLBackend: IQReceiverBackend, @unchecked Sendable {
+    private let lock = NSLock()
+    private var inventory = RTLDeviceInventory()
+    private var enumerated = [
+        RadioDevice(id: 0, name: "RTL A", identity: "rtl:A"),
+        RadioDevice(id: 1, name: "RTL B", identity: "rtl:B")
+    ]
+
+    func discover() throws -> [RadioDevice] {
+        lock.withLock { inventory.resolve(enumerated).map(\.device) }
+    }
+
+    func rtlDeviceIndex(for id: UInt32) throws -> UInt32 {
+        try lock.withLock {
+            guard let entry = inventory.resolve(enumerated).first(where: { $0.device.id == id }) else {
+                throw RadioError.message("Receiver unavailable")
+            }
+            return entry.index
+        }
+    }
+
+    func removeFirstDongle() {
+        lock.withLock { enumerated = [RadioDevice(id: 0, name: "RTL B", identity: "rtl:B")] }
+    }
+
+    func open(device: UInt32, antenna: ReceiverAntenna) throws -> any IQReceiverConnection {
+        _ = try rtlDeviceIndex(for: device)
+        return TestSweepConnection()
+    }
+}
+
+private final class TestSweepConnection: IQReceiverConnection, @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+
+    func configure(frequency: UInt32, sampleRate: UInt32) throws {
+        if CellularBand.low600.downlink.contains(frequency) {
+            throw RadioError.message("Simulated transient tuner error")
+        }
+    }
+
+    func read(_ receive: @escaping (UnsafeMutablePointer<UInt8>, Int) -> Bool) throws {
+        var block = [UInt8](repeating: 127, count: 4_096)
+        while !lock.withLock({ cancelled }) {
+            if !block.withUnsafeMutableBufferPointer({ receive($0.baseAddress!, $0.count) }) { return }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+    }
+
+    func cancel() { lock.withLock { cancelled = true } }
+    func close() {}
+}
+
 @main struct ScanChecks {
     @MainActor static func main() async throws {
+        try await checkRTLReindexAndScanRecovery()
+        checkGPSFixLossAndLicenseEdges()
         try checkLocationProfiles()
         await checkBackgroundPinScan()
         precondition(FMScanSignal.frequencies.count==100 && FMScanSignal.frequencies.first==88_100_000 && FMScanSignal.frequencies.last==107_900_000)
@@ -379,8 +435,11 @@ final class FakeRadio: ScanRadio, @unchecked Sendable {
 
     private final class ProfilePreferences: UserDefaults {
         private var selected = 0
+        private var strings: [String: String] = [:]
         override func integer(forKey defaultName: String) -> Int { selected }
         override func set(_ value: Int, forKey defaultName: String) { selected = value }
+        override func string(forKey defaultName: String) -> String? { strings[defaultName] }
+        override func set(_ value: Any?, forKey defaultName: String) { strings[defaultName] = value as? String }
         override func data(forKey defaultName: String) -> Data? { nil }
     }
 
@@ -503,6 +562,79 @@ final class FakeRadio: ScanRadio, @unchecked Sendable {
         reopened.selectProfile(marietta)
         precondition(reopened.activeProfile?.name == "Marietta" && reopened.pinnedStations.map(\.name) == ["Home FM", "Home AM"])
         print("PASS: location profile migration, switching, independent pin edits, and relaunch")
+    }
+
+    @MainActor private static func checkRTLReindexAndScanRecovery() async throws {
+        let folder = URL(fileURLWithPath: ".build/reindex-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let backend = ReindexingRTLBackend()
+        let radio = ReceiverRadio(backend: backend, monitorAudio: false)
+        let session = RadioSession(radio: radio, preferences: ProfilePreferences(),
+                                   pinDatabaseURL: folder.appendingPathComponent("pins.sqlite"),
+                                   transmissionFolder: folder.appendingPathComponent("clips"))
+        radio.discover()
+        for _ in 0..<100 where radio.snapshot().devices.count != 2 { try await Task.sleep(for: .milliseconds(10)) }
+        guard let receiver = radio.snapshot().devices.last, receiver.identity == "rtl:B" else {
+            preconditionFailure("Test receiver missing")
+        }
+        session.updateReceiverSelection(radio.snapshot().devices)
+        session.selectReceiver(receiver.id)
+        session.listen(94_900_000)
+        for _ in 0..<100 where radio.snapshot().spectrum.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(radio.snapshot().running && radio.snapshot().tunedFrequency == 94_900_000)
+
+        backend.removeFirstDongle()
+        radio.discover()
+        for _ in 0..<100 where radio.snapshot().devices.count != 1 { try await Task.sleep(for: .milliseconds(10)) }
+        let helperIndex = try session.rtlDeviceIndex(for: receiver)
+        precondition(radio.snapshot().devices == [receiver] && session.receiverForService(nil) == receiver &&
+                     helperIndex == 0, "Live dongle duplicated or opened with an obsolete USB index")
+
+        let original = radio.snapshot()
+        session.startCellularSweep(.low600, repeating: false, receiverID: receiver.id, antenna: .a)
+        for _ in 0..<100 where session.scanning { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(session.cellularStatus == "Simulated transient tuner error")
+        for _ in 0..<100 where radio.snapshot().tuneEpoch == original.tuneEpoch || radio.snapshot().spectrum.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let restored = radio.snapshot()
+        precondition(!session.scanning && restored.running && restored.tuneEpoch > original.tuneEpoch &&
+                     !restored.spectrum.isEmpty && restored.tunedFrequency == 94_900_000 && restored.mode == .broadcastFM,
+                     "Failed scan did not resume the prior station")
+        radio.stop()
+        await radio.waitUntilStopped()
+        print("PASS: RTL USB reindexing, decoder index resolution, and failed-scan playback recovery")
+    }
+
+    private static func checkGPSFixLossAndLicenseEdges() {
+        var gps = GPSSignalData()
+        let start = Date()
+        func sentence(_ body: String) -> String {
+            "$" + body + String(format: "*%02X", body.utf8.reduce(UInt8(0), ^))
+        }
+        gps.ingestNMEA(sentence("GPGGA,123519,3748.246,N,12224.738,W,1,06,0.9,25.2,M,-30.2,M,,"), now: start)
+        gps.ingestNMEA(sentence("GPGSA,A,3,03,06,10,14,22,29,,,,,,,1.4,0.9,1.1,1"), now: start)
+        let sky = sentence("GPGSV,1,1,01,03,19,178,32")
+        gps.ingestNMEA(sky, now: start)
+        precondition(gps.satellites(now: start, live: true).first?.used == true)
+        let expired = start.addingTimeInterval(20)
+        gps.ingestNMEA(sky, now: expired)
+        precondition(gps.currentFix(now: expired, live: true) == nil &&
+                     gps.satellites(now: expired, live: true).first?.used == false)
+        gps.ingestNMEA(sentence("GPGGA,123539,,,,,0,00,99.9,,,,,,"), now: expired)
+        precondition(gps.satellites(now: expired, live: false).first?.used == false)
+
+        let band = CellularBand.low850
+        var bins = [Float](repeating: -95, count: Int(band.width / FullFMSpectrum.binWidth))
+        bins[1_562] = -30 // 881.496 MHz, 4 kHz below the block
+        bins[1_687] = -60 // 882.496 MHz, 4 kHz inside the upper edge
+        let sweep = CellularSpectrum(band: band, bins: bins, duration: 1)
+        precondition(sweep.peak(in: 881_500_000..<882_500_000) == -60,
+                     "Cellular peak included the adjacent bin or skipped the last in-range bin")
+        precondition(sweep.peak(in: 881_496_000..<881_504_000) == -30)
+        precondition(sweep.peak(in: 894_000_000..<894_008_000) == nil)
+        print("PASS: GPS used-satellite expiry and cellular license block boundaries")
     }
 
     @MainActor private static func checkChannelActivityStorage() async {
