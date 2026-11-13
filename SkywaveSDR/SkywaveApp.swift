@@ -36,6 +36,9 @@ struct SkywaveApp: App {
         }
             .defaultSize(width: 1100, height: 760)
             .commands {
+                CommandGroup(replacing: .appInfo) {
+                    Button("About Skywave SDR", action: showAboutPanel)
+                }
                 CommandGroup(after: .help) {
                     Button("Open Logs Folder", action: openLogsFolder)
                 }
@@ -119,6 +122,11 @@ struct SkywaveApp: App {
             .defaultSize(width:850,height:850)
         Window("Broadcast AM Scan",id:"am-scan") { AMScanView(session:session) }
             .defaultSize(width:760,height:570)
+    }
+
+    private func showAboutPanel() {
+        let credits = NSAttributedString(string: "Robert W. Bond - KM4YSC\nrbond@robertbond.com")
+        NSApplication.shared.orderFrontStandardAboutPanel(options: [.credits: credits])
     }
 
     private func openLogsFolder() {
