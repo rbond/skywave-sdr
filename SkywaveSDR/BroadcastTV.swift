@@ -4,6 +4,8 @@ import Darwin
 enum BroadcastTV {
     static let sampleRate: UInt32 = 8_000_000
     static let captureSeconds = 8
+    static let scanSeconds = 2
+    static let channels = 2...36
 
     static func frequency(for channel: Int) -> UInt32 {
         let mhz: Int
@@ -20,7 +22,7 @@ enum BroadcastTV {
 
     static var defaultRuntime: URL {
         let packaged = Bundle.main.resourceURL?.appendingPathComponent("DecoderTools/broadcast-tv/runtime")
-        if let packaged, FileManager.default.fileExists(atPath: packaged.path) { return packaged }
+        if let packaged, BroadcastTVDecoder(runtime: packaged).isAvailable { return packaged }
         #if DEBUG
         return URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent(".build/broadcast-tv/bootstrap/runtime")
@@ -28,6 +30,13 @@ enum BroadcastTV {
         return packaged ?? Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/DecoderTools/broadcast-tv/runtime")
         #endif
     }
+}
+
+struct BroadcastTVChannel: Identifiable {
+    let number: Int
+    let programs: [BroadcastTVProgram]
+    var id: Int { number }
+    var frequencyMHz: UInt32 { BroadcastTV.frequency(for: number) / 1_000_000 }
 }
 
 struct BroadcastTVSignal: Decodable {
@@ -61,8 +70,10 @@ final class BroadcastTVJob: @unchecked Sendable {
         }
     }
 
-    func capture(radio: ReceiverRadio, device: UInt32, antenna: ReceiverAntenna, frequency: UInt32, to url: URL) async throws {
+    func capture(radio: ReceiverRadio, device: UInt32, antenna: ReceiverAntenna, frequency: UInt32, to url: URL,
+                 seconds: Int = BroadcastTV.captureSeconds) async throws {
         try await Task.detached(priority: .userInitiated) {
+            try self.checkCancellation()
             let connection = try radio.openIQ(device: device, antenna: antenna)
             defer { connection.close() }
             try connection.configureBroadcastTV(frequency: frequency, sampleRate: BroadcastTV.sampleRate)
@@ -71,7 +82,7 @@ final class BroadcastTVJob: @unchecked Sendable {
             try self.begin(interrupt: { connection.cancel() })
             defer { self.end() }
 
-            let targetBytes = Int(BroadcastTV.sampleRate) * 4 * BroadcastTV.captureSeconds
+            let targetBytes = Int(BroadcastTV.sampleRate) * 4 * seconds
             let settleBytes = Int(BroadcastTV.sampleRate) * 4 / 2
             var settled = 0
             var written = 0
@@ -97,7 +108,8 @@ final class BroadcastTVJob: @unchecked Sendable {
         }.value
     }
 
-    func run(_ tool: URL, _ arguments: [String], in folder: URL, output: URL? = nil) async throws {
+    func run(_ tool: URL, _ arguments: [String], in folder: URL, output: URL? = nil,
+             allowEndOfFile: Bool = false) async throws {
         try await Task.detached(priority: .userInitiated) {
             let logURL = folder.appendingPathComponent("decoder.log")
             let log = try Self.createFile(logURL)
@@ -118,13 +130,17 @@ final class BroadcastTVJob: @unchecked Sendable {
             }
             defer { self.end() }
             process.waitUntilExit()
+            let succeeded = process.terminationReason == .exit && process.terminationStatus == 0
+            let details = succeeded ? "" : ((try? String(contentsOf: logURL, encoding: .utf8))?
+                .split(whereSeparator: \.isNewline).suffix(2).joined(separator: " ") ?? "")
+            // ffprobe can reach EOF before finding a usable transport stream on an empty or weak RF channel.
+            let noTransport = allowEndOfFile && process.terminationReason == .exit && process.terminationStatus == 1 &&
+                details.hasSuffix(": End of file")
             SkywaveLog.decoderExit("Broadcast TV helper", status: process.terminationStatus,
                                    signaled: process.terminationReason == .uncaughtSignal,
-                                   expected: process.terminationStatus == 0 || self.lock.withLock { self.cancelled })
+                                   expected: succeeded || noTransport || self.lock.withLock { self.cancelled })
             try self.checkCancellation()
-            guard process.terminationStatus == 0 else {
-                let details = (try? String(contentsOf: logURL, encoding: .utf8))?
-                    .split(whereSeparator: \.isNewline).suffix(2).joined(separator: " ") ?? ""
+            guard succeeded || noTransport else {
                 throw RadioError.message(details.isEmpty ? "\(tool.lastPathComponent) exited with an error." : details)
             }
         }.value
@@ -280,25 +296,31 @@ struct BroadcastTVDecoder {
         ]
     }
 
-    func decode(_ iq: URL, in folder: URL, job: BroadcastTVJob) async throws -> BroadcastTVSignal? {
+    func decode(_ iq: URL, in folder: URL, job: BroadcastTVJob, measureSignal: Bool = true) async throws -> BroadcastTVSignal? {
         guard let script = Bundle.main.url(forResource: "ATSCDecode", withExtension: "py") else {
             throw RadioError.message("The ATSC decoder script is missing from this Skywave build.")
         }
         let signal = folder.appendingPathComponent("signal.json")
-        try await job.run(tool("python"), ["-I", "-B", script.path, iq.path, transport(in: folder).path, "--signal", signal.path],
-                          in: folder)
+        var arguments = ["-I", "-B", script.path, iq.path, transport(in: folder).path]
+        if measureSignal { arguments += ["--signal", signal.path] }
+        try await job.run(tool("python"), arguments, in: folder)
+        guard measureSignal else { return nil }
         return try JSONDecoder().decode(BroadcastTVSignal?.self, from: Data(contentsOf: signal))
     }
 
     func transport(in folder: URL) -> URL { folder.appendingPathComponent("broadcast.ts") }
 
-    func programs(in folder: URL, job: BroadcastTVJob) async throws -> [BroadcastTVProgram] {
-        struct Response: Decodable { let programs: [BroadcastTVProgram] }
+    func programs(in folder: URL, job: BroadcastTVJob, scanning: Bool = false) async throws -> [BroadcastTVProgram] {
+        struct Response: Decodable { let programs: [BroadcastTVProgram]? }
+        let transport = transport(in: folder)
+        let size = try transport.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        guard size > 0 else { return [] }
         let result = folder.appendingPathComponent("programs.json")
-        try await job.run(tool("ffprobe"), ["-v", "error", "-show_programs", "-show_entries",
+        try await job.run(tool("ffprobe"), ["-v", "error", "-f", "mpegts", "-show_programs", "-show_entries",
                                           "program=program_id:program_tags=service_name:stream=codec_type",
-                                          "-of", "json", transport(in: folder).path], in: folder, output: result)
-        return try JSONDecoder().decode(Response.self, from: Data(contentsOf: result)).programs.filter(\.hasVideo)
+                                          "-of", "json", transport.path], in: folder, output: result, allowEndOfFile: scanning)
+        let response = try JSONDecoder().decode(Response.self, from: Data(contentsOf: result))
+        return (response.programs ?? []).filter(\.hasVideo)
     }
 
     func prepare(_ program: BroadcastTVProgram, in folder: URL, job: BroadcastTVJob) async throws -> URL {

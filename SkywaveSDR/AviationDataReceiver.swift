@@ -4,15 +4,47 @@ import Darwin
 import Foundation
 
 enum AviationDataMode {
-    case weather, datalink
+    case weather, datalink, acars
 
-    var name: String { self == .weather ? "Cockpit Weather" : "Aircraft Data Inbox" }
+    var name: String {
+        switch self {
+        case .weather: "Cockpit Weather"
+        case .datalink: "Aircraft Data Inbox"
+        case .acars: "ACARS Inbox"
+        }
+    }
     func helper(piped: Bool) -> String {
         if self == .weather { return "dump978" }
+        if self == .acars { return "acarsdec" }
         return piped ? "vdlm2dec-iq" : "vdlm2dec"
     }
-    var frequency: UInt32 { self == .weather ? 978_000_000 : 137_025_000 }
-    var sampleRate: UInt32 { self == .weather ? 2_083_334 : 2_000_000 }
+    var frequency: UInt32 {
+        switch self {
+        case .weather: 978_000_000
+        case .datalink: 137_025_000
+        case .acars: 131_325_000
+        }
+    }
+    var sampleRate: UInt32 {
+        switch self {
+        case .weather: 2_083_334
+        case .datalink: 2_000_000
+        case .acars: 2_048_000
+        }
+    }
+
+    static let acarsChannels: [UInt32] = [130_825_000, 131_125_000, 131_525_000, 131_550_000,
+                                          131_650_000, 131_725_000, 131_825_000]
+    static let acarsAdditionalChannels: [UInt32] = [129_125_000, 130_025_000, 130_425_000, 130_450_000]
+
+    static func mhz(_ hz: UInt32) -> String {
+        String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), Double(hz) / 1_000_000)
+    }
+
+    func acarsArguments(channels: [UInt32], center: UInt32) -> [String] {
+        ["--output", "json:file:path=-", "--iqfile", "file=/dev/stdin,sr=\(sampleRate),format=U8",
+         "-T", "-A", "-i", "Skywave", "-c", Self.mhz(center)] + channels.map(Self.mhz)
+    }
 }
 
 @MainActor
@@ -36,7 +68,8 @@ final class AviationDataReceiver: ObservableObject {
             candidates.append(URL(fileURLWithPath: folder, isDirectory: true).appendingPathComponent(name))
         }
         if let tools = Bundle.main.skywaveDecoderTools {
-            candidates.append(tools.appendingPathComponent("aviation-data/bin/\(name)"))
+            let directory = name == "acarsdec" ? "acars" : "aviation-data"
+            candidates.append(tools.appendingPathComponent("\(directory)/bin/\(name)"))
         }
         candidates += ["/opt/homebrew/bin/\(name)", "/usr/local/bin/\(name)"].map { URL(fileURLWithPath: $0) }
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) }
@@ -45,14 +78,17 @@ final class AviationDataReceiver: ObservableObject {
     func report(_ message: String) { if !active { status = message } }
 
     func start(_ mode: AviationDataMode, folder: String, session: RadioSession, receiverID: UInt32? = nil,
-               antenna: ReceiverAntenna = .a,
+               antenna: ReceiverAntenna = .a, acarsChannel: UInt32? = nil,
                received: @escaping @MainActor ([String]) -> Void) {
         guard !active else { return }
         guard let device = session.receiverForService(receiverID) else {
             status = "Connect and select a receiver to start listening."
             return
         }
-        let piped = device.family == .sdrplay
+        let piped = mode == .acars || device.family == .sdrplay
+        let acarsChannels = acarsChannel.map { [$0] } ?? AviationDataMode.acarsChannels
+        // Offset a single channel from the tuner DC spike.
+        let frequency = mode == .acars ? acarsChannel.map { $0 + 100_000 } ?? mode.frequency : mode.frequency
         let helper = mode.helper(piped: piped)
         let tuner = mode == .weather && !piped ? Self.program("rtl_sdr", folder: folder) : nil
         guard let decoder = Self.program(helper, folder: folder),
@@ -70,7 +106,7 @@ final class AviationDataReceiver: ObservableObject {
         runID = id
         launch = Task {
             let acquired = await session.releaseForExternalReceiver(mode.name, receiverID: device.id,
-                                                                    frequency: mode.frequency)
+                                                                    frequency: frequency)
             guard acquired, let assigned = session.externalReceiverDevice else {
                 active = false
                 status = stopping ? "Reception stopped." : "The tuner is in use. Stop the current radio mode first."
@@ -102,6 +138,8 @@ final class AviationDataReceiver: ObservableObject {
                     let input = String(rtlIndex ?? mode.frequency)
                     child.arguments = ["-J", "-G", "-E", "-g", "395", "-r", input,
                                        "136.650", "136.700", "136.800", "136.975"]
+                } else if mode == .acars {
+                    child.arguments = mode.acarsArguments(channels: acarsChannels, center: frequency)
                 }
                 if piped {
                     let iq = Pipe()
@@ -116,7 +154,7 @@ final class AviationDataReceiver: ObservableObject {
                     sampleFeed = feed
                     feedTask = Task.detached(priority: .utility) {
                         feed.stream(radio: radio, device: assigned.id, antenna: antenna, to: iq.fileHandleForWriting) {
-                            try $0.configure(frequency: mode.frequency, sampleRate: mode.sampleRate)
+                            try $0.configure(frequency: frequency, sampleRate: mode.sampleRate)
                         }
                     }
                 } else if let tuner, let rtlIndex {
@@ -137,7 +175,13 @@ final class AviationDataReceiver: ObservableObject {
                 } else {
                     try run(child, id: id, session: session)
                 }
-                status = mode == .weather ? "Listening for 978 MHz ground broadcasts." : "Listening on four U.S. VDL Mode 2 channels."
+                switch mode {
+                case .weather: status = "Listening for 978 MHz ground broadcasts."
+                case .datalink: status = "Listening on four U.S. VDL Mode 2 channels."
+                case .acars:
+                    status = acarsChannel.map { "Listening for aircraft on \(AviationDataMode.mhz($0)) MHz." }
+                        ?? "Listening for aircraft on \(acarsChannels.count) VHF ACARS channels."
+                }
             } catch {
                 SkywaveLog.failure(.decoder, "Could not start \(mode.name).", error)
                 problem = "Could not start reception. \(error.localizedDescription)"
@@ -219,7 +263,11 @@ final class AviationDataReceiver: ObservableObject {
         DispatchQueue.global(qos: .utility).async {
             let reader = pipe.fileHandleForReading
             var pending = Data()
-            while let chunk = try? reader.read(upToCount: 8_192), !chunk.isEmpty {
+            // A decoder may emit only one short message at a time. Read bytes
+            // as they arrive, even while the child's write end stays open.
+            while true {
+                let chunk = reader.availableData
+                guard !chunk.isEmpty else { break }
                 pending.append(chunk)
                 let parts = pending.split(separator: 10, omittingEmptySubsequences: false)
                 let complete = parts.dropLast().compactMap { String(data: $0, encoding: .utf8) }.filter { !$0.isEmpty }

@@ -114,6 +114,7 @@ private final class NAVTEXInbox: ObservableObject {
 @MainActor
 struct NAVTEXInboxView: View {
     @State private var receiverChoice = ServiceReceiverChoice()
+    @State private var antenna = ReceiverAntenna.highZ
     @ObservedObject var session: RadioSession
     @StateObject private var inbox = NAVTEXInbox()
     @State private var run: UUID?
@@ -125,6 +126,14 @@ struct NAVTEXInboxView: View {
     @State private var guideExpanded = false
 
     private var listening: Bool { session.activeBand == .navtex }
+    private var device: RadioDevice? {
+        session.receiverForTuning(NAVTEXDecoder.dialFrequency, mode: .amateurUSB,
+                                  requestedID: receiverChoice.requestedID, antenna: antenna)
+    }
+    private var usesSDRplay: Bool {
+        let receiver = listening ? session.assignedReceiver : device
+        return receiver?.family == .sdrplay
+    }
     private var visible: [NAVTEXMessage] {
         let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
         return inbox.messages.filter { message in
@@ -190,12 +199,33 @@ struct NAVTEXInboxView: View {
                 Button(listening ? "Stop Listening" : "Start Listening",
                        systemImage: listening ? "stop.fill" : "dot.radiowaves.left.and.right") {
                     if listening { stop() }
-                    else { receiverChoice.tune(NAVTEXDecoder.dialFrequency, mode: .amateurUSB, session: session, action: start) }
+                    else {
+                        let input = antenna
+                        receiverChoice.run(on: device, session: session) { start(receiverID: $0, antenna: input) }
+                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(session.scanning && !listening)
             }
-            ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: listening ? session.assignedReceiver : nil)
+            HStack(spacing: 14) {
+                ServiceReceiverPicker(session: session, choice: $receiverChoice,
+                                      assigned: listening ? session.assignedReceiver : nil)
+                if usesSDRplay {
+                    Picker("Input", selection: $antenna) {
+                        Text("High-Z (recommended)").tag(ReceiverAntenna.highZ)
+                        Text(ReceiverAntenna.a.label).tag(ReceiverAntenna.a)
+                        Text(ReceiverAntenna.b.label).tag(ReceiverAntenna.b)
+                    }
+                    .fixedSize()
+                    .disabled(listening)
+                    .help("High-Z covers 518 kHz. The RSP2pro rates ports A and B from 1.5 MHz.")
+                }
+            }
+            if usesSDRplay && antenna != .highZ {
+                Text("518 kHz is below the rated range of Antenna A and B. Try High-Z for NAVTEX.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
             Text(session.navtexReceiverStatus)
                 .font(.callout)
                 .foregroundStyle(.secondary)
@@ -295,7 +325,7 @@ struct NAVTEXInboxView: View {
         .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
     }
 
-    private func start(receiverID: UInt32?) {
+    private func start(receiverID: UInt32?, antenna: ReceiverAntenna) {
         let id = UUID()
         let decoder = NAVTEXDecoder { decoded in
             Task { @MainActor in
@@ -303,7 +333,7 @@ struct NAVTEXInboxView: View {
                 inbox.add([decoded])
             }
         }
-        if session.startNAVTEXListening(receiverID: receiverID, onAudio: { samples, time in
+        if session.startNAVTEXListening(receiverID: receiverID, antenna: antenna, onAudio: { samples, time in
             decoder.append(samples, endingAt: time)
         }) { run = id }
     }

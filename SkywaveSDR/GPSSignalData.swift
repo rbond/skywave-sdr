@@ -1,5 +1,88 @@
 import Foundation
 
+enum GNSSConstellation: String, CaseIterable, Identifiable {
+    case gps = "GPS"
+    case glonass = "GLONASS"
+    case galileo = "Galileo"
+    case beidou = "BeiDou"
+
+    var id: Self { self }
+
+    var signal: String {
+        switch self {
+        case .gps: "L1CA"
+        case .glonass: "G1CA"
+        case .galileo: "E1B"
+        case .beidou: "B1I"
+        }
+    }
+
+    var signalName: String {
+        switch self {
+        case .gps: "L1 C/A"
+        case .glonass: "L1 FDMA"
+        case .galileo: "E1-B"
+        case .beidou: "B1I"
+        }
+    }
+
+    var centerFrequency: UInt32 {
+        switch self {
+        case .gps, .galileo: 1_575_420_000
+        case .glonass: 1_601_718_750
+        case .beidou: 1_561_098_000
+        }
+    }
+
+    var centerMHz: Double { Double(centerFrequency) / 1_000_000 }
+    var centerLabel: String { "\(centerMHz) MHz" }
+
+    var searchRange: ClosedRange<Int> { self == .glonass ? -7...6 : satelliteRange }
+
+    private var satelliteRange: ClosedRange<Int> {
+        switch self {
+        case .gps: 1...32
+        case .glonass: 1...27
+        case .galileo: 1...36
+        case .beidou: 1...63
+        }
+    }
+
+    var systemID: Substring {
+        switch self {
+        case .gps: "1"
+        case .glonass: "2"
+        case .galileo: "3"
+        case .beidou: "4"
+        }
+    }
+
+    func matchesTalker(_ talker: Substring) -> Bool {
+        switch self {
+        case .gps: talker == "GP"
+        case .glonass: talker == "GL"
+        case .galileo: talker == "GA"
+        case .beidou: talker == "GB" || talker == "BD"
+        }
+    }
+
+    func nmeaSatelliteID(_ field: Substring) -> Int? {
+        guard var id = Int(field) else { return nil }
+        if self == .glonass, (65...91).contains(id) { id -= 64 }
+        if self == .beidou, (201...263).contains(id) { id -= 200 }
+        return satelliteRange.contains(id) ? id : nil
+    }
+
+    func satelliteLabel(_ id: Int) -> String {
+        switch self {
+        case .gps: String(format: "G%02d", id)
+        case .glonass: id < 0 ? String(format: "FCN %+d", id + 100) : String(format: "R%02d", id)
+        case .galileo: String(format: "E%02d", id)
+        case .beidou: String(format: "C%02d", id)
+        }
+    }
+}
+
 struct GPSSignalFix: Equatable {
     let latitude: Double
     let longitude: Double
@@ -13,6 +96,7 @@ struct GPSSignalSatellite: Identifiable, Equatable {
     let id: Int
     var strength: Double?
     var doppler: Double?
+    var carrierFrequency: Double?
     var azimuth: Double?
     var elevation: Double?
     var used = false
@@ -44,6 +128,8 @@ struct GPSUTCClock: Equatable {
 
 struct GPSSignalData {
     private struct Tracking {
+        let satelliteID: Int
+        let carrierFrequency: Double
         let strength: Double
         let doppler: Double
         let receivedAt: Date
@@ -55,6 +141,7 @@ struct GPSSignalData {
         var satellites: [Int: GPSSignalSatellite]
     }
 
+    let constellation: GNSSConstellation
     private(set) var fix: GPSSignalFix?
     private(set) var navigation = GPSNavigationData()
     private var fixReceivedAt = Date.distantPast
@@ -68,8 +155,13 @@ struct GPSSignalData {
     private var used: Set<Int> = []
     private var usedReceivedAt = Date.distantPast
 
+    init(constellation: GNSSConstellation = .gps) {
+        self.constellation = constellation
+    }
+
     mutating func ingestTracking(_ line: String, now: Date = .now, clockNow: ContinuousClock.Instant = .now) {
         guard line.hasPrefix("$CH,") else {
+            guard constellation == .gps else { return }
             let previous = navigation.broadcastTime
             navigation.ingest(line)
             if navigation.broadcastTime != previous {
@@ -79,12 +171,22 @@ struct GPSSignalData {
             return
         }
         let fields = line.split(separator: ",", omittingEmptySubsequences: false)
-        guard fields.count > 10, fields[5] == "L1CA",
-              let id = Int(fields[6]), (1...32).contains(id),
+        guard fields.count > 10, fields[5] == constellation.signal,
+              let channel = Int(fields[6]), constellation.searchRange.contains(channel),
               let locked = Self.number(fields[7]), locked >= 0.5,
               let strength = Self.number(fields[8]), (0...80).contains(strength),
               let doppler = Self.number(fields[10]), abs(doppler) < 30_000 else { return }
-        tracked[id] = Tracking(strength: strength, doppler: doppler, receivedAt: now)
+        var id = channel
+        var carrier = Double(constellation.centerFrequency)
+        if constellation == .glonass {
+            // Pocket SDR uses a signed frequency channel until the satellite broadcasts its slot.
+            let name = fields[4]
+            let slot = name.hasPrefix("R") && name.count == 3 && name.dropFirst().utf8.allSatisfy { (48...57).contains($0) }
+                ? constellation.nmeaSatelliteID(name.dropFirst()) : nil
+            id = slot ?? (channel - 100)
+            carrier = 1_602_000_000 + Double(channel) * 562_500
+        }
+        tracked[channel] = Tracking(satelliteID: id, carrierFrequency: carrier, strength: strength, doppler: doppler, receivedAt: now)
     }
 
     mutating func ingestNMEA(_ line: String, now: Date = .now, clockNow: ContinuousClock.Instant = .now) {
@@ -95,17 +197,26 @@ struct GPSSignalData {
               bytes[1..<end].reduce(UInt8(0), ^) == checksum else { return }
         let body = String(decoding: bytes[1..<end], as: UTF8.self)
         let fields = body.split(separator: ",", omittingEmptySubsequences: false)
-        guard let sentence = fields.first, sentence.hasPrefix("GP") || sentence.hasPrefix("GN") else { return }
+        guard let sentence = fields.first, sentence.count == 5 else { return }
+        let talker = sentence.prefix(2)
+        let matches = constellation.matchesTalker(talker)
         switch sentence.suffix(3) {
-        case "GGA": updateFix(fields, now: now, clockNow: clockNow)
+        case "GGA":
+            // Pocket SDR's RTKLIB emits GP/GN GGA for fixes from any configured constellation.
+            guard matches || talker == "GP" || talker == "GN" else { return }
+            updateFix(fields, now: now, clockNow: clockNow)
         case "GSA":
-            // GN talkers can report several constellations. System ID 1 is GPS.
-            if fields.count > 18, !fields[18].isEmpty, fields[18] != "1" { return }
+            guard matches || talker == "GN" else { return }
+            if fields.count > 18, !fields[18].isEmpty {
+                guard fields[18] == constellation.systemID else { return }
+            } else if !matches && constellation != .gps { return }
             guard fields.count > 14 else { return }
             used = fields[2] == "2" || fields[2] == "3"
-                ? Set(fields[3...14].compactMap { Int($0) }.filter { (1...32).contains($0) }) : []
+                ? Set(fields[3...14].compactMap(constellation.nmeaSatelliteID)) : []
             usedReceivedAt = now
-        case "GSV": updateSky(fields, now: now)
+        case "GSV":
+            guard matches || (talker == "GN" && constellation == .gps) else { return }
+            updateSky(fields, now: now)
         default: break
         }
     }
@@ -113,10 +224,12 @@ struct GPSSignalData {
     func satellites(now: Date = .now, live: Bool) -> [GPSSignalSatellite] {
         var satellites = !live || now.timeIntervalSince(skyReceivedAt) <= 8 ? sky : [:]
         let showUsed = !live || (currentFix(now: now, live: true) != nil && now.timeIntervalSince(usedReceivedAt) <= 8)
-        for (id, signal) in tracked where !live || now.timeIntervalSince(signal.receivedAt) <= 8 {
+        for signal in tracked.values where !live || now.timeIntervalSince(signal.receivedAt) <= 8 {
+            let id = signal.satelliteID
             var satellite = satellites[id] ?? GPSSignalSatellite(id: id)
             satellite.strength = signal.strength
             satellite.doppler = signal.doppler
+            satellite.carrierFrequency = signal.carrierFrequency
             satellites[id] = satellite
         }
         return satellites.values.map {
@@ -148,7 +261,7 @@ struct GPSSignalData {
 
     private mutating func updateFix(_ fields: [Substring], now: Date, clockNow: ContinuousClock.Instant) {
         guard fields.count > 10, let quality = Int(fields[6]),
-              let count = Int(fields[7]), (0...32).contains(count) else { return }
+              let count = Int(fields[7]), (0...99).contains(count) else { return }
         guard quality > 0 else {
             fix = nil
             fixClock = nil
@@ -181,7 +294,7 @@ struct GPSSignalData {
         if sequence == 1 { pendingSky = SkyReport(total: total, next: 1, satellites: [:]) }
         guard var report = pendingSky, report.total == total, report.next == sequence else { return }
         for offset in stride(from: 4, to: fields.count - 3, by: 4) {
-            guard let id = Int(fields[offset]), (1...32).contains(id),
+            guard let id = constellation.nmeaSatelliteID(fields[offset]),
                   let elevation = Self.number(fields[offset + 1]), (0...90).contains(elevation),
                   let azimuth = Self.number(fields[offset + 2]), (0...360).contains(azimuth) else { continue }
             let strength = Self.number(fields[offset + 3]).flatMap { (1...80).contains($0) ? $0 : nil }

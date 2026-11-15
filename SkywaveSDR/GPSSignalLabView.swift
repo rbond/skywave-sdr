@@ -11,6 +11,7 @@ struct GPSSignalLabView: View {
     @StateObject private var receiver = GPSSignalReceiver()
     @AppStorage("GPSSignalPocketSDRPath") private var decoderPath = ""
     @State private var receiverSetup = false
+    @State private var constellationInfoExpanded = false
     @State private var gain = 30.0
     @State private var fileSampleRate = 2.4
     @State private var fileFormat: GPSSignalIQFormat = .cs8
@@ -18,11 +19,15 @@ struct GPSSignalLabView: View {
     @State private var mapCamera: MapCameraPosition = .automatic
 
     private var executable: URL? { GPSSignalPocketSDR.executable(preferredPath: decoderPath) }
+    private var constellation: GNSSConstellation { receiver.constellation }
     private var device: RadioDevice? {
-        session.receiverForService(receiverChoice.requestedID) { GPSSignalReceiver.supports($0, in: session) }
+        session.receiverForService(receiverChoice.requestedID, compatible: supports)
+    }
+    private func supports(_ device: RadioDevice) -> Bool {
+        GPSSignalReceiver.supports(device, in: session, constellation: constellation)
     }
     private var selectedReceiver: RadioDevice? {
-        session.externalReceiver(for: "GPS Signal Lab") ?? device
+        session.externalReceiver(for: "GNSS Lab") ?? device
     }
     private var usesSDRplay: Bool { selectedReceiver?.family == .sdrplay }
     private var usesRTLWithBiasT: Bool {
@@ -37,8 +42,8 @@ struct GPSSignalLabView: View {
                 utcReadout
                 HStack(spacing: 14) {
                     ServiceReceiverPicker(session: session, choice: $receiverChoice,
-                                          assigned: session.externalReceiver(for: "GPS Signal Lab"),
-                                          compatible: { GPSSignalReceiver.supports($0, in: session) })
+                                          assigned: session.externalReceiver(for: "GNSS Lab"),
+                                          compatible: supports)
                     if usesSDRplay { SDRplayAntennaPicker(antenna: $antenna).disabled(receiver.busy) }
                     if usesSDRplay || usesRTLWithBiasT {
                         Toggle(usesSDRplay ? "Power active antenna (4.7 V)" : "Power active antenna (4.5 V)", isOn: $biasT)
@@ -49,6 +54,16 @@ struct GPSSignalLabView: View {
                 }
                 status
                 setup
+                DisclosureGroup(isExpanded: $constellationInfoExpanded) {
+                    GNSSConstellationInfoView(constellation: constellation)
+                        .padding(.top, 9)
+                } label: {
+                    Label("Constellation Info", systemImage: "globe")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .font(.callout)
+                .padding(10)
+                .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 9))
                 HStack(alignment: .top, spacing: 14) {
                     skyPanel.frame(minWidth: 350, maxWidth: .infinity)
                     VStack(alignment: .leading, spacing: 12) {
@@ -57,7 +72,7 @@ struct GPSSignalLabView: View {
                     }
                     .frame(minWidth: 350, maxWidth: .infinity)
                 }
-                GPSNavigationView(data: receiver.navigation)
+                if constellation == .gps { GPSNavigationView(data: receiver.navigation) }
                 positionMap
                 spectrumPanel
             }
@@ -69,6 +84,12 @@ struct GPSSignalLabView: View {
             if usesSDRplay && input != .b { biasT = false }
         }
         .onChange(of: selectedReceiver?.identity) { _, _ in biasT = false }
+        .onChange(of: constellation) { _, mode in
+            selected = nil
+            let preferSDRplay = mode == .glonass || usesSDRplay
+            fileFormat = preferSDRplay ? .cs16 : .cs8
+            fileSampleRate = Double(GPSSignalPocketSDR.sampleRate(for: mode, sdrplay: preferSDRplay)) / 1_000_000
+        }
         .onChange(of: receiver.fix) { previous, fix in
             guard let fix, previous == nil || !mapCamera.positionedByUser else { return }
             if previous?.latitude != fix.latitude || previous?.longitude != fix.longitude { centerMap(on: fix) }
@@ -80,13 +101,18 @@ struct GPSSignalLabView: View {
     private var header: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Label("GPS Signal Lab", systemImage: "location.circle.fill").font(.title2.bold())
-                Text("GPS L1 C/A · 1575.42 MHz · Direct RF reception")
+                Label("GNSS Lab", systemImage: "location.circle.fill").font(.title2.bold())
+                Text("\(constellation.rawValue) \(constellation.signalName) · \(constellation.centerLabel)")
                     .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
             }
             Spacer()
+            Picker("Constellation", selection: Binding(get: { constellation }, set: { receiver.select($0) })) {
+                ForEach(GNSSConstellation.allCases) { system in Text(system.rawValue).tag(system) }
+            }
+            .fixedSize()
+            .disabled(receiver.busy)
             Menu("Explore", systemImage: "square.and.arrow.down") {
-                Button("Load Example", action: receiver.loadExample)
+                Button("Load GPS Example", action: receiver.loadExample)
                 Button("Open NMEA Log…") { chooseNMEA() }
                 Button("Decode I/Q Recording…") { chooseIQ() }.disabled(executable == nil)
             }
@@ -116,7 +142,9 @@ struct GPSSignalLabView: View {
                 Image(systemName: receiver.problem ? "exclamationmark.circle" : "antenna.radiowaves.left.and.right")
                     .foregroundStyle(receiver.problem ? Color.orange : Color.secondary)
             }
-            Text(receiver.status)
+            Text(constellation == .glonass && device == nil && receiver.source == nil && !receiver.problem
+                 ? "Connect an SDRplay receiver for the full GLONASS L1 band, or open an I/Q recording."
+                 : receiver.status)
                 .foregroundStyle(receiver.problem ? Color.orange : Color.secondary)
             Spacer()
             if let source = receiver.source {
@@ -134,7 +162,7 @@ struct GPSSignalLabView: View {
                 let now = ContinuousClock.now
                 let source = clock.satellite.map { "\($0) · satellite time" } ?? "UTC from the position fix"
                 let holdover = !receiver.busy || !clock.isFresh(at: now)
-                utcRow(clock.text(at: now), detail: holdover ? "Running from last GPS update · " + source : source)
+                utcRow(clock.text(at: now), detail: holdover ? "Running from last update · " + source : source)
             }
         } else {
             utcSnapshot
@@ -158,7 +186,7 @@ struct GPSSignalLabView: View {
 
     private func utcRow(_ time: String?, detail: String) -> some View {
         HStack(spacing: 14) {
-            Label("GPS UTC", systemImage: "clock").font(.headline)
+            Label("Satellite UTC", systemImage: "clock").font(.headline)
             Text(time ?? "—").font(.title2.monospacedDigit().bold()).textSelection(.enabled)
             Text(detail).font(.caption).foregroundStyle(.secondary)
             Spacer()
@@ -170,7 +198,7 @@ struct GPSSignalLabView: View {
     private var setup: some View {
         DisclosureGroup(isExpanded: $receiverSetup) {
             VStack(alignment: .leading, spacing: 9) {
-                Text("Place a GPS L1 antenna where it has a clear view of the sky. For a compatible active antenna, use the receiver’s Bias-T or a compatible external bias tee. A first position fix can take several minutes.")
+                Text("Use a GNSS antenna rated for \(constellation.centerLabel) with a clear view of the sky. For a compatible active antenna, use the receiver’s Bias-T or an external bias tee.")
                     .foregroundStyle(.secondary)
                 HStack(spacing: 12) {
                     Button("Choose Pocket SDR Decoder…", action: chooseDecoder).disabled(receiver.busy)
@@ -194,7 +222,7 @@ struct GPSSignalLabView: View {
                     .fixedSize()
                     TextField("Rate", value: $fileSampleRate, format: .number)
                         .frame(width: 75).textFieldStyle(.roundedBorder)
-                    Text("MS/s · recordings centered at 1575.42 MHz").foregroundStyle(.secondary)
+                    Text("MS/s · recordings centered at \(constellation.centerLabel)").foregroundStyle(.secondary)
                 }
                 .disabled(receiver.busy)
             }
@@ -213,7 +241,7 @@ struct GPSSignalLabView: View {
             Label("Satellite Sky Plot", systemImage: "scope").font(.headline)
             GPSSignalSkyPlot(satellites: receiver.satellites, selected: selected)
                 .frame(minHeight: 300, idealHeight: 356)
-                .accessibilityLabel("Polar chart of GPS satellite azimuth and elevation")
+                .accessibilityLabel("Polar chart of satellite azimuth and elevation")
             Text(receiver.satellites.contains(where: { $0.azimuth != nil })
                  ? "The center is directly overhead. Orange satellites are used in the fix."
                  : "Satellite positions appear when the decoder can calculate their angles.")
@@ -257,17 +285,17 @@ struct GPSSignalLabView: View {
             }
             if let fix = receiver.fix {
                 Map(position: $mapCamera, interactionModes: [.pan, .zoom]) {
-                    Marker(receiver.source == .example ? "Example position" : "GPS fix", coordinate: coordinate(fix))
+                    Marker(receiver.source == .example ? "Example position" : "Receiver position", coordinate: coordinate(fix))
                         .tint(.orange)
                 }
                 .mapStyle(.standard(pointsOfInterest: .excludingAll))
                 .mapControls { MapScaleView() }
                 .frame(height: 320)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
-                .accessibilityLabel("GPS position map")
+                .accessibilityLabel("Receiver position map")
             } else {
                 ContentUnavailableView("Waiting for a Position Fix", systemImage: "mappin.and.ellipse",
-                                       description: Text("The map appears when the decoder reports a GPS position."))
+                                       description: Text("The map appears when the decoder reports a position."))
                     .frame(height: 145)
             }
         }
@@ -287,7 +315,7 @@ struct GPSSignalLabView: View {
     private var spectrumPanel: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Label("GPS L1 Spectrum", systemImage: "waveform").font(.headline)
+                Label("\(constellation.rawValue) Spectrum", systemImage: "waveform").font(.headline)
                 Spacer()
                 if let spectrum = receiver.spectrum, !spectrum.rows.isEmpty {
                     Text(receiver.busy ? "Relative dBFS" : "Last capture · Relative dBFS")
@@ -297,9 +325,9 @@ struct GPSSignalLabView: View {
             if let spectrum = receiver.spectrum, let bins = spectrum.rows.first {
                 SpectrumView(bins: bins, tuningPosition: 0.5)
                     .frame(height: 135)
-                    .accessibilityLabel("GPS L1 spectrum")
+                    .accessibilityLabel("Signal spectrum")
                 HStack {
-                    let center = Double(GPSSignalPocketSDR.frequency)
+                    let center = Double(spectrum.centerFrequency)
                     let halfSpan = Double(spectrum.sampleRate) / 2
                     Text(String(format: "%.3f MHz", (center - halfSpan) / 1_000_000))
                     Spacer()
@@ -312,13 +340,13 @@ struct GPSSignalLabView: View {
                     .font(.caption).foregroundStyle(.secondary)
                 WaterfallView(rows: spectrum.rows, historyDepth: GPSSignalSpectrum.historyDepth)
                     .frame(height: 100)
-                    .accessibilityLabel("GPS L1 waterfall")
+                    .accessibilityLabel("Signal waterfall")
             } else {
-                Text(receiver.spectrum == nil ? "Start live GPS listening to see the spectrum and waterfall."
+                Text(receiver.spectrum == nil ? "Start listening to see the live spectrum and waterfall."
                      : "Waiting for I/Q samples from the receiver.")
                     .font(.callout).foregroundStyle(.secondary).padding(.vertical, 6)
             }
-            Text("Use these plots to see interference and changes in the noise floor. For individual GPS signals, check satellite strength in dB-Hz above.")
+            Text("These plots show interference and changes in the noise floor. Check satellite strength in dB-Hz above.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -329,7 +357,7 @@ struct GPSSignalLabView: View {
     private var satellitePanel: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Label("GPS Satellites", systemImage: "satellite").font(.headline)
+                Label("\(constellation.rawValue) Satellites", systemImage: "satellite").font(.headline)
                 Spacer()
                 Text("\(receiver.satellites.count) detected").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
@@ -339,7 +367,7 @@ struct GPSSignalLabView: View {
                     .frame(height: 205)
             } else {
                 HStack(spacing: 8) {
-                    Text("PRN").frame(width: 45, alignment: .leading)
+                    Text(constellation == .glonass ? "Slot / FCN" : "PRN").frame(width: 62, alignment: .leading)
                     Text("Strength · dB-Hz").frame(maxWidth: .infinity, alignment: .leading)
                     Text("Doppler").frame(width: 70, alignment: .trailing)
                     Text("Closing Speed").frame(width: 95, alignment: .trailing)
@@ -367,11 +395,13 @@ struct GPSSignalLabView: View {
     }
 
     private func satelliteRow(_ satellite: GPSSignalSatellite) -> some View {
-        let closingSpeed = satellite.doppler.map { Int(($0 * 299_792_458 / Double(GPSSignalPocketSDR.frequency)).rounded()) }
+        let closingSpeed = satellite.carrierFrequency.flatMap { carrier in
+            satellite.doppler.map { Int(($0 * 299_792_458 / carrier).rounded()) }
+        }
         return HStack(spacing: 8) {
-            Text(String(format: "G%02d", satellite.id))
+            Text(constellation.satelliteLabel(satellite.id))
                 .foregroundStyle(satellite.used ? Color.orange : Color.primary)
-                .frame(width: 45, alignment: .leading)
+                .frame(width: 62, alignment: .leading)
             if let strength = satellite.strength {
                 GeometryReader { proxy in
                     ZStack(alignment: .leading) {
@@ -408,14 +438,14 @@ struct GPSSignalLabView: View {
     }
 
     private func chooseNMEA() {
-        if let url = pick(title: "Open a GPS NMEA log") {
+        if let url = pick(title: "Open a GNSS NMEA log") {
             selected = nil
             receiver.importNMEA(url)
         }
     }
 
     private func chooseIQ() {
-        guard let executable, let url = pick(title: "Open a GPS L1 I/Q recording") else { return }
+        guard let executable, let url = pick(title: "Open a \(constellation.rawValue) I/Q recording") else { return }
         selected = nil
         receiver.start(executable: executable, session: session, input: url, format: fileFormat, rate: fileSampleRate)
     }
@@ -427,6 +457,96 @@ struct GPSSignalLabView: View {
         panel.canChooseFiles = true
         panel.allowsMultipleSelection = false
         return panel.runModal() == .OK ? panel.url : nil
+    }
+}
+
+private struct GNSSConstellationInfoView: View {
+    let constellation: GNSSConstellation
+
+    private struct Info {
+        let satellites: String
+        let orbit: String
+        let bands: [(signal: String, frequency: String)]
+        let ground: String
+        let specification: String
+        let groundReference: String
+    }
+
+    private var info: Info {
+        switch constellation {
+        case .gps:
+            Info(satellites: "24 operating satellites in the baseline design",
+                 orbit: "About 20,200 km · medium Earth orbit · 6 orbital planes",
+                 bands: [("L1", "1,575.42"), ("L2", "1,227.60"), ("L5", "1,176.45")],
+                 ground: "GPS.gov lists 16 monitoring sites and 11 command and control antennas. The master and alternate control stations are at Schriever, Colorado, and Vandenberg, California. Remote sites include Cape Canaveral, Ascension Island, Diego Garcia, and Kwajalein.",
+                 specification: "https://www.gps.gov/interface-control-documents-icds-interface-specifications-iss",
+                 groundReference: "https://www.gps.gov/control-segment")
+        case .glonass:
+            Info(satellites: "24 satellites in the baseline design",
+                 orbit: "About 19,100 km · medium Earth orbit · 3 orbital planes",
+                 bands: [("L1 FDMA", "1,598.0625–1,605.375"), ("L2 FDMA", "1,242.9375–1,248.625"),
+                         ("L1 CDMA", "1,600.995"), ("L2 CDMA", "1,248.06"), ("L3 CDMA", "1,202.025")],
+                 ground: "ESA describes a control center in Krasnoznamensk and a central clock in Shchyolkovo, both near Moscow. Its reference lists five main tracking and control stations in Russia: St Petersburg, Shchyolkovo, Yeniseysk, Komsomolsk-on-Amur, and Ussuriysk.",
+                 specification: "https://www.unavco.org/help/glossary/docs/ICD_GLONASS_5.1_%282008%29_en.pdf",
+                 groundReference: "https://gssc.esa.int/navipedia/index.php/GLONASS_Ground_Segment")
+        case .galileo:
+            Info(satellites: "24 operating satellites plus up to 6 spares in the design",
+                 orbit: "About 23,222 km · medium Earth orbit · 3 orbital planes",
+                 bands: [("E1", "1,575.42"), ("E5a", "1,176.45"), ("E5b", "1,207.14"),
+                         ("E5 (combined)", "1,191.795"), ("E6", "1,278.75")],
+                 ground: "Two control centers in Fucino, Italy, and Oberpfaffenhofen, Germany. ESA describes six tracking and control stations, plus a worldwide network of sensor and uplink sites. Sites include Kiruna, Sweden, and Kourou, French Guiana.",
+                 specification: "https://www.gsc-europa.eu/electronic-library/programme-reference-documents/galileo-in-force/open-service",
+                 groundReference: "https://www.esa.int/ESA_Multimedia/Images/2018/03/Galileo_s_global_ground_segment")
+        case .beidou:
+            Info(satellites: "30 in the BeiDou-3 design · 24 MEO, 3 GEO, and 3 inclined geosynchronous",
+                 orbit: "About 21,528 km in medium Earth orbit and 35,786 km in geosynchronous orbit",
+                 bands: [("B1I", "1,561.098"), ("B1C", "1,575.42"), ("B2a", "1,176.45"),
+                         ("B2b", "1,207.14"), ("B3I", "1,268.52")],
+                 ground: "The Xi’an Satellite Control Center in China helps monitor the constellation. China’s public system overview describes master control, monitoring, and time synchronization and uplink stations without giving a total or a complete site list.",
+                 specification: "https://www.beidou.gov.cn/xt/gfxz/201812/P020181227529449178798.pdf",
+                 groundReference: "https://www.cnsa.gov.cn/english/n6465715/n6465716/c6480954/content.html")
+        }
+    }
+
+    var body: some View {
+        let details = info
+        VStack(alignment: .leading, spacing: 12) {
+            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 5) {
+                GridRow {
+                    Text("Nominal satellites").foregroundStyle(.secondary)
+                    Text(details.satellites)
+                }
+                GridRow {
+                    Text("Orbit altitude").foregroundStyle(.secondary)
+                    Text(details.orbit)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Navigation signals").font(.subheadline.weight(.semibold))
+                Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 4) {
+                    ForEach(details.bands, id: \.signal) { band in
+                        GridRow {
+                            Text(band.signal)
+                            Text("\(band.frequency) MHz").monospacedDigit()
+                        }
+                    }
+                }
+                Label("GNSS Lab decodes \(constellation.signalName) · tuner center \(constellation.centerLabel)",
+                      systemImage: "antenna.radiowaves.left.and.right")
+                    .foregroundStyle(.secondary)
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Ground network").font(.subheadline.weight(.semibold))
+                Text(details.ground).foregroundStyle(.secondary)
+                HStack(spacing: 16) {
+                    if let url = URL(string: details.specification) { Link("Signal specifications", destination: url) }
+                    if let url = URL(string: details.groundReference) { Link("Ground network reference", destination: url) }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

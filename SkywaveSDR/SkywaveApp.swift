@@ -51,6 +51,8 @@ struct SkywaveApp: App {
             .defaultSize(width: 870, height: 590)
         Window("Live Aircraft Map", id: "aircraft-map") { AircraftMapView(session: session) }
             .defaultSize(width: 1050, height: 760)
+        Window("ACARS Inbox", id: "acars-inbox") { VDLInboxView(session: session, mode: .acars) }
+            .defaultSize(width: 960, height: 680)
         Window("Live Ship Map", id: "ais-map") { AISMapView(session: session) }
             .defaultSize(width: 1050, height: 760)
         Window("Marine Warning Inbox", id: "navtex-inbox") { NAVTEXInboxView(session: session) }
@@ -65,7 +67,7 @@ struct SkywaveApp: App {
             .defaultSize(width: 1000, height: 720)
         Window("Shortwave Weather Fax", id: "weather-fax") { WeatherFaxView(session: session) }
             .defaultSize(width: 1000, height: 760)
-        Window("GPS Signal Lab", id: "gps-lab") { GPSSignalLabView(session: session) }
+        Window("GNSS Lab", id: "gps-lab") { GPSSignalLabView(session: session) }
             .defaultSize(width: 1000, height: 740)
         Window("Channel Activity Calendar", id: "activity-calendar") { ChannelActivityCalendarView(session: session) }
             .defaultSize(width: 1030, height: 710)
@@ -95,7 +97,7 @@ struct SkywaveApp: App {
         Window("Space Weather & HF Propagation", id: "space-weather") {
             SpaceWeatherView(alerts: appDelegate.spaceWeatherAlerts)
         }
-        Window("FT8 & FT4 Activity Map", id: "ft-activity") { FTActivityView(session: session) }
+        Window("Digital Modes Activity Map", id: "ft-activity") { FTActivityView(session: session) }
             .defaultSize(width: 1020, height: 780)
         Window("Cellular Explorer", id: "cellular-explorer") { CellularExplorerView(session: session) }
             .defaultSize(width: 980, height: 820)
@@ -108,6 +110,8 @@ struct SkywaveApp: App {
             .defaultSize(width: 1040, height: 650)
         #endif
         Window("Amateur Radio", id: "amateur-radio") { AmateurRadioView(session: session) }
+        Window("Amateur RTTY", id: "rtty") { RTTYView(session: session) }
+            .defaultSize(width: 820, height: 610)
         Window("Shortwave Guide", id: "shortwave-guide") { ShortwaveGuideView(session: session) }
             .defaultSize(width: 810, height: 740)
         Window("Digital Voice Hotspot", id: "digital-voice-hotspot") { PiStarMonitorView() }
@@ -281,7 +285,6 @@ struct ReceiverView: View {
                     shortcut("Local Listening Guide", icon: "map", window: "listening-guide")
                     shortcut("Transmission Inbox", icon: "tray", window: "transmission-inbox")
                     shortcut("Activity Calendar", icon: "calendar", window: "activity-calendar")
-                    shortcut("WSPR Propagation Map", icon: "globe.americas", window: "wspr")
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
@@ -316,10 +319,11 @@ struct ReceiverView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     sectionTitle("Positioning")
                     shortcut("Live Aircraft Map", icon: "airplane", window: "aircraft-map")
+                    shortcut("ACARS Inbox", icon: "envelope", window: "acars-inbox")
                     shortcut("Live Ship Map", icon: "sailboat", window: "ais-map")
                     shortcut("Local APRS Map", icon: "antenna.radiowaves.left.and.right", window: "aprs-map")
                     shortcut("Aircraft Data Inbox", icon: "envelope", window: "vdl-inbox")
-                    shortcut("GPS Signal Lab", icon: "location.north.line", window: "gps-lab")
+                    shortcut("GNSS Lab", icon: "location.north.line", window: "gps-lab")
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
@@ -334,6 +338,7 @@ struct ReceiverView: View {
                     shortcut("Railroad", icon: "tram", window: "railroad-radio")
                     shortcut("Marine VHF", icon: "radio", window: "marine-vhf")
                     shortcut("Amateur Radio", icon: "antenna.radiowaves.left.and.right", window: "amateur-radio")
+                    shortcut("Amateur RTTY", icon: "text.alignleft", window: "rtty")
                     shortcut("Shortwave Guide", icon: "radio", window: "shortwave-guide")
                     shortcut("Digital Voice Hotspot", icon: "dot.radiowaves.left.and.right", window: "digital-voice-hotspot")
                     shortcut("Meshtastic Explorer", icon: "point.3.connected.trianglepath.dotted", window: "meshtastic-explorer")
@@ -358,7 +363,8 @@ struct ReceiverView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     sectionTitle("Space Weather")
                     shortcut("Space Weather Now", icon: "sun.max", window: "space-weather")
-                    shortcut("FT8 & FT4 Activity Map", icon: "globe.americas", window: "ft-activity")
+                    shortcut("WSPR Propagation Map", icon: "globe.americas", window: "wspr")
+                    shortcut("Digital Modes Activity Map", icon: "globe.americas", window: "ft-activity")
                 }
             }
             .padding(14)
@@ -658,10 +664,11 @@ struct ReceiverView: View {
         case .aircraft: (title, status, progress) = ("Aircraft tracking", session.aircraftStatus, 0)
         case .ais: (title, status, progress) = ("Ship tracking", session.aisStatus, 0)
         case .wspr: (title, status, progress) = ("WSPR reception", session.wsprReceiverStatus, 0)
-        case .ftDigital: (title, status, progress) = ("FT8 / FT4 reception", session.ftReceiverStatus, 0)
+        case .ftDigital: (title, status, progress) = ("Digital mode reception", session.ftReceiverStatus, 0)
         case .navtex: (title, status, progress) = ("NAVTEX reception", session.navtexReceiverStatus, 0)
         case .aprs: (title, status, progress) = ("APRS reception", session.aprsStatus, 0)
         case .weatherFax: (title, status, progress) = ("Weather fax reception", session.weatherFaxStatus, 0)
+        case .rtty: (title, status, progress) = ("RTTY reception", session.rttyStatus, 0)
         case .meshtastic: (title, status, progress) = ("Meshtastic RF monitor", session.meshtasticStatus, 0)
         case .activity(let service): (title, status, progress) = ("\(service.rawValue) activity monitor", session.activityStatus, 0)
         case .channel(let service): (title, status, progress) = ("\(service) reception", session.channelSnapshot(owner: service).status, 0)
@@ -692,6 +699,8 @@ struct ReceiverView: View {
                 Button("Stop APRS", action: session.stopAPRSListening)
             } else if band == .weatherFax {
                 Button("Stop Weather Fax", action: session.stopWeatherFax)
+            } else if band == .rtty {
+                Button("Stop RTTY", action: session.stopRTTY)
             } else if band == .meshtastic {
                 Button("Stop Monitor", action: session.stopMeshtasticMonitor)
             } else if case .activity = band {

@@ -15,7 +15,7 @@ struct VDLMessage: Codable, Identifiable {
     var id: String { "\(timestamp.timeIntervalSince1970)|\(frequency)|\(aircraft)|\(kind)|\(body)" }
     var title: String { [flight, tail, aircraft].first { !$0.isEmpty } ?? "Unknown aircraft" }
 
-    static func decode(_ line: String, source: String) -> Self? {
+    static func decode(_ line: String, source: String, mode: AviationDataMode = .datalink) -> Self? {
         guard line.utf8.count < 64 * 1024, let data = line.data(using: .utf8),
               let item = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let seconds = item["timestamp"] as? Double, (0...5_000_000_000).contains(seconds),
@@ -29,9 +29,10 @@ struct VDLMessage: Codable, Identifiable {
         let text = String((item["text"] as? String ?? "").prefix(6_000))
         let label = field("label")
         let route = [field("depa"), field("dsta")].filter { !$0.isEmpty }.joined(separator: " → ")
-        let kind = !label.isEmpty ? "ACARS \(label)" : !route.isEmpty ? "Route report" : "VDL Mode 2"
+        let kind = !label.isEmpty ? "ACARS \(label)" : !route.isEmpty ? "Route report" :
+            mode == .acars ? "VHF ACARS" : "VDL Mode 2"
         let body = [route, text].filter { !$0.isEmpty }.joined(separator: "\n")
-        guard !aircraft.isEmpty || !field("flight").isEmpty || !body.isEmpty else { return nil }
+        guard !aircraft.isEmpty || !field("flight").isEmpty || !field("tail").isEmpty || !body.isEmpty else { return nil }
         return Self(timestamp: Date(timeIntervalSince1970: seconds), frequency: frequency, aircraft: aircraft,
                     flight: field("flight"), tail: field("tail"), kind: kind, body: body, source: source)
     }
@@ -43,15 +44,20 @@ private final class VDLArchive: ObservableObject {
     @Published private(set) var storageError: String?
     private var loaded = false
     private var lastSave = Date.distantPast
-    private static let archive = URL.applicationSupportDirectory.appendingPathComponent("Skywave SDR/VDL Inbox.json")
+    private let archive: URL
     private static let limit = 1_000
+
+    init(mode: AviationDataMode) {
+        let filename = mode == .acars ? "ACARS Inbox.json" : "VDL Inbox.json"
+        archive = URL.applicationSupportDirectory.appendingPathComponent("Skywave SDR/" + filename)
+    }
 
     func load() {
         guard !loaded else { return }
         loaded = true
-        guard FileManager.default.fileExists(atPath: Self.archive.path) else { return }
+        guard FileManager.default.fileExists(atPath: archive.path) else { return }
         do {
-            let raw = try Data(contentsOf: Self.archive)
+            let raw = try Data(contentsOf: archive)
             messages = Array(try JSONDecoder().decode([VDLMessage].self, from: raw).prefix(Self.limit))
         } catch { storageError = "The saved aircraft messages could not be opened." }
     }
@@ -68,8 +74,8 @@ private final class VDLArchive: ObservableObject {
     func save() {
         guard loaded else { return }
         do {
-            try FileManager.default.createDirectory(at: Self.archive.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(messages.filter { $0.source != "Sample" }).write(to: Self.archive, options: .atomic)
+            try FileManager.default.createDirectory(at: archive.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(messages.filter { $0.source != "Sample" }).write(to: archive, options: .atomic)
             lastSave = .now
             storageError = nil
         } catch { storageError = "The aircraft inbox could not be saved." }
@@ -78,13 +84,15 @@ private final class VDLArchive: ObservableObject {
 
 @MainActor
 struct VDLInboxView: View {
+    let mode: AviationDataMode
     @State private var receiverChoice = ServiceReceiverChoice()
     @State private var antenna = ReceiverAntenna.a
     private var device: RadioDevice? { session.receiverForService(receiverChoice.requestedID) { _ in true } }
     @ObservedObject var session: RadioSession
     @StateObject private var receiver = AviationDataReceiver()
-    @StateObject private var archive = VDLArchive()
-    @AppStorage("VDLHelperFolder") private var helperFolder = ""
+    @StateObject private var archive: VDLArchive
+    @AppStorage private var helperFolder: String
+    @State private var acarsChannel: UInt32?
     @State private var search = ""
     @State private var selection: String?
     @State private var chooseFolder = false
@@ -92,6 +100,13 @@ struct VDLInboxView: View {
     @State private var guide = false
     @State private var importStatus = ""
     @State private var registration: (address: UInt32, details: AircraftRegistration)?
+
+    init(session: RadioSession, mode: AviationDataMode = .datalink) {
+        self.session = session
+        self.mode = mode
+        _archive = StateObject(wrappedValue: VDLArchive(mode: mode))
+        _helperFolder = AppStorage(wrappedValue: "", mode == .acars ? "ACARSHelperFolder" : "VDLHelperFolder")
+    }
 
     private var results: [VDLMessage] {
         guard !search.isEmpty else { return archive.messages }
@@ -112,14 +127,14 @@ struct VDLInboxView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Label("Aircraft Data Inbox", systemImage: "airplane").font(.title2.bold())
-                    Text("VDL Mode 2 · 136.650, 136.700, 136.800 and 136.975 MHz")
+                    Label(mode.name, systemImage: mode == .acars ? "envelope" : "airplane").font(.title2.bold())
+                    Text(mode == .acars ? "VHF ACARS · Aircraft downlinks" : "VDL Mode 2 · 136.650, 136.700, 136.800 and 136.975 MHz")
                         .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Menu("Options") {
                     Button("Choose Decoder Folder…") { chooseFolder = true }.disabled(receiver.active)
-                    Button("Import VDL JSON Lines…") { importLog = true }
+                    Button(mode == .acars ? "Import ACARS JSON Lines…" : "Import VDL JSON Lines…") { importLog = true }
                     Button("Load Sample Messages", action: loadSamples)
                 }
                 Button(receiver.active ? "Stop Listening" : "Start Listening") {
@@ -127,8 +142,9 @@ struct VDLInboxView: View {
                     else if let device {
                         let input = antenna
                         receiverChoice.run(on: device, session: session) { id in
-                            receiver.start(.datalink, folder: helperFolder, session: session, receiverID: id, antenna: input) { lines in
-                                archive.add(lines.compactMap { VDLMessage.decode($0, source: "Received") })
+                            receiver.start(mode, folder: helperFolder, session: session, receiverID: id, antenna: input,
+                                           acarsChannel: acarsChannel) { lines in
+                                archive.add(lines.compactMap { VDLMessage.decode($0, source: "Received", mode: mode) })
                             }
                         }
                     }
@@ -137,10 +153,20 @@ struct VDLInboxView: View {
                 .disabled(!receiver.active && (session.scanning || device == nil))
             }
             HStack(spacing: 14) {
-                let assigned = session.externalReceiver(for: AviationDataMode.datalink.name)
+                let assigned = session.externalReceiver(for: mode.name)
                 ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned)
                 if (assigned ?? device)?.family == .sdrplay {
                     SDRplayAntennaPicker(antenna: $antenna).disabled(receiver.active)
+                }
+                if mode == .acars {
+                    Picker("Channels", selection: $acarsChannel) {
+                        Text("Main channels").tag(nil as UInt32?)
+                        ForEach((AviationDataMode.acarsAdditionalChannels + AviationDataMode.acarsChannels), id: \.self) { channel in
+                            Text("\(AviationDataMode.mhz(channel)) MHz").tag(Optional(channel))
+                        }
+                    }
+                    .fixedSize().disabled(receiver.active)
+                    .help("Main channels monitors " + AviationDataMode.acarsChannels.map(AviationDataMode.mhz).joined(separator: ", ") + " MHz.")
                 }
             }
             Text(receiver.status).font(.callout).foregroundStyle(.secondary)
@@ -172,7 +198,9 @@ struct VDLInboxView: View {
                     .frame(minWidth: 370, maxWidth: .infinity, maxHeight: .infinity)
             }
             DisclosureGroup("Antenna and reception guide", isExpanded: $guide) {
-                Text("Try a vertically polarized VHF airband antenna that covers 137 MHz, mounted with a clear view toward nearby air traffic. Your attic antenna may work if it covers the band. One receiver can monitor either these VDL channels or the separate 1090 MHz aircraft map.")
+                Text(mode == .acars
+                     ? "Use a vertically polarized VHF airband antenna covering 129–132 MHz. Stop Live Aircraft Map or any other active receiver task before starting ACARS."
+                     : "Try a vertically polarized VHF airband antenna that covers 137 MHz, mounted with a clear view toward nearby air traffic. Your attic antenna may work if it covers the band. One receiver can monitor either these VDL channels or the separate 1090 MHz aircraft map.")
                     .font(.callout).foregroundStyle(.secondary).padding(.vertical, 6)
             }
         }
@@ -236,15 +264,19 @@ struct VDLInboxView: View {
     }
 
     private func loadSamples() {
-        let demo = [
+        let demo = mode == .acars ? [
+            #"{"timestamp":1760000400,"freq":131.550,"tail":".N123EX","flight":"EX0042","label":"H1","text":"EXAMPLE POSITION REPORT"}"#,
+            #"{"timestamp":1760000398,"freq":131.725,"tail":".N246EX","flight":"EX0246","label":"Q0"}"#
+        ] : [
             #"{"timestamp":1760000400,"freq":136.975,"hex":"ABC123","tail":"N123EX","flight":"EX042","label":"Q0"}"#,
             #"{"timestamp":1760000398,"freq":136.650,"hex":"ABC123","flight":"EX042","depa":"KJFK","dsta":"KBOS"}"#
         ]
-        archive.add(demo.compactMap { VDLMessage.decode($0, source: "Sample") })
+        archive.add(demo.compactMap { VDLMessage.decode($0, source: "Sample", mode: mode) })
         importStatus = "Loaded example data."
     }
 
     private func readLog(_ url: URL) async {
+        let mode = mode
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
         do {
@@ -257,10 +289,10 @@ struct VDLInboxView: View {
                     throw CocoaError(.fileReadCorruptFile)
                 }
                 return Array(text.split(whereSeparator: \.isNewline).suffix(2_000))
-                    .compactMap { VDLMessage.decode(String($0), source: "Imported") }
+                    .compactMap { VDLMessage.decode(String($0), source: "Imported", mode: mode) }
             }.value
             archive.add(decoded)
-            importStatus = decoded.isEmpty ? "No vdlm2dec messages were found." : "Read \(decoded.count) messages."
+            importStatus = decoded.isEmpty ? "No \(mode == .acars ? "ACARS" : "VDL") messages were found." : "Read \(decoded.count) messages."
         } catch { importStatus = "Could not import this log. \(error.localizedDescription)" }
     }
 }

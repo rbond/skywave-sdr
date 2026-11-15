@@ -141,7 +141,10 @@ private final class RTLConnection: IQReceiverConnection, @unchecked Sendable {
         setBiasT = biasT
     }
 
-    func configureGPS(biasT: Bool, gain: Int) throws {
+    func configureGPS(constellation: GNSSConstellation, biasT: Bool, gain: Int) throws {
+        guard constellation != .glonass else {
+            throw RadioError.message("Live GLONASS reception requires a wideband SDRplay receiver.")
+        }
         if biasT {
             var product = [CChar](repeating: 0, count: 256)
             guard usbStrings?(handle, nil, &product, nil) == 0,
@@ -149,16 +152,17 @@ private final class RTLConnection: IQReceiverConnection, @unchecked Sendable {
                 throw RadioError.message("GPS antenna power requires a supported RTL-SDR Blog V4.")
             }
         }
-        try configure(frequency: GPSSignalPocketSDR.frequency, sampleRate: GPSSignalPocketSDR.rtlSampleRate)
+        let sampleRate = GPSSignalPocketSDR.sampleRate(for: constellation, sdrplay: false)
+        try configure(frequency: constellation.centerFrequency, sampleRate: sampleRate)
         guard setGain(handle, 1) == 0, setTunerGain?(handle, Int32(gain * 10)) == 0 else {
             throw RadioError.message("Couldn’t set the RTL-SDR’s GPS gain.")
         }
-        if !biasT {
-            guard setBandwidth?(handle, 2_000_000) == 0 else {
+        if !biasT || constellation != .gps {
+            guard setBandwidth?(handle, constellation == .gps ? 2_000_000 : sampleRate) == 0 else {
                 throw RadioError.message("Couldn’t set the RTL-SDR’s GPS bandwidth.")
             }
-            return
         }
+        guard biasT else { return }
         gpsBiasTEnabled = true
         guard setBiasT?(handle, 1) == 0 else {
             throw RadioError.message("Couldn’t turn on the RTL-SDR’s antenna power.")

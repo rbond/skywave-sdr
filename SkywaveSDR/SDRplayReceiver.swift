@@ -114,9 +114,11 @@ private final class SDRplayConnection: IQReceiverConnection, @unchecked Sendable
         capture = .sensors
     }
 
-    func configureGPS(biasT: Bool, gain _: Int) throws {
-        guard antenna != .highZ else { throw RadioError.message("Choose Antenna A or B for GPS L1.") }
+    func configureGPS(constellation: GNSSConstellation, biasT: Bool, gain _: Int) throws {
+        guard antenna != .highZ else { throw RadioError.message("Choose Antenna A or B for satellite reception.") }
         guard !biasT || antenna == .b else { throw RadioError.message("Bias-T requires Antenna B.") }
+        frequency = constellation.centerFrequency
+        sampleRate = GPSSignalPocketSDR.sampleRate(for: constellation, sdrplay: true)
         capture = .gps(biasT: biasT)
     }
 
@@ -138,7 +140,7 @@ private final class SDRplayConnection: IQReceiverConnection, @unchecked Sendable
         case .radio: started = sky_rsp_start(handle, frequency, sampleRate * decimation, antenna.rawValue, decimation)
         case .television: started = sky_rsp_start_tv(handle, frequency, sampleRate, antenna.rawValue)
         case .sensors: started = sky_rsp_start_sensors(handle, frequency, antenna.rawValue)
-        case .gps(let biasT): started = sky_rsp_start_gps(handle, antenna.rawValue, biasT ? 1 : 0)
+        case .gps(let biasT): started = sky_rsp_start_gps(handle, frequency, sampleRate, antenna.rawValue, biasT ? 1 : 0)
         case .balloon: started = sky_rsp_start_balloon(handle, frequency, antenna.rawValue)
         }
         if started == Int32(SKY_RSP_CANCELLED) { return }

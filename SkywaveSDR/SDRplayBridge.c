@@ -256,8 +256,11 @@ int sky_rsp_start_sensors(SkyRSP *receiver, uint32_t frequency, int antenna) {
     return start_stream(receiver, frequency, 2000000, antenna, 8, sdrplay_api_BW_0_200, 4, 0);
 }
 
-int sky_rsp_start_gps(SkyRSP *receiver, int antenna, int bias_t) {
-    return start_stream(receiver, 1575420000, 2048000, antenna, 1, sdrplay_api_BW_1_536, 4, bias_t);
+int sky_rsp_start_gps(SkyRSP *receiver, uint32_t frequency, uint32_t sample_rate, int antenna, int bias_t) {
+    sdrplay_api_Bw_MHzT bandwidth = sdrplay_api_BW_1_536;
+    if (sample_rate >= 10000000) bandwidth = sdrplay_api_BW_8_000;
+    else if (sample_rate >= 6000000) bandwidth = sdrplay_api_BW_5_000;
+    return start_stream(receiver, frequency, sample_rate, antenna, 1, bandwidth, 4, bias_t);
 }
 
 int sky_rsp_start_balloon(SkyRSP *receiver, uint32_t frequency, int antenna) {
@@ -331,8 +334,8 @@ int sky_rsp_start_tv(SkyRSP *receiver, uint32_t frequency, uint32_t sample_rate,
 int sky_rsp_start_sensors(SkyRSP *receiver, uint32_t frequency, int antenna) {
     (void)receiver; (void)frequency; (void)antenna; return SKY_RSP_NO_SDK;
 }
-int sky_rsp_start_gps(SkyRSP *receiver, int antenna, int bias_t) {
-    (void)receiver; (void)antenna; (void)bias_t; return SKY_RSP_NO_SDK;
+int sky_rsp_start_gps(SkyRSP *receiver, uint32_t frequency, uint32_t sample_rate, int antenna, int bias_t) {
+    (void)receiver; (void)frequency; (void)sample_rate; (void)antenna; (void)bias_t; return SKY_RSP_NO_SDK;
 }
 int sky_rsp_start_balloon(SkyRSP *receiver, uint32_t frequency, int antenna) {
     (void)receiver; (void)frequency; (void)antenna; return SKY_RSP_NO_SDK;

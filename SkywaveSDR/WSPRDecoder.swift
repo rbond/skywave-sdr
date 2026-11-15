@@ -70,7 +70,7 @@ struct WSPRSpot: Codable, Hashable, Identifiable, Sendable {
                   let time = formatter.date(from: "20\(fields[0]) \(fields[1])"),
                   let snr = Int(fields[2]), (-80...80).contains(snr),
                   let offset = Double(fields[3]), offset.isFinite,
-                  let frequency = Double(fields[4]), (0.5...1_766).contains(frequency) else { return nil }
+                  let frequency = Double(fields[4]), (0.001...2_000).contains(frequency) else { return nil }
             let callsign = String(fields[5]).uppercased().trimmingCharacters(in: CharacterSet(charactersIn: "<>"))
             guard callsign == "..." || callsign.range(of: "^[A-Z0-9/]{3,12}$", options: .regularExpression) != nil else {
                 return nil

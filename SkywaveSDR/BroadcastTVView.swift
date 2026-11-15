@@ -16,17 +16,34 @@ struct BroadcastTVView: View {
     @State private var watchingLive = false
     @State private var liveProgram = ""
     @State private var livePacketErrors: Double?
+    @State private var scanResults: [BroadcastTVChannel] = []
+    @State private var scannedCount: Int?
+    @State private var showingScanResults = false
     @State private var closing = false
     @State private var status = "Choose an RF channel and capture a short TV preview."
 
     private let owner = "Broadcast TV"
-    private var channel: Int { (2...36).contains(savedChannel) ? savedChannel : 34 }
+    private var channel: Int { BroadcastTV.channels.contains(savedChannel) ? savedChannel : 34 }
     private var decoder: BroadcastTVDecoder {
         BroadcastTVDecoder(runtime: runtimePath.isEmpty ? BroadcastTV.defaultRuntime : URL(fileURLWithPath: runtimePath))
     }
     private var device: RadioDevice? {
         session.receiverForService(choice.requestedID, compatible: BroadcastTV.compatible)
     }
+    private var receiverBlocker: String? {
+        if !decoder.isAvailable {
+            return "ATSC decoder unavailable. Use Decoder Folder to select a folder containing bin/python, bin/ffmpeg, and bin/ffprobe."
+        }
+        if session.scanning {
+            return session.externalReceiverName.map { "Stop \($0) before starting Broadcast TV." }
+                ?? "Stop the active receiver task before starting Broadcast TV."
+        }
+        if device == nil {
+            return "Connect an RSP2pro and close any other SDR app using it."
+        }
+        return nil
+    }
+    private var canUseReceiver: Bool { receiverBlocker == nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
@@ -34,6 +51,9 @@ struct BroadcastTVView: View {
                 Label(owner, systemImage: "tv").font(.title2.bold())
                 Text("ATSC 1.0").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 Spacer()
+                Button("Scan Channels", systemImage: "magnifyingglass", action: requestScan)
+                    .disabled(job != nil || !canUseReceiver)
+                    .help("Scan physical RF channels 2–36 using the selected receiver and antenna.")
                 Button("Decoder Folder…", action: chooseRuntime).disabled(job != nil)
             }
 
@@ -45,46 +65,71 @@ struct BroadcastTVView: View {
                     Text("Antenna B").tag(ReceiverAntenna.b)
                 }
                 .fixedSize().disabled(job != nil)
-                Picker("RF channel", selection: Binding(get: { channel }, set: { savedChannel = $0 })) {
-                    ForEach(2...36, id: \.self) { channel in
+                Picker("RF channel", selection: Binding(get: { channel }, set: { selectChannel($0) })) {
+                    ForEach(BroadcastTV.channels, id: \.self) { channel in
                         Text("\(channel) · \(BroadcastTV.frequency(for: channel) / 1_000_000) MHz").tag(channel)
                     }
                 }
                 .fixedSize().disabled(job != nil)
                 Spacer()
                 if let job {
-                    Button(watchingLive ? "Stop" : "Cancel") {
+                    Button(scannedCount != nil ? "Stop Scan" : watchingLive ? "Stop" : "Cancel") {
                         if watchingLive { player.pause() }
                         job.cancel()
                     }
                 } else {
                     Button("Capture & Play") { requestCapture(live: false) }
-                        .disabled(device == nil || session.scanning || !decoder.isAvailable)
+                        .disabled(!canUseReceiver)
                     Button("Watch Live") { requestCapture(live: true) }
                         .buttonStyle(.borderedProminent)
-                        .disabled(device == nil || session.scanning || !decoder.isAvailable)
+                        .disabled(!canUseReceiver)
                 }
+            }
+
+            if job == nil, let receiverBlocker {
+                HStack(alignment: .top, spacing: 10) {
+                    Label(receiverBlocker, systemImage: "exclamationmark.circle")
+                        .foregroundStyle(.secondary)
+                    if !runtimePath.isEmpty && !decoder.isAvailable &&
+                        BroadcastTVDecoder(runtime: BroadcastTV.defaultRuntime).isAvailable {
+                        Button("Use Default Decoder") { runtimePath = "" }
+                    } else if decoder.isAvailable && !session.scanning && device == nil {
+                        Button("Check Receiver") { session.radio.discover() }
+                    }
+                }
+                .font(.callout)
             }
 
             HStack(alignment: .top, spacing: 15) {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Programs").font(.headline)
+                    Picker("TV channel list", selection: $showingScanResults) {
+                        Text("Programs").tag(false)
+                        Text("Scan Results").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
                     TextField("Live program", text: $liveProgram, prompt: Text("Auto"))
                         .help("Enter a program number for Watch Live, or leave blank to use the current preview program or Auto.")
                         .disabled(job != nil)
-                    if programs.isEmpty {
-                        Text("Programs appear here when Skywave decodes a channel.").foregroundStyle(.secondary)
-                    }
                     ScrollView {
-                        VStack(spacing: 6) {
-                            ForEach(programs) { program in
-                                Button {
-                                    play(program)
-                                } label: {
-                                    Label(program.title, systemImage: program.id == selectedProgram ? "play.tv.fill" : "tv")
+                        if showingScanResults {
+                            scanResultList
+                        } else {
+                            VStack(spacing: 6) {
+                                if programs.isEmpty {
+                                    Text("Capture a preview to see its programs.")
+                                        .foregroundStyle(.secondary)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 }
-                                .disabled(job != nil)
+                                ForEach(programs) { program in
+                                    Button {
+                                        play(program)
+                                    } label: {
+                                        Label(program.title, systemImage: program.id == selectedProgram ? "play.tv.fill" : "tv")
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                    }
+                                    .disabled(job != nil)
+                                }
                             }
                         }
                     }
@@ -111,13 +156,14 @@ struct BroadcastTVView: View {
             }
 
             HStack(alignment: .top, spacing: 10) {
-                if job != nil { ProgressView().controlSize(.small) }
+                if job != nil && scannedCount == nil { ProgressView().controlSize(.small) }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(status)
-                    if !decoder.isAvailable {
-                        Text("Choose a decoder folder containing GNU Radio and FFmpeg.").foregroundStyle(.secondary)
-                    } else if device == nil {
-                        Text("Connect a wideband receiver such as the RSP2pro for USB capture.").foregroundStyle(.secondary)
+                    if let scannedCount {
+                        ProgressView(value: Double(scannedCount), total: Double(BroadcastTV.channels.count)) {
+                            Text("\(scannedCount) of \(BroadcastTV.channels.count) RF channels checked")
+                        }
+                        .controlSize(.small)
                     }
                     if let signal {
                         Text("\(signal.detected ? "ATSC pilot detected" : "No clear ATSC pilot") · \(signal.pilotDB, specifier: "%.1f") dB above nearby signal")
@@ -146,6 +192,15 @@ struct BroadcastTVView: View {
             closing = false
             antenna = session.selectedAntenna == .highZ ? .a : session.selectedAntenna
         }
+        .task {
+            // Receiver Desk may be closed. Keep this window's receiver picker
+            // and buttons in sync when asynchronous USB discovery finishes.
+            while !Task.isCancelled {
+                session.updateReceiverSelection(session.radio.snapshot().devices)
+                do { try await Task.sleep(for: .milliseconds(250)) }
+                catch { return }
+            }
+        }
         .onDisappear {
             closing = true
             job?.cancel()
@@ -153,6 +208,112 @@ struct BroadcastTVView: View {
             player.replaceCurrentItem(with: nil)
             if job == nil { clearCapture() }
         }
+    }
+
+    private var scanResultList: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if scanResults.isEmpty {
+                Text(scannedCount == nil ? "Scan for receivable ATSC 1.0 channels." : "Waiting for the first decodable channel…")
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("Select a program, then choose Watch Live.")
+                    .font(.caption).foregroundStyle(.secondary)
+                ForEach(scanResults) { result in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("RF \(result.number) · \(result.frequencyMHz) MHz").font(.caption.bold())
+                        ForEach(result.programs) { program in
+                            Button {
+                                selectChannel(result.number, program: program.id)
+                            } label: {
+                                Label(program.title, systemImage: channel == result.number && Int(liveProgram) == program.id ? "checkmark.circle.fill" : "tv")
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .disabled(job != nil)
+                        }
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func selectChannel(_ number: Int, program: Int? = nil) {
+        if channel != number {
+            clearCapture()
+            signal = nil
+            livePacketErrors = nil
+            savedChannel = number
+        }
+        liveProgram = program.map(String.init) ?? ""
+        status = "Selected RF \(number)" + (program.map { " · Program \($0)" } ?? "")
+    }
+
+    private func requestScan() {
+        guard canUseReceiver, let device, job == nil else { return }
+        choice.run(on: device, session: session) { receiverID in
+            guard let receiverID else { return }
+            scan(receiverID: receiverID)
+        }
+    }
+
+    private func scan(receiverID: UInt32) {
+        guard !closing, job == nil, canUseReceiver else { return }
+        clearCapture()
+        signal = nil
+        livePacketErrors = nil
+        scanResults = []
+        showingScanResults = true
+        scannedCount = 0
+        let decoder = decoder
+        let inputAntenna = antenna
+        let work = BroadcastTVJob()
+        job = work
+        status = "Waiting for the receiver…"
+        Task {
+            defer {
+                scannedCount = nil
+                finish()
+            }
+            do {
+                let folder = try makeWorkFolder()
+                let iq = folder.appendingPathComponent("scan.iq")
+                try work.checkCancellation()
+                guard let radio = session.radio as? ReceiverRadio,
+                      await session.releaseForExternalReceiver(owner, receiverID: receiverID,
+                                                               compatible: BroadcastTV.compatible) else {
+                    throw RadioError.message("The selected TV receiver is unavailable. Stop the other service and try again.")
+                }
+                defer {
+                    session.restoreAfterExternalReceiver()
+                    session.radio.discover()
+                }
+                for (index, number) in BroadcastTV.channels.enumerated() {
+                    try work.checkCancellation()
+                    let frequency = BroadcastTV.frequency(for: number)
+                    session.updateExternalReceiverFrequency(frequency, for: owner)
+                    status = "Scanning RF \(number) · \(frequency / 1_000_000) MHz"
+                    try await work.capture(radio: radio, device: receiverID, antenna: inputAntenna,
+                                           frequency: frequency, to: iq, seconds: BroadcastTV.scanSeconds)
+                    _ = try await decoder.decode(iq, in: folder, job: work, measureSignal: false)
+                    let programs = try await decoder.programs(in: folder, job: work, scanning: true)
+                    try work.checkCancellation()
+                    if !programs.isEmpty {
+                        scanResults.append(BroadcastTVChannel(number: number, programs: programs))
+                    }
+                    scannedCount = index + 1
+                }
+                status = scanResults.isEmpty ? "Scan complete. No decodable ATSC 1.0 channels found." : "Scan complete. \(scanResultCount)."
+            } catch is CancellationError {
+                status = "Scan stopped. \(scanResultCount)."
+            } catch {
+                show(error)
+            }
+        }
+    }
+
+    private var scanResultCount: String {
+        let count = scanResults.count
+        return "\(count) RF \(count == 1 ? "channel" : "channels") found"
     }
 
     private func requestCapture(live: Bool) {
@@ -289,12 +450,21 @@ struct BroadcastTVView: View {
         panel.message = "Choose the environment folder containing bin/python, bin/ffprobe and bin/ffmpeg."
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
-        if panel.runModal() == .OK, let url = panel.url { runtimePath = url.path }
+        if FileManager.default.fileExists(atPath: decoder.runtime.path) {
+            panel.directoryURL = decoder.runtime
+        }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard BroadcastTVDecoder(runtime: url).isAvailable else {
+            status = "The selected decoder folder is missing an executable Python, FFmpeg, or FFprobe."
+            return
+        }
+        runtimePath = url.path
     }
 
     private func start(receiverID: UInt32? = nil, input: URL? = nil) {
         guard job == nil, decoder.isAvailable else { return }
         clearCapture()
+        showingScanResults = false
         signal = nil
         livePacketErrors = nil
         let decoder = decoder
@@ -317,11 +487,8 @@ struct BroadcastTVView: View {
                 defer { if secured { input?.stopAccessingSecurityScopedResource() } }
                 signal = try await decoder.decode(iq, in: folder, job: work)
                 if input == nil { try? FileManager.default.removeItem(at: iq) }
-                let transportSize = try decoder.transport(in: folder).resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-                if transportSize > 0 {
-                    status = "Reading TV programs…"
-                    programs = try await decoder.programs(in: folder, job: work)
-                }
+                status = "Reading TV programs…"
+                programs = try await decoder.programs(in: folder, job: work)
                 guard let program = programs.first else {
                     status = signal?.detected == true ? "Signal detected, but no TV programs decoded." : "No ATSC 1.0 program decoded."
                     return

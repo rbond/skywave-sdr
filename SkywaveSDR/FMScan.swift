@@ -338,6 +338,11 @@ final class RadioSession: ObservableObject {
         return true
     }
 
+    func updateExternalReceiverFrequency(_ frequency: UInt32, for name: String) {
+        guard externalReceiverName == name else { return }
+        externalReceiverFrequency = frequency
+    }
+
     func restoreAfterExternalReceiver() {
         guard let restore = externalReceiverRestore else { return }
         externalReceiverRestore = nil
@@ -356,6 +361,7 @@ final class RadioSession: ObservableObject {
     @Published private(set) var aisStatus = "Start tracking to listen on both AIS channels."
     @Published private(set) var aprsStatus = "Start listening for APRS packets on 144.390 MHz."
     @Published private(set) var weatherFaxStatus = "Start listening for a shortwave chart."
+    @Published private(set) var rttyStatus = "Choose a band and start listening."
     @Published private(set) var meshtasticStatus = "Choose a frequency and start monitoring."
 
     func startMeshtasticMonitor(frequency: UInt32, receiverID: UInt32?, antenna: ReceiverAntenna) {
@@ -388,6 +394,17 @@ final class RadioSession: ObservableObject {
         if activeBand == .weatherFax { cancelScan() }
     }
 
+    func startRTTY(frequency: UInt32, receiverID: UInt32?, antenna: ReceiverAntenna,
+                   onAudio: @escaping @Sendable ([Float], Date) -> Void) -> Bool {
+        startDigitalReception(.rtty, frequency: frequency, mode: .amateurUSB, status: \.rttyStatus,
+                              receiving: "Listening for RTTY. Decoded text appears below.",
+                              receiverID: receiverID, antenna: antenna, onAudio: onAudio)
+    }
+
+    func stopRTTY() {
+        if activeBand == .rtty { cancelScan() }
+    }
+
     func startWSPRListening(frequency: UInt32, receiverID: UInt32? = nil, onAudio: @escaping @Sendable ([Float], Date) -> Void) -> Bool {
         startDigitalReception(.wspr, frequency: frequency, mode: .amateurUSB, status: \.wsprReceiverStatus,
                               receiving: "Receiving WSPR audio. Decodes use two-minute UTC slots.", receiverID: receiverID, onAudio: onAudio)
@@ -408,10 +425,12 @@ final class RadioSession: ObservableObject {
         if activeBand == .ftDigital { cancelScan() }
     }
 
-    func startNAVTEXListening(receiverID: UInt32? = nil, onAudio: @escaping @Sendable ([Float], Date) -> Void) -> Bool {
+    func startNAVTEXListening(receiverID: UInt32? = nil, antenna: ReceiverAntenna? = nil,
+                             onAudio: @escaping @Sendable ([Float], Date) -> Void) -> Bool {
         // The 518 kHz signal is centered at 1700 Hz in the upper-sideband audio passband.
         startDigitalReception(.navtex, frequency: NAVTEXDecoder.dialFrequency, mode: .amateurUSB, status: \.navtexReceiverStatus,
-                              receiving: "Listening for NAVTEX on 518 kHz.", receiverID: receiverID, onAudio: onAudio)
+                              receiving: "Listening for NAVTEX on 518 kHz.",
+                              receiverID: receiverID, antenna: antenna, onAudio: onAudio)
     }
 
     func stopNAVTEXListening() {
@@ -1291,7 +1310,7 @@ final class RadioSession: ObservableObject {
 }
 
 enum ScanBand: Equatable {
-    case fm, am, weather, pins, antenna, fullFM, cellular, aircraft, wspr, ftDigital, ais, navtex, aprs, weatherFax, meshtastic
+    case fm, am, weather, pins, antenna, fullFM, cellular, aircraft, wspr, ftDigital, ais, navtex, aprs, weatherFax, rtty, meshtastic
     case activity(ActivityService), channel(String)
 
     var logName: String {

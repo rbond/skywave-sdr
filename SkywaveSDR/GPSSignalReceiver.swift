@@ -11,9 +11,14 @@ enum GPSSignalIQFormat: String, CaseIterable, Identifiable {
 }
 
 enum GPSSignalPocketSDR {
-    static let frequency: UInt32 = 1_575_420_000
-    static let rtlSampleRate: UInt32 = 2_400_000
-    static let sdrplaySampleRate: UInt32 = 2_048_000
+    static func sampleRate(for constellation: GNSSConstellation, sdrplay: Bool) -> UInt32 {
+        guard sdrplay else { return 2_400_000 }
+        switch constellation {
+        case .gps: return 2_048_000
+        case .glonass: return 10_000_000
+        case .galileo, .beidou: return 6_000_000
+        }
+    }
 
     static func executable(preferredPath: String) -> URL? {
         let manager = FileManager.default
@@ -38,10 +43,11 @@ enum GPSSignalPocketSDR {
         return locations.first { manager.isExecutableFile(atPath: $0.path) }
     }
 
-    static func arguments(input: URL, format: GPSSignalIQFormat, rate: Double) -> [String] {
+    static func arguments(input: URL, format: GPSSignalIQFormat, rate: Double, constellation: GNSSConstellation) -> [String] {
         let sampleRate = String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), rate)
-        let centerMHz = String(Double(frequency) / 1_000_000)
-        return ["-sig", "L1CA", "-prn", "1-32", "-f", sampleRate, "-fo", centerMHz, "-fmt", format.rawValue,
+        let channels = constellation.searchRange
+        return ["-sig", constellation.signal, "-prn", "\(channels.lowerBound)-\(channels.upperBound)",
+                "-f", sampleRate, "-fo", String(constellation.centerMHz), "-fmt", format.rawValue,
                 "-fd", "10000", "-nmea", "position.nmea", "-log", "tracking.csv", input.path]
     }
 }
@@ -49,6 +55,7 @@ enum GPSSignalPocketSDR {
 struct GPSSignalSpectrum {
     static let historyDepth = 80
     let sampleRate: UInt32
+    let centerFrequency: UInt32
     var rows: [[Float]] = []
 }
 
@@ -105,6 +112,7 @@ final class GPSSignalReceiver: ObservableObject {
     @Published private(set) var utcClock: GPSUTCClock?
     @Published private(set) var spectrum: GPSSignalSpectrum?
     @Published private(set) var source: Source?
+    @Published private(set) var constellation: GNSSConstellation = .gps
 
     private var parsed = GPSSignalData()
     private var process: Process?
@@ -112,19 +120,30 @@ final class GPSSignalReceiver: ObservableObject {
     private var run: Task<Void, Never>?
     private var stopping = false
 
-    static func supports(_ device: RadioDevice, in session: RadioSession) -> Bool {
-        device.family == .sdrplay || session.radio.snapshot().devices.filter { $0.family == .rtlSDR }.count == 1
+    static func supports(_ device: RadioDevice, in session: RadioSession, constellation: GNSSConstellation) -> Bool {
+        if constellation == .glonass { return device.family == .sdrplay }
+        return device.family == .sdrplay || session.radio.snapshot().devices.filter { $0.family == .rtlSDR }.count == 1
+    }
+
+    func select(_ constellation: GNSSConstellation) {
+        guard !busy else { return }
+        reset(source: nil, constellation: constellation)
+        status = "Ready to listen for \(constellation.rawValue) \(constellation.signalName)."
     }
 
     func start(executable: URL, session: RadioSession, input: URL? = nil,
                format: GPSSignalIQFormat = .cs8, rate: Double = 2.4, gain: Int = 30,
                receiverID: UInt32? = nil, antenna: ReceiverAntenna = .a, biasT: Bool = false) {
         guard !busy else { return }
+        let constellation = self.constellation
+        let signal = "\(constellation.rawValue) \(constellation.signalName)"
+        let searching = "Searching for \(signal). A first fix can take several minutes."
         let live = input == nil
-        let device = live ? session.receiverForService(receiverID) { Self.supports($0, in: session) } : nil
+        let device = live ? session.receiverForService(receiverID) { Self.supports($0, in: session, constellation: constellation) } : nil
         if live && device == nil {
             session.radio.discover()
-            showError("Connect an SDRplay receiver or one RTL-SDR for GPS reception.")
+            showError(constellation == .glonass ? "Connect an SDRplay receiver for live GLONASS reception."
+                      : "Connect an SDRplay receiver or one RTL-SDR for live reception.")
             return
         }
         guard rate.isFinite, (1.0...20.0).contains(rate) else {
@@ -132,11 +151,15 @@ final class GPSSignalReceiver: ObservableObject {
             return
         }
         let sdrplay = device?.family == .sdrplay
-        reset(source: live ? (sdrplay ? .sdrplay : .live) : .iq)
-        let liveSampleRate = sdrplay ? GPSSignalPocketSDR.sdrplaySampleRate : GPSSignalPocketSDR.rtlSampleRate
+        guard live || constellation != .glonass || rate >= 9 else {
+            showError("Use 9 MS/s or more to cover all GLONASS L1 frequency channels.")
+            return
+        }
+        reset(source: live ? (sdrplay ? .sdrplay : .live) : .iq, constellation: constellation)
+        let liveSampleRate = GPSSignalPocketSDR.sampleRate(for: constellation, sdrplay: sdrplay)
         let spectrumTap = live ? GPSSpectrumTap() : nil
-        if live { spectrum = GPSSignalSpectrum(sampleRate: liveSampleRate) }
-        status = live ? "Opening \(device?.name ?? "the receiver") at 1575.42 MHz…" : "Opening the recorded signal…"
+        if live { spectrum = GPSSignalSpectrum(sampleRate: liveSampleRate, centerFrequency: constellation.centerFrequency) }
+        status = live ? "Opening \(device?.name ?? "the receiver") at \(constellation.centerLabel)…" : "Opening the recorded signal…"
         busy = true
         stopping = false
         run = Task { [self, session] in
@@ -154,16 +177,16 @@ final class GPSSignalReceiver: ObservableObject {
                 run = nil
             }
             if live {
-                acquired = await session.releaseForExternalReceiver("GPS Signal Lab", receiverID: device?.id,
-                                                                     frequency: GPSSignalPocketSDR.frequency,
-                                                                     compatible: { Self.supports($0, in: session) })
+                acquired = await session.releaseForExternalReceiver("GNSS Lab", receiverID: device?.id,
+                                                                     frequency: constellation.centerFrequency,
+                                                                     compatible: { Self.supports($0, in: session, constellation: constellation) })
                 guard acquired else {
-                    if stopping { status = "GPS reception stopped." }
+                    if stopping { status = "Satellite reception stopped." }
                     else { showError("The USB receiver is busy. Stop the other receiver mode and try again.") }
                     return
                 }
             }
-            if stopping { status = "GPS reception stopped."; return }
+            if stopping { status = "Satellite reception stopped."; return }
 
             do {
                 try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
@@ -175,18 +198,19 @@ final class GPSSignalReceiver: ObservableObject {
                     let pipe = Pipe()
                     guard let radio = session.radio as? ReceiverRadio,
                           fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
-                        throw RadioError.message("Couldn’t open the GPS sample pipe.")
+                        throw RadioError.message("Couldn’t open the GNSS sample pipe.")
                     }
                     source = (pipe, IQPipeFeed(), radio, device.id)
                     child.standardInput = pipe
                     child.arguments = GPSSignalPocketSDR.arguments(input: URL(fileURLWithPath: "/dev/stdin"),
                                                                    format: sdrplay ? .cs16 : .cs8,
-                                                                   rate: Double(liveSampleRate) / 1_000_000)
+                                                                   rate: Double(liveSampleRate) / 1_000_000,
+                                                                   constellation: constellation)
                 } else {
-                    guard let input else { throw RadioError.message("Choose a GPS I/Q recording.") }
+                    guard let input else { throw RadioError.message("Choose a GNSS I/Q recording.") }
                     source = nil
                     child.standardInput = FileHandle.nullDevice
-                    child.arguments = GPSSignalPocketSDR.arguments(input: input, format: format, rate: rate)
+                    child.arguments = GPSSignalPocketSDR.arguments(input: input, format: format, rate: rate, constellation: constellation)
                 }
                 child.standardOutput = FileHandle.nullDevice
                 let errorFile = root.appendingPathComponent("decoder-errors.txt")
@@ -202,7 +226,7 @@ final class GPSSignalReceiver: ObservableObject {
                     child.environment = environment
                 }
                 try child.run()
-                SkywaveLog.event(.decoder, "GPS decoder started (\(live ? "live" : "recording")).")
+                SkywaveLog.event(.decoder, "GNSS decoder started (\(live ? "live" : "recording")).")
                 process = child
                 sampleFeed = source?.feed
                 let feedTask = source.map { source in
@@ -214,27 +238,27 @@ final class GPSSignalReceiver: ObservableObject {
                             if sdrplay { return Data(bytesNoCopy: buffer, count: count, deallocator: .none) }
                             return Self.signedRTLSamples(buffer, count)
                         }) {
-                            try $0.configureGPS(biasT: biasT, gain: gain)
+                            try $0.configureGPS(constellation: constellation, biasT: biasT, gain: gain)
                         }
                     }
                 }
                 var tracking = LineReader(url: root.appendingPathComponent("tracking.csv"))
                 var nmea = LineReader(url: root.appendingPathComponent("position.nmea"))
-                status = "Searching for GPS L1 C/A signals. A cold fix can take several minutes."
+                status = searching
                 repeat {
                     tracking.read { parsed.ingestTracking($0) }
                     nmea.read { parsed.ingestNMEA($0) }
                     refresh(live: live)
                     updateSpectrum(from: spectrumTap)
                     if !stopping {
-                        if fix != nil { status = "GPS position fix received." }
+                        if fix != nil { status = "\(constellation.rawValue) position fix received." }
                         else if !satellites.isEmpty { status = "Tracking satellites · waiting for a position fix." }
-                        else { status = "Searching for GPS L1 C/A signals. A cold fix can take several minutes." }
+                        else { status = searching }
                     }
                     if child.isRunning { try? await Task.sleep(for: .milliseconds(350)) }
                 } while child.isRunning
                 child.waitUntilExit()
-                SkywaveLog.decoderExit("GPS decoder", status: child.terminationStatus,
+                SkywaveLog.decoderExit("GNSS decoder", status: child.terminationStatus,
                                        signaled: child.terminationReason == .uncaughtSignal,
                                        expected: stopping || (!live && child.terminationStatus == 0))
                 source?.feed.cancel()
@@ -243,21 +267,21 @@ final class GPSSignalReceiver: ObservableObject {
                 nmea.read(drain: true) { parsed.ingestNMEA($0) }
                 refresh(live: live)
                 updateSpectrum(from: spectrumTap)
-                if stopping { status = "GPS reception stopped." }
+                if stopping { status = "Satellite reception stopped." }
                 else if let error = source?.feed.error { showError(error) }
                 else if child.terminationStatus != 0 || live {
                     let handle = try? FileHandle(forReadingFrom: errorFile)
                     defer { try? handle?.close() }
                     let bytes = (try? handle?.read(upToCount: 8_192)) ?? Data()
                     let detail = String(decoding: bytes, as: UTF8.self).split(whereSeparator: \.isNewline).last
-                    showError(detail.map { "GPS decoder stopped · \($0.prefix(170))" }
-                              ?? "GPS decoder stopped (exit \(child.terminationStatus)).")
+                    showError(detail.map { "GNSS decoder stopped · \($0.prefix(170))" }
+                              ?? "GNSS decoder stopped (exit \(child.terminationStatus)).")
                 } else {
-                    status = fix == nil ? "Recording complete · no position fix decoded." : "Recording complete · GPS position fix decoded."
+                    status = fix == nil ? "Recording complete · no position fix decoded." : "Recording complete · position fix decoded."
                 }
             } catch {
-                SkywaveLog.failure(.decoder, "Could not run the GPS decoder.", error)
-                showError("Couldn’t run the GPS decoder. \(error.localizedDescription)")
+                SkywaveLog.failure(.decoder, "Could not run the GNSS decoder.", error)
+                showError("Couldn’t run the GNSS decoder. \(error.localizedDescription)")
             }
         }
     }
@@ -271,7 +295,7 @@ final class GPSSignalReceiver: ObservableObject {
     func stop() {
         guard busy, !stopping else { return }
         stopping = true
-        status = "Stopping GPS reception…"
+        status = "Stopping satellite reception…"
         sampleFeed?.cancel()
         guard let child = process, child.isRunning else { return }
         child.interrupt()
@@ -295,12 +319,12 @@ final class GPSSignalReceiver: ObservableObject {
             let limit = 4 * 1024 * 1024
             let data = try handle.read(upToCount: limit + 1) ?? Data()
             guard data.count <= limit else { throw CocoaError(.fileReadTooLarge) }
-            reset(source: .nmea)
+            reset(source: .nmea, constellation: constellation)
             for line in String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline) {
                 parsed.ingestNMEA(String(line))
             }
             refresh(live: false)
-            status = fix != nil || !satellites.isEmpty ? "Loaded \(url.lastPathComponent)." : "No valid GPS fix or satellite report found in this NMEA file."
+            status = fix != nil || !satellites.isEmpty ? "Loaded \(url.lastPathComponent)." : "No position fix or \(constellation.rawValue) satellites found in this NMEA log."
         } catch {
             showError("Couldn’t read the NMEA file. \(error.localizedDescription)")
         }
@@ -308,7 +332,7 @@ final class GPSSignalReceiver: ObservableObject {
 
     func loadExample() {
         guard !busy else { return }
-        reset(source: .example)
+        reset(source: .example, constellation: .gps)
         let example = ["GPGGA,123519,3748.246,N,12224.738,W,1,06,0.9,25.2,M,-30.2,M,,",
                        "GPGSA,A,3,03,06,10,14,22,29,,,,,,,1.4,0.9,1.1,1",
                        "GPGSV,2,1,07,03,19,178,32,06,62,083,44,10,40,251,39,14,33,312,37",
@@ -326,9 +350,10 @@ final class GPSSignalReceiver: ObservableObject {
         status = message
     }
 
-    private func reset(source: Source) {
+    private func reset(source: Source?, constellation: GNSSConstellation) {
         self.source = source
-        parsed = GPSSignalData()
+        self.constellation = constellation
+        parsed = GPSSignalData(constellation: constellation)
         satellites = []
         navigation = GPSNavigationData()
         broadcastTime = nil

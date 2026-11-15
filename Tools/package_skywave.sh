@@ -25,6 +25,13 @@ if [[ ! -d "$source_tools" || ! -x "$wsjtx/Contents/MacOS/jt9" ]]; then
     echo "Set SKYWAVE_DECODER_TOOLS to the staged DecoderTools folder and SKYWAVE_WSJTX_APP to WSJT-X.app." >&2
     exit 1
 fi
+acars_tools="$source_tools/acars"
+if [[ ! -x "$acars_tools/bin/acarsdec" ]]; then acars_tools="$root/.build/tools/acars"; fi
+if [[ ! -x "$acars_tools/bin/acarsdec" || ! -s "$acars_tools/source/acarsdec.tar.gz" ||
+      ! -s "$acars_tools/source/cJSON.tar.gz" ]]; then
+    echo "Build the ACARS decoder and its source archives with Tools/AviationData/build-acars.sh." >&2
+    exit 1
+fi
 stage="$(mktemp -d "$work/stage.XXXXXX")"
 trap 'rm -rf -- "$stage"' EXIT
 
@@ -64,8 +71,9 @@ while todo:
             raise SystemExit(f"Unmapped WSJT-X dependency: {link}")
 PY
 "$stage/jt9-arm64/bin/jt9" --help > "$stage/jt9-help.txt"
-grep -q -- '--ft8' "$stage/jt9-help.txt"
-grep -q -- '--ft4' "$stage/jt9-help.txt"
+for mode in ft8 ft4 jt4 jt9 jt65 q65 fst4 fst4w msk144; do
+    grep -Eq -- "(^|[[:space:]])--${mode}([[:space:]]|$)" "$stage/jt9-help.txt"
+done
 
 package() {
     local edition="$1" derived="$2" label="$3" receiver="$4"
@@ -89,9 +97,11 @@ package() {
     dmg="$stage/$label.dmg"
     mkdir -p "$tools"
     for helper in "$source_tools"/*; do
+        if [[ "${helper##*/}" == acars ]]; then continue; fi
         if [[ "$edition" == without-ATSC && "${helper##*/}" == broadcast-tv ]]; then continue; fi
         ditto "$helper" "$tools/${helper##*/}"
     done
+    ditto "$acars_tools" "$tools/acars"
     ditto "$stage/jt9-arm64" "$tools/wsjt-x/jt9-arm64"
     if [[ "$edition" == with-ATSC ]]; then
         test -x "$tools/broadcast-tv/runtime/bin/python"
@@ -126,7 +136,7 @@ System Settings → Privacy & Security → Open Anyway for Skywave SDR.
 
 $receiver
 
-FT8 and FT4 use the bundled WSJT-X jt9 helper. The Nearby window can
+Digital Modes uses the bundled WSJT-X decoding helpers. The Nearby window can
 download FCC data after installation. This personal build is signed locally.
 INSTALL
     hdiutil create -srcfolder "$image" -volname "Skywave SDR" -fs HFS+ -format UDZO -imagekey zlib-level=6 "$dmg"

@@ -44,7 +44,7 @@ struct RFBand: Identifiable {
     static let all: [Self] = [
         .init(id: "HF", lowerGHz: 0.003, upperGHz: 0.03, examples: [
             .init("International shortwave", "5.9–6.2 MHz", "An example broadcast band for overseas news and programming. Check Shortwave Guide for airtimes."),
-            .init("Amateur digital modes", "7.074 and 14.074 MHz", "Common FT8 frequencies on 40 and 20 meters. Open the FT8 & FT4 Activity Map to decode signals."),
+            .init("Amateur digital modes", "7.074 and 14.074 MHz", "Common FT8 frequencies on 40 and 20 meters. Open the Digital Modes Activity Map to decode signals."),
             .init("WWV time signals", "5, 10, 15 and 20 MHz", "Listen in AM for UTC announcements and second ticks. The best frequency varies with propagation."),
             .init("Marine Mobile Service Net", "14.300 MHz", "Amateur radio voice traffic using upper sideband. Find the frequency under Amateur Radio."),
             .init("CB radio", "26.965–27.405 MHz", "The U.S. 40-channel CB band includes AM voice. Open CB Radio to browse the channels."),
@@ -68,7 +68,7 @@ struct RFBand: Identifiable {
         ]),
         .init(id: "L", lowerGHz: 1, upperGHz: 2, examples: [
             .init("1090ES ADS-B", "1090 MHz", "Aircraft transmit position and altitude. Open Live Aircraft Map with an antenna tuned near 1090 MHz."),
-            .init("GPS L1", "1575.42 MHz", "GPS Signal Lab tracks the L1 C/A navigation signal with a suitable GPS antenna."),
+            .init("GPS L1", "1575.42 MHz", "GNSS Lab tracks the L1 C/A navigation signal with a suitable GPS antenna."),
             .init("GOES weather imagery", "1694.1 MHz", "GOES-R satellites broadcast HRIT/EMWIN images and weather products. Use a directional antenna and filtered preamp."),
             .init("Neutral hydrogen", "1420.406 MHz", "Radio astronomers use this spectral line to map neutral gas. Detection typically requires a directional antenna and averaging."),
             .init("Earth imaging radar", "Around 1.257 GHz", "NISAR’s L-band radar measures surface changes over land and ice.")
