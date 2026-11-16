@@ -103,7 +103,7 @@ private struct RadioSoftwareGroup: Identifiable {
                       "https://github.com/osmocom/rtl-sdr"),
                 .init("libusb", "RTL-SDR USB access",
                       "Provides the USB transfers used by librtlsdr.", "https://libusb.info/"),
-                .init("SDRplay Hardware API", "RSP2pro reception",
+                .init("SDRplay Hardware API", "RSP2pro reception · GMRS Radio · NOAA Weather Radio",
                       "SDRplay’s separately installed API supplies I/Q samples and controls tuning, gain, and antenna inputs.",
                       "https://sdrplay.com/hardware-api/"),
                 .init("SoapySDR and SoapyRTLSDR", "GNSS Lab",

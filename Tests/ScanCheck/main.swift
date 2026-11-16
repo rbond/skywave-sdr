@@ -32,6 +32,9 @@ final class FakeRadio: ScanRadio, @unchecked Sendable {
     var signals: [UInt32] = []
     var devices = [RadioDevice(id: 0, name: "Test receiver")]
     var startedDevice: UInt32?
+    private var antenna = ReceiverAntenna.a
+    var startedAntenna: ReceiverAntenna?
+    func setAntenna(_ antenna: ReceiverAntenna) { self.antenna = antenna }
     func discover() {}
     func tune(_ f: UInt32) { frequency=f }
     func tune(_ f: UInt32,mode: ReceiverMode?) { frequency=f; if let mode { self.mode=mode } }
@@ -50,7 +53,9 @@ final class FakeRadio: ScanRadio, @unchecked Sendable {
     func setAudio(volume:Float,muted:Bool) { audioVolume=volume; audioMuted=muted }
     func setCBSquelch(_ value:Float) { squelch=value }
     func setPersonalSquelch(_ value:Float) { personalGate=value }
-    func start(device:UInt32,frequency:UInt32) { startedDevice=device; running=true; self.frequency=frequency }
+    func start(device:UInt32,frequency:UInt32) {
+        startedDevice=device; startedAntenna=antenna; running=true; self.frequency=frequency
+    }
     func stop() { running=false }
     func snapshot()->RadioSnapshot {
         var result=RadioSnapshot()
@@ -143,6 +148,7 @@ private final class TestSweepConnection: IQReceiverConnection, @unchecked Sendab
         checkGPSFixLossAndLicenseEdges()
         try checkLocationProfiles()
         await checkBackgroundPinScan()
+        await checkGMRSAntennaSelection()
         precondition(FMScanSignal.frequencies.count==100 && FMScanSignal.frequencies.first==88_100_000 && FMScanSignal.frequencies.last==107_900_000)
         precondition(FMScanSignal.margin([Float](repeating:-75,count:256))==0)
         var spur=[Float](repeating:-75,count:256); spur[128] = -10
@@ -443,6 +449,94 @@ private final class TestSweepConnection: IQReceiverConnection, @unchecked Sendab
         override func data(forKey defaultName: String) -> Data? { nil }
     }
 
+    @MainActor private static func checkGMRSAntennaSelection() async {
+        let rsp = RadioDevice(id: SDRplayReceiver.firstDeviceID, name: "RSP2pro", family: .sdrplay)
+        for usesSpare in [false, true] {
+            let name = "gmrs-antenna-\(UUID())"
+            let preferences = UserDefaults(suiteName: name)!
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(name).sqlite")
+            defer {
+                preferences.removePersistentDomain(forName: name)
+                try? FileManager.default.removeItem(at: url)
+            }
+            let desk = FakeRadio()
+            let spare = FakeRadio()
+            let gmrsRadio = usesSpare ? spare : desk
+            desk.devices = usesSpare ? [RadioDevice(id: 0, name: "RTL-SDR"), rsp] : [rsp]
+            desk.running = false
+            spare.running = false
+            let session = RadioSession(radio: desk, preferences: preferences, pinDatabaseURL: url, backgroundRadio: spare)
+            session.updateReceiverSelection(desk.devices)
+            session.selectAntenna(.highZ)
+            session.listen(1_000_000, mode: .broadcastAM)
+
+            session.monitorActivity(.gmrs, antenna: .a)
+            for _ in 0..<100 where session.activityWaterfalls.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+            precondition(session.assignedReceiver(for: .activity(.gmrs)) == rsp && gmrsRadio.startedAntenna == .a)
+            await session.changePersonalRadioAntenna(.b, service: .gmrs, frequency: 462_562_500, receiver: rsp)
+            for _ in 0..<100 where session.activityWaterfalls.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+            precondition(session.assignedReceiver == rsp && gmrsRadio.startedAntenna == .b)
+            precondition(usesSpare ? desk.frequency == 1_000_000 : desk.mode == .gmrsFM)
+
+            session.listenFromActivity(462_562_500, service: .gmrs)
+            for _ in 0..<100 where gmrsRadio.frequency != 462_562_500 || !gmrsRadio.running {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            precondition(session.assignedReceiver(for: .channel("GMRS")) == rsp && gmrsRadio.startedAntenna == .b)
+            await session.changePersonalRadioAntenna(.a, service: .gmrs, frequency: 462_562_500, receiver: rsp)
+            for _ in 0..<100 where gmrsRadio.startedAntenna != .a { try? await Task.sleep(for: .milliseconds(10)) }
+            precondition(gmrsRadio.frequency == 462_562_500 && gmrsRadio.startedAntenna == .a)
+            session.listenOnChannel(462_587_500, mode: .gmrsFM, owner: "GMRS", antenna: .a)
+            precondition(gmrsRadio.frequency == 462_587_500 && gmrsRadio.startedAntenna == .a)
+            session.stopChannel(owner: "GMRS")
+            for _ in 0..<100 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
+            precondition(!session.scanning && desk.running && desk.frequency == 1_000_000 && desk.startedAntenna == .highZ)
+
+            if !usesSpare {
+                desk.stop()
+                session.selectAntenna(.a)
+                session.monitorActivity(.gmrs, antenna: .a)
+                for _ in 0..<100 where session.activityWaterfalls.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+                session.listenFromActivity(462_562_500, service: .gmrs)
+                for _ in 0..<100 where desk.frequency != 462_562_500 || !desk.running {
+                    try? await Task.sleep(for: .milliseconds(10))
+                }
+                await session.changePersonalRadioAntenna(.b, service: .gmrs, frequency: 462_562_500, receiver: rsp)
+                for _ in 0..<100 where desk.startedAntenna != .b { try? await Task.sleep(for: .milliseconds(10)) }
+                precondition(desk.running && desk.frequency == 462_562_500 && desk.startedAntenna == .b)
+                session.stopChannel(owner: "GMRS")
+                for _ in 0..<100 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
+                precondition(!desk.running)
+            }
+
+            let rtl = RadioDevice(id: 0, name: "RTL-SDR")
+            desk.devices = [rtl, rsp]
+            session.updateReceiverSelection(desk.devices)
+            let leased = await session.releaseForExternalReceiver("Test decoder", receiverID: rtl.id)
+            precondition(leased)
+            precondition(session.receiverForChannel(462_562_500, mode: .gmrsFM, owner: "GMRS",
+                                                   requestedID: rtl.id, antenna: .b) == nil)
+            precondition(session.receiverForChannel(462_562_500, mode: .gmrsFM, owner: "GMRS",
+                                                   requestedID: nil, antenna: .b) == rsp)
+            session.listenOnChannel(462_562_500, mode: .gmrsFM, owner: "GMRS", antenna: .b)
+            for _ in 0..<100 where gmrsRadio.frequency != 462_562_500 || !gmrsRadio.running {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            precondition(session.channelSnapshot(owner: "GMRS").tunedFrequency == 462_562_500)
+            precondition(gmrsRadio.startedAntenna == .b && session.externalReceiverDevice == rtl)
+            await session.changePersonalRadioAntenna(.a, service: .gmrs, frequency: 462_562_500, receiver: rsp)
+            for _ in 0..<100 where gmrsRadio.startedAntenna != .a { try? await Task.sleep(for: .milliseconds(10)) }
+            precondition(gmrsRadio.startedAntenna == .a && session.externalReceiverDevice == rtl)
+            session.stopChannel(owner: "GMRS")
+            for _ in 0..<100 where session.assignedReceiver(for: .channel("GMRS")) != nil {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            precondition(session.assignedReceiver(for: .channel("GMRS")) == nil && session.externalReceiverDevice == rtl)
+            session.restoreAfterExternalReceiver()
+        }
+        print("PASS: GMRS switches SDRplay ports and can listen alongside another receiver activity")
+    }
+
     @MainActor private static func checkBackgroundPinScan() async {
         let url = URL(fileURLWithPath: ".build/background-pins-\(UUID().uuidString).sqlite")
         let inbox = url.deletingPathExtension().appendingPathExtension("clips")
@@ -536,6 +630,29 @@ private final class TestSweepConnection: IQReceiverConnection, @unchecked Sendab
         session.stopFTListening()
         for _ in 0..<100 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
         precondition(!listening.running, "A finished service must not restart closed Receiver Desk playback")
+
+        let wx1 = WeatherChannel.all[0]
+        let weatherBand = ScanBand.noaaWeather(wx1.id)
+        for deskReceiver in [rtl, rsp] {
+            session.selectReceiver(deskReceiver.id)
+            let digital = deskReceiver == rtl ? listening : scanner
+            let weather = deskReceiver == rsp ? listening : scanner
+            precondition(session.startFTListening(frequency: 14_074_000, receiverID: rtl.id, antenna: nil) { _, _ in })
+            precondition(session.receiverForDigitalReception(weatherBand, frequency: wx1.frequency, mode: .weather,
+                                                             requestedID: nil, antenna: .b) == rsp)
+            precondition(session.receiverForDigitalReception(weatherBand, frequency: wx1.frequency, mode: .weather,
+                                                             requestedID: rtl.id, antenna: .b) == nil)
+            precondition(session.startNOAAWeather(wx1, receiverID: nil, antenna: .b) { _, _ in })
+            for _ in 0..<100 where !digital.running || !weather.running { try? await Task.sleep(for: .milliseconds(10)) }
+            precondition(session.assignedReceiver(for: weatherBand) == rsp && weather.mode == .weather && weather.startedAntenna == .b)
+            precondition(digital.mode == .amateurUSB && digital.frequency == 14_074_000)
+            session.stopNOAAWeather(channelID: wx1.id)
+            for _ in 0..<100 where session.noaaWeatherChannelID != nil { try? await Task.sleep(for: .milliseconds(10)) }
+            precondition(!weather.running && digital.running && session.assignedReceiver(for: .ftDigital) == rtl)
+            session.stopFTListening()
+            for _ in 0..<100 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
+        }
+        print("PASS: Digital Modes on RTL-SDR leaves SDRplay and its antenna input available for NOAA WX1")
         print("PASS: independent FM/AM scans, band monitor handoff, channel audio, native decoding, and helper leases")
     }
 

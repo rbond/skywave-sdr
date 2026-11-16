@@ -179,7 +179,7 @@ struct FTActivityView: View {
     private var mapAndDecodes: some View {
         HSplitView {
             map.frame(minWidth: 430)
-            messageList.frame(minWidth: 315, idealWidth: 350)
+            decodePane.frame(minWidth: 315, idealWidth: 350)
         }
     }
 
@@ -329,7 +329,20 @@ struct FTActivityView: View {
         .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 
-    private var messageList: some View {
+    private var decodePane: some View {
+        let selected = messages.first { $0.id == selection }
+        return ZStack {
+            recentDecodes
+                .opacity(selected == nil ? 1 : 0)
+                .disabled(selected != nil)
+                .accessibilityHidden(selected != nil)
+            if let selected {
+                FTDecodeDetailsView(decode: selected, receiverGrid: receiverGrid) { selection = nil }
+            }
+        }
+    }
+
+    private var recentDecodes: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Recent Decodes · \(messages.count)").font(.headline)
             List(messages, selection: $selection) { spot in
@@ -346,10 +359,6 @@ struct FTActivityView: View {
                     ContentUnavailableView("No Decodes Yet", systemImage: "waveform.path",
                                            description: Text("Start listening and wait for a full UTC slot."))
                 }
-            }
-            if let spot = messages.first(where: { $0.id == selection }) {
-                Divider()
-                FTDecodeDetailsView(decode: spot, receiverGrid: receiverGrid)
             }
         }
     }

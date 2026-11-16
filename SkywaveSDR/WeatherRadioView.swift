@@ -157,7 +157,9 @@ struct WeatherRadioView: View {
                     session.receptionIssue(channel.frequency, mode: .weather, receiver: device, antenna: antenna) == nil
                 }
                 if (assigned ?? receiver)?.family == .sdrplay {
-                    SDRplayAntennaPicker(antenna: $antenna).disabled(listening)
+                    SDRplayAntennaPicker(antenna: $antenna)
+                        .pickerStyle(.menu)
+                        .disabled(listening)
                 }
                 Spacer()
                 Toggle("Mute", isOn: backgroundAudio ? $session.channelMuted : $session.muted)

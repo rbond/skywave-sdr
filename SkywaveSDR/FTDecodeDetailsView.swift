@@ -4,12 +4,21 @@ import SwiftUI
 struct FTDecodeDetailsView: View {
     let decode: FTDecode
     let receiverGrid: String
+    let onClose: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Decode Details").font(.headline)
+            HStack {
+                Text("Decode Details").font(.headline)
+                Spacer()
+                Button("Close", systemImage: "xmark", action: onClose)
+                    .controlSize(.small)
+                    .keyboardShortcut(.cancelAction)
+                    .help("Return to Recent Decodes")
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 5) {
+                    Text(decode.message).font(.callout.monospaced())
                     if let frequency = decode.signalFrequency {
                         LabeledContent("USB signal", value: String(format: "%.6f MHz", Double(frequency) / 1_000_000))
                             .help("Dial frequency plus audio offset, before any external converter offset.")
@@ -42,10 +51,11 @@ struct FTDecodeDetailsView: View {
                 .font(.callout)
                 .monospacedDigit()
                 .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.trailing, 6)
             }
-            .frame(minHeight: 96, idealHeight: 130, maxHeight: 154)
         }
+        .frame(maxHeight: .infinity, alignment: .topLeading)
     }
 
     @ViewBuilder private func stationPath(to locator: String) -> some View {

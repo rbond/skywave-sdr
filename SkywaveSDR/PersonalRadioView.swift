@@ -8,12 +8,16 @@ struct PersonalRadioView: View {
     @State private var state=RadioSnapshot()
     @State private var rows:[[Float]]=[]
     @State private var receiverChoice = ServiceReceiverChoice()
+    @State private var antenna: ReceiverAntenna?
+    @State private var antennaChange: Task<Void, Never>?
     private var activityService: ActivityService? { ActivityService(rawValue: service.rawValue) }
     private var owner: String { service.rawValue }
     private var monitoring: Bool { activityService.map { session.activeBand == .activity($0) } ?? false }
-    private var secondary: Bool { session.channelReceiver(owner: owner) != nil }
-    private var busy: Bool { session.scanning && !monitoring && !secondary }
-    private var active: Bool { !monitoring && !session.listeningBusy && state.running && state.mode == service.mode }
+    private var channelAssignment: RadioDevice? { session.assignedReceiver(for: .channel(owner)) }
+    private var busy: Bool { session.scanning && !monitoring && receiver(for: preset.frequency) == nil }
+    private var canReadChannel: Bool { !monitoring && (!session.listeningBusy || channelAssignment != nil) }
+    private var active: Bool { canReadChannel && state.running && state.mode == service.mode }
+    private var input: ReceiverAntenna { antenna ?? (session.selectedAntenna == .b ? .b : .a) }
     private var channels: [PersonalRadioChannel] { service.channels + (service == .gmrs ? PersonalRadioChannel.inputs : []) }
     private var preset: PersonalRadioChannel { channels.first{$0.frequency==selected} ?? service.channels[0] }
     private func station(for item: PersonalRadioChannel) -> PinnedStation {
@@ -31,12 +35,16 @@ struct PersonalRadioView: View {
             session.listenFromActivity(item.frequency, service: activityService)
             return
         }
-        let id = receiverChoice.requestedID ?? (active && !secondary ? session.listeningReceiver?.id : nil)
-        let device = session.receiverForChannel(item.frequency, mode: service.mode, owner: owner, requestedID: id)
-        receiverChoice.run(on: device, session: session, continuing: active) { id in
+        let input = input
+        receiverChoice.run(on: receiver(for: item.frequency), session: session, continuing: active) { id in
             selectChannel(item)
-            session.listenOnChannel(item.frequency, mode: service.mode, owner: owner, receiverID: id)
+            session.listenOnChannel(item.frequency, mode: service.mode, owner: owner, receiverID: id, antenna: input)
         }
+    }
+
+    private func receiver(for frequency: UInt32) -> RadioDevice? {
+        let id = receiverChoice.requestedID ?? (active ? session.listeningReceiver?.id : nil)
+        return session.receiverForChannel(frequency, mode: service.mode, owner: owner, requestedID: id, antenna: input)
     }
 
     private func selectChannel(_ item: PersonalRadioChannel) {
@@ -53,7 +61,7 @@ struct PersonalRadioView: View {
                     }.frame(maxWidth:.infinity).padding(.vertical,6)
                 }.buttonStyle(.bordered).tint(preset.frequency==item.frequency ? .cyan:.gray)
                 .contextMenu { stationPinMenu(session: session, station: station(for: item)) }
-                .disabled(busy || session.availableReceivers.isEmpty)
+                .disabled(!monitoring && receiver(for: item.frequency) == nil)
             }
         }
     }
@@ -64,10 +72,9 @@ struct PersonalRadioView: View {
         VStack(alignment:.leading,spacing:14) {
             HStack {
                 Text(service == .marine ? "Marine VHF" : "\(service.rawValue) Radio").font(.title.bold()); Spacer()
-                Text(monitoring ? "Monitoring channels" : busy ? "Receiver in use" : active ? (state.squelchOpen ? "Receiving":"Squelched") : "Stopped").foregroundStyle(.secondary)
+                Text(antennaChange != nil ? "Switching antenna…" : monitoring ? "Monitoring channels" : busy ? "Receiver in use" : active ? (state.squelchOpen ? "Receiving":"Squelched") : "Stopped").foregroundStyle(.secondary)
             }
-            ServiceReceiverPicker(session: session, choice: $receiverChoice,
-                                  assigned: monitoring || secondary ? session.assignedReceiver : active ? session.listeningReceiver : nil)
+            receiverControls
             if let issue = session.receiverRequestError { Text(issue).font(.callout).foregroundStyle(.orange) }
             AntennaGuideView(topic: AntennaGuideTopic(service: service))
             HStack {
@@ -81,12 +88,11 @@ struct PersonalRadioView: View {
                 Text(service == .marine ? "Analog FM · 25 kHz channel spacing" :
                      service.mode.narrowVoice(at:preset.frequency) ? "FM · 12.5 kHz profile" : "FM · 20 kHz profile")
                 Spacer()
-                Button(active || secondary ? "Stop":"Listen") {
-                    if active || secondary { session.stopChannel(owner: owner) }
+                Button(active || channelAssignment != nil ? "Stop":"Listen") {
+                    if active || channelAssignment != nil { session.stopChannel(owner: owner) }
                     else { choose(preset) }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(busy || session.availableReceivers.isEmpty)
                 StationPinButton(session: session, station: selectedStation, showLabel: true)
                 ChannelAudioControls(session: session, owner: owner)
             }
@@ -100,7 +106,7 @@ struct PersonalRadioView: View {
                 Text("NXDN/digital railroad voice is not decoded. Channel use varies by railroad and location.").font(.caption).foregroundStyle(.secondary)
             } else if let activityService {
                 VoiceBandActivityView(session: session, service: activityService, devicesAvailable: !session.availableReceivers.isEmpty,
-                                      receiverChoice: $receiverChoice,
+                                      receiverChoice: $receiverChoice, antenna: input,
                                       selected: preset.frequency) { frequency in
                     if let item = channels.first(where: { $0.frequency == frequency }) { choose(item) }
                 }
@@ -123,16 +129,48 @@ struct PersonalRadioView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }.padding(20).frame(minWidth:900,minHeight:720).preferredColorScheme(.dark)
+        .disabled(antennaChange != nil)
         .onAppear { if selected==0 { selected=service.channels[0].frequency } }
-        .onDisappear { if secondary { session.stopChannel(owner: owner) } }
+        .onDisappear {
+            antennaChange?.cancel()
+            if channelAssignment != nil { session.stopChannel(owner: owner) }
+        }
         .onReceive(Timer.publish(every:0.05,on:.main,in:.common).autoconnect()) { _ in
             let next=session.channelSnapshot(owner: owner)
-            if !monitoring && !session.listeningBusy && next.mode == service.mode && channels.contains(where:{$0.frequency==next.tunedFrequency}) { selected=next.tunedFrequency }
-            if !monitoring && !session.listeningBusy && next.running && next.mode == service.mode && next.frame != state.frame {
+            if canReadChannel && next.mode == service.mode && channels.contains(where:{$0.frequency==next.tunedFrequency}) { selected=next.tunedFrequency }
+            if canReadChannel && next.running && next.mode == service.mode && next.frame != state.frame {
                 if next.tunedFrequency != state.tunedFrequency { rows=[] }
                 if !next.spectrum.isEmpty { rows.insert(next.spectrum,at:0); if rows.count>100 { rows.removeLast() } }
             }
-            if monitoring || session.listeningBusy || next.mode != service.mode { rows=[] }; state=next
+            if !canReadChannel || next.mode != service.mode { rows=[] }; state=next
+        }
+    }
+
+    private var receiverControls: some View {
+        let assigned = monitoring ? session.assignedReceiver : channelAssignment ?? (active ? session.listeningReceiver : nil)
+        let device = assigned ?? receiver(for: preset.frequency) ?? session.receiverForTuning(
+            preset.frequency, mode: service.mode, requestedID: receiverChoice.requestedID, antenna: input
+        )
+        return HStack(spacing: 12) {
+            ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned)
+            if device?.family == .sdrplay {
+                SDRplayAntennaPicker(antenna: Binding(get: { input }, set: { changeAntenna($0, on: busy ? nil : assigned) }))
+                    .pickerStyle(.menu)
+                    .help(busy ? "Choose the SDRplay input for the next GMRS or personal radio session."
+                          : "Switch the SDRplay input. Active reception briefly pauses and resumes.")
+            }
+        }
+    }
+
+    private func changeAntenna(_ input: ReceiverAntenna, on receiver: RadioDevice?) {
+        guard input != self.input, antennaChange == nil else { return }
+        antenna = input
+        guard let receiver else { return }
+        let frequency = preset.frequency
+        rows.removeAll()
+        antennaChange = Task { @MainActor in
+            defer { antennaChange = nil }
+            await session.changePersonalRadioAntenna(input, service: service, frequency: frequency, receiver: receiver)
         }
     }
 
@@ -150,6 +188,7 @@ struct VoiceBandActivityView: View {
     let service: ActivityService
     let devicesAvailable: Bool
     @Binding var receiverChoice: ServiceReceiverChoice
+    var antenna: ReceiverAntenna? = nil
     let selected: UInt32
     let listen: (UInt32) -> Void
     @State private var attemptedAutoStart = false
@@ -172,9 +211,9 @@ struct VoiceBandActivityView: View {
                 Button(monitoring ? "Stop Monitor" : "Monitor Band") {
                     if monitoring { session.stopActivity(service) }
                     else {
-                        let device = session.receiverForActivity(service, requestedID: receiverChoice.requestedID)
+                        let device = session.receiverForActivity(service, requestedID: receiverChoice.requestedID, antenna: antenna)
                         receiverChoice.run(on: device, session: session) { id in
-                            session.monitorActivity(service, receiverID: id)
+                            session.monitorActivity(service, receiverID: id, antenna: antenna)
                         }
                     }
                 }
@@ -204,9 +243,10 @@ struct VoiceBandActivityView: View {
         .onChange(of: devicesAvailable, initial: true) { _, available in
             guard available, !attemptedAutoStart else { return }
             attemptedAutoStart = true
-            guard !session.scanning, let device = session.receiverForActivity(service, requestedID: receiverChoice.requestedID),
+            guard !session.scanning,
+                  let device = session.receiverForActivity(service, requestedID: receiverChoice.requestedID, antenna: antenna),
                   device.id != session.listeningReceiver?.id || !session.radio.snapshot().running else { return }
-            session.monitorActivity(service, receiverID: device.id)
+            session.monitorActivity(service, receiverID: device.id, antenna: antenna)
         }
         .onDisappear { session.stopActivity(service) }
     }
@@ -248,6 +288,9 @@ struct VoiceBandActivityView: View {
         let strong = (level ?? 0) >= ActivityBand.activeThreshold
         let frequency = Double(channel.frequency) / 1_000_000
         let frequencyText = String(format: service == .cb || service == .murs || service == .marine ? "%.3f" : "%.4f", frequency)
+        let canListen = !busy || session.assignedReceiver(for: .channel(service.rawValue)) != nil ||
+            (antenna != nil && session.receiverForChannel(channel.frequency, mode: service.mode, owner: service.rawValue,
+                                                          requestedID: receiverChoice.requestedID, antenna: antenna) != nil)
         return Button { listen(channel.frequency) } label: {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 3) {
@@ -268,7 +311,7 @@ struct VoiceBandActivityView: View {
         }
         .buttonStyle(.bordered)
         .tint(strong ? .green : !monitoring && selected == channel.frequency ? .cyan : .gray)
-        .disabled((busy && session.channelReceiver(owner: service.rawValue) == nil) || !devicesAvailable)
+        .disabled(!canListen || !devicesAvailable)
         .contextMenu { stationPinMenu(session: session, station: station) }
         .accessibilityLabel("\(channel.title), \(frequencyText) MHz\(channel.usage.map { ", " + $0 } ?? "")\(strong ? ", recent signal" : "")")
         .help("Listen on \(channel.title) · \(frequencyText) MHz\(channel.usage.map { " · " + $0 } ?? "")")

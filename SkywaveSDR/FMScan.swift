@@ -354,6 +354,10 @@ final class RadioSession: ObservableObject {
     func receiverForDigitalReception(_ band: ScanBand, frequency: UInt32, mode: ReceiverMode,
                                      requestedID: UInt32?, antenna: ReceiverAntenna? = nil) -> RadioDevice? {
         guard canScheduleDigitalReception(band) else { return nil }
+        return receiverForAvailableService(requestedID) { receptionIssue(frequency, mode: mode, receiver: $0, antenna: antenna) == nil }
+    }
+
+    private func receiverForAvailableService(_ requestedID: UInt32?, compatible: (RadioDevice) -> Bool) -> RadioDevice? {
         let deskID = listeningReceiver?.id
         return receiverForService(requestedID) { device in
             let usesSpareReceiver = device.id != deskID
@@ -364,7 +368,7 @@ final class RadioSession: ObservableObject {
                usesSpareReceiver == concurrentReception.usesSpareReceiver || device.id == concurrentReception.receiver.id {
                 return false
             }
-            return receptionIssue(frequency, mode: mode, receiver: device, antenna: antenna) == nil
+            return compatible(device)
         }
     }
 
@@ -675,12 +679,12 @@ final class RadioSession: ObservableObject {
     }
 
     func channelReceiver(owner: String) -> RadioDevice? {
-        activeBand == .channel(owner) ? backgroundScanReceiver : nil
+        let band = ScanBand.channel(owner)
+        return usesSpareReceiver(for: band) ? assignedReceiver(for: band) : nil
     }
 
     func channelSnapshot(owner: String) -> RadioSnapshot {
-        if channelReceiver(owner: owner) != nil, let backgroundRadio { return backgroundRadio.snapshot() }
-        return radio.snapshot()
+        snapshot(for: .channel(owner))
     }
 
     func channelSettings(owner: String) -> (frequency: UInt32, mode: ReceiverMode, program: UInt32, running: Bool) {
@@ -689,44 +693,87 @@ final class RadioSession: ObservableObject {
     }
 
     func stopChannel(owner: String) {
-        if channelReceiver(owner: owner) != nil { cancelScan() }
+        let band = ScanBand.channel(owner)
+        if assignedReceiver(for: band) != nil { stopReception(band) }
         else if !listeningBusy { radio.stop() }
     }
 
-    func receiverForChannel(_ frequency: UInt32, mode: ReceiverMode, owner: String, requestedID: UInt32?) -> RadioDevice? {
-        if let device = channelReceiver(owner: owner) {
-            return receptionIssue(frequency, mode: mode, receiver: device) == nil ? device : nil
+    func changePersonalRadioAntenna(_ input: ReceiverAntenna, service: PersonalRadioService, frequency: UInt32,
+                                    receiver: RadioDevice) async {
+        guard receiver.family == .sdrplay, !Task.isCancelled else { return }
+        if let activity = ActivityService(rawValue: service.rawValue), assignedReceiver(for: .activity(activity)) == receiver {
+            let previous = task
+            stopActivity(activity)
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            monitorActivity(activity, receiverID: receiver.id, antenna: input)
+            return
         }
-        return receiverForService(requestedID) { receptionIssue(frequency, mode: mode, receiver: $0) == nil }
+
+        let owner = service.rawValue
+        if assignedReceiver(for: .channel(owner)) == receiver {
+            let previous = activeBand == .channel(owner) ? task : concurrentTask
+            stopChannel(owner: owner)
+            await previous?.value
+        } else {
+            let current = radio.settings()
+            guard !scanning, listeningReceiver == receiver, current.running, current.mode == service.mode else { return }
+            radio.stop()
+            await radio.waitUntilStopped()
+        }
+        guard !Task.isCancelled else { return }
+        listenOnChannel(frequency, mode: service.mode, owner: owner, receiverID: receiver.id, antenna: input)
     }
 
-    func listenOnChannel(_ frequency: UInt32, mode: ReceiverMode, owner: String, receiverID: UInt32? = nil) {
-        guard let device = receiverForChannel(frequency, mode: mode, owner: owner, requestedID: receiverID) else {
-            receiverRequestError = "Choose a receiver and antenna input that can tune this channel."
+    func receiverForChannel(_ frequency: UInt32, mode: ReceiverMode, owner: String, requestedID: UInt32?,
+                            antenna: ReceiverAntenna? = nil) -> RadioDevice? {
+        if let device = assignedReceiver(for: .channel(owner)) {
+            return receptionIssue(frequency, mode: mode, receiver: device, antenna: antenna) == nil ? device : nil
+        }
+        if antenna != nil {
+            return receiverForAvailableService(requestedID) { receptionIssue(frequency, mode: mode, receiver: $0, antenna: antenna) == nil }
+        }
+        return receiverForTuning(frequency, mode: mode, requestedID: requestedID, antenna: antenna)
+    }
+
+    func listenOnChannel(_ frequency: UInt32, mode: ReceiverMode, owner: String, receiverID: UInt32? = nil,
+                         antenna: ReceiverAntenna? = nil) {
+        guard let device = receiverForChannel(frequency, mode: mode, owner: owner, requestedID: receiverID,
+                                              antenna: antenna) else {
+            receiverRequestError = scanning && antenna != nil
+                ? "No available receiver can tune this channel. Choose Auto or stop the activity using your receiver."
+                : "Choose a receiver and antenna input that can tune this channel."
             return
         }
         clearReceiverRequestError()
-        if channelReceiver(owner: owner) != nil {
-            backgroundRadio?.tune(frequency, mode: mode)
+        let band = ScanBand.channel(owner)
+        if assignedReceiver(for: band) != nil {
+            let receiver = channelReceiver(owner: owner) == nil ? radio : backgroundRadio
+            receiver?.tune(frequency, mode: mode)
             return
         }
-        guard !scanning else { return }
-        guard let receiver = serviceRadio(device) else {
+        guard antenna != nil || !scanning else { return }
+        let background = serviceRadio(device)
+        let input = device.family == .sdrplay ? antenna : nil
+        if background == nil, input == nil, !scanning {
             listen(frequency, mode: mode)
             return
         }
-        receiver.setMonitoringAudio(true)
-        receiver.setAudio(volume: Float(channelVolume), muted: channelMuted)
+        let receiver = background ?? radio
+        background?.setMonitoringAudio(true)
+        background?.setAudio(volume: Float(channelVolume), muted: channelMuted)
         receiver.setCBSquelch(Float(cbSquelch))
         receiver.setPersonalSquelch(Float(personalSquelch))
-        startMeasurementScan(.channel(owner), measureRF: false, receiver: receiver, backgroundDevice: device, silent: false) { [self] in
+        startMeasurementScan(band, measureRF: false, receiver: receiver, backgroundDevice: background == nil ? nil : device,
+                             silent: false, antenna: input, concurrentDevice: primaryScanning ? device : nil) { [self] in
+            guard !Task.isCancelled else { return }
             receiver.tune(frequency, mode: mode)
             receiver.start(device: device.id, frequency: frequency)
             do {
                 while receiver.snapshot().running { try await pause(0.1) }
                 receiverRequestError = receiver.snapshot().status
             } catch is CancellationError {
-                // The job owns only the secondary tuner.
+                // The reception task restores the tuner.
             } catch { receiverRequestError = error.localizedDescription }
         }
     }
@@ -1221,21 +1268,24 @@ final class RadioSession: ObservableObject {
         }
     }
 
-    func receiverForActivity(_ service: ActivityService, requestedID: UInt32?) -> RadioDevice? {
+    func receiverForActivity(_ service: ActivityService, requestedID: UInt32?, antenna: ReceiverAntenna? = nil) -> RadioDevice? {
         receiverForService(requestedID) { device in
-            service.bands.allSatisfy { receptionIssue($0.tuneFrequency, mode: service.mode, receiver: device) == nil }
+            service.bands.allSatisfy { receptionIssue($0.tuneFrequency, mode: service.mode, receiver: device, antenna: antenna) == nil }
         }
     }
 
-    func monitorActivity(_ service: ActivityService, receiverID: UInt32? = nil) {
+    func monitorActivity(_ service: ActivityService, receiverID: UInt32? = nil, antenna: ReceiverAntenna? = nil) {
         guard !scanning else { return }
-        guard let device = receiverForActivity(service, requestedID: receiverID) else {
+        guard let device = receiverForActivity(service, requestedID: receiverID, antenna: antenna) else {
             activityError[service] = "Choose a receiver and antenna input that can monitor this band."
             return
         }
         let background = serviceRadio(device)
         let radio = background ?? self.radio
         let saved = radio.settings()
+        let input = device.family == .sdrplay ? antenna : nil
+        let previousAntenna = selectedAntenna
+        let changingListeningAntenna = background == nil && input.map { $0 != previousAntenna } == true
         let bands = service.bands
         // GMRS channel 8–14 and the repeater inputs are measured during the same dwell.
         let segments = service == .gmrs ? [[bands[0]], Array(bands.dropFirst())] : bands.map { [$0] }
@@ -1250,6 +1300,11 @@ final class RadioSession: ObservableObject {
         radio.setScanMuted(true)
         if background == nil { radio.suspendDeskControls(true) }
         task = Task { [self] in
+            if changingListeningAntenna && saved.running {
+                radio.stop()
+                await radio.waitUntilStopped()
+            }
+            if let input { radio.setAntenna(input) }
             var lastStrong: [UInt32: (time: ContinuousClock.Instant, level: Float)] = [:]
             var first = true
             do {
@@ -1259,7 +1314,9 @@ final class RadioSession: ObservableObject {
                         let frequency = segment.map(\.tuneFrequency).max()!
                         activityStatus = segment.map(\.title).joined(separator: " + ")
                         let epoch = radio.scanTune(frequency, mode: service.mode)
-                        if first && !saved.running { radio.start(device: device.id, frequency: frequency) }
+                        if first && (!saved.running || changingListeningAntenna) {
+                            radio.start(device: device.id, frequency: frequency)
+                        }
                         first = false
                         _ = try await sample(epoch: epoch, seconds: 5, receiver: radio)
                         let deadline = ContinuousClock.now + .milliseconds(350)
@@ -1304,16 +1361,19 @@ final class RadioSession: ObservableObject {
                 SkywaveLog.failure(.scan, "\(service.rawValue) activity monitor failed.", error)
                 activityError[service] = error.localizedDescription
             }
-            if background != nil {
+            if background != nil || changingListeningAntenna {
                 radio.stop()
                 await radio.waitUntilStopped()
-            } else if activityListenFrequency == nil {
+            }
+            if changingListeningAntenna { radio.setAntenna(previousAntenna) }
+            if background == nil && (activityListenFrequency == nil || input != nil) {
                 _ = radio.scanTune(saved.frequency, mode: saved.mode)
                 radio.selectHDProgram(saved.program)
                 if saved.running && restoreDeskPlayback {
                     if !radio.snapshot().running { radio.start(device: device.id, frequency: saved.frequency) }
                 } else {
                     radio.stop()
+                    await radio.waitUntilStopped()
                 }
             }
             let requested = activityListenFrequency
@@ -1327,7 +1387,7 @@ final class RadioSession: ObservableObject {
             activityWaterfalls = [:]
             task = nil
             if let requested {
-                listenOnChannel(requested, mode: service.mode, owner: service.rawValue, receiverID: device.id)
+                listenOnChannel(requested, mode: service.mode, owner: service.rawValue, receiverID: device.id, antenna: input)
             }
         }
     }
@@ -1500,7 +1560,9 @@ enum ScanBand: Hashable {
 
     func canListenAlongside(_ other: ScanBand) -> Bool {
         switch (self, other) {
-        case (.wspr, .noaaWeather), (.noaaWeather, .wspr), (.wspr, .ftDigital), (.ftDigital, .wspr): true
+        case (.wspr, .noaaWeather), (.noaaWeather, .wspr),
+             (.wspr, .ftDigital), (.ftDigital, .wspr),
+             (.ftDigital, .noaaWeather), (.noaaWeather, .ftDigital): true
         default: false
         }
     }
