@@ -49,6 +49,8 @@ struct SkyRSP {
     int terminal;
     int selected;
     int streaming;
+    int overload;
+    sdrplay_api_GainT default_gain;
     sdrplay_api_CallbackFnsT callbacks;
 };
 
@@ -154,6 +156,7 @@ int sky_rsp_open(const char *serial, SkyRSP **receiver) {
         sky_rsp_close(connection);
         return result;
     }
+    connection->default_gain = connection->params->rxChannelA->tunerParams.gain;
     *receiver = connection;
     return 0;
 }
@@ -194,8 +197,10 @@ static void stream_callback(short *i, short *q, sdrplay_api_StreamCbParamsT *par
 static void event_callback(sdrplay_api_EventT event, sdrplay_api_TunerSelectT tuner,
                            sdrplay_api_EventParamsT *params, void *context) {
     SkyRSP *receiver = context;
-    (void)params;
     if (event == sdrplay_api_PowerOverloadChange) {
+        pthread_mutex_lock(&receiver->lock);
+        receiver->overload = params && params->powerOverloadParams.powerOverloadChangeType == sdrplay_api_Overload_Detected;
+        pthread_mutex_unlock(&receiver->lock);
         api.Update(receiver->device.dev, tuner, sdrplay_api_Update_Ctrl_OverloadMsgAck, sdrplay_api_Update_Ext1_None);
     } else if (event == sdrplay_api_DeviceRemoved || event == sdrplay_api_DeviceFailure) {
         pthread_mutex_lock(&receiver->lock);
@@ -210,6 +215,7 @@ static int start_stream(SkyRSP *receiver, uint32_t frequency, uint32_t sample_ra
     int wideband = sample_bytes == 4 && decimation == 1;
     pthread_mutex_lock(&receiver->lock);
     receiver->head = receiver->count = 0;
+    receiver->overload = 0;
     int terminal = receiver->terminal;
     pthread_mutex_unlock(&receiver->lock);
     if (terminal) return terminal;
@@ -226,6 +232,8 @@ static int start_stream(SkyRSP *receiver, uint32_t frequency, uint32_t sample_ra
     channel->tunerParams.rfFreq.rfHz = frequency;
     channel->tunerParams.ifType = sdrplay_api_IF_Zero;
     channel->tunerParams.bwType = bandwidth;
+    channel->tunerParams.gain.LNAstate = receiver->default_gain.LNAstate;
+    channel->tunerParams.gain.gRdB = receiver->default_gain.gRdB;
     channel->ctrlParams.decimation.enable = decimation > 1;
     channel->ctrlParams.decimation.decimationFactor = decimation;
     channel->ctrlParams.decimation.wideBandSignal = 0;
@@ -265,6 +273,32 @@ int sky_rsp_start_gps(SkyRSP *receiver, uint32_t frequency, uint32_t sample_rate
 
 int sky_rsp_start_balloon(SkyRSP *receiver, uint32_t frequency, int antenna) {
     return start_stream(receiver, frequency, 2304000, antenna, 16, sdrplay_api_BW_0_200, 4, 0);
+}
+
+int sky_rsp_set_gain(SkyRSP *receiver, int lna_state, int automatic_if, int if_reduction) {
+    sdrplay_api_RxChannelParamsT *channel = receiver->params->rxChannelA;
+    sdrplay_api_GainT *gain = &channel->tunerParams.gain;
+    const sdrplay_api_GainT previous = *gain;
+    const sdrplay_api_AgcControlT previous_agc = channel->ctrlParams.agc.enable;
+    gain->LNAstate = lna_state < 0 ? receiver->default_gain.LNAstate : (unsigned char)lna_state;
+    gain->gRdB = automatic_if ? receiver->default_gain.gRdB : if_reduction;
+    channel->ctrlParams.agc.enable = automatic_if ? sdrplay_api_AGC_50HZ : sdrplay_api_AGC_DISABLE;
+    sdrplay_api_ReasonForUpdateT changes = sdrplay_api_Update_Tuner_Gr;
+    if (previous_agc != channel->ctrlParams.agc.enable) changes |= sdrplay_api_Update_Ctrl_Agc;
+    int result = api.Update(receiver->device.dev, receiver->device.tuner, changes, sdrplay_api_Update_Ext1_None);
+    if (result) {
+        gain->LNAstate = previous.LNAstate;
+        gain->gRdB = previous.gRdB;
+        channel->ctrlParams.agc.enable = previous_agc;
+    }
+    return result;
+}
+
+int sky_rsp_overload(SkyRSP *receiver) {
+    pthread_mutex_lock(&receiver->lock);
+    int overload = receiver->overload;
+    pthread_mutex_unlock(&receiver->lock);
+    return overload;
 }
 
 int sky_rsp_read(SkyRSP *receiver, uint8_t *buffer, unsigned bytes) {
@@ -346,6 +380,10 @@ int sky_rsp_start(SkyRSP *receiver, uint32_t frequency, uint32_t sample_rate, in
 int sky_rsp_read(SkyRSP *receiver, uint8_t *buffer, unsigned bytes) {
     (void)receiver; (void)buffer; (void)bytes; return SKY_RSP_NO_SDK;
 }
+int sky_rsp_set_gain(SkyRSP *receiver, int lna_state, int automatic_if, int if_reduction) {
+    (void)receiver; (void)lna_state; (void)automatic_if; (void)if_reduction; return SKY_RSP_NO_SDK;
+}
+int sky_rsp_overload(SkyRSP *receiver) { (void)receiver; return 0; }
 void sky_rsp_cancel(SkyRSP *receiver) { (void)receiver; }
 void sky_rsp_finish(SkyRSP *receiver) { (void)receiver; }
 void sky_rsp_close(SkyRSP *receiver) { (void)receiver; }

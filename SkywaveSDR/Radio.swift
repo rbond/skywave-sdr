@@ -64,6 +64,10 @@ struct RadioSnapshot: Sendable {
     var mode: ReceiverMode = .broadcastFM
     var squelchOpen = false
     var tunerOffset: UInt32 = 0
+    var deskGainDevice: UInt32?
+    var rtlTunerGains: [Int] = []
+    var gainError: String?
+    var rfOverload = false
 }
 // Additional hardware adapters implement this contract; displays only consume snapshots.
 protocol RadioSource: Sendable {
@@ -86,6 +90,8 @@ protocol ScanRadio: RadioSource {
     func setTransmissionCapture(_ enabled: Bool)
     func transmissionCapture(epoch: Int) -> TransmissionCapture?
     func setPersonalSquelch(_ threshold: Float)
+    func setDeskControls(gain: ReceiverGainSettings, bandwidths: [String: Int])
+    func suspendDeskControls(_ suspended: Bool)
     func scanTune(_ frequency: UInt32, mode: ReceiverMode) -> Int
     func settings() -> (frequency: UInt32, mode: ReceiverMode, program: UInt32, running: Bool)
     func setScanMuted(_ value: Bool)
@@ -106,7 +112,10 @@ extension ScanRadio { func setCBSquelch(_ threshold: Float) {}
     func waitUntilStopped() async {}
     func setTransmissionCapture(_ enabled: Bool) {}
     func transmissionCapture(epoch: Int) -> TransmissionCapture? { nil }
-    func setPersonalSquelch(_ threshold: Float) {} }
+    func setPersonalSquelch(_ threshold: Float) {}
+    func setDeskControls(gain: ReceiverGainSettings, bandwidths: [String: Int]) {}
+    func suspendDeskControls(_ suspended: Bool) {}
+}
 final class ReceiverRadio: ScanRadio, @unchecked Sendable {
     private let backend: any IQReceiverBackend
     private var monitorAudio: Bool
@@ -120,6 +129,9 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
     private var audioTapForEpoch: (epoch: Int, receive: @Sendable ([Float], Date) -> Void)?
     private var captureTransmissions = false
     private var activeTransmissionCapture: (epoch: Int, buffer: TransmissionCapture)?
+    private var deskGain = ReceiverGainSettings()
+    private var deskBandwidths: [String: Int] = [:]
+    private var deskControlsSuspended = false
 
     init(backend: any IQReceiverBackend = USBReceivers(), monitorAudio: Bool = true) {
         self.backend = backend
@@ -133,6 +145,17 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
         try backend.rtlDeviceIndex(for: id)
     }
     func setMonitoringAudio(_ enabled: Bool) { lock.withLock { monitorAudio = enabled } }
+
+    func setDeskControls(gain: ReceiverGainSettings, bandwidths: [String: Int]) {
+        lock.withLock {
+            deskGain = gain
+            deskBandwidths = bandwidths
+        }
+    }
+
+    func suspendDeskControls(_ suspended: Bool) {
+        lock.withLock { deskControlsSuspended = suspended }
+    }
 
     func setTransmissionCapture(_ enabled: Bool) {
         lock.lock(); defer { lock.unlock() }
@@ -250,6 +273,8 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
         lock.lock()
         guard !state.running else { lock.unlock(); return }
         state.hd = HDInfo(); state.stereoLocked = false; state.rds = RDSInfo(); state.running = true; stopping = false; requestedFrequency = frequency
+        state.gainError = nil
+        state.rfOverload = false
         activeDeviceID = device
         let selectedAntenna = antenna
         let family = device >= SDRplayReceiver.firstDeviceID ? "SDRplay" : "RTL-SDR"
@@ -258,6 +283,8 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
             var stage = "opening the device"
             do {
                 let connection = try backend.open(device: device, antenna: selectedAntenna)
+                let tunerGains = connection.rtlTunerGains
+                update { $0.deskGainDevice = device; $0.rtlTunerGains = tunerGains }
                 SkywaveLog.event(.receiver, "\(family) device opened.")
                 lock.lock(); activeConnection = connection; lock.unlock()
                 defer {
@@ -311,6 +338,19 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                     hd?.onDiscontinuity = { playback?.flush() }
                     var lastFrame = Date.distantPast
                     var streamError: Error?
+                    var appliedGain = ReceiverGainSettings()
+                    var appliedBandwidth: Int?
+                    var gainAfterRead: ReceiverGainSettings?
+                    func applyGain(_ gain: ReceiverGainSettings) {
+                        appliedGain = gain
+                        do {
+                            try connection.applyDeskGain(gain)
+                            update { $0.gainError = nil }
+                        } catch {
+                            SkywaveLog.failure(.receiver, "\(family) gain adjustment failed.", error)
+                            update { $0.gainError = error.localizedDescription }
+                        }
+                    }
                     update {
                         $0.rds = RDSInfo(); $0.hd = HDInfo(); $0.stereoLocked = false
                         $0.aircraft = []; $0.aircraftMessages = 0; $0.audioDiagnostics = ""
@@ -321,7 +361,12 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                         $0.tunedFrequency = tuned; $0.tuneEpoch = epoch
                         $0.spectrum = []; $0.activitySpectrum = []; $0.rfReading = nil
                         $0.replaySeconds = 0; $0.replaying = false
-                        $0.status = "Receiving · \(currentMode.rawValue) · automatic gain"
+                        $0.gainError = nil; $0.rfOverload = false
+                        $0.status = "Receiving · \(currentMode.rawValue)"
+                    }
+                    if !connection.gainUpdatesDuringRead {
+                        let gain = lock.withLock { deskControlsSuspended ? ReceiverGainSettings() : deskGain }
+                        if gain != appliedGain { applyGain(gain) }
                     }
                     let receive: (UnsafeMutablePointer<UInt8>, Int) -> Bool = { [self] pointer, length in
                         lock.lock()
@@ -333,9 +378,22 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                         let mono = forceMono
                         let program = requestedHDProgram
                         let audioTap = audioTapForEpoch.flatMap { $0.epoch == epoch ? $0.receive : nil }
+                        let gain = deskControlsSuspended ? ReceiverGainSettings() : deskGain
+                        let bandwidth = deskControlsSuspended ? nil : deskBandwidths[currentMode.rawValue]
                         lock.unlock()
                         if shouldCancel { return false }
                         guard length >= 2048, length % 2 == 0 else { return true }
+                        if gain != appliedGain {
+                            if !connection.gainUpdatesDuringRead {
+                                gainAfterRead = gain
+                                return false
+                            }
+                            applyGain(gain)
+                        }
+                        if bandwidth != appliedBandwidth {
+                            appliedBandwidth = bandwidth
+                            decoder.setDeskBandwidth(bandwidth)
+                        }
                         let receivedAt = audioTap.map { _ in Date() }
                         let bytes = Array(UnsafeBufferPointer(start:pointer,count:length))
                         if !hasAudio {
@@ -388,10 +446,12 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                         let processingMS = (ProcessInfo.processInfo.systemUptime-processingStart)*1000
                         if Date().timeIntervalSince(lastFrame) > 0.05 {
                             let bins = Self.spectrum(bytes)
-                            if currentMode == .broadcastAM || currentMode == .aviationAM || currentMode == .weather || currentMode == .amateurUSB {
+                            let overload = connection.hardwareOverload ?? Self.adcClipping(bytes)
+                            if activitySpectrum.isEmpty, currentMode.isAM || currentMode == .weather || currentMode.sideband != nil {
                                 activitySpectrum = Self.spectrum(bytes, fftSize: 8192, binCount: 8192)
                             }
-                            let amMargin = currentMode == .broadcastAM ? AMScanSignal.margin(activitySpectrum) : carrierMargin
+                            let amMargin = currentMode == .broadcastAM || currentMode == .amateurAM
+                                ? AMScanSignal.margin(activitySpectrum) : carrierMargin
                             let audioStats = playback?.stats() ?? AudioBufferStats()
                             let reading: RFReading?
                             if measure {
@@ -399,10 +459,11 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                                 let detail = wide ? bins : activitySpectrum.isEmpty
                                     ? Self.spectrum(bytes, fftSize: 8192, binCount: 8192) : activitySpectrum
                                 reading = RFReading.measure(detail, rate: inputRate, offset: currentMode.tunerOffset,
-                                                            wide: wide, upperSideband: currentMode == .amateurUSB)
+                                                            wide: wide, sideband: currentMode.sideband)
                             } else { reading = nil }
                             update {
                                 $0.rfReading = reading
+                                $0.rfOverload = overload
                                 $0.replaySeconds = audioStats.historySeconds
                                 $0.replaying = audioStats.replaying
                                 $0.squelchOpen=squelch.open
@@ -417,7 +478,18 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                         return true
                     }
                     stage = "streaming \(currentMode.rawValue)"
-                    let result = Result { try connection.read(receive) }
+                    var result: Result<Void, Error>
+                    repeat {
+                        gainAfterRead = nil
+                        result = Result { try connection.read(receive) }
+                        if let gain = gainAfterRead, case .success = result,
+                           lock.withLock({ !stopping && requestedEpoch == epoch &&
+                               requestedFrequency == tuned && requestedMode == currentMode }) {
+                            applyGain(gain)
+                        } else {
+                            break
+                        }
+                    } while true
                     if let streamError { throw streamError }
                     lock.lock()
                     let finished = stopping, retune = requestedFrequency != tuned || requestedMode != currentMode || requestedEpoch != epoch
@@ -435,6 +507,13 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
             update { state in activeDeviceID = nil; state.running = false }
         }
     }
+    private static func adcClipping(_ bytes: [UInt8]) -> Bool {
+        let sampleCount = min(bytes.count, 8_192)
+        var clipped = 0
+        for sample in bytes.prefix(sampleCount) where sample == 0 || sample == 255 { clipped += 1 }
+        return clipped * 100 >= sampleCount
+    }
+
     // Windowed complex FFT. Values are relative dBFS, not calibrated RF power.
     static func spectrum(_ bytes: [UInt8], fftSize: Int = 1024, binCount: Int = 256) -> [Float] {
         guard bytes.count >= fftSize * 2 else { return [] }

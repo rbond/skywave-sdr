@@ -4,12 +4,28 @@ import Foundation
 struct NFMDemodulator {
     let isAM: Bool
     private let deviation: Float
-    private let channelFilter: [Float]
+    private let defaultChannelFilter: [Float]
+    private var channelFilter: [Float]
     private var sideband: UpperSidebandDetector?
-    init(isAM: Bool = false, narrow: Bool = false, personal: Bool = false, upperSideband: Bool = false) {
+    init(isAM: Bool = false, narrow: Bool = false, personal: Bool = false, sideband: ReceiverSideband? = nil,
+         channelBandwidth: Int? = nil) {
         self.isAM=isAM; deviation=narrow ? 2500:5000
-        channelFilter=narrow ? Self.narrowChannel : personal ? Self.wideChannel : Self.channel
-        sideband = upperSideband ? UpperSidebandDetector() : nil
+        defaultChannelFilter = channelBandwidth.map(Self.channelTaps)
+            ?? (narrow ? Self.narrowChannel : personal ? Self.wideChannel : Self.channel)
+        channelFilter = defaultChannelFilter
+        self.sideband = sideband.map { UpperSidebandDetector(invertQ: $0 == .lower) }
+    }
+
+    mutating func setDeskBandwidth(_ bandwidth: Int?) {
+        if sideband != nil {
+            sideband?.setBandwidth(bandwidth)
+        } else {
+            channelFilter = bandwidth.map(Self.channelTaps) ?? defaultChannelFilter
+        }
+    }
+
+    private static func channelTaps(_ bandwidth: Int) -> [Float] {
+        FMDemodulator.taps(count: ringSize, cutoff: Double(bandwidth) / 2, rate: 256_000)
     }
     private var carrierLevel: Float = 0
     private var dcInput: Float = 0, dcOutput: Float = 0
@@ -17,20 +33,24 @@ struct NFMDemodulator {
     private static let narrowChannel = FMDemodulator.taps(count:257, cutoff:5000, rate:256000)
     private static let wideChannel = FMDemodulator.taps(count:161, cutoff:10000, rate:256000)
     private static let audio = FMDemodulator.taps(count:65, cutoff:3200, rate:32000)
-    private var iRing = [Float](repeating:0,count:257), qRing = [Float](repeating:0,count:257)
+    private static let ringSize = 513
+    private var iRing = [Float](repeating: 0, count: Self.ringSize), qRing = [Float](repeating: 0, count: Self.ringSize)
     private var audioRing = [Float](repeating:0,count:65)
     private var position = 0, audioPosition = 0, decimation = 0, phase = 0
     private var previousI: Float = 0, previousQ: Float = 0, previousAudio: Float = 0
     mutating func push(i: Float, q: Float) -> [Float] {
         iRing[position] = i; qRing[position] = q
-        position = (position+1)%257
+        let ringSize = Self.ringSize
+        position += 1
+        if position == ringSize { position = 0 }
         decimation += 1
         guard decimation == 8 else { return [] }
         decimation = 0
         var real: Float = 0, imag: Float = 0
+        var index = position == 0 ? ringSize - 1 : position - 1
         for k in channelFilter.indices {
-            let index = (position+256-k)%257
             real += channelFilter[k]*iRing[index]; imag += channelFilter[k]*qRing[index]
+            index = index == 0 ? ringSize - 1 : index - 1
         }
         let sample: Float
         if let audio = sideband?.push(i: real, q: imag) {
@@ -64,20 +84,30 @@ struct NFMDemodulator {
     }
 }
 
-/// Extracts the positive-frequency voice sideband around the suppressed carrier.
+/// Conjugates the I/Q signal for LSB, then extracts the positive-frequency voice sideband.
 private struct UpperSidebandDetector {
     private static let count = 321
     private static let rate = 32_000.0
-    private static let taps: (i: [Float], q: [Float]) = {
-        // Shift a 1.35 kHz low-pass to +1.65 kHz, passing 300–3,000 Hz.
-        let base = FMDemodulator.taps(count: count, cutoff: 1_350, rate: rate)
-        let phaseStep = 2 * Double.pi * 1_650 / rate
+    private static let defaultTaps = makeTaps(bandwidth: 2_700)
+    private var taps = Self.defaultTaps
+    let invertQ: Bool
+
+    mutating func setBandwidth(_ bandwidth: Int?) {
+        taps = bandwidth.map(Self.makeTaps) ?? Self.defaultTaps
+    }
+
+    private static func makeTaps(bandwidth: Int) -> (i: [Float], q: [Float]) {
+        // Keep the lower edge at 300 Hz to reject carrier leakage.
+        let halfWidth = Double(bandwidth) / 2
+        let base = FMDemodulator.taps(count: count, cutoff: halfWidth, rate: rate)
+        let lowerEdge = Double(ReceiverSideband.upper.passband(width: bandwidth).lowerBound)
+        let phaseStep = 2 * Double.pi * (lowerEdge + halfWidth) / rate
         let phases = base.indices.map { Double($0 - count / 2) * phaseStep }
         return (
             zip(base, phases).map { $0 * Float(cos($1)) },
             zip(base, phases).map { $0 * Float(-sin($1)) }
         )
-    }()
+    }
     private var iRing = [Float](repeating: 0, count: Self.count)
     private var qRing = [Float](repeating: 0, count: Self.count)
     private var position = 0
@@ -87,11 +117,11 @@ private struct UpperSidebandDetector {
 
     mutating func push(i: Float, q: Float) -> Float {
         iRing[position] = i
-        qRing[position] = q
+        qRing[position] = invertQ ? -q : q
         var index = position
         var sample: Float = 0
         for tap in 0..<Self.count {
-            sample += Self.taps.i[tap] * iRing[index] + Self.taps.q[tap] * qRing[index]
+            sample += taps.i[tap] * iRing[index] + taps.q[tap] * qRing[index]
             index = index == 0 ? Self.count - 1 : index - 1
         }
         position += 1

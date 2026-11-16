@@ -26,14 +26,22 @@ struct PersonalRadioView: View {
         return station(for: preset)
     }
     private func choose(_ item: PersonalRadioChannel) {
-        selected = item.frequency
-        rows.removeAll()
-        if monitoring, let activityService { session.listenFromActivity(item.frequency, service: activityService); return }
+        if monitoring, let activityService {
+            selectChannel(item)
+            session.listenFromActivity(item.frequency, service: activityService)
+            return
+        }
         let id = receiverChoice.requestedID ?? (active && !secondary ? session.listeningReceiver?.id : nil)
         let device = session.receiverForChannel(item.frequency, mode: service.mode, owner: owner, requestedID: id)
         receiverChoice.run(on: device, session: session, continuing: active) { id in
+            selectChannel(item)
             session.listenOnChannel(item.frequency, mode: service.mode, owner: owner, receiverID: id)
         }
+    }
+
+    private func selectChannel(_ item: PersonalRadioChannel) {
+        selected = item.frequency
+        rows.removeAll()
     }
     private func buttons(_ items:[PersonalRadioChannel], inputs:Bool=false)->some View {
         LazyVGrid(columns:Array(repeating:GridItem(.flexible()),count:service == .murs ? 5:8),spacing:8) {

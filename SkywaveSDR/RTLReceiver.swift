@@ -80,6 +80,7 @@ final class RTLReceiver: IQReceiverBackend, @unchecked Sendable {
         let cancel = try symbol("rtlsdr_cancel_async", RTLConnection.DeviceOperation.self)
         let usbStrings = try? symbol("rtlsdr_get_usb_strings", RTLConnection.USBStrings.self)
         let tunerGain = try? symbol("rtlsdr_set_tuner_gain", RTLConnection.SetGain.self)
+        let tunerGains = try? symbol("rtlsdr_get_tuner_gains", RTLConnection.GetGains.self)
         let bandwidth = try? symbol("rtlsdr_set_tuner_bandwidth", RTLConnection.SetUnsigned.self)
         let biasT = try? symbol("rtlsdr_set_bias_tee", RTLConnection.SetGain.self)
         var handle: OpaquePointer?
@@ -89,7 +90,7 @@ final class RTLReceiver: IQReceiverBackend, @unchecked Sendable {
         }
         return RTLConnection(handle: handle, close: close, rate: rate, tune: tune, gain: gain,
                              reset: reset, read: read, cancel: cancel, usbStrings: usbStrings,
-                             tunerGain: tunerGain, bandwidth: bandwidth, biasT: biasT)
+                             tunerGain: tunerGain, tunerGains: tunerGains, bandwidth: bandwidth, biasT: biasT)
     }
 
     deinit { if let library { dlclose(library) } }
@@ -99,6 +100,7 @@ private final class RTLConnection: IQReceiverConnection, @unchecked Sendable {
     typealias DeviceOperation = @convention(c) (OpaquePointer) -> Int32
     typealias SetUnsigned = @convention(c) (OpaquePointer, UInt32) -> Int32
     typealias SetGain = @convention(c) (OpaquePointer, Int32) -> Int32
+    typealias GetGains = @convention(c) (OpaquePointer, UnsafeMutablePointer<Int32>?) -> Int32
     typealias USBStrings = @convention(c) (OpaquePointer, UnsafeMutablePointer<CChar>?,
                                            UnsafeMutablePointer<CChar>?, UnsafeMutablePointer<CChar>?) -> Int32
     typealias Callback = @convention(c) (UnsafeMutablePointer<UInt8>?, UInt32, UnsafeMutableRawPointer?) -> Void
@@ -119,14 +121,26 @@ private final class RTLConnection: IQReceiverConnection, @unchecked Sendable {
     private let cancelAsync: DeviceOperation
     private let usbStrings: USBStrings?
     private let setTunerGain: SetGain?
+    private let getTunerGains: GetGains?
+    lazy var rtlTunerGains: [Int] = {
+        guard setTunerGain != nil, let getTunerGains else { return [] }
+        let count = getTunerGains(handle, nil)
+        guard (1...256).contains(count) else { return [] }
+        var gains = [Int32](repeating: 0, count: Int(count))
+        guard getTunerGains(handle, &gains) == count else { return [] }
+        return Array(Set(gains.map(Int.init))).sorted()
+    }()
     private let setBandwidth: SetUnsigned?
     private let setBiasT: SetGain?
     private let biasLock = NSLock()
     private var gpsBiasTEnabled = false
+    // The librtlsdr callback runs inside libusb event handling.
+    var gainUpdatesDuringRead: Bool { false }
 
     init(handle: OpaquePointer, close: DeviceOperation, rate: SetUnsigned, tune: SetUnsigned,
          gain: SetGain, reset: DeviceOperation, read: Read, cancel: DeviceOperation,
-         usbStrings: USBStrings?, tunerGain: SetGain?, bandwidth: SetUnsigned?, biasT: SetGain?) {
+         usbStrings: USBStrings?, tunerGain: SetGain?, tunerGains: GetGains?,
+         bandwidth: SetUnsigned?, biasT: SetGain?) {
         self.handle = handle
         closeDevice = close
         setRate = rate
@@ -137,6 +151,7 @@ private final class RTLConnection: IQReceiverConnection, @unchecked Sendable {
         cancelAsync = cancel
         self.usbStrings = usbStrings
         setTunerGain = tunerGain
+        getTunerGains = tunerGains
         setBandwidth = bandwidth
         setBiasT = biasT
     }
@@ -173,6 +188,20 @@ private final class RTLConnection: IQReceiverConnection, @unchecked Sendable {
         guard setRate(handle, sampleRate) == 0, setGain(handle, 0) == 0,
               tune(handle, frequency) == 0, reset(handle) == 0 else {
             throw RadioError.message("RTL-SDR configuration failed.")
+        }
+    }
+
+    func applyDeskGain(_ settings: ReceiverGainSettings) throws {
+        guard let requested = settings.rtlManualGain else {
+            guard setGain(handle, 0) == 0 else { throw RadioError.message("Couldn’t enable RTL-SDR automatic tuner gain.") }
+            return
+        }
+        guard let setTunerGain, rtlTunerGains.contains(requested) else {
+            throw RadioError.message("This RTL-SDR does not support the requested gain step.")
+        }
+        guard setGain(handle, 1) == 0, setTunerGain(handle, Int32(requested)) == 0 else {
+            _ = setGain(handle, 0)
+            throw RadioError.message("Couldn’t set the RTL-SDR gain. Automatic gain was requested.")
         }
     }
 

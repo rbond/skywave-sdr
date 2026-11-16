@@ -54,7 +54,7 @@ struct WaterfallViewport {
         case .railroadFM: [160_215_000...161_565_000]
         case .marineFM: [156_037_500...157_437_500, 161_587_500...162_012_500]
         case .amateurFM: [144_000_000...148_000_000, 420_000_000...450_000_000]
-        case .amateurUSB: [14_000_000...14_350_000]
+        case .amateurUSB, .amateurLSB, .amateurAM: amateurRanges
         case .adsb: [1_089_000_000...1_091_000_000]
         case .ais: [161_962_500...162_037_500]
         case .aviationAM: [118_000_000...137_000_000]
@@ -63,6 +63,18 @@ struct WaterfallViewport {
         case .publicSafetyWideFM: [(tuned - 10_000)...(tuned + 10_000)]
         }
     }
+
+    // U.S. receive display ranges. Keep each 60 m channel separate from the 15 kHz segment.
+    private static let amateurRanges: [ClosedRange<Double>] = [
+        135_700...137_800, 472_000...479_000, 1_800_000...2_000_000, 3_500_000...4_000_000,
+        5_330_500...5_333_500, 5_346_500...5_349_500, 5_351_500...5_366_500,
+        5_371_500...5_374_500, 5_403_500...5_406_400,
+        7_000_000...7_300_000, 10_100_000...10_150_000, 14_000_000...14_350_000,
+        18_068_000...18_168_000, 21_000_000...21_450_000, 24_890_000...24_990_000,
+        28_000_000...29_700_000, 50_000_000...54_000_000, 144_000_000...148_000_000,
+        222_000_000...225_000_000, 420_000_000...450_000_000, 902_000_000...928_000_000,
+        1_240_000_000...1_300_000_000
+    ]
 }
 
 /// Maps each displayed column to the same source bins for drawing and click-to-tune.

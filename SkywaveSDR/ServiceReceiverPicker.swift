@@ -33,6 +33,7 @@ struct ServiceReceiverPicker: View {
     @Binding var choice: ServiceReceiverChoice
     let assigned: RadioDevice?
     var compatible: (RadioDevice) -> Bool = { _ in true }
+    @State private var confirmedStart: (() -> Void)?
 
     private var devices: [RadioDevice] {
         session.availableReceivers.filter(compatible)
@@ -68,12 +69,33 @@ struct ServiceReceiverPicker: View {
                 choice.requestedID = nil
             }
         }
-        .alert(item: $choice.interruption) { request in
-            Alert(title: Text("Interrupt live listening?"),
-                  message: Text("This service will use \(request.receiverName), which is currently playing in Receiver Desk."),
-                  primaryButton: .default(Text("Continue"), action: request.start),
-                  secondaryButton: .cancel())
+        .sheet(item: $choice.interruption, onDismiss: startConfirmedReception) { request in
+            VStack(alignment: .leading, spacing: 12) {
+                Label("Interrupt live listening?", systemImage: "radio")
+                    .font(.headline)
+                Text("This service will use \(request.receiverName), which is currently playing in Receiver Desk.")
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Spacer()
+                    Button("Cancel", role: .cancel) { choice.interruption = nil }
+                        .keyboardShortcut(.cancelAction)
+                    Button("Continue") {
+                        confirmedStart = request.start
+                        choice.interruption = nil
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+                }
+            }
+            .padding(20)
+            .frame(width: 390)
         }
+    }
+
+    private func startConfirmedReception() {
+        let start = confirmedStart
+        confirmedStart = nil
+        start?()
     }
 }
 

@@ -6,7 +6,7 @@ struct RFReading: Sendable {
     var margin: Float { signal - noise }
 
     static func measure(_ bins: [Float], rate: UInt32, offset: UInt32, wide: Bool,
-                        upperSideband: Bool = false) -> RFReading? {
+                        sideband: ReceiverSideband? = nil) -> RFReading? {
         guard !bins.isEmpty, rate > 0 else { return nil }
         let binWidth = Double(rate) / Double(bins.count)
         let center = bins.count / 2 - Int((Double(offset) / binWidth).rounded())
@@ -14,12 +14,13 @@ struct RFReading: Sendable {
         let start = Int((wide ? 275_000 : 20_000) / binWidth)
         let end = Int((wide ? 450_000 : 35_000) / binWidth)
         guard center - end >= 0, center + end < bins.count else { return nil }
-        let floor = (start...end).flatMap { [bins[center - $0], bins[center + $0]] }.sorted()
-        let low = upperSideband ? center + Int(ceil(300 / binWidth)) : center - width
-        let high = center + width
+        let noiseBins = (start...end).flatMap { [bins[center - $0], bins[center + $0]] }.sorted()
+        let sidebandOffsets = sideband?.passband(width: 2_700)
+        let low = sidebandOffsets.map { center + Int(ceil(Double($0.lowerBound) / binWidth)) } ?? center - width
+        let high = sidebandOffsets.map { center + Int(floor(Double($0.upperBound) / binWidth)) } ?? center + width
         guard low <= high else { return nil }
         let channel = bins[low...high]
-        let noise = floor[floor.count / 2]
+        let noise = noiseBins[noiseBins.count / 2]
         if wide {
             let sorted = channel.sorted()
             return RFReading(signal: sorted[sorted.count / 2], noise: noise)

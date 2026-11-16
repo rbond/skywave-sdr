@@ -26,6 +26,16 @@ var whole=FMDemodulator(mode:.cbAM)
 precondition(whole.process(bytes,count:bytes.count)==output,"AM block discontinuity")
 print("PASS: CB AM offset-tuned envelope demodulation, carrier offset, tone pitch/level, 48 kHz dual mono, block continuity")
 
+var amateur = FMDemodulator(mode: .amateurAM, frequency: 3_885_000)
+let amateurAudio = amateur.process(bytes, count: bytes.count)
+precondition(amateurAudio.count == output.count, "Incorrect Amateur AM output rate")
+let amateurVoice = stride(from: 14_400, to: amateurAudio.count, by: 2).map { amateurAudio[$0] }
+let amateurCrossings = zip(amateurVoice, amateurVoice.dropFirst()).filter { $0 < 0 && $1 >= 0 }.count
+let amateurPitch = Double(amateurCrossings) * 48_000 / Double(amateurVoice.count)
+let amateurRMS = sqrt(amateurVoice.reduce(0.0) { $0 + Double($1 * $1) } / Double(amateurVoice.count))
+precondition(abs(amateurPitch - 1_000) < 5 && amateurRMS > 0.15, "Amateur AM did not recover the voice tone")
+print("PASS: Amateur AM envelope detection and 1 kHz audio with an offset carrier")
+
 precondition(CBChannel.all.count==40 && Set(CBChannel.all.map(\.frequency)).count==40)
 precondition(CBChannel.all[0].frequency==26_965_000 && CBChannel.all[39].frequency==27_405_000)
 precondition(CBChannel.all[18].frequency==27_185_000 && CBChannel.all[22].frequency==27_255_000 && CBChannel.all[23].frequency==27_235_000 && CBChannel.all[24].frequency==27_245_000,"Nonlinear channel mapping incorrect")

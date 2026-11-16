@@ -58,11 +58,13 @@ final class RadioSession: ObservableObject {
     private let backgroundRadio: (any ScanRadio)?
     private let preferences: UserDefaults
     private static let activeProfileKey = "ActiveLocationProfile"
+    private static let deskSettingsKey = "ReceiverDeskSignalSettings"
     private var pinDatabase: PinnedStationDatabase?
     @Published private(set) var locationProfiles: [LocationProfile] = []
     @Published private(set) var activeProfileID = LocationProfile.defaultID
     @Published private(set) var pinnedStations: [PinnedStation] = []
     @Published private(set) var pinError: String?
+    @Published private(set) var deskSettings = ReceiverDeskSettings()
 
     var activeProfile: LocationProfile? { locationProfiles.first { $0.id == activeProfileID } }
 
@@ -71,6 +73,10 @@ final class RadioSession: ObservableObject {
         self.radio = radio
         self.backgroundRadio = backgroundRadio ?? (radio as? ReceiverRadio)?.independentReceiver()
         self.preferences = preferences
+        if let data = preferences.data(forKey: Self.deskSettingsKey),
+           let saved = try? JSONDecoder().decode(ReceiverDeskSettings.self, from: data) {
+            deskSettings = saved
+        }
         radio.setAntenna(ReceiverAntenna(rawValue: Int32(clamping: preferences.integer(forKey: "ReceiverAntenna"))) ?? .a)
         transmissionInbox = TransmissionInbox(folder: transmissionFolder)
         channelActivity = ChannelActivityLog(url: channelActivityURL,
@@ -223,6 +229,54 @@ final class RadioSession: ObservableObject {
         return devices.first { $0.id == selectedDevice } ?? devices.first
     }
 
+    var deskGain: ReceiverGainSettings {
+        guard let receiver = listeningReceiver else { return ReceiverGainSettings() }
+        return deskSettings.gainByReceiver[receiver.identity] ?? ReceiverGainSettings()
+    }
+
+    func setDeskGain(_ gain: ReceiverGainSettings) {
+        guard !listeningBusy, let receiver = listeningReceiver else { return }
+        deskSettings.gainByReceiver[receiver.identity] = gain
+        saveDeskSettings()
+        applyDeskSettings()
+    }
+
+    func deskBandwidth(for mode: ReceiverMode) -> Int? {
+        guard let range = mode.deskFilterRange,
+              let value = deskSettings.bandwidthByMode[mode.rawValue], range.contains(value) else { return nil }
+        return value
+    }
+
+    func setDeskBandwidth(_ bandwidth: Int?, for mode: ReceiverMode) {
+        guard !listeningBusy, let range = mode.deskFilterRange,
+              bandwidth.map(range.contains) ?? true else { return }
+        deskSettings.bandwidthByMode[mode.rawValue] = bandwidth
+        saveDeskSettings()
+        applyDeskSettings()
+    }
+
+    func deskStep(for mode: ReceiverMode) -> Int {
+        if let step = deskSettings.stepByMode[mode.rawValue], ReceiverDeskSettings.steps.contains(step) { return step }
+        return mode.defaultDeskStep
+    }
+
+    func setDeskStep(_ step: Int, for mode: ReceiverMode) {
+        guard ReceiverDeskSettings.steps.contains(step) else { return }
+        deskSettings.stepByMode[mode.rawValue] = step
+        saveDeskSettings()
+    }
+
+    private func saveDeskSettings() {
+        if let data = try? JSONEncoder().encode(deskSettings) { preferences.set(data, forKey: Self.deskSettingsKey) }
+    }
+
+    private func applyDeskSettings() {
+        let bandwidths = Dictionary(uniqueKeysWithValues: ReceiverMode.allCases.compactMap { mode in
+            deskBandwidth(for: mode).map { (mode.rawValue, $0) }
+        })
+        radio.setDeskControls(gain: deskGain, bandwidths: bandwidths)
+    }
+
     func receptionIssue(_ frequency: UInt32, mode: ReceiverMode, receiver: RadioDevice? = nil,
                         antenna: ReceiverAntenna? = nil) -> String? {
         guard let device = receiver ?? listeningReceiver else { return nil }
@@ -265,14 +319,17 @@ final class RadioSession: ObservableObject {
     func clearReceiverRequestError() { receiverRequestError = nil }
 
     func updateReceiverSelection(_ devices: [RadioDevice]) {
-        if availableReceivers != devices { availableReceivers = devices }
+        let inventoryChanged = availableReceivers != devices
+        if inventoryChanged { availableReceivers = devices }
         guard let first = devices.first, !scanning, !radio.snapshot().running else { return }
+        let previousSelection = selectedDevice
         if !hasSelectedReceiver, let preferred = preferences.string(forKey: "ListeningReceiver"),
            let device = devices.first(where: { $0.identity == preferred }) {
             selectedDevice = device.id
         } else if !devices.contains(where: { $0.id == selectedDevice }) {
             selectedDevice = first.id
         }
+        if !hasSelectedReceiver || inventoryChanged || previousSelection != selectedDevice { applyDeskSettings() }
         hasSelectedReceiver = true
     }
 
@@ -283,6 +340,7 @@ final class RadioSession: ObservableObject {
         hasSelectedReceiver = true
         clearReceiverRequestError()
         preferences.set(device.identity, forKey: "ListeningReceiver")
+        applyDeskSettings()
     }
     @Published var tuneRequest: ReceiverTuneRequest?
     @Published var weatherSearchStatus = "Ready to search the US FM band for weather images."
@@ -357,6 +415,7 @@ final class RadioSession: ObservableObject {
 
     @Published private(set) var wsprReceiverStatus = "Choose an amateur band and start listening."
     @Published private(set) var ftReceiverStatus = "Choose a mode and band, then start listening."
+    @Published private(set) var noaaWeatherStatus = ""
     @Published private(set) var navtexReceiverStatus = "Start listening for NAVTEX broadcasts on 518 kHz."
     @Published private(set) var aisStatus = "Start tracking to listen on both AIS channels."
     @Published private(set) var aprsStatus = "Start listening for APRS packets on 144.390 MHz."
@@ -425,6 +484,17 @@ final class RadioSession: ObservableObject {
         if activeBand == .ftDigital { cancelScan() }
     }
 
+    func startNOAAWeather(_ channel: WeatherChannel, receiverID: UInt32?, antenna: ReceiverAntenna,
+                          onAudio: @escaping @Sendable ([Float], Date) -> Void) -> Bool {
+        startDigitalReception(.noaaWeather(channel.id), frequency: channel.frequency, mode: .weather,
+                              status: \.noaaWeatherStatus, receiving: "Receiving WX\(channel.id).",
+                              receiverID: receiverID, antenna: antenna, audible: true, onAudio: onAudio)
+    }
+
+    func stopNOAAWeather(_ channel: WeatherChannel) {
+        if activeBand == .noaaWeather(channel.id) { cancelScan() }
+    }
+
     func startNAVTEXListening(receiverID: UInt32? = nil, antenna: ReceiverAntenna? = nil,
                              onAudio: @escaping @Sendable ([Float], Date) -> Void) -> Bool {
         // The 518 kHz signal is centered at 1700 Hz in the upper-sideband audio passband.
@@ -450,6 +520,7 @@ final class RadioSession: ObservableObject {
     private func startDigitalReception(_ band: ScanBand, frequency: UInt32, mode: ReceiverMode,
                                        status: ReferenceWritableKeyPath<RadioSession, String>, receiving: String,
                                        receiverID: UInt32?, antenna: ReceiverAntenna? = nil,
+                                       audible: Bool = false,
                                        onAudio: (@Sendable ([Float], Date) -> Void)? = nil) -> Bool {
         guard !scanning else {
             self[keyPath: status] = "Stop the current receiver activity before starting."
@@ -466,10 +537,14 @@ final class RadioSession: ObservableObject {
         }
         let background = serviceRadio(device)
         let radio = background ?? self.radio
+        if audible, let background {
+            background.setMonitoringAudio(true)
+            background.setAudio(volume: Float(channelVolume), muted: channelMuted)
+        }
         let serviceAntenna = device.family == .sdrplay ? antenna : nil
         self[keyPath: status] = "Tuning the receiver…"
         startMeasurementScan(band, measureRF: false, receiver: background, backgroundDevice: background == nil ? nil : device,
-                             antenna: serviceAntenna) { [self] in
+                             silent: !audible, antenna: serviceAntenna) { [self] in
             defer { if onAudio != nil { radio.clearAudioTap() } }
             do {
                 let initial = try await tuneForMeasurement(frequency, mode: mode, receiver: radio, device: device,
@@ -766,6 +841,7 @@ final class RadioSession: ObservableObject {
         SkywaveLog.event(.scan, "\(band.logName) started on the \(backgroundDevice == nil ? "listening" : "spare") receiver.")
         radio.setScanMuted(silent)
         radio.setRFMeasurement(measureRF)
+        if backgroundDevice == nil { radio.suspendDeskControls(true) }
         task = Task { [self] in
             defer {
                 if changingListeningAntenna { radio.setAntenna(previousAntenna) }
@@ -773,6 +849,7 @@ final class RadioSession: ObservableObject {
                 _ = radio.scanTune(saved.frequency, mode: saved.mode)
                 radio.setRFMeasurement(false)
                 radio.setScanMuted(false)
+                if backgroundDevice == nil { radio.suspendDeskControls(false) }
                 if backgroundDevice == nil, saved.running, restoreDeskPlayback, !radio.snapshot().running {
                     radio.start(device: listeningID, frequency: saved.frequency)
                 }
@@ -1067,6 +1144,7 @@ final class RadioSession: ObservableObject {
         activityError[service] = nil
         activityListenFrequency = nil
         radio.setScanMuted(true)
+        if background == nil { radio.suspendDeskControls(true) }
         task = Task { [self] in
             var lastStrong: [UInt32: (time: ContinuousClock.Instant, level: Float)] = [:]
             var first = true
@@ -1137,6 +1215,7 @@ final class RadioSession: ObservableObject {
             let requested = activityListenFrequency
             activityListenFrequency = nil
             radio.setScanMuted(false)
+            if background == nil { radio.suspendDeskControls(false) }
             activeBand = nil
             scanning = false
             backgroundScanReceiver = nil
@@ -1165,6 +1244,7 @@ final class RadioSession: ObservableObject {
         backgroundScanReceiver = background == nil ? nil : device
         let saved=radio.settings()
         radio.setScanMuted(true)
+        if background == nil { radio.suspendDeskControls(true) }
         task=Task { [self] in
             var found=false
             defer {
@@ -1178,6 +1258,7 @@ final class RadioSession: ObservableObject {
                     }
                 }
                 radio.setScanMuted(false)
+                if background == nil { radio.suspendDeskControls(false) }
                 scanning=false; activeBand=nil; backgroundScanReceiver=nil; task=nil
             }
             do {
@@ -1311,11 +1392,12 @@ final class RadioSession: ObservableObject {
 
 enum ScanBand: Equatable {
     case fm, am, weather, pins, antenna, fullFM, cellular, aircraft, wspr, ftDigital, ais, navtex, aprs, weatherFax, rtty, meshtastic
-    case activity(ActivityService), channel(String)
+    case activity(ActivityService), channel(String), noaaWeather(Int)
 
     var logName: String {
         switch self {
         case .channel: "Channel reception"
+        case .noaaWeather(let channel): "NOAA WX\(channel) reception"
         case .activity(let service): "\(service.rawValue) activity monitor"
         default: String(describing: self)
         }

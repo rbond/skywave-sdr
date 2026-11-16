@@ -15,6 +15,10 @@ extension IQReceiverBackend {
 
 protocol IQReceiverConnection: Sendable {
     func configure(frequency: UInt32, sampleRate: UInt32) throws
+    func applyDeskGain(_ settings: ReceiverGainSettings) throws
+    var gainUpdatesDuringRead: Bool { get }
+    var rtlTunerGains: [Int] { get }
+    var hardwareOverload: Bool? { get }
     func configureBroadcastTV(frequency: UInt32, sampleRate: UInt32) throws
     func configureWeatherSensors(frequency: UInt32) throws
     func configureGPS(constellation: GNSSConstellation, biasT: Bool, gain: Int) throws
@@ -26,6 +30,11 @@ protocol IQReceiverConnection: Sendable {
 }
 
 extension IQReceiverConnection {
+    func applyDeskGain(_ settings: ReceiverGainSettings) throws {}
+    var gainUpdatesDuringRead: Bool { true }
+    var rtlTunerGains: [Int] { [] }
+    var hardwareOverload: Bool? { nil }
+
     func configureBroadcastTV(frequency: UInt32, sampleRate: UInt32) throws {
         throw RadioError.message("This receiver does not support wideband TV capture.")
     }

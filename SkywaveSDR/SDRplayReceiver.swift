@@ -109,6 +109,16 @@ private final class SDRplayConnection: IQReceiverConnection, @unchecked Sendable
         capture = .television
     }
 
+    var hardwareOverload: Bool? { sky_rsp_overload(handle) != 0 }
+
+    func applyDeskGain(_ settings: ReceiverGainSettings) throws {
+        let maximum = ReceiverGainSettings.rspMaximumLNA(at: frequency, antenna: antenna)
+        let lna = settings.rspLNA.map { Int32(max(0, min(maximum, $0))) } ?? -1
+        let reduction = Int32(max(20, min(59, settings.rspIFReduction)))
+        try SDRplayReceiver.check(sky_rsp_set_gain(handle, lna, settings.rspAutomaticIF ? 1 : 0, reduction),
+                                  action: "adjust gain")
+    }
+
     func configureWeatherSensors(frequency: UInt32) throws {
         try configure(frequency: frequency, sampleRate: 2_000_000)
         capture = .sensors

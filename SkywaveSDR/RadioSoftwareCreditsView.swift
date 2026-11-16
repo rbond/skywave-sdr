@@ -1,0 +1,203 @@
+import SwiftUI
+
+struct RadioSoftwareCreditsView: View {
+    @State private var query = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 7) {
+                Label("Behind the Signal", systemImage: "waveform.path")
+                    .font(.title.bold()).accessibilityAddTraits(.isHeader)
+                Text("The radio tools, decoders, and libraries Skywave uses.")
+                    .foregroundStyle(.secondary)
+                TextField("Find a tool or Skywave feature", text: $query, prompt: Text("Find a tool or Skywave feature"))
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 300)
+            }
+            .padding(15)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.tint.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
+
+            let groups = visibleGroups
+            if groups.isEmpty {
+                ContentUnavailableView.search(text: query)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 18) {
+                        ForEach(groups) { group in
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(group.name).font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 10)], spacing: 10) {
+                                    ForEach(group.entries) { entry in
+                                        credit(entry)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 540, minHeight: 470)
+    }
+
+    private var visibleGroups: [RadioSoftwareGroup] {
+        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !search.isEmpty else { return RadioSoftwareGroup.catalog }
+        return RadioSoftwareGroup.catalog.compactMap { group in
+            if group.name.localizedStandardContains(search) { return group }
+            let entries = group.entries.filter {
+                [$0.name, $0.feature, $0.use].contains { $0.localizedStandardContains(search) }
+            }
+            return entries.isEmpty ? nil : RadioSoftwareGroup(name: group.name, entries: entries)
+        }
+    }
+
+    private func credit(_ entry: RadioSoftwareCredit) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Link(destination: entry.project) {
+                HStack {
+                    Text(entry.name).font(.headline)
+                    Spacer(minLength: 5)
+                    Image(systemName: "arrow.up.right").font(.caption).accessibilityHidden(true)
+                }
+            }
+            Text(entry.feature).font(.subheadline.weight(.medium))
+            Text(entry.use).font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(.quaternary.opacity(0.24), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+private struct RadioSoftwareCredit: Identifiable {
+    let name: String
+    let feature: String
+    let use: String
+    let project: URL
+    var id: String { name }
+
+    init(_ name: String, _ feature: String, _ use: String, _ project: String) {
+        self.name = name
+        self.feature = feature
+        self.use = use
+        self.project = URL(string: project)!
+    }
+}
+
+private struct RadioSoftwareGroup: Identifiable {
+    let name: String
+    let entries: [RadioSoftwareCredit]
+    var id: String { name }
+
+    // Update this inventory whenever a Skywave feature adds, removes, or switches software.
+    static let catalog: [Self] = {
+        var groups = [
+            Self(name: "Receiver access", entries: [
+                .init("rtl-sdr / librtlsdr", "Receiver Desk · RTL-SDR features",
+                      "Opens, tunes, and streams I/Q from RTL-SDR devices. The rtl_sdr and rtl_fm tools also feed aviation and balloon decoders.",
+                      "https://github.com/osmocom/rtl-sdr"),
+                .init("libusb", "RTL-SDR USB access",
+                      "Provides the USB transfers used by librtlsdr.", "https://libusb.info/"),
+                .init("SDRplay Hardware API", "RSP2pro reception",
+                      "SDRplay’s separately installed API supplies I/Q samples and controls tuning, gain, and antenna inputs.",
+                      "https://sdrplay.com/hardware-api/"),
+                .init("SoapySDR and SoapyRTLSDR", "GNSS Lab",
+                      "Provide the RTL-SDR backend used by Pocket SDR for live satellite reception.",
+                      "https://github.com/pothosware/SoapySDR")
+            ]),
+            Self(name: "Broadcast and amateur digital", entries: [
+                .init("nrsc5", "HD Radio / IBOC · HD Weather",
+                      "Decodes digital FM programs, station and song metadata, and HD Radio data packets.",
+                      "https://github.com/theori-io/nrsc5"),
+                .init("FAAD2", "HD Radio audio",
+                      "A patched build of FAAD2 decodes HD Radio’s HDC audio inside the nrsc5 helper.",
+                      "https://github.com/knik0/faad2"),
+                .init("FFTW", "HD Radio · decoder runtimes",
+                      "Supplies fast Fourier transforms used in digital signal processing, including Skywave’s HD Radio decoder.",
+                      "https://www.fftw.org/"),
+                .init("WSJT-X", "Digital Modes Activity Map · WSPR Propagation Map",
+                      "Supplies jt9 for FT8, FT4, JT4, JT9, JT65, Q65, FST4, FST4W, and MSK144, and wsprd for WSPR.",
+                      "https://wsjt.sourceforge.io/"),
+                .init("Qt", "WSJT-X helper runtime",
+                      "Provides runtime libraries used by the packaged WSJT-X decoder.",
+                      "https://www.qt.io/"),
+                .init("Boost", "WSJT-X and satellite decoder runtimes",
+                      "Supplies C++ support libraries used by the packaged jt9 and SatDump tools.",
+                      "https://www.boost.org/")
+            ]),
+            Self(name: "Weather, aviation, and navigation", entries: [
+                .init("SatDump", "GOES Satellite Weather",
+                      "Processes the GOES HRIT/EMWIN broadcast into weather imagery and other satellite products.",
+                      "https://www.satdump.org/"),
+                .init("rtl_433", "Backyard Sensors",
+                      "Identifies supported wireless sensors and decodes their temperature, humidity, wind, and other measurements.",
+                      "https://github.com/merbanan/rtl_433"),
+                .init("radiosonde_auto_rx", "Weather Balloon Tracker",
+                      "Supplies the fsk_demod and rs41mod tools used to recover Vaisala RS41 position and telemetry.",
+                      "https://github.com/projecthorus/radiosonde_auto_rx"),
+                .init("RS radiosonde decoders", "Weather Balloon Tracker",
+                      "The upstream RS41 decoder behind the rs41mod tool shipped through radiosonde_auto_rx.",
+                      "https://github.com/rs1729/RS"),
+                .init("Codec 2 FSK tools", "Weather Balloon Tracker",
+                      "The fsk_demod code carried by radiosonde_auto_rx turns balloon FSK signals into symbols for rs41mod.",
+                      "https://github.com/drowe67/codec2"),
+                .init("dump978", "Cockpit Weather",
+                      "Decodes 978 MHz UAT ground uplinks for airport text reports and FIS-B weather radar.",
+                      "https://github.com/mutability/dump978"),
+                .init("vdlm2dec", "Aircraft Data Inbox",
+                      "Decodes VDL Mode 2 traffic. Skywave also builds an I/Q-input variant for SDRplay receivers.",
+                      "https://github.com/f00b4r0/vdlm2dec"),
+                .init("libacars", "Aircraft Data Inbox",
+                      "Interprets supported aviation message payloads from the VDL Mode 2 decoder.",
+                      "https://github.com/szpajder/libacars"),
+                .init("acarsdec", "ACARS Inbox",
+                      "Receives multiple VHF ACARS channels and sends decoded aircraft messages to Skywave.",
+                      "https://github.com/f00b4r0/acarsdec"),
+                .init("cJSON", "ACARS Inbox",
+                      "Supplies the JSON output routines used by the packaged acarsdec helper.",
+                      "https://github.com/DaveGamble/cJSON"),
+                .init("Pocket SDR", "GNSS Lab",
+                      "Runs pocket_trk to acquire and track GPS, Galileo, BeiDou, and GLONASS satellite signals.",
+                      "https://github.com/tomojitakasu/PocketSDR")
+            ])
+        ]
+        #if !SKYWAVE_WITHOUT_ATSC
+        groups.append(Self(name: "Broadcast TV", entries: [
+            .init("GNU Radio", "Broadcast TV · ATSC 1.0",
+                  "Its digital TV blocks turn the captured I/Q signal into an MPEG transport stream.",
+                  "https://www.gnuradio.org/"),
+            .init("Python", "Broadcast TV decoder runtime",
+                  "Runs Skywave’s ATSC flowgraph and decoder script.", "https://www.python.org/"),
+            .init("NumPy", "Broadcast TV decoder runtime",
+                  "Handles sample arrays and numeric processing in Skywave’s ATSC script.", "https://numpy.org/"),
+            .init("FFmpeg and FFprobe", "Broadcast TV playback and channel scan",
+                  "Discover programs in the transport stream and convert the selected program for playback.",
+                  "https://ffmpeg.org/")
+        ]))
+        #endif
+        groups.append(Self(name: "External equipment and data", entries: [
+            .init("Pi-Star / MMDVMHost", "Digital Voice Hotspot",
+                  "Runs on the hotspot. Skywave reads its dashboard and activity status over the local network.",
+                  "https://www.pistar.uk/"),
+        ]))
+        groups.append(Self(name: "Supporting libraries", entries: [
+            .init("VOLK", "GOES Satellite Weather",
+                  "Provides optimized numeric operations in the SatDump decoder runtime.", "https://www.libvolk.org/"),
+            .init("miniz", "FCC Radio Listings · Nearby",
+                  "Extracts the FCC’s license tables from the downloaded ZIP for local indexing.",
+                  "https://github.com/richgel999/miniz"),
+            .init("SQLite", "Radio directories and saved stations",
+                  "The macOS SQLite library powers offline FCC, FAA, and repeater lookups and stores pinned stations by profile.",
+                  "https://sqlite.org/"),
+            .init("Apple Speech", "NOAA Weather Radio · Live and saved transcripts",
+                  "Uses macOS SpeechAnalyzer to caption live broadcasts and transcribe saved radio audio on the Mac.",
+                  "https://developer.apple.com/documentation/speech/speechanalyzer")
+        ]))
+        return groups
+    }()
+}

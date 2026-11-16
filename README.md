@@ -62,6 +62,12 @@ APRS and weather fax decode inside Skywave. The development build also finds pro
 
 **Positioning → ACARS Inbox** receives VHF ACARS downlinks with the RTL-SDR or RSP2pro. It monitors seven channels together by default and can tune individual channels from the picker. To prepare the helper for Xcode and both installer editions, check out [acarsdec at `4f0e554`](https://github.com/f00b4r0/acarsdec/tree/4f0e5541240f930bc3b5d206e8a4033391120a5d) and [cJSON v1.7.19](https://github.com/DaveGamble/cJSON/tree/v1.7.19), then run `sh Tools/AviationData/build-acars.sh ACARSDEC_SOURCE CJSON_SOURCE .build/tools/acars`. The installer bundles the executable, source archives, and license notices.
 
+## Radio news and software credits
+
+At the bottom of Receiver Desk, **FCC and Radio News** opens two independent news windows. **FCC Daily Digest** shows the FCC’s EDOCS Recent Releases RSS feed and links to the dated Daily Digest archive. **ARRL News** uses ARRL’s own news RSS feed. Both windows refresh when opened and keep the last successful headlines available for offline reading.
+
+**Software Credits → Behind the Signal** shows the radio packages used by Skywave and the features that rely on them. Maintain the inventory in [RadioSoftwareCreditsView.swift](SkywaveSDR/RadioSoftwareCreditsView.swift) when adding, replacing, or removing a package or a feature that uses one.
+
 ## Build
 
 ```
@@ -89,9 +95,11 @@ swiftc -O -module-cache-path .build/module-cache SkywaveSDR/FMDemodulator.swift 
 
 ## NOAA Weather Radio
 
-In the sidebar, open **Weather → NOAA WX1–7** and choose a channel. Each button sets the frequency and NFM mode, and starts reception if stopped. The highlighted channel is the currently selected frequency in weather mode. The conventional marine/weather numbering is used: WX1 162.550, WX2 162.400, WX3 162.475, WX4 162.425, WX5 162.450, WX6 162.500, WX7 162.525 MHz. Source: https://www.weather.gov/mqt/nwrpg_basic_info
+In the sidebar, choose a **WX1–WX7** button under **Weather → NOAA Weather Radio**. Each channel opens its own window with a receiver picker and a **Listen** button. **Auto** prefers a spare receiver when it can tune the channel, so Receiver Desk can keep playing. Skywave listens to one NOAA channel at a time. The conventional numbering is WX1 162.550, WX2 162.400, WX3 162.475, WX4 162.425, WX5 162.450, WX6 162.500, and WX7 162.525 MHz. [NWS channel information](https://www.weather.gov/mqt/nwrpg_basic_info)
 
-These are seven shared frequencies, not seven transmitters guaranteed to be audible at your location. NOAA mode adds a 16 kHz RF channel filter, 32 kHz narrowband FM discriminator normalized to 5 kHz deviation, 3.2 kHz voice filtering, and 48 kHz dual-mono playback. Broadcast stereo/RDS processing is bypassed. To return to music, select Broadcast FM in Mode and enter an FM station frequency. SAME alert decoding, scanning and squelch are not implemented.
+While listening, turn on **Live Transcript** to read the broadcast as it plays. The newest words may change as Apple Speech gets more context. Transcription runs on the Mac on macOS 26 or later and may download the English speech model on first use.
+
+Choose **Record**, then **Stop & Save** to save a mono WAV under `~/Library/Application Support/Skywave SDR/Weather Radio`. If live captions were enabled during the recording, Skywave automatically transcribes the saved clip from start to finish and saves the text alongside the WAV. If the speech engine is busy with live captions, the recording transcript can finish after you turn captions off. Select a saved recording to play it, reveal it in Finder, or transcribe it manually. NOAA mode uses a 16 kHz RF channel filter, 32 kHz narrowband FM discriminator, and a 3.2 kHz voice filter.
 
 ## HD Radio / IBOC (FM)
 

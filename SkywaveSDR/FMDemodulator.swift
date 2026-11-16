@@ -17,12 +17,23 @@ struct FMDemodulator {
     init(mode: ReceiverMode = .broadcastFM, frequency: UInt32 = 0) {
         self.mode = mode
         narrow = NFMDemodulator(isAM: mode.isAM, narrow: mode.narrowVoice(at: frequency),
-                                 personal: mode.isPersonalFM, upperSideband: mode == .amateurUSB)
+                                 personal: mode.isPersonalFM, sideband: mode.sideband,
+                                 channelBandwidth: mode == .amateurAM ? mode.defaultDeskBandwidth(at: frequency) : nil)
     }
     private var narrow = NFMDemodulator()
     private var rds = RDSDecoder()
     var rdsInfo: RDSInfo { rds.info }
-    private let channel = taps(count: 161, cutoff: 100_000, rate: 2_048_000)
+    private static let defaultChannel = taps(count: 161, cutoff: 100_000, rate: 2_048_000)
+    private var channel = Self.defaultChannel
+
+    mutating func setDeskBandwidth(_ bandwidth: Int?) {
+        if mode == .broadcastFM {
+            channel = bandwidth.map { Self.taps(count: 161, cutoff: Double($0) / 2, rate: 2_048_000) }
+                ?? Self.defaultChannel
+        } else {
+            narrow.setDeskBandwidth(bandwidth)
+        }
+    }
     private var stereo = FMStereoDecoder()
     var forceMono: Bool { get { stereo.forceMono } set { stereo.forceMono = newValue } }
     var stereoLocked: Bool { mode == .broadcastFM && stereo.stereoLocked }
@@ -52,7 +63,7 @@ struct FMDemodulator {
                 let p = (position + 160 - k) % 161
                 i += channel[k] * iRing[p]; q += channel[k] * qRing[p]
             }
-            if mode == .weather || mode.isAM || mode.isPersonalFM || mode == .amateurUSB {
+            if mode == .weather || mode.isAM || mode.isPersonalFM || mode.sideband != nil {
                 output.append(contentsOf: narrow.push(i:i,q:q))
                 continue
             }
