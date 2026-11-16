@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <math.h>
 #include <pthread.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -211,8 +212,9 @@ static void event_callback(sdrplay_api_EventT event, sdrplay_api_TunerSelectT tu
 }
 
 static int start_stream(SkyRSP *receiver, uint32_t frequency, uint32_t sample_rate, int antenna,
-                        unsigned decimation, sdrplay_api_Bw_MHzT bandwidth, unsigned sample_bytes, int bias_t) {
-    int wideband = sample_bytes == 4 && decimation == 1;
+                        unsigned decimation, sdrplay_api_Bw_MHzT bandwidth, unsigned sample_bytes, int bias_t,
+                        bool aircraft) {
+    int wideband = sample_bytes == 4 && (decimation == 1 || aircraft);
     pthread_mutex_lock(&receiver->lock);
     receiver->head = receiver->count = 0;
     receiver->overload = 0;
@@ -237,6 +239,7 @@ static int start_stream(SkyRSP *receiver, uint32_t frequency, uint32_t sample_ra
     channel->ctrlParams.decimation.enable = decimation > 1;
     channel->ctrlParams.decimation.decimationFactor = decimation;
     channel->ctrlParams.decimation.wideBandSignal = 0;
+    channel->ctrlParams.adsbMode = aircraft ? sdrplay_api_ADSB_NO_DECIMATION_LOWPASS : sdrplay_api_ADSB_DECIMATION;
     channel->ctrlParams.agc.enable = sdrplay_api_AGC_50HZ;
     channel->rsp2TunerParams.antennaSel = antenna == 1 ? sdrplay_api_Rsp2_ANTENNA_B : sdrplay_api_Rsp2_ANTENNA_A;
     channel->rsp2TunerParams.amPortSel = antenna == 2 ? sdrplay_api_Rsp2_AMPORT_1 : sdrplay_api_Rsp2_AMPORT_2;
@@ -252,27 +255,34 @@ int sky_rsp_start(SkyRSP *receiver, uint32_t frequency, uint32_t sample_rate, in
     sdrplay_api_Bw_MHzT bandwidth = sdrplay_api_BW_1_536;
     if (decimation == 2) bandwidth = sdrplay_api_BW_0_600;
     if (decimation == 16) bandwidth = sdrplay_api_BW_0_200;
-    return start_stream(receiver, frequency, sample_rate, antenna, decimation, bandwidth, 2, 0);
+    return start_stream(receiver, frequency, sample_rate, antenna, decimation, bandwidth, 2, 0, false);
+}
+
+int sky_rsp_start_aircraft(SkyRSP *receiver, uint32_t frequency, uint32_t sample_rate, int antenna) {
+    // SDRplay's zero-IF ADS-B profile samples at 8 MS/s and decimates by four.
+    const unsigned decimation = 4;
+    return start_stream(receiver, frequency, sample_rate * decimation, antenna, decimation,
+                        sdrplay_api_BW_5_000, 4, 0, true);
 }
 
 int sky_rsp_start_tv(SkyRSP *receiver, uint32_t frequency, uint32_t sample_rate, int antenna) {
-    return start_stream(receiver, frequency, sample_rate, antenna, 1, sdrplay_api_BW_8_000, 4, 0);
+    return start_stream(receiver, frequency, sample_rate, antenna, 1, sdrplay_api_BW_8_000, 4, 0, false);
 }
 
 int sky_rsp_start_sensors(SkyRSP *receiver, uint32_t frequency, int antenna) {
     // The SDRplay API filters and decimates 2 MS/s to the decoder's 250 kS/s input.
-    return start_stream(receiver, frequency, 2000000, antenna, 8, sdrplay_api_BW_0_200, 4, 0);
+    return start_stream(receiver, frequency, 2000000, antenna, 8, sdrplay_api_BW_0_200, 4, 0, false);
 }
 
 int sky_rsp_start_gps(SkyRSP *receiver, uint32_t frequency, uint32_t sample_rate, int antenna, int bias_t) {
     sdrplay_api_Bw_MHzT bandwidth = sdrplay_api_BW_1_536;
     if (sample_rate >= 10000000) bandwidth = sdrplay_api_BW_8_000;
     else if (sample_rate >= 6000000) bandwidth = sdrplay_api_BW_5_000;
-    return start_stream(receiver, frequency, sample_rate, antenna, 1, bandwidth, 4, bias_t);
+    return start_stream(receiver, frequency, sample_rate, antenna, 1, bandwidth, 4, bias_t, false);
 }
 
 int sky_rsp_start_balloon(SkyRSP *receiver, uint32_t frequency, int antenna) {
-    return start_stream(receiver, frequency, 2304000, antenna, 16, sdrplay_api_BW_0_200, 4, 0);
+    return start_stream(receiver, frequency, 2304000, antenna, 16, sdrplay_api_BW_0_200, 4, 0, false);
 }
 
 int sky_rsp_set_gain(SkyRSP *receiver, int lna_state, int automatic_if, int if_reduction) {
@@ -362,6 +372,9 @@ int sky_rsp_discover(SkyRSPDevice *devices, unsigned capacity, unsigned *count) 
     (void)devices; (void)capacity; *count = 0; return SKY_RSP_NO_SDK;
 }
 int sky_rsp_open(const char *serial, SkyRSP **receiver) { (void)serial; *receiver = 0; return SKY_RSP_NO_SDK; }
+int sky_rsp_start_aircraft(SkyRSP *receiver, uint32_t frequency, uint32_t sample_rate, int antenna) {
+    (void)receiver; (void)frequency; (void)sample_rate; (void)antenna; return SKY_RSP_NO_SDK;
+}
 int sky_rsp_start_tv(SkyRSP *receiver, uint32_t frequency, uint32_t sample_rate, int antenna) {
     (void)receiver; (void)frequency; (void)sample_rate; (void)antenna; return SKY_RSP_NO_SDK;
 }

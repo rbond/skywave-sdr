@@ -576,7 +576,7 @@ struct ReceiverView: View {
     }
 
     private var foregroundActivityFrequency: UInt32? {
-        if session.externalReceiverName != nil { return session.externalReceiverFrequency }
+        if session.externalReceiverUsesListeningReceiver { return session.externalReceiverFrequency }
         return state.running && state.tunedFrequency > 0 ? state.tunedFrequency : nil
     }
 
@@ -825,10 +825,10 @@ struct ReceiverView: View {
         HStack {
             VStack(alignment: .leading, spacing: 3) {
                 Text(session.externalReceiverDevice.map { "\(name) · \($0.name)" } ?? name).font(.headline)
-                if session.listeningBusy { Text("Stop reception in that window to resume here.").font(.caption) }
+                if session.externalReceiverUsesListeningReceiver { Text("Stop reception in that window to resume here.").font(.caption) }
             }
             Spacer()
-            if !session.listeningBusy, let frequency = session.externalReceiverFrequency {
+            if !session.externalReceiverUsesListeningReceiver, let frequency = session.externalReceiverFrequency {
                 Text("\(frequencyText(frequency)) MHz").monospacedDigit()
             }
         }
@@ -1155,7 +1155,7 @@ struct ReceiverView: View {
     }
 
     private func receiverStatusBar(activity: ReceiverBarActivity?) -> some View {
-        let external = session.listeningBusy && session.externalReceiverName != nil
+        let external = session.externalReceiverUsesListeningReceiver
         let snapshot = activity?.snapshot ?? state
         let receiving = !external && (activity?.receiving
             ?? (snapshot.running && snapshot.tunedFrequency > 0 && !snapshot.spectrum.isEmpty))
@@ -1236,7 +1236,7 @@ struct ReceiverView: View {
         if let activity, case .noaaWeather = activity.band {
             receptionStatus = receiving ? "Receiving" : "Starting"
         } else {
-            receptionStatus = session.externalReceiverName != nil ? "In use" : activity != nil || session.listeningBusy ? "Scanning" : state.running ? "Receiving" : "Stopped"
+            receptionStatus = session.externalReceiverUsesListeningReceiver ? "In use" : activity != nil || session.listeningBusy ? "Scanning" : state.running ? "Receiving" : "Stopped"
         }
 
         return HStack(spacing: 10) {

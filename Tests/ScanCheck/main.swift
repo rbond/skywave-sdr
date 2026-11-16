@@ -633,6 +633,7 @@ private final class TestSweepConnection: IQReceiverConnection, @unchecked Sendab
 
         let wx1 = WeatherChannel.all[0]
         let weatherBand = ScanBand.noaaWeather(wx1.id)
+        let sensors = WeatherSensorReceiver.receiverOwner
         for deskReceiver in [rtl, rsp] {
             session.selectReceiver(deskReceiver.id)
             let digital = deskReceiver == rtl ? listening : scanner
@@ -649,10 +650,27 @@ private final class TestSweepConnection: IQReceiverConnection, @unchecked Sendab
             session.stopNOAAWeather(channelID: wx1.id)
             for _ in 0..<100 where session.noaaWeatherChannelID != nil { try? await Task.sleep(for: .milliseconds(10)) }
             precondition(!weather.running && digital.running && session.assignedReceiver(for: .ftDigital) == rtl)
+
+            precondition(session.receiverForExternalReception(sensors, requestedID: nil) == rsp)
+            precondition(session.receiverForExternalReception(sensors, requestedID: rtl.id) == nil)
+            precondition(session.receiverForExternalReception("Another decoder", requestedID: rsp.id) == nil)
+            let sensorReception = await session.releaseForExternalReceiver(sensors, frequency: 433_920_000)
+            precondition(sensorReception && session.externalReceiver(for: sensors) == rsp && digital.running)
+            precondition(session.externalReceiverUsesListeningReceiver == (deskReceiver == rsp))
+            session.stopFTListening()
+            for _ in 0..<100 where session.assignedReceiver(for: .ftDigital) != nil {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            precondition(!digital.running && session.scanning && session.externalReceiver(for: sensors) == rsp)
+            precondition(session.startFTListening(frequency: 14_074_000, receiverID: nil, antenna: nil) { _, _ in })
+            for _ in 0..<100 where !digital.running { try? await Task.sleep(for: .milliseconds(10)) }
+            session.restoreAfterExternalReceiver()
+            precondition(digital.running && session.assignedReceiver(for: .ftDigital) == rtl)
             session.stopFTListening()
             for _ in 0..<100 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
         }
         print("PASS: Digital Modes on RTL-SDR leaves SDRplay and its antenna input available for NOAA WX1")
+        print("PASS: Backyard Sensors and Digital Modes share separate receivers and stop independently")
         print("PASS: independent FM/AM scans, band monitor handoff, channel audio, native decoding, and helper leases")
     }
 

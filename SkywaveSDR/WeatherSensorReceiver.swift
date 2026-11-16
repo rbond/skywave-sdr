@@ -202,6 +202,8 @@ enum WeatherSensorPackets {
 
 @MainActor
 final class WeatherSensorReceiver: ObservableObject {
+    static let receiverOwner = "Backyard Weather Sensors"
+
     @Published private(set) var sensors: [WeatherSensorReading.Key: WeatherSensorSeries] = [:]
     @Published private(set) var status = "Choose your sensor’s frequency or load sample readings."
     @Published private(set) var busy = false
@@ -239,7 +241,7 @@ final class WeatherSensorReceiver: ObservableObject {
         problem = false
         stopRequested = false
         status = "Connecting to the USB receiver…"
-        let acquired = await session.releaseForExternalReceiver("Backyard Weather Sensors", receiverID: receiverID,
+        let acquired = await session.releaseForExternalReceiver(Self.receiverOwner, receiverID: receiverID,
                                                                 frequency: UInt32(band.rawValue))
         guard acquired else {
             finish("The USB receiver is busy or unavailable.", error: true)

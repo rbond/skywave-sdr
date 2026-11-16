@@ -89,6 +89,7 @@ struct ReceiverSetupView: View {
     }
 
     private func receiverRole(_ device: RadioDevice) -> String {
+        if session.externalReceiverDevice?.id == device.id { return session.externalReceiverName ?? "In use" }
         if session.backgroundScanReceiver?.id == device.id { return "Background scan" }
         if session.selectedDevice == device.id { return receiver.running ? "Listening" : "Selected for listening" }
         return "Available"

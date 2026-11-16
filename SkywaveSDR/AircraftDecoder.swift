@@ -66,15 +66,33 @@ struct AircraftSignalDecoder {
     private(set) var messageCount = 0
 
     mutating func ingest(_ bytes: [UInt8], now: Date) {
-        powers.removeAll(keepingCapacity: true)
-        powers.reserveCapacity(tail.count + bytes.count / 2)
-        powers.append(contentsOf: tail)
+        preparePowers(sampleCount: bytes.count / 2)
         for index in stride(from: 0, to: bytes.count - (bytes.count % 2), by: 2) {
             let i = Int(bytes[index]) - 128
             let q = Int(bytes[index + 1]) - 128
             powers.append(i * i + q * q)
         }
+        decodePowers(now: now)
+    }
 
+    mutating func ingestSigned16(_ bytes: UnsafeRawBufferPointer, now: Date) {
+        let count = bytes.count / 4
+        preparePowers(sampleCount: count)
+        for index in stride(from: 0, to: count * 4, by: 4) {
+            let i = Int(bytes.loadUnaligned(fromByteOffset: index, as: Int16.self))
+            let q = Int(bytes.loadUnaligned(fromByteOffset: index + 2, as: Int16.self))
+            powers.append(i * i + q * q)
+        }
+        decodePowers(now: now)
+    }
+
+    private mutating func preparePowers(sampleCount: Int) {
+        powers.removeAll(keepingCapacity: true)
+        powers.reserveCapacity(tail.count + sampleCount)
+        powers.append(contentsOf: tail)
+    }
+
+    private mutating func decodePowers(now: Date) {
         var cursor = 0
         while cursor + Self.frameSamples <= powers.count {
             if looksLikePreamble(at: cursor), readFrame(at: cursor) {

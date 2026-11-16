@@ -13,8 +13,13 @@ extension IQReceiverBackend {
     }
 }
 
+enum IQSampleFormat {
+    case unsigned8, signed16
+}
+
 protocol IQReceiverConnection: Sendable {
     func configure(frequency: UInt32, sampleRate: UInt32) throws
+    func configureAircraft(frequency: UInt32, sampleRate: UInt32) throws -> IQSampleFormat
     func applyDeskGain(_ settings: ReceiverGainSettings) throws
     var gainUpdatesDuringRead: Bool { get }
     var rtlTunerGains: [Int] { get }
@@ -34,6 +39,11 @@ extension IQReceiverConnection {
     var gainUpdatesDuringRead: Bool { true }
     var rtlTunerGains: [Int] { [] }
     var hardwareOverload: Bool? { nil }
+
+    func configureAircraft(frequency: UInt32, sampleRate: UInt32) throws -> IQSampleFormat {
+        try configure(frequency: frequency, sampleRate: sampleRate)
+        return .unsigned8
+    }
 
     func configureBroadcastTV(frequency: UInt32, sampleRate: UInt32) throws {
         throw RadioError.message("This receiver does not support wideband TV capture.")

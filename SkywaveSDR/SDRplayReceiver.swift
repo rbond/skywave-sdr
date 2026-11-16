@@ -71,7 +71,7 @@ final class SDRplayReceiver: IQReceiverBackend, @unchecked Sendable {
 
 private final class SDRplayConnection: IQReceiverConnection, @unchecked Sendable {
     private enum Capture {
-        case radio, television, sensors, balloon
+        case radio, aircraft, television, sensors, balloon
         case gps(biasT: Bool)
     }
     private let handle: OpaquePointer
@@ -107,6 +107,12 @@ private final class SDRplayConnection: IQReceiverConnection, @unchecked Sendable
         }
         try configure(frequency: frequency, sampleRate: sampleRate)
         capture = .television
+    }
+
+    func configureAircraft(frequency: UInt32, sampleRate: UInt32) throws -> IQSampleFormat {
+        try configure(frequency: frequency, sampleRate: sampleRate)
+        capture = .aircraft
+        return .signed16
     }
 
     var hardwareOverload: Bool? { sky_rsp_overload(handle) != 0 }
@@ -148,6 +154,7 @@ private final class SDRplayConnection: IQReceiverConnection, @unchecked Sendable
         let started: Int32
         switch capture {
         case .radio: started = sky_rsp_start(handle, frequency, sampleRate * decimation, antenna.rawValue, decimation)
+        case .aircraft: started = sky_rsp_start_aircraft(handle, frequency, sampleRate, antenna.rawValue)
         case .television: started = sky_rsp_start_tv(handle, frequency, sampleRate, antenna.rawValue)
         case .sensors: started = sky_rsp_start_sensors(handle, frequency, antenna.rawValue)
         case .gps(let biasT): started = sky_rsp_start_gps(handle, frequency, sampleRate, antenna.rawValue, biasT ? 1 : 0)

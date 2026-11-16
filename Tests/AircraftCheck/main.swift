@@ -25,6 +25,20 @@ let silence = [UInt8](repeating: 128, count: 640)
 let origin = Date(timeIntervalSince1970: 1_700_000_000)
 var decoder = AircraftSignalDecoder()
 
+let weakSignedIQ = identification.map { Int16($0 == 208 ? 700 : 0) }
+let quantizedIQ = weakSignedIQ.map { UInt8((Int($0) + 32_768) >> 8) }
+var quantizedDecoder = AircraftSignalDecoder()
+quantizedDecoder.ingest(quantizedIQ, now: origin)
+precondition(quantizedDecoder.messageCount == 0)
+
+var signedDecoder = AircraftSignalDecoder()
+Array(weakSignedIQ.prefix(188)).withUnsafeBytes { signedDecoder.ingestSigned16($0, now: origin) }
+precondition(signedDecoder.messageCount == 0)
+Array(weakSignedIQ.dropFirst(188)).withUnsafeBytes { signedDecoder.ingestSigned16($0, now: origin) }
+precondition(signedDecoder.messageCount == 1)
+precondition(signedDecoder.tracks(now: origin).first?.callsign == "KLM1023")
+print("PASS: native signed I/Q decodes a weak ADS-B packet lost by the 8-bit conversion")
+
 decoder.ingest(silence + Array(odd.prefix(188)), now: origin)
 precondition(decoder.messageCount == 0)
 decoder.ingest(Array(odd.dropFirst(188)) + silence, now: origin)

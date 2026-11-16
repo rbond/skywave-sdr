@@ -215,12 +215,13 @@ final class RadioSession: ObservableObject {
     private var concurrentTask: Task<Void, Never>?
     private var restoreDeskPlayback = true
     @Published private(set) var backgroundScanReceiver: RadioDevice?
-    var scanning: Bool { primaryScanning || concurrentReception != nil }
+    var scanning: Bool { primaryScanning || concurrentReception != nil || externalReceiverDevice != nil }
     var assignedReceiver: RadioDevice? {
-        primaryScanning ? backgroundScanReceiver ?? listeningReceiver : concurrentReception?.receiver
+        primaryScanning ? backgroundScanReceiver ?? listeningReceiver : concurrentReception?.receiver ?? externalReceiverDevice
     }
     var listeningBusy: Bool {
-        (primaryScanning && backgroundScanReceiver == nil) || concurrentReception?.usesSpareReceiver == false
+        (primaryScanning && backgroundScanReceiver == nil) || concurrentReception?.usesSpareReceiver == false ||
+            externalReceiverUsesListeningReceiver
     }
     @Published var activeBand: ScanBand?
     var receiverActivities: [ScanBand] { [activeBand, concurrentReception?.band].compactMap { $0 } }
@@ -368,6 +369,10 @@ final class RadioSession: ObservableObject {
                usesSpareReceiver == concurrentReception.usesSpareReceiver || device.id == concurrentReception.receiver.id {
                 return false
             }
+            if let externalReceiverDevice,
+               usesSpareReceiver != externalReceiverUsesListeningReceiver || device.id == externalReceiverDevice.id {
+                return false
+            }
             return compatible(device)
         }
     }
@@ -375,6 +380,9 @@ final class RadioSession: ObservableObject {
     private func canScheduleDigitalReception(_ band: ScanBand) -> Bool {
         if !scanning { return true }
         if primaryScanning && activeBand == nil { return false }
+        if externalReceiverDevice != nil, externalReceiverName != WeatherSensorReceiver.receiverOwner || band != .ftDigital {
+            return false
+        }
         return receiverActivities.allSatisfy { band.canListenAlongside($0) }
     }
 
@@ -414,8 +422,11 @@ final class RadioSession: ObservableObject {
     }()
     private var task: Task<Void,Never>?
     @Published private(set) var externalReceiverName: String?
-    @Published private(set) var externalReceiverDevice: RadioDevice?
+    @Published private(set) var externalReceiverDevice: RadioDevice? {
+        didSet { if !scanning { restoreDeskPlayback = true } }
+    }
     @Published private(set) var externalReceiverFrequency: UInt32?
+    private(set) var externalReceiverUsesListeningReceiver = false
     private var externalReceiverRestore: (() -> Void)?
 
     func externalReceiver(for name: String) -> RadioDevice? {
@@ -429,16 +440,23 @@ final class RadioSession: ObservableObject {
         return try radio.rtlDeviceIndex(for: device.id)
     }
 
+    func receiverForExternalReception(_ name: String, requestedID: UInt32?,
+                                      compatible: (RadioDevice) -> Bool = { _ in true }) -> RadioDevice? {
+        guard externalReceiverDevice == nil,
+              !scanning || (name == WeatherSensorReceiver.receiverOwner && receiverActivities == [.ftDigital]) else { return nil }
+        return receiverForAvailableService(requestedID, compatible: compatible)
+    }
+
     func releaseForExternalReceiver(_ name: String, receiverID: UInt32? = nil,
                                     frequency: UInt32? = nil,
                                     compatible: (RadioDevice) -> Bool = { _ in true }) async -> Bool {
-        guard !scanning, !Task.isCancelled, let device = receiverForService(receiverID, compatible: compatible) else { return false }
+        guard !Task.isCancelled, let device = receiverForExternalReception(name, requestedID: receiverID,
+                                                                          compatible: compatible) else { return false }
         let saved = radio.settings()
         let foreground = device.id == listeningReceiver?.id
-        primaryScanning = true
+        externalReceiverUsesListeningReceiver = foreground
         externalReceiverName = name
         externalReceiverDevice = device
-        backgroundScanReceiver = foreground ? nil : device
         externalReceiverRestore = { [radio] in
             guard foreground, saved.running else { return }
             radio.tune(saved.frequency, mode: saved.mode)
@@ -470,10 +488,9 @@ final class RadioSession: ObservableObject {
         if let name = externalReceiverName { SkywaveLog.event(.decoder, "\(name) released its receiver.") }
         if restoreDeskPlayback { restore() }
         externalReceiverName = nil
-        externalReceiverDevice = nil
         externalReceiverFrequency = nil
-        backgroundScanReceiver = nil
-        primaryScanning = false
+        externalReceiverUsesListeningReceiver = false
+        externalReceiverDevice = nil
     }
 
     @Published private(set) var wsprReceiverStatus = "Choose an amateur band and start listening."

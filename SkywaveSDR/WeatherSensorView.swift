@@ -23,7 +23,9 @@ struct WeatherSensorView: View {
     }
 
     private var decoder: URL? { WeatherSensorReceiver.executable(preferredPath: decoderPath) }
-    private var device: RadioDevice? { session.receiverForService(receiverChoice.requestedID) { _ in true } }
+    private var device: RadioDevice? {
+        session.receiverForExternalReception(WeatherSensorReceiver.receiverOwner, requestedID: receiverChoice.requestedID)
+    }
 
     private var stations: [WeatherSensorSeries] {
         receiver.sensors.values.filter { $0.id.band == band }
@@ -136,7 +138,7 @@ struct WeatherSensorView: View {
                 }
                 .disabled(receiver.busy)
                 if receiver.busy {
-                    if session.externalReceiverName == "Backyard Weather Sensors" {
+                    if session.externalReceiverName == WeatherSensorReceiver.receiverOwner {
                         Button("Stop", systemImage: "stop.fill", action: receiver.stop)
                     } else {
                         ProgressView().controlSize(.small)
@@ -155,24 +157,24 @@ struct WeatherSensorView: View {
                         }
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(decoder == nil || device == nil || session.scanning)
+                    .disabled(decoder == nil || device == nil)
                 }
             }
             HStack(spacing: 14) {
-                ServiceReceiverPicker(session: session, choice: $receiverChoice,
-                                      assigned: session.externalReceiver(for: "Backyard Weather Sensors"))
-                if (session.externalReceiver(for: "Backyard Weather Sensors") ?? device)?.family == .sdrplay {
-                    Picker("Input", selection: $antenna) {
-                        Text("Antenna A").tag(ReceiverAntenna.a)
-                        Text("Antenna B").tag(ReceiverAntenna.b)
-                    }
-                    .fixedSize()
-                    .disabled(receiver.busy)
+                let assigned = session.externalReceiver(for: WeatherSensorReceiver.receiverOwner)
+                ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned)
+                if (assigned ?? device)?.family == .sdrplay {
+                    SDRplayAntennaPicker(antenna: $antenna)
+                        .pickerStyle(.menu)
+                        .disabled(receiver.busy)
                 }
             }
-            if let otherReceiver = session.externalReceiverName, otherReceiver != "Backyard Weather Sensors" {
+            if let otherReceiver = session.externalReceiverName, otherReceiver != WeatherSensorReceiver.receiverOwner {
                 Label("\(otherReceiver) is using the USB receiver.", systemImage: "exclamationmark.circle")
                     .foregroundStyle(.orange)
+            } else if !receiver.busy, !receiver.problem, session.scanning, device == nil {
+                Label("Choose an available receiver to listen for sensors.", systemImage: "info.circle")
+                    .foregroundStyle(.secondary)
             } else {
                 Label(receiver.status, systemImage: receiver.problem ? "exclamationmark.circle" : "info.circle")
                     .foregroundStyle(receiver.problem ? .orange : .secondary)

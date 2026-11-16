@@ -313,9 +313,17 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                     lock.unlock()
                     if quit { break }
                     let inputRate = currentMode.radioRate
-                    stage = "configuring \(currentMode.rawValue)"
-                    try connection.configure(frequency: tuned + currentMode.tunerOffset, sampleRate: inputRate)
                     let isAircraft = currentMode == .adsb
+                    let center = tuned + currentMode.tunerOffset
+                    stage = "configuring \(currentMode.rawValue)"
+                    let aircraftFormat: IQSampleFormat?
+                    if isAircraft {
+                        aircraftFormat = try connection.configureAircraft(frequency: center, sampleRate: inputRate)
+                    } else {
+                        try connection.configure(frequency: center, sampleRate: inputRate)
+                        aircraftFormat = nil
+                    }
+                    let signedAircraftIQ = aircraftFormat == .signed16
                     let isAIS = currentMode == .ais
                     let hasAudio = !isAircraft && !isAIS
                     lock.lock()
@@ -395,7 +403,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                         let bandwidth = deskControlsSuspended ? nil : deskBandwidths[currentMode.rawValue]
                         lock.unlock()
                         if shouldCancel { return false }
-                        guard length >= 2048, length % 2 == 0 else { return true }
+                        guard length >= 2048, length % (signedAircraftIQ ? 4 : 2) == 0 else { return true }
                         if gain != appliedGain {
                             if !connection.gainUpdatesDuringRead {
                                 gainAfterRead = gain
@@ -408,10 +416,15 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                             decoder.setDeskBandwidth(bandwidth)
                         }
                         let receivedAt = audioTap.map { _ in Date() }
-                        let bytes = Array(UnsafeBufferPointer(start:pointer,count:length))
+                        let buffer = UnsafeBufferPointer(start: pointer, count: length)
+                        let bytes = signedAircraftIQ ? [] : Array(buffer)
                         if !hasAudio {
                             let now = Date()
-                            aircraft?.ingest(bytes, now: now)
+                            if signedAircraftIQ {
+                                aircraft?.ingestSigned16(UnsafeRawBufferPointer(buffer), now: now)
+                            } else {
+                                aircraft?.ingest(bytes, now: now)
+                            }
                             ais?.ingest(bytes, now: now)
                             if now.timeIntervalSince(lastFrame) >= 0.2 {
                                 let tracks = aircraft?.tracks(now: now) ?? []
@@ -419,7 +432,10 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                                 let vessels = ais?.tracks(now: now) ?? []
                                 let aisCount = ais?.messageCount ?? 0
                                 let channels = ais?.channelCounts ?? [0, 0]
-                                let spectrum = Self.spectrum(bytes)
+                                // The display uses 8-bit I/Q. Keep the native sample precision for pulse detection.
+                                let spectrum = Self.spectrum(signedAircraftIQ
+                                    ? stride(from: 1, to: length, by: 2).map { buffer[$0] ^ 0x80 }
+                                    : bytes)
                                 update {
                                     $0.aircraft = tracks
                                     $0.aircraftMessages = count
