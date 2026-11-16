@@ -2,17 +2,31 @@ import AppKit
 import AVFoundation
 import Combine
 import SwiftUI
+import UserNotifications
 
 struct WeatherRadioView: View {
+    private enum Page: String, CaseIterable {
+        case recordings = "Recordings"
+        case alerts = "Alerts"
+    }
+
     @ObservedObject var session: RadioSession
-    let channel: WeatherChannel
-    @Environment(\.openWindow) private var openWindow
+    @Binding var channel: WeatherChannel
+    @AppStorage("WeatherRadioAlertHistory") private var alertHistory = Data()
+    @AppStorage("WeatherRadioAlertAreas") private var alertAreas = ""
+    @AppStorage("WeatherRadioAlertNotifications") private var alertNotifications = false
+    @AppStorage("WeatherRadioRecordAlerts") private var recordAlerts = false
+    @State private var page = Page.recordings
+    @State private var alerts: [WeatherRadioAlert] = []
+    @State private var alertReceptionID: UUID?
+    @State private var alertRecordingLimit: Task<Void, Never>?
     @State private var receiverChoice = ServiceReceiverChoice()
     @State private var antenna = ReceiverAntenna.a
     @State private var capture = WeatherRadioCapture()
-    @State private var recording = false
+    @State private var recordingChannel: WeatherChannel?
     @State private var saving = false
     @State private var awaitingReceiver = false
+    @State private var retuneReceiver: RadioDevice?
     @State private var receiverStatus: String?
     @State private var clips: [WeatherRadioRecording] = []
     @State private var selection: String?
@@ -31,12 +45,17 @@ struct WeatherRadioView: View {
     @State private var livePartial = ""
     @State private var error: String?
 
-    private var listening: Bool { session.activeBand == .noaaWeather(channel.id) }
+    private var listening: Bool { session.noaaWeatherChannelID == channel.id }
+    private var assignedReceiver: RadioDevice? {
+        session.noaaWeatherChannelID.flatMap { session.assignedReceiver(for: .noaaWeather($0)) }
+    }
+    private var recording: Bool { recordingChannel != nil }
     private var receiver: RadioDevice? {
-        session.receiverForTuning(channel.frequency, mode: .weather, requestedID: receiverChoice.requestedID, antenna: antenna)
+        session.receiverForDigitalReception(.noaaWeather(channel.id), frequency: channel.frequency, mode: .weather,
+                                             requestedID: receiverChoice.requestedID, antenna: antenna)
     }
     private var selectedClip: WeatherRadioRecording? { clips.first { $0.id == selection } }
-    private var backgroundAudio: Bool { listening && session.backgroundScanReceiver != nil }
+    private var backgroundAudio: Bool { listening && session.usesSpareReceiver(for: .noaaWeather(channel.id)) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -46,9 +65,20 @@ struct WeatherRadioView: View {
                 Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
                     .font(.callout)
             }
-            HSplitView {
-                recordingsPane.frame(minWidth: 210, idealWidth: 240)
-                transcriptPane.frame(minWidth: 285)
+            Picker("Weather Radio", selection: $page) {
+                ForEach(Page.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            switch page {
+            case .recordings:
+                HSplitView {
+                    recordingsPane.frame(minWidth: 210, idealWidth: 240)
+                    transcriptPane.frame(minWidth: 285)
+                }
+            case .alerts:
+                WeatherRadioAlertsView(alerts: alerts, listening: listening, areaFilter: $alertAreas,
+                                       notifications: $alertNotifications, recordAlerts: $recordAlerts)
             }
         }
         .padding(20)
@@ -56,6 +86,7 @@ struct WeatherRadioView: View {
         .navigationTitle("NOAA \(channel.name) · \(channel.frequencyLabel) MHz")
         .onAppear {
             antenna = session.selectedAntenna == .b ? .b : .a
+            alerts = (try? JSONDecoder().decode([WeatherRadioAlert].self, from: alertHistory)) ?? []
             reloadRecordings()
         }
         .onChange(of: selection, initial: true) { _, _ in
@@ -65,8 +96,17 @@ struct WeatherRadioView: View {
         .onReceive(Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()) { _ in
             if let player, !player.isPlaying { stopPlayback() }
         }
-        .onChange(of: listening) { _, receiving in
-            if !receiving && awaitingReceiver {
+        .onChange(of: channel.id) { _, _ in channelChanged() }
+        .onChange(of: session.noaaWeatherChannelID) { previous, current in
+            if previous != nil, current == nil {
+                alertReceptionID = nil
+                if let receiver = retuneReceiver {
+                    retuneReceiver = nil
+                    awaitingReceiver = false
+                    startReception(continuingOn: receiver)
+                    return
+                }
+                guard awaitingReceiver else { return }
                 receiverStatus = session.noaaWeatherStatus
                 awaitingReceiver = false
                 finishRecording()
@@ -93,15 +133,15 @@ struct WeatherRadioView: View {
                     else { startReception() }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!listening && (session.scanning || receiver == nil))
+                .disabled(!listening && receiver == nil)
             }
             HStack(spacing: 7) {
                 ForEach(WeatherChannel.all) { option in
-                    Button(option.name) { openWindow(id: "noaa-wx", value: option.id) }
+                    Button(option.name) { channel = option }
                         .buttonStyle(.bordered)
                         .tint(option.id == channel.id ? .accentColor : .secondary)
                         .disabled(option.id == channel.id)
-                        .help("Open \(option.name) at \(option.frequencyLabel) MHz")
+                        .help("Select \(option.name) at \(option.frequencyLabel) MHz")
                 }
             }
         }
@@ -112,7 +152,7 @@ struct WeatherRadioView: View {
     private var receiverControls: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
-                let assigned = listening ? session.assignedReceiver : nil
+                let assigned = assignedReceiver
                 ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned) { device in
                     session.receptionIssue(channel.frequency, mode: .weather, receiver: device, antenna: antenna) == nil
                 }
@@ -130,7 +170,10 @@ struct WeatherRadioView: View {
                 Spacer()
                 if #available(macOS 26.0, *) {
                     Toggle("Live Transcript", isOn: Binding(get: { liveEnabled }, set: { enabled in
-                        if enabled { startLiveTranscript() }
+                        if enabled {
+                            page = .recordings
+                            startLiveTranscript()
+                        }
                         else { stopLiveTranscript() }
                     }))
                     .toggleStyle(.button)
@@ -138,7 +181,10 @@ struct WeatherRadioView: View {
                 }
                 Button(recording ? "Stop & Save" : "Record", systemImage: recording ? "stop.circle" : "record.circle") {
                     if recording { finishRecording() }
-                    else { beginRecording() }
+                    else {
+                        page = .recordings
+                        beginRecording()
+                    }
                 }
                 .disabled(!recording && (!listening || saving))
             }
@@ -146,11 +192,12 @@ struct WeatherRadioView: View {
     }
 
     private var statusLine: String {
-        if recording { return "Recording \(channel.name) to WAV" }
+        if let recordingChannel { return "Recording \(recordingChannel.name) to WAV" }
         if saving { return "Saving recording…" }
+        if retuneReceiver != nil { return "Switching to \(channel.name)…" }
         if listening { return session.noaaWeatherStatus }
-        if case .noaaWeather(let other) = session.activeBand { return "WX\(other) is listening in another window." }
-        if session.scanning { return "The receiver is in use by another tool." }
+        if let other = session.noaaWeatherChannelID { return "Stopping WX\(other)…" }
+        if session.scanning && receiver == nil { return "Choose a free receiver to listen to \(channel.name)." }
         if let receiverStatus { return receiverStatus }
         return receiver == nil ? "Connect a compatible receiver to listen." : "Ready to listen on \(channel.frequencyLabel) MHz."
     }
@@ -268,52 +315,149 @@ struct WeatherRadioView: View {
         }
     }
 
-    private func startReception() {
-        guard let receiver else { return }
+    private func channelChanged() {
+        stopPlayback()
+        alertReceptionID = nil
+        receiverChoice.interruption = nil
+        receiverStatus = nil
+        error = nil
+        selection = nil
+        transcript = ""
+        showLive = false
+        liveParagraphs = []
+        livePartial = ""
+        liveEnabled = false
+        liveTask?.cancel()
+        finishRecording()
+        reloadRecordings()
+
+        if awaitingReceiver, let activeChannel = session.noaaWeatherChannelID,
+           activeChannel != channel.id, let assigned = assignedReceiver {
+            retuneReceiver = assigned
+            session.stopNOAAWeather(channelID: activeChannel)
+        }
+    }
+
+    private func startReception(continuingOn priorReceiver: RadioDevice? = nil) {
+        let selected = channel
+        let receiver = session.receiverForDigitalReception(.noaaWeather(selected.id), frequency: selected.frequency,
+                                                           mode: .weather, requestedID: priorReceiver?.id ?? receiverChoice.requestedID,
+                                                           antenna: antenna)
+        guard let receiver else {
+            receiverStatus = "Choose a compatible receiver to listen to \(selected.name)."
+            return
+        }
         let input = antenna
-        receiverChoice.run(on: receiver, session: session) { id in
+        receiverChoice.run(on: receiver, session: session, continuing: priorReceiver != nil) { id in
+            guard channel.id == selected.id else { return }
             stopPlayback()
             receiverStatus = nil
-            error = nil
+            if priorReceiver == nil { error = nil }
             let capture = capture
             let liveAudio = liveAudio
-            awaitingReceiver = session.startNOAAWeather(channel, receiverID: id, antenna: input) { samples, _ in
+            let decoder = SAMEDecoder()
+            let receptionID = UUID()
+            alertReceptionID = receptionID
+            awaitingReceiver = session.startNOAAWeather(selected, receiverID: id, antenna: input) { samples, receivedAt in
                 capture.append(samples)
                 liveAudio.append(samples)
+                let events = decoder.ingest(samples)
+                guard !events.isEmpty else { return }
+                Task { @MainActor in
+                    guard alertReceptionID == receptionID else { return }
+                    for event in events { handleAlert(event, source: selected, receivedAt: receivedAt) }
+                }
             }
-            if !awaitingReceiver { receiverStatus = session.noaaWeatherStatus }
+            if !awaitingReceiver {
+                alertReceptionID = nil
+                receiverStatus = session.noaaWeatherStatus
+            }
         }
     }
 
     private func stopReception() {
+        alertReceptionID = nil
+        retuneReceiver = nil
+        awaitingReceiver = false
         finishRecording()
         stopLiveTranscript()
-        session.stopNOAAWeather(channel)
+        if let activeChannel = session.noaaWeatherChannelID {
+            receiverStatus = "Reception stopped."
+            session.stopNOAAWeather(channelID: activeChannel)
+        }
     }
 
-    private func beginRecording() {
+    private func handleAlert(_ event: SAMEDecoder.Event, source: WeatherChannel, receivedAt: Date) {
+        guard case .alert(let header) = event else {
+            if alertRecordingLimit != nil { finishRecording() }
+            return
+        }
+        let alert = WeatherRadioAlert(header: header, channelID: source.id, receivedAt: receivedAt)
+        guard !alerts.contains(where: {
+            $0.channelID == source.id && $0.header.raw == header.raw && $0.issuedAt == alert.issuedAt
+        }) else { return }
+        alerts.insert(alert, at: 0)
+        if alerts.count > 200 { alerts.removeLast() }
+        if let data = try? JSONEncoder().encode(alerts) { alertHistory = data }
+
+        guard !header.isTest, let expiration = alert.expiresAt, expiration > receivedAt,
+              let areas = WeatherRadioAlert.areaCodes(alertAreas), header.matches(areas) else { return }
+        if recordAlerts && !recording && !saving {
+            beginRecording(automatic: true)
+        }
+        if alertNotifications { notify(alert) }
+    }
+
+    private func notify(_ alert: WeatherRadioAlert) {
+        Task {
+            let center = UNUserNotificationCenter.current()
+            guard await center.notificationSettings().authorizationStatus == .authorized else { return }
+            let content = UNMutableNotificationContent()
+            content.title = alert.header.title
+            content.body = "NOAA WX\(alert.channelID) · SAME areas \(alert.header.areas.joined(separator: ", "))"
+            content.threadIdentifier = "weather-radio-alerts"
+            do {
+                try await center.add(UNNotificationRequest(identifier: alert.id.uuidString, content: content, trigger: nil))
+            } catch {
+                SkywaveLog.failure(.app, "Weather radio notification delivery failed.", error)
+            }
+        }
+    }
+
+    private func beginRecording(automatic: Bool = false) {
         error = nil
         do {
             try capture.start(channel: channel)
-            recording = true
-            transcribeRecording = liveEnabled
+            recordingChannel = channel
+            transcribeRecording = liveEnabled || automatic
+            if automatic {
+                alertRecordingLimit = Task {
+                    do { try await Task.sleep(for: .seconds(180)) }
+                    catch { return }
+                    finishRecording()
+                }
+            }
         } catch {
             self.error = "Couldn’t start recording. \(error.localizedDescription)"
         }
     }
 
     private func finishRecording() {
-        guard recording else { return }
+        guard let recordingChannel else { return }
+        alertRecordingLimit?.cancel()
+        alertRecordingLimit = nil
         let shouldTranscribe = transcribeRecording
         transcribeRecording = false
-        recording = false
+        self.recordingChannel = nil
         saving = true
         Task {
             defer { saving = false }
             do {
                 let saved = try await capture.finish()
-                reloadRecordings()
-                selection = saved.recording.id
+                if channel.id == recordingChannel.id {
+                    reloadRecordings()
+                    selection = saved.recording.id
+                }
                 if let warning = saved.warning { error = "Saved the audio received before a recording error. \(warning)" }
                 if shouldTranscribe, #available(macOS 26.0, *) {
                     pendingTranscripts.append(saved.recording)
@@ -390,6 +534,7 @@ struct WeatherRadioView: View {
     @available(macOS 26.0, *)
     private func startLiveTranscript() {
         guard liveTask == nil, listening else { return }
+        let channelID = channel.id
         error = nil
         showLive = true
         liveEnabled = true
@@ -407,9 +552,11 @@ struct WeatherRadioView: View {
             }
             do {
                 try await WeatherRadioSpeech.transcribeLive(audio: liveAudio) {
+                    guard !Task.isCancelled, channel.id == channelID else { return }
                     liveReady = true
                     transcribeNextClip()
                 } update: { text, final in
+                    guard !Task.isCancelled, channel.id == channelID else { return }
                     livePartial = final ? "" : text
                     if final && !text.isEmpty {
                         liveParagraphs.append(text)

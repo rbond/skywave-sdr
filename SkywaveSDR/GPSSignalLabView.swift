@@ -160,9 +160,11 @@ struct GPSSignalLabView: View {
         if let clock = receiver.utcClock {
             TimelineView(.periodic(from: .now, by: 0.25)) { _ in
                 let now = ContinuousClock.now
+                let macTime = Date.now
                 let source = clock.satellite.map { "\($0) · satellite time" } ?? "UTC from the position fix"
                 let holdover = !receiver.busy || !clock.isFresh(at: now)
-                utcRow(clock.text(at: now), detail: holdover ? "Running from last update · " + source : source)
+                utcRow(clock.text(at: now), detail: holdover ? "Running from last update · " + source : source,
+                       macOffset: holdover ? nil : clock.offsetFromMac(at: now, macTime: macTime))
             }
         } else {
             utcSnapshot
@@ -184,10 +186,28 @@ struct GPSSignalLabView: View {
         return utcRow(time, detail: detail)
     }
 
-    private func utcRow(_ time: String?, detail: String) -> some View {
+    private func utcRow(_ time: String?, detail: String, macOffset: TimeInterval? = nil) -> some View {
         HStack(spacing: 14) {
             Label("Satellite UTC", systemImage: "clock").font(.headline)
             Text(time ?? "—").font(.title2.monospacedDigit().bold()).textSelection(.enabled)
+            if let macOffset {
+                let milliseconds = Int((macOffset * 1_000).rounded())
+                HStack(spacing: 4) {
+                    Text("≈ \(milliseconds > 0 ? "+" : "")\(milliseconds) ms vs Mac")
+                        .font(.callout.monospacedDigit())
+                    Image(systemName: "info.circle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+                .fixedSize()
+                .help("""
+                    Skywave starts counting from the decoded satellite timestamp when it reads the decoder output. \
+                    Receiver buffering and decoding add delay, and Skywave checks for new output about every 350 ms. \
+                    A reading of −200 ms could come entirely from those delays, even if the Mac is right on UTC. \
+                    A positive value means Skywave’s satellite time estimate is ahead of the Mac’s clock.
+                    """)
+            }
             Text(detail).font(.caption).foregroundStyle(.secondary)
             Spacer()
         }

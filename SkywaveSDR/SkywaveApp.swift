@@ -30,9 +30,10 @@ struct SkywaveApp: App {
     @StateObject private var session = RadioSession()
     @StateObject private var fccRefresh = FCCIndexRefreshController()
     @StateObject private var repeaterDirectory = AmateurRepeaterDirectory()
+    @State private var noaaChannel = WeatherChannel.all[0]
     var body: some Scene {
         Window("Skywave SDR", id:"receiver") {
-            ReceiverView(session: session, spaceWeatherAlerts: appDelegate.spaceWeatherAlerts)
+            ReceiverView(session: session, spaceWeatherAlerts: appDelegate.spaceWeatherAlerts, noaaChannel: $noaaChannel)
         }
             .defaultSize(width: 1100, height: 760)
             .commands {
@@ -57,11 +58,9 @@ struct SkywaveApp: App {
             .defaultSize(width: 1050, height: 760)
         Window("Marine Warning Inbox", id: "navtex-inbox") { NAVTEXInboxView(session: session) }
             .defaultSize(width: 960, height: 700)
-        WindowGroup("NOAA Weather Radio", id: "noaa-wx", for: Int.self) { $channelID in
-            if let channel = WeatherChannel.all.first(where: { $0.id == channelID }) {
-                WeatherRadioView(session: session, channel: channel)
-            }
-        } defaultValue: { 1 }
+        Window("NOAA Weather Radio", id: "noaa-wx") {
+            WeatherRadioView(session: session, channel: $noaaChannel)
+        }
             .defaultSize(width: 790, height: 590)
         Window("Weather Balloon Tracker", id: "balloon-tracker") { BalloonTrackerView(session: session) }
             .defaultSize(width: 1080, height: 760)
@@ -163,6 +162,7 @@ struct SkywaveApp: App {
 struct ReceiverView: View {
     @ObservedObject var session: RadioSession
     let spaceWeatherAlerts: SpaceWeatherAlerts
+    @Binding var noaaChannel: WeatherChannel
     @Environment(\.openWindow) private var openWindow
     private var radio: any ScanRadio { session.radio }
     @State private var state = RadioSnapshot()
@@ -172,6 +172,12 @@ struct ReceiverView: View {
     @State private var waterfallPin: PinnedStation?
     @State private var waterfallZoom = 1.0
     @State private var spectrumDisplay = SpectrumDisplay.live
+    @State private var liveBandExpanded = true
+    @State private var collapsedSidebarSections: Set<String> = []
+    @State private var spectrumTrace = ReceiverSpectrumTrace()
+    @State private var cpuMeter = ProcessCPUMeter()
+    @AppStorage("ReceiverDeskSpectrumRange") private var spectrumRange = SpectrumLevelRange.automatic
+    @AppStorage("ReceiverDeskSpectrumSmoothing") private var spectrumSmoothing = SpectrumSmoothing.raw
 
     private enum SpectrumDisplay: String, CaseIterable {
         case live = "Live Spectrum & Waterfall"
@@ -181,6 +187,22 @@ struct ReceiverView: View {
     private struct FrozenWaterfall {
         let snapshot: RadioSnapshot
         let rows: [[Float]]
+    }
+
+    private struct ReceiverBarActivity {
+        let band: ScanBand
+        let receiver: RadioDevice?
+        let snapshot: RadioSnapshot
+
+        var receiving: Bool {
+            guard snapshot.running, snapshot.tunedFrequency > 0, !snapshot.spectrum.isEmpty else { return false }
+            if case .noaaWeather(let channel) = band {
+                return snapshot.mode == .weather && WeatherChannel.all.contains {
+                    $0.id == channel && $0.frequency == snapshot.tunedFrequency
+                }
+            }
+            return true
+        }
     }
     @State private var forceMono = false
     @State private var hdProgram: UInt32 = 0
@@ -208,12 +230,15 @@ struct ReceiverView: View {
     }
 
     var body: some View {
+        let activity = receiverBarActivity
         VStack(spacing: 0) {
+            receiverPickerBar(activity: activity)
+            Divider()
             HStack(spacing: 0) {
                 sidebar
                 Divider()
                 VStack(alignment: .leading, spacing: 12) {
-                    if let band = session.activeBand { scanBanner(band) }
+                    ForEach(session.receiverActivities, id: \.self) { band in scanBanner(band) }
                     if let name = session.externalReceiverName { externalReceiverBanner(name) }
                     LocationProfileControls(session: session)
                     pinnedSection
@@ -225,9 +250,9 @@ struct ReceiverView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             Divider()
-            statusBar
+            receiverStatusBar(activity: activity)
         }
-        .frame(minWidth: 900, minHeight: signalControlsExpanded && spectrumDisplay == .live ? 750 : 680)
+        .frame(minWidth: 900, minHeight: signalControlsExpanded && liveBandExpanded && spectrumDisplay == .live ? 750 : 680)
         .preferredColorScheme(.dark)
         .sheet(item: $pinToEdit) { station in
             PinnedStationEditor(session: session, station: station)
@@ -257,6 +282,10 @@ struct ReceiverView: View {
         }
         .onDisappear { session.receiverDeskClosed() }
         .onChange(of: session.activeProfileID) { _, _ in pinRemovalError = nil }
+        .onChange(of: spectrumSmoothing) { _, smoothing in
+            spectrumTrace = ReceiverSpectrumTrace()
+            if state.running { spectrumTrace.update(state.spectrum, smoothing: smoothing) }
+        }
         .onChange(of: session.tuneRequest) { _, request in
             guard let request else { return }
             mode = request.mode
@@ -270,47 +299,47 @@ struct ReceiverView: View {
             if next.tuneEpoch != state.tuneEpoch || next.tunedFrequency != state.tunedFrequency
                 || next.mode != state.mode || (state.running && !next.running) {
                 rows.removeAll()
+                spectrumTrace = ReceiverSpectrumTrace()
             }
             if next.running, next.frame != state.frame, !next.spectrum.isEmpty {
+                spectrumTrace.update(next.spectrum, smoothing: spectrumSmoothing)
                 let waterfallBins = next.activitySpectrum.isEmpty ? next.spectrum : next.activitySpectrum
                 rows.insert(waterfallBins, at: 0)
                 if rows.count > 100 { rows.removeLast() }
             }
             state = next
+            cpuMeter.update()
         }
     }
 
     private var sidebar: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text("WORKSPACE").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                Label("Receiver Desk", systemImage: "waveform")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8)
-                    .background(.cyan.opacity(0.13), in: RoundedRectangle(cornerRadius: 7))
-                    .foregroundStyle(.cyan)
-                    .accessibilityAddTraits(.isSelected)
-
-                VStack(alignment: .leading, spacing: 4) {
+                sidebarSection("WORKSPACE") {
+                    Label("Receiver Desk", systemImage: "waveform")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(8)
+                        .background(.cyan.opacity(0.13), in: RoundedRectangle(cornerRadius: 7))
+                        .foregroundStyle(.cyan)
+                        .accessibilityAddTraits(.isSelected)
+                        .padding(.bottom, 8)
                     shortcut("Receiver Setup", icon: "cable.connector", window: "receiver-setup")
                     shortcut("Local Listening Guide", icon: "map", window: "listening-guide")
                     shortcut("Transmission Inbox", icon: "tray", window: "transmission-inbox")
                     shortcut("Activity Calendar", icon: "calendar", window: "activity-calendar")
                 }
 
-                VStack(alignment: .leading, spacing: 4) {
-                    sectionTitle("Scan")
+                sidebarSection("Scan") {
                     shortcut("Broadcast FM", icon: "magnifyingglass", window: "fm-scan")
                     shortcut("Broadcast AM", icon: "magnifyingglass", window: "am-scan")
                     shortcut("Scan My Pins", icon: "pin.circle", window: "scan-pins")
                     shortcut("Antenna A/B Test", icon: "antenna.radiowaves.left.and.right", window: "antenna-test")
                 }
 
-                VStack(alignment: .leading, spacing: 4) {
-                    sectionTitle("Weather")
+                sidebarSection("Weather") {
                     noaaChannelButtons
-                    weatherPreset("Aviation WX", value: 128_125_000, mode: .aviationAM)
+                    weatherPreset("Aviation WX", icon: "airplane", value: 128_125_000, mode: .aviationAM)
                     shortcut("HD Weather", icon: "cloud.rain", window: "hd-weather")
                     shortcut("GOES Satellite Weather", icon: "globe.americas.fill", window: "goes-weather")
                     shortcut("Backyard Sensors", icon: "thermometer.medium", window: "weather-sensors")
@@ -320,8 +349,7 @@ struct ReceiverView: View {
                     shortcut("Shortwave Weather Fax", icon: "photo.on.rectangle", window: "weather-fax")
                 }
 
-                VStack(alignment: .leading, spacing: 4) {
-                    sectionTitle("Positioning")
+                sidebarSection("Positioning") {
                     shortcut("Live Aircraft Map", icon: "airplane", window: "aircraft-map")
                     shortcut("ACARS Inbox", icon: "envelope", window: "acars-inbox")
                     shortcut("Live Ship Map", icon: "sailboat", window: "ais-map")
@@ -330,8 +358,7 @@ struct ReceiverView: View {
                     shortcut("GNSS Lab", icon: "location.north.line", window: "gps-lab")
                 }
 
-                VStack(alignment: .leading, spacing: 4) {
-                    sectionTitle("Channel Lists")
+                sidebarSection("Channel Lists") {
                     #if !SKYWAVE_WITHOUT_ATSC
                     shortcut("Broadcast TV", icon: "tv", window: "broadcast-tv")
                     #endif
@@ -350,35 +377,30 @@ struct ReceiverView: View {
                     shortcut("Bluetooth", icon: "antenna.radiowaves.left.and.right", window: "bluetooth")
                 }
 
-                VStack(alignment: .leading, spacing: 4) {
-                    sectionTitle("Nearby")
+                sidebarSection("Nearby") {
                     shortcut("FCC Radio Listings", icon: "location", window: "nearby-radio")
                     shortcut("Amateur Repeaters", icon: "antenna.radiowaves.left.and.right", window: "nearby-repeaters")
                 }
 
-                VStack(alignment: .leading, spacing: 4) {
-                    sectionTitle("Spectrum")
+                sidebarSection("Spectrum") {
                     shortcut("U.S. Allocations", icon: "chart.bar.xaxis", window: "us-spectrum-chart")
                     shortcut("ARRL Band Chart", icon: "antenna.radiowaves.left.and.right", window: "arrl-spectrum-chart")
                     shortcut("RF Band Guide", icon: "chart.bar.xaxis", window: "rf-band-guide")
                     shortcut("Cellular Explorer", icon: "cellularbars", window: "cellular-explorer")
                 }
 
-                VStack(alignment: .leading, spacing: 4) {
-                    sectionTitle("Space Weather")
+                sidebarSection("Space Weather") {
                     shortcut("Space Weather Now", icon: "sun.max", window: "space-weather")
                     shortcut("WSPR Propagation Map", icon: "globe.americas", window: "wspr")
                     shortcut("Digital Modes Activity Map", icon: "globe.americas", window: "ft-activity")
                 }
 
-                VStack(alignment: .leading, spacing: 4) {
-                    sectionTitle("FCC and Radio News")
+                sidebarSection("FCC and Radio News") {
                     shortcut("FCC Daily Digest", icon: "building.columns", window: "fcc-news")
                     shortcut("ARRL News", icon: "newspaper", window: "arrl-news")
                 }
 
-                VStack(alignment: .leading, spacing: 4) {
-                    sectionTitle("Software Credits")
+                sidebarSection("Software Credits") {
                     shortcut("Behind the Signal", icon: "waveform.path", window: "radio-software-credits")
                 }
             }
@@ -389,18 +411,44 @@ struct ReceiverView: View {
         .background(.regularMaterial)
     }
 
-    private func sectionTitle(_ title: String) -> some View {
-        Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+    private func sidebarSection<Content: View>(_ title: String, icon: String? = nil,
+                                               @ViewBuilder content: () -> Content) -> some View {
+        let expanded = !collapsedSidebarSections.contains(title)
+        return VStack(alignment: .leading, spacing: 4) {
+            Button {
+                if expanded { collapsedSidebarSections.insert(title) }
+                else { collapsedSidebarSections.remove(title) }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .frame(width: 10)
+                        .accessibilityHidden(true)
+                    if let icon { Label(title, systemImage: icon) }
+                    else { Text(title).fontWeight(.semibold) }
+                    Spacer(minLength: 0)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.vertical, 3)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(title)
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
             .accessibilityAddTraits(.isHeader)
+            if expanded { content() }
+        }
     }
 
     private var noaaChannelButtons: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text("NOAA Weather Radio").font(.caption).foregroundStyle(.secondary)
-                .accessibilityAddTraits(.isHeader)
+        sidebarSection("NOAA Weather Radio", icon: "cloud.bolt.rain") {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 4), spacing: 4) {
                 ForEach(WeatherChannel.all) { channel in
-                    Button { openWindow(id: "noaa-wx", value: channel.id) } label: {
+                    Button {
+                        noaaChannel = channel
+                        openWindow(id: "noaa-wx")
+                    } label: {
                         Text(channel.name)
                             .font(.caption.monospacedDigit())
                             .frame(maxWidth: .infinity, minHeight: 24)
@@ -429,10 +477,10 @@ struct ReceiverView: View {
         .help("Open \(title)")
     }
 
-    private func weatherPreset(_ title: String, value: UInt32, mode presetMode: ReceiverMode) -> some View {
+    private func weatherPreset(_ title: String, icon: String, value: UInt32, mode presetMode: ReceiverMode) -> some View {
         Button { tunePreset(value, mode: presetMode) } label: {
             HStack {
-                Text(title)
+                Label(title, systemImage: icon)
                 Spacer(minLength: 4)
                 Text(frequencyText(value)).monospacedDigit().foregroundStyle(.secondary)
             }
@@ -700,40 +748,39 @@ struct ReceiverView: View {
         }
     }
 
-    private func scanBanner(_ band: ScanBand) -> some View {
-        let title: String
-        let status: String
-        let progress: Double
+    private func scanPresentation(_ band: ScanBand) -> (title: String, status: String, progress: Double) {
         switch band {
-        case .fm: (title, status, progress) = ("FM scan", session.scanStatus, session.progress)
-        case .am: (title, status, progress) = ("AM scan", session.amStatus, session.amProgress)
-        case .weather: (title, status, progress) = ("HD weather search", session.weatherSearchStatus, session.weatherSearchProgress)
-        case .noaaWeather(let channel): (title, status, progress) = ("NOAA WX\(channel)", session.noaaWeatherStatus, 0)
-        case .pins:
-            let receiver = session.backgroundScanReceiver?.name
-            (title, status, progress) = (receiver.map { "Background scan · \($0)" } ?? "Pinned scan", session.pinScanStatus, 0)
-        case .antenna: (title, status, progress) = ("Antenna test", session.antennaStatus, session.antennaProgress)
-        case .fullFM: (title, status, progress) = ("Full FM sweep", session.fullFMStatus, session.fullFMProgress)
-        case .cellular: (title, status, progress) = ("Cellular sweep", session.cellularStatus, session.cellularProgress)
-        case .aircraft: (title, status, progress) = ("Aircraft tracking", session.aircraftStatus, 0)
-        case .ais: (title, status, progress) = ("Ship tracking", session.aisStatus, 0)
-        case .wspr: (title, status, progress) = ("WSPR reception", session.wsprReceiverStatus, 0)
-        case .ftDigital: (title, status, progress) = ("Digital mode reception", session.ftReceiverStatus, 0)
-        case .navtex: (title, status, progress) = ("NAVTEX reception", session.navtexReceiverStatus, 0)
-        case .aprs: (title, status, progress) = ("APRS reception", session.aprsStatus, 0)
-        case .weatherFax: (title, status, progress) = ("Weather fax reception", session.weatherFaxStatus, 0)
-        case .rtty: (title, status, progress) = ("RTTY reception", session.rttyStatus, 0)
-        case .meshtastic: (title, status, progress) = ("Meshtastic RF monitor", session.meshtasticStatus, 0)
-        case .activity(let service): (title, status, progress) = ("\(service.rawValue) activity monitor", session.activityStatus, 0)
-        case .channel(let service): (title, status, progress) = ("\(service) reception", session.channelSnapshot(owner: service).status, 0)
+        case .fm: ("FM scan", session.scanStatus, session.progress)
+        case .am: ("AM scan", session.amStatus, session.amProgress)
+        case .weather: ("HD weather search", session.weatherSearchStatus, session.weatherSearchProgress)
+        case .noaaWeather(let channel): ("NOAA WX\(channel)", session.noaaWeatherStatus, 0)
+        case .pins: (session.backgroundScanReceiver.map { "Background scan · \($0.name)" } ?? "Pinned scan", session.pinScanStatus, 0)
+        case .antenna: ("Antenna test", session.antennaStatus, session.antennaProgress)
+        case .fullFM: ("Full FM sweep", session.fullFMStatus, session.fullFMProgress)
+        case .cellular: ("Cellular sweep", session.cellularStatus, session.cellularProgress)
+        case .aircraft: ("Aircraft tracking", session.aircraftStatus, 0)
+        case .ais: ("Ship tracking", session.aisStatus, 0)
+        case .wspr: ("WSPR reception", session.wsprReceiverStatus, 0)
+        case .ftDigital: ("Digital mode reception", session.ftReceiverStatus, 0)
+        case .navtex: ("NAVTEX reception", session.navtexReceiverStatus, 0)
+        case .aprs: ("APRS reception", session.aprsStatus, 0)
+        case .weatherFax: ("Weather fax reception", session.weatherFaxStatus, 0)
+        case .rtty: ("RTTY reception", session.rttyStatus, 0)
+        case .meshtastic: ("Meshtastic RF monitor", session.meshtasticStatus, 0)
+        case .activity(let service): ("\(service.rawValue) activity monitor", session.activityStatus, 0)
+        case .channel(let service): ("\(service) reception", session.channelSnapshot(owner: service).status, 0)
         }
+    }
+
+    private func scanBanner(_ band: ScanBand) -> some View {
+        let (title, status, progress) = scanPresentation(band)
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(session.assignedReceiver.map { "\(title) · \($0.name)" } ?? title).font(.headline)
+                Text(session.assignedReceiver(for: band).map { "\(title) · \($0.name)" } ?? title).font(.headline)
                 Text(status).font(.caption).lineLimit(1)
             }
             Spacer()
-            if session.backgroundScanReceiver != nil {
+            if session.usesSpareReceiver(for: band) {
                 let snapshot = session.snapshot(for: band)
                 if snapshot.running, snapshot.tunedFrequency > 0 {
                     Text("\(frequencyText(snapshot.tunedFrequency)) MHz").monospacedDigit()
@@ -761,8 +808,8 @@ struct ReceiverView: View {
                 Button("Stop Monitor", action: session.cancelScan)
             } else if case .channel = band {
                 Button("Stop Listening", action: session.cancelScan)
-            } else if case .noaaWeather = band {
-                Button("Stop Listening", action: session.cancelScan)
+            } else if case .noaaWeather(let channelID) = band {
+                Button("Stop Listening") { session.stopNOAAWeather(channelID: channelID) }
             } else {
                 if band != .pins {
                     ProgressView(value: progress).frame(width: 88).accessibilityLabel(title + " progress")
@@ -806,12 +853,14 @@ struct ReceiverView: View {
                 } else {
                     Toggle("Signal Controls", systemImage: "slider.horizontal.3", isOn: $signalControlsExpanded)
                         .toggleStyle(.button)
+                        .disabled(!liveBandExpanded)
                 }
             }
             if spectrumDisplay == .fullFM {
                 fullFMSpectrumPanel
             } else {
-                if signalControlsExpanded {
+                spectrumToolbar
+                if liveBandExpanded && signalControlsExpanded {
                     GeometryReader { geometry in
                         if geometry.size.width >= 820 {
                             HStack(alignment: .top, spacing: 12) {
@@ -825,10 +874,22 @@ struct ReceiverView: View {
                             }
                         }
                     }
-                } else {
+                } else if liveBandExpanded {
                     signalDisplays()
+                } else {
+                    Spacer(minLength: 0)
                 }
             }
+        }
+    }
+
+    private var spectrumToolbar: some View {
+        let tuned = state.running && state.tunedFrequency > 0 && spectrumTrace.noiseFloor != nil
+        return SpectrumToolbar(title: "Band", expanded: $liveBandExpanded, spectrumRange: $spectrumRange,
+                               spectrumSmoothing: $spectrumSmoothing) {
+            SpectrumReadouts(frequencyLabel: tuned ? "\(frequencyText(state.tunedFrequency)) MHz" : nil,
+                             noiseFloor: tuned ? spectrumTrace.noiseFloor : nil,
+                             rfOverload: tuned ? state.rfOverload : nil, cpuCores: cpuMeter.cores)
         }
     }
 
@@ -873,22 +934,19 @@ struct ReceiverView: View {
 
     private func signalDisplays(compact: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                Text("Spectrum").font(.headline)
-                Spacer()
-                Text("Relative dBFS").font(.caption).foregroundStyle(.secondary)
-            }
             let tuningPosition = state.running && state.inputRate > 0 && !state.spectrum.isEmpty
                 ? 0.5 - Double(state.tunerOffset) / Double(state.inputRate) : nil
             let passband = tuningPosition.flatMap { spectrumPassband(at: $0) }
-            SpectrumView(bins: state.running ? state.spectrum : [], tuningPosition: tuningPosition, passband: passband)
+            let bins = state.running ? spectrumTrace.bins : []
+            let levels = spectrumRange.limits(noiseFloor: spectrumTrace.noiseFloor, peak: bins.max())
+            SpectrumView(bins: bins, tuningPosition: tuningPosition, passband: passband, levels: levels)
                 .overlay {
                     if signalControlsExpanded, let passband, let tuningPosition, state.mode == .broadcastFM {
                         filterHandles(passband, center: tuningPosition)
                     }
                 }
                 .frame(minHeight: compact ? 54 : 125, maxHeight: .infinity)
-                .accessibilityLabel("Live spectrum")
+                .accessibilityLabel("Live spectrum, relative dBFS")
             HStack {
                 if state.running, state.inputRate > 0, state.tunedFrequency > 0 {
                     Text(String(format: "−%.3f MHz", Double(state.inputRate) / 2_000_000))
@@ -1088,8 +1146,100 @@ struct ReceiverView: View {
         session.listen(frequency, mode: station.mode)
     }
 
-    private var statusBar: some View {
-        HStack(spacing: 10) {
+    private var receiverBarActivity: ReceiverBarActivity? {
+        let bands = session.receiverActivities
+        let deskBand = bands.first { !session.usesSpareReceiver(for: $0) }
+        guard let band = deskBand ?? (!state.running ? bands.first : nil) else { return nil }
+        return ReceiverBarActivity(band: band, receiver: session.assignedReceiver(for: band),
+                                   snapshot: session.usesSpareReceiver(for: band) ? session.snapshot(for: band) : state)
+    }
+
+    private func receiverStatusBar(activity: ReceiverBarActivity?) -> some View {
+        let external = session.listeningBusy && session.externalReceiverName != nil
+        let snapshot = activity?.snapshot ?? state
+        let receiving = !external && (activity?.receiving
+            ?? (snapshot.running && snapshot.tunedFrequency > 0 && !snapshot.spectrum.isEmpty))
+        let tuned = external ? session.externalReceiverFrequency : receiving ? snapshot.tunedFrequency : nil
+        let receiver = activity?.receiver ?? session.listeningReceiver
+        let issue = inputError ?? session.receiverRequestError
+
+        let receptionStatus: String
+        let statusColor: Color
+        if external {
+            (receptionStatus, statusColor) = ("In use", .orange)
+        } else if let activity, case .noaaWeather = activity.band {
+            (receptionStatus, statusColor) = receiving ? ("Live", .green) : ("Starting", .orange)
+        } else if activity != nil {
+            (receptionStatus, statusColor) = ("Monitoring", .orange)
+        } else if session.listeningBusy {
+            (receptionStatus, statusColor) = ("Monitoring", .orange)
+        } else if receiving {
+            (receptionStatus, statusColor) = ("Live", .green)
+        } else if state.running {
+            (receptionStatus, statusColor) = ("Starting", .orange)
+        } else {
+            (receptionStatus, statusColor) = ("Stopped", .secondary)
+        }
+
+        return HStack(spacing: 12) {
+            Label(receiver?.name ?? "No receiver detected", systemImage: "cable.connector")
+            Label(receptionStatus, systemImage: "circle.fill")
+                .foregroundStyle(statusColor)
+                .fixedSize()
+            if let tuned {
+                Text("\(frequencyText(tuned)) MHz")
+                    .monospacedDigit()
+                    .fixedSize()
+                    .help("Tuned frequency")
+            }
+            if receiving {
+                Text(String(format: "%.3f MS/s", Double(snapshot.inputRate) / 1_000_000))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                    .help("Receiver input sample rate")
+            }
+            Spacer(minLength: 0)
+            if receiving && snapshot.rfOverload {
+                Label(receiver?.family == .sdrplay ? "Receiver overload" : "I/Q samples clipping",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .fixedSize()
+            }
+            let activityTitle = activity.map { scanPresentation($0.band).title }
+            if let detail = external ? session.externalReceiverName : activityTitle ?? issue ?? (receiving ? nil : state.status) {
+                Text(detail)
+                    .foregroundStyle(activity == nil && issue != nil ? Color.orange : Color.secondary)
+                    .lineLimit(1)
+                    .help(detail)
+            }
+        }
+        .font(.caption)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(.regularMaterial)
+    }
+
+    private func receiverPickerBar(activity: ReceiverBarActivity?) -> some View {
+        let issue = inputError ?? session.receiverRequestError
+        let detail: String
+        if let activity {
+            let (title, status, _) = scanPresentation(activity.band)
+            let receiverName = session.usesSpareReceiver(for: activity.band)
+                ? activity.receiver.map { " · \($0.name)" } ?? "" : ""
+            detail = "\(title)\(receiverName) · \(status)"
+        } else {
+            detail = issue ?? state.status
+        }
+        let receiving = activity?.receiving ?? state.running
+        let receptionStatus: String
+        if let activity, case .noaaWeather = activity.band {
+            receptionStatus = receiving ? "Receiving" : "Starting"
+        } else {
+            receptionStatus = session.externalReceiverName != nil ? "In use" : activity != nil || session.listeningBusy ? "Scanning" : state.running ? "Receiving" : "Stopped"
+        }
+
+        return HStack(spacing: 10) {
             if state.devices.count > 1 {
                 Picker("Listening receiver", selection: Binding(get: { session.selectedDevice }, set: session.selectReceiver)) {
                     ForEach(state.devices) { Text($0.name).tag($0.id) }
@@ -1100,13 +1250,18 @@ struct ReceiverView: View {
                 Label(state.devices.first?.name ?? "No receiver detected", systemImage: "cable.connector")
             }
             Spacer()
-            let issue = inputError ?? session.receiverRequestError
-            Text(issue ?? state.status)
-                .foregroundStyle(issue == nil ? Color.secondary : Color.orange)
+            Text(detail)
+                .foregroundStyle(activity == nil && issue != nil ? Color.orange : Color.secondary)
                 .lineLimit(1)
-            Circle().fill(state.running ? .green : .gray).frame(width: 7, height: 7)
+                .help(detail)
+            if let activity, activity.receiving {
+                Text("\(frequencyText(activity.snapshot.tunedFrequency)) MHz")
+                    .monospacedDigit()
+                    .fixedSize()
+            }
+            Circle().fill(receiving ? .green : .gray).frame(width: 7, height: 7)
                 .accessibilityHidden(true)
-            Text(session.externalReceiverName != nil ? "In use" : session.listeningBusy ? "Scanning" : state.running ? "Receiving" : "Stopped")
+            Text(receptionStatus)
         }
         .font(.caption)
         .padding(.horizontal, 14)
@@ -1157,6 +1312,7 @@ struct SpectrumView: View {
     let bins: [Float]
     var tuningPosition: Double? = nil
     var passband: ClosedRange<Double>? = nil
+    var levels = SpectrumLevelRange.standard
     var body: some View {
         Canvas { context, size in
             context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(white: 0.055)))
@@ -1167,11 +1323,18 @@ struct SpectrumView: View {
                 context.fill(filter, with: .color(.cyan.opacity(0.12)))
                 context.stroke(filter, with: .color(.cyan.opacity(0.55)), lineWidth: 1)
             }
-            for db in stride(from: -80, through: 0, by: 20) {
-                let y = CGFloat(-db)/90 * size.height
+            let span = levels.upperBound - levels.lowerBound
+            func yPosition(_ db: Float) -> CGFloat {
+                CGFloat(min(1, max(0, (levels.upperBound - db) / span))) * size.height
+            }
+            let step = span > 50 || size.height < 75 ? 20 : 10
+            let firstTick = Int((levels.lowerBound / Float(step)).rounded(.up)) * step
+            for db in stride(from: firstTick, through: Int(levels.upperBound), by: step) {
+                let y = yPosition(Float(db))
                 var line = Path(); line.move(to: CGPoint(x: 0, y: y)); line.addLine(to: CGPoint(x: size.width, y: y))
                 context.stroke(line, with: .color(.white.opacity(0.12)), lineWidth: 1)
-                context.draw(Text("\(db)").font(.caption2).foregroundColor(.gray), at: CGPoint(x: 18, y: y+8))
+                context.draw(Text("\(db)").font(.caption2).foregroundColor(.gray),
+                             at: CGPoint(x: 18, y: min(y + 8, size.height - 8)))
             }
             if let tuningPosition {
                 let x = CGFloat(tuningPosition) * size.width
@@ -1184,7 +1347,7 @@ struct SpectrumView: View {
             guard bins.count > 1 else { return }
             var path = Path()
             for (i, db) in bins.enumerated() {
-                let point = CGPoint(x: CGFloat(i)/CGFloat(bins.count-1)*size.width, y: CGFloat(min(90,max(0,-db)))/90*size.height)
+                let point = CGPoint(x: CGFloat(i)/CGFloat(bins.count-1)*size.width, y: yPosition(db))
                 if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
             }
             context.stroke(path, with: .color(.cyan), lineWidth: 1.5)

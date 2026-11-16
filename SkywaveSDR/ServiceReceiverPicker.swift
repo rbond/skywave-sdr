@@ -101,11 +101,13 @@ struct ServiceReceiverPicker: View {
 
 struct SDRplayAntennaPicker: View {
     @Binding var antenna: ReceiverAntenna
+    var supportsHighZ = false
 
     var body: some View {
         Picker("Input", selection: $antenna) {
             Text(ReceiverAntenna.a.label).tag(ReceiverAntenna.a)
             Text(ReceiverAntenna.b.label).tag(ReceiverAntenna.b)
+            if supportsHighZ { Text(ReceiverAntenna.highZ.label).tag(ReceiverAntenna.highZ) }
         }
         .font(.callout)
         .fixedSize()

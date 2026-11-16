@@ -10,6 +10,7 @@ struct WSPRView: View {
     @ObservedObject var session: RadioSession
     @AppStorage("WSPRReceiverGrid") private var receiverGrid = ""
     @AppStorage("WSPRDecoderPath") private var decoderPath = ""
+    @State private var antenna = ReceiverAntenna.a
     @State private var band: WSPRBand = .meters20
     @State private var spots: [WSPRSpot] = []
     @State private var loadedHistory = false
@@ -32,7 +33,18 @@ struct WSPRView: View {
     private static let historyLimit = 10_000
     private static let utcTime = WSPRSpot.utcFormatter("HH:mm 'UTC'")
     private static let utcDate = WSPRSpot.utcFormatter("MMM d, HH:mm 'UTC'")
-    private var running: Bool { session.activeBand == .wspr }
+    private var running: Bool { session.receiverActivities.contains(.wspr) }
+    private var receiver: RadioDevice? {
+        session.receiverForDigitalReception(.wspr, frequency: band.rawValue, mode: .amateurUSB,
+                                             requestedID: receiverChoice.requestedID, antenna: antenna)
+    }
+    private var showsAntennaPicker: Bool {
+        if let assigned = session.assignedReceiver(for: .wspr) { return assigned.family == .sdrplay }
+        if let id = receiverChoice.requestedID {
+            return session.availableReceivers.first(where: { $0.id == id })?.family == .sdrplay
+        }
+        return receiver?.family == .sdrplay
+    }
     private var importBusy: Bool { importID != nil }
     private var origin: WSPRGrid? { WSPRGrid(receiverGrid.trimmingCharacters(in: .whitespacesAndNewlines)) }
     private var visibleSpots: [WSPRSpot] { spots.filter { sourceFilter == nil || $0.source == sourceFilter } }
@@ -75,8 +87,8 @@ struct WSPRView: View {
             do { importFile(try result.get()) }
             catch { resultStatus = error.localizedDescription }
         }
-        .onChange(of: session.activeBand) { _, value in
-            if value != .wspr { liveRun = nil }
+        .onChange(of: running) { _, running in
+            if !running { liveRun = nil }
         }
         .onDisappear {
             stop()
@@ -96,32 +108,44 @@ struct WSPRView: View {
             Button(running ? "Stop Listening" : "Start Listening",
                    systemImage: running ? "stop.fill" : "dot.radiowaves.left.and.right") {
                 if running { stop() }
-                else { receiverChoice.tune(band.rawValue, mode: .amateurUSB, session: session, action: start) }
+                else {
+                    let input = antenna
+                    receiverChoice.run(on: receiver, session: session) { start(receiverID: $0, antenna: input) }
+                }
             }
             .buttonStyle(.borderedProminent)
-            .disabled(!running && (session.scanning || decoderURL == nil))
+            .disabled(!running && (receiver == nil || decoderURL == nil))
         }
     }
 
     private var controls: some View {
-        HStack(spacing: 10) {
-            ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: running ? session.assignedReceiver : nil)
-            Picker("Band", selection: $band) {
-                ForEach(WSPRBand.allCases) { band in Text(band.label).tag(band) }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: session.assignedReceiver(for: .wspr))
+                if showsAntennaPicker {
+                    SDRplayAntennaPicker(antenna: $antenna, supportsHighZ: true)
+                        .disabled(running)
+                        .help("Stop listening to switch antenna inputs.")
+                }
             }
-            .fixedSize()
-            .disabled(running || importBusy)
-            Text("\(band.dialLabel) USB").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
-            Spacer()
-            TextField("My grid", text: $receiverGrid, prompt: Text("e.g. FM05"))
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 145)
-                .help("Optional Maidenhead grid locator. Skywave uses it to calculate approximate distances locally.")
-            Button("Fit Map", systemImage: "arrow.up.left.and.arrow.down.right") {
-                selection = nil
-                camera = .automatic
+            HStack(spacing: 10) {
+                Picker("Band", selection: $band) {
+                    ForEach(WSPRBand.allCases) { band in Text(band.label).tag(band) }
+                }
+                .fixedSize()
+                .disabled(running || importBusy)
+                Text("\(band.dialLabel) USB").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                Spacer()
+                TextField("My grid", text: $receiverGrid, prompt: Text("e.g. FM05"))
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 145)
+                    .help("Optional Maidenhead grid locator. Skywave uses it to calculate approximate distances locally.")
+                Button("Fit Map", systemImage: "arrow.up.left.and.arrow.down.right") {
+                    selection = nil
+                    camera = .automatic
+                }
+                .disabled(visibleSpots.isEmpty)
             }
-            .disabled(visibleSpots.isEmpty)
         }
     }
 
@@ -138,7 +162,9 @@ struct WSPRView: View {
                     Link("Get WSJT-X", destination: url)
                 }
             }
-            Text(session.wsprReceiverStatus).font(.callout).foregroundStyle(.secondary)
+            Text(!running && session.scanning && receiver == nil
+                 ? "Choose a free receiver to listen for WSPR." : session.wsprReceiverStatus)
+                .font(.callout).foregroundStyle(.secondary)
             if let resultStatus { Text(resultStatus).font(.callout).foregroundStyle(.secondary) }
             if let historyError { Text(historyError).font(.caption).foregroundStyle(.orange) }
         }
@@ -283,6 +309,7 @@ struct WSPRView: View {
         if decoderURL == nil { decoderURL = WSPRDecoder.findInstalled() }
         guard !loadedHistory else { return }
         loadedHistory = true
+        antenna = session.selectedAntenna
         do {
             let url = try WSPRFiles.historyURL()
             if FileManager.default.fileExists(atPath: url.path) {
@@ -308,7 +335,7 @@ struct WSPRView: View {
         resultStatus = nil
     }
 
-    private func start(receiverID: UInt32?) {
+    private func start(receiverID: UInt32?, antenna: ReceiverAntenna) {
         guard let decoderURL else { return }
         do {
             let decoder = try WSPRDecoder(executable: decoderURL)
@@ -323,7 +350,7 @@ struct WSPRView: View {
                     }
                 }
             }
-            if session.startWSPRListening(frequency: frequency, receiverID: receiverID, onAudio: { samples, time in
+            if session.startWSPRListening(frequency: frequency, receiverID: receiverID, antenna: antenna, onAudio: { samples, time in
                 capture.append(samples, endingAt: time)
             }) {
                 liveRun = id

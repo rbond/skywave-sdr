@@ -156,16 +156,44 @@ struct FTDecodeSettings: Sendable {
 }
 
 struct FTDecode: Identifiable, Sendable {
+    enum MessageKind: String, Sendable {
+        case cq = "Calling CQ"
+        case qrz = "Asking who called"
+        case grid = "Grid report"
+        case report = "Signal report"
+        case reportAcknowledged = "Acknowledgment with signal report"
+        case acknowledgment = "Acknowledgment"
+        case acknowledgedSignOff = "Acknowledgment and sign-off"
+        case signOff = "Sign-off"
+        case beacon = "Beacon report"
+        case other = "Other message"
+    }
+
+    struct MessageDetails: Sendable {
+        var kind = MessageKind.other
+        var station: String?
+        var recipient: String?
+        var locator: String?
+        var reportedSNR: Int?
+        var transmitPower: Int?
+    }
+
     let time: Date
     let mode: FTDigitalMode
     let frequency: UInt32
     let snr: Int
     let audioOffset: Int
+    let timingOffset: Double?
     let message: String
-    let station: String?
-    let locator: String?
+    let details: MessageDetails
 
     var id: String { "\(time.timeIntervalSince1970)|\(mode)|\(frequency)|\(audioOffset)|\(message)" }
+    var station: String? { details.station }
+    var locator: String? { details.locator }
+    var signalFrequency: Int64? {
+        let (value, overflow) = Int64(frequency).addingReportingOverflow(Int64(audioOffset))
+        return !overflow && value > 0 ? value : nil
+    }
 
     static func parse(_ output: String, mode: FTDigitalMode, start: Date, frequency: UInt32) -> [Self] {
         var seen = Set<String>()
@@ -177,9 +205,9 @@ struct FTDecode: Identifiable, Sendable {
                   fields[4].dropFirst().allSatisfy({ $0 == "*" || $0 == "#" }) else { return nil }
             let message = fields[5].components(separatedBy: "  ")[0].trimmingCharacters(in: .whitespaces)
             guard !message.isEmpty else { return nil }
-            let location = mode == .fst4w ? beaconLocation(message) : reportedLocation(message)
+            let timingOffset = Double(fields[2]).flatMap { $0.isFinite ? $0 : nil }
             let result = Self(time: start, mode: mode, frequency: frequency, snr: snr, audioOffset: offset,
-                              message: message, station: location?.station, locator: location?.grid)
+                              timingOffset: timingOffset, message: message, details: messageDetails(message, mode: mode))
             return seen.insert(result.id).inserted ? result : nil
         }
     }
@@ -188,31 +216,56 @@ struct FTDecode: Identifiable, Sendable {
         let message = [spot.callsign, spot.locator ?? "", "\(spot.power) dBm"].filter { !$0.isEmpty }.joined(separator: " ")
         return Self(time: spot.time, mode: .wspr, frequency: dial, snr: spot.snr,
                     audioOffset: Int((spot.frequency * 1_000_000 - Double(dial)).rounded()),
-                    message: message, station: callsign(spot.callsign), locator: spot.locator)
+                    timingOffset: spot.timingOffset, message: message,
+                    details: MessageDetails(kind: .beacon, station: callsign(spot.callsign), locator: spot.locator,
+                                            transmitPower: spot.power))
     }
 
-    private static func beaconLocation(_ message: String) -> (station: String, grid: String)? {
-        let fields = message.split(whereSeparator: \.isWhitespace)
-        guard fields.count >= 3, let call = callsign(String(fields[0])), WSPRGrid(String(fields[1])) != nil,
-              Int(fields[2]) != nil else { return nil }
-        return (call, String(fields[1]))
-    }
-
-    private static func reportedLocation(_ message: String) -> (station: String, grid: String)? {
+    private static func messageDetails(_ message: String, mode: FTDigitalMode) -> MessageDetails {
         let words = message.split(whereSeparator: \.isWhitespace).map(String.init)
-        guard words.count >= 3 else { return nil }
+        guard let first = words.first else { return MessageDetails() }
+        if mode == .fst4w {
+            let grid = words.count > 2 && WSPRGrid(words[1]) != nil ? words[1] : nil
+            let power = words.count > 1 ? words.last.flatMap(Int.init) : nil
+            return MessageDetails(kind: .beacon, station: callsign(first), locator: grid,
+                                  transmitPower: power.flatMap { (0...60).contains($0) ? $0 : nil })
+        }
+
+        let callingCQ = first == "CQ"
+        let askingQRZ = first == "QRZ"
+        let recipient = callsign(first)
+        guard callingCQ || askingQRZ || recipient != nil || first == "<...>" else { return MessageDetails() }
         var sender = 1
-        if words[0] == "CQ", words.count >= 4,
+        if callingCQ, words.count >= 3,
            words[1].range(of: #"^(?:[A-Z]{1,4}|[0-9]{3})$"#, options: .regularExpression) != nil {
             sender = 2
-        } else if words[0] != "CQ", words[0] != "QRZ", words[0] != "<...>", callsign(words[0]) == nil {
-            return nil
         }
-        var gridIndex = sender + 1
-        if words.indices.contains(gridIndex), words[gridIndex] == "R" { gridIndex += 1 }
-        guard words.indices.contains(gridIndex), let station = callsign(words[sender]),
-              words[gridIndex] != "RR73", WSPRGrid(words[gridIndex]) != nil else { return nil }
-        return (station, words[gridIndex])
+        let kind: MessageKind = callingCQ ? .cq : askingQRZ ? .qrz : .other
+        let station = words.indices.contains(sender) ? callsign(words[sender]) : nil
+        guard station != nil || (words.indices.contains(sender) && words[sender] == "<...>") else {
+            return MessageDetails(kind: kind)
+        }
+        var details = MessageDetails(kind: kind, station: station, recipient: recipient)
+        let payload = words.dropFirst(sender + 1)
+        let grid = payload.first == "R" ? payload.dropFirst().first : payload.first
+        if let grid, grid != "RR73", WSPRGrid(grid) != nil {
+            details.locator = grid
+            if details.kind == .other { details.kind = .grid }
+        }
+        guard details.kind == .other, payload.count == 1, let report = payload.first else { return details }
+        switch report {
+        case "RRR": details.kind = .acknowledgment
+        case "RR73": details.kind = .acknowledgedSignOff
+        case "73": details.kind = .signOff
+        default:
+            let acknowledged = report.hasPrefix("R")
+            let value = acknowledged ? String(report.dropFirst()) : report
+            if value.range(of: #"^[+-][0-9]{2}$"#, options: .regularExpression) != nil {
+                details.kind = acknowledged ? .reportAcknowledged : .report
+                details.reportedSNR = Int(value)
+            }
+        }
+        return details
     }
 
     private static func callsign(_ word: String) -> String? {

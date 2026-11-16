@@ -92,6 +92,7 @@ protocol ScanRadio: RadioSource {
     func setPersonalSquelch(_ threshold: Float)
     func setDeskControls(gain: ReceiverGainSettings, bandwidths: [String: Int])
     func suspendDeskControls(_ suspended: Bool)
+    func setServiceGain(_ gain: ReceiverGainSettings?)
     func scanTune(_ frequency: UInt32, mode: ReceiverMode) -> Int
     func settings() -> (frequency: UInt32, mode: ReceiverMode, program: UInt32, running: Bool)
     func setScanMuted(_ value: Bool)
@@ -115,6 +116,7 @@ extension ScanRadio { func setCBSquelch(_ threshold: Float) {}
     func setPersonalSquelch(_ threshold: Float) {}
     func setDeskControls(gain: ReceiverGainSettings, bandwidths: [String: Int]) {}
     func suspendDeskControls(_ suspended: Bool) {}
+    func setServiceGain(_ gain: ReceiverGainSettings?) {}
 }
 final class ReceiverRadio: ScanRadio, @unchecked Sendable {
     private let backend: any IQReceiverBackend
@@ -132,6 +134,11 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
     private var deskGain = ReceiverGainSettings()
     private var deskBandwidths: [String: Int] = [:]
     private var deskControlsSuspended = false
+    private var serviceGain: ReceiverGainSettings?
+    // Read while holding lock.
+    private var requestedGain: ReceiverGainSettings {
+        serviceGain ?? (deskControlsSuspended ? ReceiverGainSettings() : deskGain)
+    }
 
     init(backend: any IQReceiverBackend = USBReceivers(), monitorAudio: Bool = true) {
         self.backend = backend
@@ -155,6 +162,10 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
 
     func suspendDeskControls(_ suspended: Bool) {
         lock.withLock { deskControlsSuspended = suspended }
+    }
+
+    func setServiceGain(_ gain: ReceiverGainSettings?) {
+        lock.withLock { serviceGain = gain }
     }
 
     func setTransmissionCapture(_ enabled: Bool) {
@@ -273,6 +284,8 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
         lock.lock()
         guard !state.running else { lock.unlock(); return }
         state.hd = HDInfo(); state.stereoLocked = false; state.rds = RDSInfo(); state.running = true; stopping = false; requestedFrequency = frequency
+        state.status = "Starting reception"
+        state.tunedFrequency = 0
         state.gainError = nil
         state.rfOverload = false
         activeDeviceID = device
@@ -365,7 +378,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                         $0.status = "Receiving · \(currentMode.rawValue)"
                     }
                     if !connection.gainUpdatesDuringRead {
-                        let gain = lock.withLock { deskControlsSuspended ? ReceiverGainSettings() : deskGain }
+                        let gain = lock.withLock { requestedGain }
                         if gain != appliedGain { applyGain(gain) }
                     }
                     let receive: (UnsafeMutablePointer<UInt8>, Int) -> Bool = { [self] pointer, length in
@@ -378,7 +391,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                         let mono = forceMono
                         let program = requestedHDProgram
                         let audioTap = audioTapForEpoch.flatMap { $0.epoch == epoch ? $0.receive : nil }
-                        let gain = deskControlsSuspended ? ReceiverGainSettings() : deskGain
+                        let gain = requestedGain
                         let bandwidth = deskControlsSuspended ? nil : deskBandwidths[currentMode.rawValue]
                         lock.unlock()
                         if shouldCancel { return false }

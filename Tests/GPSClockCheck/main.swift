@@ -43,9 +43,15 @@ gps.ingestNMEA(nmea("GPGGA,235959.75,3748.246,N,12224.738,W,1,06,0.9,25.2,M,-30.
 let fixClock = gps.liveClock(at: later)!
 precondition(fixClock.satellite == nil && fixClock.text(at: later) == "23:59:59 UTC")
 precondition(fixClock.text(at: later + .milliseconds(250)) == "00:00:00 UTC")
+let macMidnight = Date(timeIntervalSince1970: 86_400)
+precondition(fixClock.offsetFromMac(at: later, macTime: macMidnight) == -0.25)
+precondition(fixClock.offsetFromMac(at: later + .milliseconds(500),
+                                   macTime: macMidnight.addingTimeInterval(-0.25)) == 0.5)
 
 gps.ingestNMEA(nmea("GPGGA,235960,3748.246,N,12224.738,W,1,06,0.9,25.2,M,-30.2,M,,"), clockNow: later)
 let leap = gps.liveClock(at: later)!
 precondition(leap.text(at: later) == "23:59:60 UTC")
 precondition(leap.text(at: later + .seconds(1)) == "00:00:00 UTC")
-print("PASS: satellite clock ticks, resynchronizes, holds over, and rolls across UTC midnight")
+precondition(leap.offsetFromMac(at: later, macTime: macMidnight) == nil)
+precondition(leap.offsetFromMac(at: later + .seconds(1), macTime: macMidnight) == 0)
+print("PASS: satellite clock ticks, resynchronizes, holds over, and compares with macOS across UTC midnight")

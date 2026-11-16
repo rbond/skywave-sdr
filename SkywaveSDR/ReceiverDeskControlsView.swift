@@ -60,12 +60,7 @@ struct ReceiverDeskControlsView: View {
             Text(state.running ? "Waiting for supported gain steps." : "Start reception to load the tuner’s gain steps.")
                 .foregroundStyle(.secondary)
         } else {
-            Picker("Tuner gain", selection: gainBinding(\.rtlManualGain)) {
-                Text("Automatic").tag(nil as Int?)
-                ForEach(gains, id: \.self) { gain in
-                    Text("\((Double(gain) / 10).formatted(.number.precision(.fractionLength(1)))) dB").tag(Optional(gain))
-                }
-            }
+            RTLTunerGainPicker(gains: gains, selection: gainBinding(\.rtlManualGain))
         }
     }
 
@@ -142,5 +137,26 @@ struct ReceiverDeskControlsView: View {
 
     static func kilohertz(_ hertz: Int) -> String {
         "\((Double(hertz) / 1_000).formatted(.number.precision(.fractionLength(0...3)))) kHz"
+    }
+}
+
+struct RTLTunerGainPicker: View {
+    let gains: [Int]
+    @Binding var selection: Int?
+
+    var body: some View {
+        Picker("Tuner gain", selection: $selection) {
+            Text("Automatic").tag(nil as Int?)
+            if let selection, !gains.contains(selection) {
+                Text("\(Self.label(selection)) (unavailable)").tag(Optional(selection))
+            }
+            ForEach(gains, id: \.self) { gain in
+                Text(Self.label(gain)).tag(Optional(gain))
+            }
+        }
+    }
+
+    static func label(_ gain: Int) -> String {
+        "\((Double(gain) / 10).formatted(.number.precision(.fractionLength(1)))) dB"
     }
 }

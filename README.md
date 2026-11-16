@@ -99,6 +99,8 @@ In the sidebar, choose a **WX1–WX7** button under **Weather → NOAA Weather R
 
 While listening, turn on **Live Transcript** to read the broadcast as it plays. The newest words may change as Apple Speech gets more context. Transcription runs on the Mac on macOS 26 or later and may download the English speech model on first use.
 
+Open **Alerts** to see decoded SAME warnings and tests while listening, including when the audio is muted. Enter six-digit SAME area codes to filter the history, or leave the field blank for all areas. **Mac Notifications** and **Record Alerts** act on matching active warnings. Automatic recordings appear under **Recordings** and Skywave transcribes them on macOS 26 or later. Monitoring runs while the NOAA window is open and listening.
+
 Choose **Record**, then **Stop & Save** to save a mono WAV under `~/Library/Application Support/Skywave SDR/Weather Radio`. If live captions were enabled during the recording, Skywave automatically transcribes the saved clip from start to finish and saves the text alongside the WAV. If the speech engine is busy with live captions, the recording transcript can finish after you turn captions off. Select a saved recording to play it, reveal it in Finder, or transcribe it manually. NOAA mode uses a 16 kHz RF channel filter, 32 kHz narrowband FM discriminator, and a 3.2 kHz voice filter.
 
 ## HD Radio / IBOC (FM)

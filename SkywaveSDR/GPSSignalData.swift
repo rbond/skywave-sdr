@@ -103,6 +103,8 @@ struct GPSSignalSatellite: Identifiable, Equatable {
 }
 
 struct GPSUTCClock: Equatable {
+    private static let day: TimeInterval = 86_400
+
     let secondsOfDay: Double
     let receivedAt: ContinuousClock.Instant
     let satellite: String?
@@ -112,13 +114,26 @@ struct GPSUTCClock: Equatable {
     }
 
     func text(at now: ContinuousClock.Instant) -> String {
+        guard let seconds = projectedSeconds(at: now) else { return "23:59:60 UTC" }
+        return Self.text(seconds: Int(seconds) % Int(Self.day))
+    }
+
+    func offsetFromMac(at now: ContinuousClock.Instant, macTime: Date) -> TimeInterval? {
+        guard let seconds = projectedSeconds(at: now) else { return nil }
+        let macSeconds = macTime.timeIntervalSince1970.truncatingRemainder(dividingBy: Self.day)
+        // GNSS provides time of day, so compare across the nearest UTC midnight.
+        return (seconds - macSeconds).remainder(dividingBy: Self.day)
+    }
+
+    private func projectedSeconds(at now: ContinuousClock.Instant) -> TimeInterval? {
         let duration = receivedAt.duration(to: now).components
         let elapsed = max(0, Double(duration.seconds) + Double(duration.attoseconds) / 1e18)
-        if secondsOfDay >= 86_400 {
-            let afterLeap = secondsOfDay - 86_400 + elapsed
-            return afterLeap < 1 ? "23:59:60 UTC" : Self.text(seconds: Int(afterLeap - 1) % 86_400)
+        if secondsOfDay >= Self.day {
+            let afterLeap = secondsOfDay - Self.day + elapsed
+            // The macOS wall clock has no distinct timestamp for 23:59:60.
+            return afterLeap < 1 ? nil : afterLeap - 1
         }
-        return Self.text(seconds: Int(secondsOfDay + elapsed) % 86_400)
+        return secondsOfDay + elapsed
     }
 
     static func text(seconds: Int) -> String {

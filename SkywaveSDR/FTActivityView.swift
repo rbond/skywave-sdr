@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import MapKit
 import SwiftUI
 
@@ -7,6 +8,11 @@ struct FTActivityView: View {
     @ObservedObject var session: RadioSession
     @AppStorage("FTDecoderPath") private var decoderPath = ""
     @AppStorage("WSPRDecoderPath") private var wsprDecoderPath = ""
+    @AppStorage("WSPRReceiverGrid") private var receiverGrid = ""
+    @AppStorage("FTSpectrumRange") private var spectrumRange = SpectrumLevelRange.automatic
+    @AppStorage("FTSpectrumSmoothing") private var spectrumSmoothing = SpectrumSmoothing.raw
+    @AppStorage("FTMonitorAudio") private var monitorAudio = false
+    @AppStorage("FTMonitorVolume") private var monitorVolume = 0.25
     @State private var receiverChoice = ServiceReceiverChoice()
     @State private var antenna = ReceiverAntenna.a
     @State private var mode = FTDigitalMode.ft8
@@ -24,6 +30,15 @@ struct FTActivityView: View {
     @State private var messages: [FTDecode] = []
     @State private var camera = MapCameraPosition.automatic
     @State private var selection: String?
+    @State private var wideGraphExpanded = true
+    @State private var spectrumInput: FTAudioSpectrum?
+    @State private var spectrumHistory: [FTAudioSpectrumFrame] = []
+    @State private var spectrumTrace = ReceiverSpectrumTrace()
+    @State private var cpuMeter = ProcessCPUMeter()
+    @State private var audioMonitor: FTAudioMonitor?
+    @State private var audioError: String?
+    @State private var tunerGainSteps: [String: [Int]] = [:]
+    private let spectrumTimer = Timer.publish(every: 0.2, on: .main, in: .common).autoconnect()
     private static let utcClock = WSPRSpot.utcFormatter("HH:mm:ss 'UTC'")
 
     private var frequency: UInt32? {
@@ -36,15 +51,17 @@ struct FTActivityView: View {
     private var currentExecutable: URL? {
         mode == .wspr ? wsprExecutable : executable
     }
-    private var listening: Bool { session.activeBand == .ftDigital }
+    private var listening: Bool { session.receiverActivities.contains(.ftDigital) }
+    private var assignedReceiver: RadioDevice? { session.assignedReceiver(for: .ftDigital) }
+    private var liveSnapshot: RadioSnapshot? { listening ? session.snapshot(for: .ftDigital) : nil }
     private var device: RadioDevice? {
         guard let frequency else { return nil }
-        return session.receiverForTuning(frequency, mode: .amateurUSB, requestedID: receiverChoice.requestedID,
-                                         antenna: antenna)
+        return session.receiverForDigitalReception(.ftDigital, frequency: frequency, mode: .amateurUSB,
+                                                  requestedID: receiverChoice.requestedID, antenna: antenna)
     }
 
     private var showsAntennaPicker: Bool {
-        if listening { return session.assignedReceiver?.family == .sdrplay }
+        if listening { return assignedReceiver?.family == .sdrplay }
         if let id = receiverChoice.requestedID {
             return session.availableReceivers.first { $0.id == id }?.family == .sdrplay
         }
@@ -71,7 +88,7 @@ struct FTActivityView: View {
                 Button(listening ? "Stop Listening" : "Start Listening",
                        systemImage: listening ? "stop.fill" : "dot.radiowaves.left.and.right", action: toggleListening)
                     .buttonStyle(.borderedProminent)
-                    .disabled(!listening && (session.scanning || decoding || currentExecutable == nil || device == nil))
+                    .disabled(!listening && (decoding || currentExecutable == nil || device == nil))
             }
             controls
             HStack {
@@ -86,16 +103,17 @@ struct FTActivityView: View {
             }
             .font(.callout)
             Text(receiverStatus).font(.callout).foregroundStyle(.secondary)
-            if let status { Text(status).font(.callout).foregroundStyle(.secondary) }
-            HSplitView {
-                map.frame(minWidth: 430)
-                messageList.frame(minWidth: 315, idealWidth: 350)
+            if let error = audioError ?? liveSnapshot?.gainError {
+                Label(error, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
             }
+            if let status { Text(status).font(.callout).foregroundStyle(.secondary) }
+            spectrumToolbar
+            activityPanels
             Text("Markers show the center of the grid the station sent. Use an antenna for the selected band and keep macOS time set automatically.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding(18)
-        .frame(minWidth: 830, minHeight: 540)
+        .frame(minWidth: 830, minHeight: wideGraphExpanded ? 690 : 540)
         .onAppear {
             antenna = session.selectedAntenna
             if !decoderPath.isEmpty { executable = FTDecoder.executable(at: URL(fileURLWithPath: decoderPath)) }
@@ -103,6 +121,8 @@ struct FTActivityView: View {
             updateWSPRExecutable()
         }
         .onChange(of: wsprDecoderPath) { _, _ in updateWSPRExecutable() }
+        .onChange(of: monitorAudio) { _, _ in updateAudioMonitor() }
+        .onChange(of: monitorVolume) { _, value in audioMonitor?.setVolume(Float(value)) }
         .onChange(of: mode) { oldMode, mode in
             let oldBand = oldMode.presets.first { $0.frequency == preset }?.band
             preset = mode.presets.first { $0.band == oldBand }?.frequency ?? mode.defaultFrequency
@@ -111,11 +131,81 @@ struct FTActivityView: View {
             audioCenter = 1_500
             tolerance = mode.defaultTolerance
             status = nil
+            resetGraph()
         }
-        .onChange(of: session.activeBand) { _, band in
-            if band != .ftDigital { liveRun = nil }
+        .onChange(of: frequency) { _, _ in resetGraph() }
+        .onChange(of: spectrumSmoothing) { _, smoothing in
+            spectrumTrace = ReceiverSpectrumTrace()
+            if let last = spectrumHistory.last { spectrumTrace.update(last.levels, smoothing: smoothing) }
         }
+        .onChange(of: listening) { _, listening in
+            if !listening {
+                liveRun = nil
+                spectrumInput = nil
+                stopAudioMonitoring()
+            }
+        }
+        .onReceive(spectrumTimer) { _ in updateGraph() }
         .onDisappear { stop() }
+    }
+
+    private var spectrumToolbar: some View {
+        let receiver = liveSnapshot
+        let dial = receiver.flatMap { $0.running && $0.tunedFrequency > 0 ? $0.tunedFrequency : nil }
+        return SpectrumToolbar(title: "Wide Graph", expanded: $wideGraphExpanded, spectrumRange: $spectrumRange,
+                               spectrumSmoothing: $spectrumSmoothing) {
+            SpectrumReadouts(frequencyLabel: dial.map { String(format: "%.4f MHz USB", Double($0) / 1_000_000) },
+                             noiseFloor: spectrumTrace.noiseFloor,
+                             rfOverload: dial == nil ? nil : receiver?.rfOverload, cpuCores: cpuMeter.cores,
+                             overloadLabel: assignedReceiver?.family == .rtlSDR ? "I/Q clipping" : "RF overload")
+        }
+    }
+
+    @ViewBuilder private var activityPanels: some View {
+        if wideGraphExpanded {
+            VSplitView {
+                let selected = messages.first { $0.id == selection && $0.frequency == frequency && $0.mode == mode }
+                let levels = spectrumRange.limits(noiseFloor: spectrumTrace.noiseFloor, peak: spectrumTrace.bins.max())
+                FTWideGraph(trace: spectrumTrace, levels: levels, history: spectrumHistory, selected: selected,
+                            period: period, listening: listening)
+                    .frame(minHeight: 190, idealHeight: 220)
+                mapAndDecodes.frame(minHeight: 225)
+            }
+        } else {
+            mapAndDecodes
+        }
+    }
+
+    private var mapAndDecodes: some View {
+        HSplitView {
+            map.frame(minWidth: 430)
+            messageList.frame(minWidth: 315, idealWidth: 350)
+        }
+    }
+
+    private func updateGraph() {
+        cpuMeter.update()
+        if let device = listening ? assignedReceiver : device, device.family == .rtlSDR {
+            let snapshot = liveSnapshot ?? session.radio.snapshot()
+            if snapshot.deskGainDevice == device.id, !snapshot.rtlTunerGains.isEmpty,
+               tunerGainSteps[device.identity] != snapshot.rtlTunerGains {
+                tunerGainSteps[device.identity] = snapshot.rtlTunerGains
+            }
+        }
+        guard let frames = spectrumInput?.drain(), !frames.isEmpty else { return }
+        for frame in frames {
+            if let previous = spectrumHistory.last, frame.end <= previous.end { resetGraph() }
+            spectrumTrace.update(frame.levels, smoothing: spectrumSmoothing)
+            spectrumHistory.append(frame)
+        }
+        if spectrumHistory.count > FTAudioSpectrumFrame.historyDepth {
+            spectrumHistory.removeFirst(spectrumHistory.count - FTAudioSpectrumFrame.historyDepth)
+        }
+    }
+
+    private func resetGraph() {
+        spectrumTrace = ReceiverSpectrumTrace()
+        spectrumHistory.removeAll(keepingCapacity: true)
     }
 
     private var receiverStatus: String {
@@ -126,7 +216,8 @@ struct FTActivityView: View {
                let issue = session.receptionIssue(frequency, mode: .amateurUSB, receiver: receiver, antenna: antenna) {
                 return issue
             }
-            return "No available receiver can tune this frequency with the selected input."
+            return session.scanning ? "Choose a free receiver for Digital Modes."
+                : "No available receiver can tune this frequency with the selected input."
         }
         return session.ftReceiverStatus
     }
@@ -134,8 +225,7 @@ struct FTActivityView: View {
     private var controls: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                let assigned = listening ? session.assignedReceiver : nil
-                ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned) { receiver in
+                ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assignedReceiver) { receiver in
                     guard let frequency else { return true }
                     return session.receptionIssue(frequency, mode: .amateurUSB, receiver: receiver,
                                                   antenna: receiver.family == .sdrplay ? .a : nil) == nil
@@ -190,8 +280,40 @@ struct FTActivityView: View {
                 .fixedSize()
                 .disabled(listening)
             }
+            HStack(spacing: 12) {
+                if let receiver = listening ? assignedReceiver : device, receiver.family == .rtlSDR {
+                    tunerGainControl(receiver)
+                }
+                Toggle("Listen to Audio", systemImage: "speaker.wave.2", isOn: $monitorAudio)
+                    .toggleStyle(.button)
+                    .help("Play the received USB audio while Digital Modes is listening")
+                if monitorAudio {
+                    Slider(value: $monitorVolume, in: 0...1) { Text("Audio volume") }
+                        .frame(width: 110)
+                }
+                Spacer()
+                TextField("My grid", text: $receiverGrid, prompt: Text("e.g. FM05"))
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 145)
+                    .help("Enter your Maidenhead grid to calculate approximate distance and bearing to a decoded station.")
+            }
         }
         .font(.callout)
+    }
+
+    @ViewBuilder private func tunerGainControl(_ receiver: RadioDevice) -> some View {
+        let selected = session.ftTunerGain(for: receiver)
+        if let gains = tunerGainSteps[receiver.identity] {
+            RTLTunerGainPicker(gains: gains, selection: Binding(
+                get: { session.ftTunerGain(for: receiver) },
+                set: { session.setFTTunerGain($0, for: receiver) }
+            ))
+            .fixedSize()
+        } else {
+            Text("Tuner gain: \(selected.map(RTLTunerGainPicker.label) ?? "Automatic")")
+                .foregroundStyle(.secondary)
+                .help("Start listening to load this receiver’s supported gain steps")
+        }
     }
 
     private var map: some View {
@@ -210,20 +332,24 @@ struct FTActivityView: View {
     private var messageList: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Recent Decodes · \(messages.count)").font(.headline)
-            List(messages) { spot in
+            List(messages, selection: $selection) { spot in
                 VStack(alignment: .leading, spacing: 3) {
                     Text(spot.message).font(.callout.monospaced()).textSelection(.enabled)
                     Text("\(Self.utcClock.string(from: spot.time)) · \(spot.mode.rawValue) · \(spot.snr) dB · \(spot.audioOffset.formatted(.number.sign(strategy: .always(includingZero: false)))) Hz")
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 3)
-                .listRowBackground(selection == spot.id ? Color.accentColor.opacity(0.15) : Color.clear)
+                .tag(spot.id)
             }
             .overlay {
                 if messages.isEmpty {
                     ContentUnavailableView("No Decodes Yet", systemImage: "waveform.path",
                                            description: Text("Start listening and wait for a full UTC slot."))
                 }
+            }
+            if let spot = messages.first(where: { $0.id == selection }) {
+                Divider()
+                FTDecodeDetailsView(decode: spot, receiverGrid: receiverGrid)
             }
         }
     }
@@ -269,6 +395,8 @@ struct FTActivityView: View {
             return
         }
         let captureSeconds = mode == .wspr ? Double(WSPRRecording.captureSeconds) : period
+        let spectrum = FTAudioSpectrum()
+        let monitor = FTAudioMonitor()
         let capture = WSPRCapture(slotSeconds: period, captureSeconds: captureSeconds, clockTolerance: 0.25) { recording in
             Task { @MainActor in
                 guard liveRun == run, !decoding else { return }
@@ -291,7 +419,16 @@ struct FTActivityView: View {
             }
         }
         guard session.startFTListening(frequency: frequency, receiverID: receiverID, antenna: antenna,
-                                       onAudio: { capture.append($0, endingAt: $1) }) else { return }
+                                       onAudio: { audio, time in
+            capture.append(audio, endingAt: time)
+            spectrum?.append(audio, endingAt: time)
+            monitor.append(audio)
+        }) else { return }
+        resetGraph()
+        spectrumInput = spectrum
+        audioError = nil
+        audioMonitor = monitor
+        updateAudioMonitor()
         liveRun = run
         messages = []
         selection = nil
@@ -314,6 +451,59 @@ struct FTActivityView: View {
 
     private func stop() {
         liveRun = nil
+        spectrumInput = nil
+        stopAudioMonitoring()
         session.stopFTListening()
+    }
+
+    private func updateAudioMonitor() {
+        guard let audioMonitor else { return }
+        guard monitorAudio else { audioMonitor.stop(); return }
+        do {
+            try audioMonitor.start(volume: Float(monitorVolume))
+            audioError = nil
+        } catch {
+            audioError = "Couldn’t play receiver audio. \(error.localizedDescription)"
+            monitorAudio = false
+        }
+    }
+
+    private func stopAudioMonitoring() {
+        audioMonitor?.stop()
+        audioMonitor = nil
+    }
+}
+
+/// The UI owns the audio engine. The receiver callback only submits PCM to it.
+private final class FTAudioMonitor: @unchecked Sendable {
+    private let lock = NSLock()
+    private var output: RadioAudio?
+    private var volume: Float = 0.25
+
+    @MainActor func start(volume: Float) throws {
+        guard lock.withLock({ output == nil }) else { return }
+        let playback = RadioAudio(sampleRate: ReceiverMode.amateurUSB.audioRate)
+        try playback.start()
+        lock.withLock {
+            self.volume = volume
+            output = playback
+        }
+    }
+
+    @MainActor func stop() {
+        let playback = lock.withLock {
+            let playback = output
+            output = nil
+            return playback
+        }
+        playback?.stop()
+    }
+
+    func setVolume(_ value: Float) {
+        lock.withLock { volume = value }
+    }
+
+    func append(_ samples: [Float]) {
+        lock.withLock { output?.write(samples, volume: volume) }
     }
 }

@@ -46,6 +46,17 @@ struct WSPRGrid {
         latitude = south + height / 2
         longitude = west + width / 2
     }
+
+    func bearing(to destination: WSPRGrid) -> Double? {
+        let radians = Double.pi / 180
+        let start = latitude * radians
+        let end = destination.latitude * radians
+        let delta = (destination.longitude - longitude) * radians
+        let east = sin(delta) * cos(end)
+        let north = cos(start) * sin(end) - sin(start) * cos(end) * cos(delta)
+        guard hypot(east, north) > 1e-12 else { return nil }
+        return (atan2(east, north) / radians + 360).truncatingRemainder(dividingBy: 360)
+    }
 }
 
 struct WSPRSpot: Codable, Hashable, Identifiable, Sendable {
@@ -57,6 +68,7 @@ struct WSPRSpot: Codable, Hashable, Identifiable, Sendable {
     let snr: Int
     let power: Int
     let source: Source
+    let timingOffset: Double?
 
     var id: String { "\(source.rawValue)|\(time.timeIntervalSince1970)|\(stationKey)|\(frequency)" }
     var stationKey: String { "\(callsign)|\(locator ?? "")" }
@@ -82,7 +94,7 @@ struct WSPRSpot: Codable, Hashable, Identifiable, Sendable {
             guard fields.indices.contains(powerIndex), let power = Int(fields[powerIndex]),
                   (0...60).contains(power) else { return nil }
             return Self(time: time, callsign: callsign, locator: grid, frequency: frequency,
-                        snr: snr, power: power, source: source)
+                        snr: snr, power: power, source: source, timingOffset: offset)
         }
     }
 
