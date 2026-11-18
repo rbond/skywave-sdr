@@ -28,17 +28,14 @@ struct BroadcastTVView: View {
         BroadcastTVDecoder(runtime: runtimePath.isEmpty ? BroadcastTV.defaultRuntime : URL(fileURLWithPath: runtimePath))
     }
     private var device: RadioDevice? {
-        session.receiverForService(choice.requestedID, compatible: BroadcastTV.compatible)
+        session.receiverForExternalReception(owner, requestedID: choice.requestedID, compatible: BroadcastTV.compatible)
     }
     private var receiverBlocker: String? {
         if !decoder.isAvailable {
             return "ATSC decoder unavailable. Use Decoder Folder to select a folder containing bin/python, bin/ffmpeg, and bin/ffprobe."
         }
-        if session.scanning {
-            return session.externalReceiverName.map { "Stop \($0) before starting Broadcast TV." }
-                ?? "Stop the active receiver task before starting Broadcast TV."
-        }
         if device == nil {
+            if session.scanning { return "Choose an available RSP2pro or stop the service using it before starting Broadcast TV." }
             return "Connect an RSP2pro and close any other SDR app using it."
         }
         return nil

@@ -10,11 +10,12 @@ case "$variant" in
     --help|-h) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
 esac
-version="${2:-0.5.2}"
-build="${3:-8}"
+version="${2:-0.5.3}"
+build="${3:-13}"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build" =~ ^[0-9]+$ && $# -le 3 ]] || { usage >&2; exit 2; }
 root="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$root"
+source_commit="$(git rev-parse HEAD)"
 work="$root/.build/installer-current"
 output="$root/.build/releases"
 source_tools="${SKYWAVE_DECODER_TOOLS:-$root/.build/m2-package/image/Skywave SDR.app/Contents/Resources/DecoderTools}"
@@ -115,6 +116,8 @@ package() {
         /usr/libexec/PlistBuddy -c "Set CFBundleShortVersionString $version" "$plist"
     /usr/libexec/PlistBuddy -c "Add CFBundleVersion string $build" "$plist" 2>/dev/null ||
         /usr/libexec/PlistBuddy -c "Set CFBundleVersion $build" "$plist"
+    /usr/libexec/PlistBuddy -c "Add SkywaveSourceCommit string $source_commit" "$plist" 2>/dev/null ||
+        /usr/libexec/PlistBuddy -c "Set SkywaveSourceCommit $source_commit" "$plist"
     test -f "$app/Contents/Resources/AppIcon.icns"
     test -f "$app/Contents/Frameworks/librtlsdr.0.dylib"
     test ! -e "$app/Contents/Resources/FCCNearby.sqlite"
@@ -128,6 +131,7 @@ package() {
     cat > "$image/Install Skywave SDR.txt" <<INSTALL
 Skywave SDR $version ($build)
 Apple Silicon · macOS 27.2 · $edition
+Source commit: $source_commit
 
 Drag Skywave SDR.app into Applications, then eject the image.
 Alternatively, run Install Skywave SDR.command from the mounted image.

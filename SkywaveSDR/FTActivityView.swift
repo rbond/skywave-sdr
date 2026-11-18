@@ -37,7 +37,6 @@ struct FTActivityView: View {
     @State private var cpuMeter = ProcessCPUMeter()
     @State private var audioMonitor: FTAudioMonitor?
     @State private var audioError: String?
-    @State private var tunerGainSteps: [String: [Int]] = [:]
     private let spectrumTimer = Timer.publish(every: 0.2, on: .main, in: .common).autoconnect()
     private static let utcClock = WSPRSpot.utcFormatter("HH:mm:ss 'UTC'")
 
@@ -78,41 +77,12 @@ struct FTActivityView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label("Digital Modes Activity Map", systemImage: "globe.americas").font(.title2.bold())
-                    Text("See amateur digital signals heard by your antenna.").foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button(listening ? "Stop Listening" : "Start Listening",
-                       systemImage: listening ? "stop.fill" : "dot.radiowaves.left.and.right", action: toggleListening)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!listening && (decoding || currentExecutable == nil || device == nil))
+        GeometryReader { geometry in
+            ScrollView(.vertical) {
+                content
+                    .frame(minHeight: geometry.size.height, alignment: .top)
             }
-            controls
-            HStack {
-                let helper = mode == .wspr ? "wsprd" : "jt9"
-                Label(currentExecutable == nil ? "Choose a WSJT-X installation with \(helper)." : "WSJT-X decoder ready",
-                      systemImage: currentExecutable == nil ? "exclamationmark.circle" : "checkmark.circle")
-                Spacer()
-                Button("Choose Decoder…", action: chooseDecoder).disabled(listening)
-                if currentExecutable == nil {
-                    Link("Get WSJT-X", destination: URL(string: "https://wsjt.sourceforge.io/downloads.html")!)
-                }
-            }
-            .font(.callout)
-            Text(receiverStatus).font(.callout).foregroundStyle(.secondary)
-            if let error = audioError ?? liveSnapshot?.gainError {
-                Label(error, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
-            }
-            if let status { Text(status).font(.callout).foregroundStyle(.secondary) }
-            spectrumToolbar
-            activityPanels
-            Text("Markers show the center of the grid the station sent. Use an antenna for the selected band and keep macOS time set automatically.")
-                .font(.caption).foregroundStyle(.secondary)
         }
-        .padding(18)
         .frame(minWidth: 830, minHeight: wideGraphExpanded ? 690 : 540)
         .onAppear {
             antenna = session.selectedAntenna
@@ -149,6 +119,46 @@ struct FTActivityView: View {
         .onDisappear { stop() }
     }
 
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("Digital Modes Activity Map", systemImage: "globe.americas").font(.title2.bold())
+                    Text("See amateur digital signals heard by your antenna.").foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button(listening ? "Stop Listening" : "Start Listening",
+                       systemImage: listening ? "stop.fill" : "dot.radiowaves.left.and.right", action: toggleListening)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!listening && (decoding || currentExecutable == nil || device == nil))
+            }
+            controls
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                let helper = mode == .wspr ? "wsprd" : "jt9"
+                Label(currentExecutable == nil ? "Choose a WSJT-X installation with \(helper)." : "WSJT-X decoder ready",
+                      systemImage: currentExecutable == nil ? "exclamationmark.circle" : "checkmark.circle")
+                Spacer()
+                Button("Choose Decoder…", action: chooseDecoder).disabled(listening)
+                if currentExecutable == nil {
+                    Link("Get WSJT-X", destination: URL(string: "https://wsjt.sourceforge.io/downloads.html")!)
+                }
+            }
+            .font(.callout)
+            Text(receiverStatus).font(.callout).foregroundStyle(.secondary)
+            if let error = audioError {
+                Label(error, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
+            }
+            if let status { Text(status).font(.callout).foregroundStyle(.secondary) }
+            spectrumToolbar
+                .fixedSize(horizontal: false, vertical: true)
+            activityPanels
+            Text("Markers show the center of the grid the station sent. Use an antenna for the selected band and keep macOS time set automatically.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(18)
+    }
+
     private var spectrumToolbar: some View {
         let receiver = liveSnapshot
         let dial = receiver.flatMap { $0.running && $0.tunedFrequency > 0 ? $0.tunedFrequency : nil }
@@ -168,9 +178,13 @@ struct FTActivityView: View {
                 let levels = spectrumRange.limits(noiseFloor: spectrumTrace.noiseFloor, peak: spectrumTrace.bins.max())
                 FTWideGraph(trace: spectrumTrace, levels: levels, history: spectrumHistory, selected: selected,
                             period: period, listening: listening)
-                    .frame(minHeight: 190, idealHeight: 220)
+                    .frame(minHeight: 210, idealHeight: 220)
                 mapAndDecodes.frame(minHeight: 225)
             }
+            // NSSplitView can otherwise compress its panes below their SwiftUI content
+            // and paint the spectrum above the split view when live readouts wrap.
+            .frame(minHeight: 436)
+            .clipped()
         } else {
             mapAndDecodes
         }
@@ -185,13 +199,6 @@ struct FTActivityView: View {
 
     private func updateGraph() {
         cpuMeter.update()
-        if let device = listening ? assignedReceiver : device, device.family == .rtlSDR {
-            let snapshot = liveSnapshot ?? session.radio.snapshot()
-            if snapshot.deskGainDevice == device.id, !snapshot.rtlTunerGains.isEmpty,
-               tunerGainSteps[device.identity] != snapshot.rtlTunerGains {
-                tunerGainSteps[device.identity] = snapshot.rtlTunerGains
-            }
-        }
         guard let frames = spectrumInput?.drain(), !frames.isEmpty else { return }
         for frame in frames {
             if let previous = spectrumHistory.last, frame.end <= previous.end { resetGraph() }
@@ -280,10 +287,15 @@ struct FTActivityView: View {
                 .fixedSize()
                 .disabled(listening)
             }
+            if let receiver = listening ? assignedReceiver : device {
+                ServiceReceiverGainControls(session: session, band: .ftDigital, receiver: receiver,
+                                            tunerFrequency: (frequency ?? 0) + ReceiverMode.amateurUSB.tunerOffset,
+                                            antenna: antenna, gain: Binding(
+                                                get: { session.ftGain(for: receiver) },
+                                                set: { session.setFTGain($0, for: receiver) }
+                                            ))
+            }
             HStack(spacing: 12) {
-                if let receiver = listening ? assignedReceiver : device, receiver.family == .rtlSDR {
-                    tunerGainControl(receiver)
-                }
                 Toggle("Listen to Audio", systemImage: "speaker.wave.2", isOn: $monitorAudio)
                     .toggleStyle(.button)
                     .help("Play the received USB audio while Digital Modes is listening")
@@ -299,21 +311,6 @@ struct FTActivityView: View {
             }
         }
         .font(.callout)
-    }
-
-    @ViewBuilder private func tunerGainControl(_ receiver: RadioDevice) -> some View {
-        let selected = session.ftTunerGain(for: receiver)
-        if let gains = tunerGainSteps[receiver.identity] {
-            RTLTunerGainPicker(gains: gains, selection: Binding(
-                get: { session.ftTunerGain(for: receiver) },
-                set: { session.setFTTunerGain($0, for: receiver) }
-            ))
-            .fixedSize()
-        } else {
-            Text("Tuner gain: \(selected.map(RTLTunerGainPicker.label) ?? "Automatic")")
-                .foregroundStyle(.secondary)
-                .help("Start listening to load this receiver’s supported gain steps")
-        }
     }
 
     private var map: some View {

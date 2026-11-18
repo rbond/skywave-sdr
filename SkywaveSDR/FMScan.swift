@@ -59,7 +59,9 @@ final class RadioSession: ObservableObject {
     private let preferences: UserDefaults
     private static let activeProfileKey = "ActiveLocationProfile"
     private static let deskSettingsKey = "ReceiverDeskSignalSettings"
+    // Keep the original key so existing RTL-SDR Digital Modes settings still load.
     private static let ftGainSettingsKey = "DigitalModesRTLTunerGains"
+    private static let wsprGainSettingsKey = "WSPRReceiverGains"
     private var pinDatabase: PinnedStationDatabase?
     @Published private(set) var locationProfiles: [LocationProfile] = []
     @Published private(set) var activeProfileID = LocationProfile.defaultID
@@ -67,6 +69,7 @@ final class RadioSession: ObservableObject {
     @Published private(set) var pinError: String?
     @Published private(set) var deskSettings = ReceiverDeskSettings()
     @Published private var ftGainSettings: [String: ReceiverGainSettings] = [:]
+    @Published private var wsprGainSettings: [String: ReceiverGainSettings] = [:]
 
     var activeProfile: LocationProfile? { locationProfiles.first { $0.id == activeProfileID } }
 
@@ -78,6 +81,10 @@ final class RadioSession: ObservableObject {
         if let data = preferences.data(forKey: Self.ftGainSettingsKey),
            let saved = try? JSONDecoder().decode([String: ReceiverGainSettings].self, from: data) {
             ftGainSettings = saved
+        }
+        if let data = preferences.data(forKey: Self.wsprGainSettingsKey),
+           let saved = try? JSONDecoder().decode([String: ReceiverGainSettings].self, from: data) {
+            wsprGainSettings = saved
         }
         if let data = preferences.data(forKey: Self.deskSettingsKey),
            let saved = try? JSONDecoder().decode(ReceiverDeskSettings.self, from: data) {
@@ -378,11 +385,8 @@ final class RadioSession: ObservableObject {
     }
 
     private func canScheduleDigitalReception(_ band: ScanBand) -> Bool {
-        if !scanning { return true }
+        guard band.supportsIndependentReception else { return false }
         if primaryScanning && activeBand == nil { return false }
-        if externalReceiverDevice != nil, externalReceiverName != WeatherSensorReceiver.receiverOwner || band != .ftDigital {
-            return false
-        }
         return receiverActivities.allSatisfy { band.canListenAlongside($0) }
     }
 
@@ -443,7 +447,8 @@ final class RadioSession: ObservableObject {
     func receiverForExternalReception(_ name: String, requestedID: UInt32?,
                                       compatible: (RadioDevice) -> Bool = { _ in true }) -> RadioDevice? {
         guard externalReceiverDevice == nil,
-              !scanning || (name == WeatherSensorReceiver.receiverOwner && receiverActivities == [.ftDigital]) else { return nil }
+              !primaryScanning || activeBand?.supportsIndependentReception == true,
+              receiverActivities.allSatisfy(\.supportsIndependentReception) else { return nil }
         return receiverForAvailableService(requestedID, compatible: compatible)
     }
 
@@ -510,7 +515,7 @@ final class RadioSession: ObservableObject {
     }
 
     func stopMeshtasticMonitor() {
-        if activeBand == .meshtastic { cancelScan() }
+        stopReception(.meshtastic)
     }
 
     func startAPRSListening(receiverID: UInt32? = nil, antenna: ReceiverAntenna? = nil,
@@ -521,7 +526,7 @@ final class RadioSession: ObservableObject {
     }
 
     func stopAPRSListening() {
-        if activeBand == .aprs { cancelScan() }
+        stopReception(.aprs)
     }
 
     func startWeatherFax(frequency: UInt32, receiverID: UInt32? = nil, onAudio: @escaping @Sendable ([Float], Date) -> Void) -> Bool {
@@ -530,7 +535,7 @@ final class RadioSession: ObservableObject {
     }
 
     func stopWeatherFax() {
-        if activeBand == .weatherFax { cancelScan() }
+        stopReception(.weatherFax)
     }
 
     func startRTTY(frequency: UInt32, receiverID: UInt32?, antenna: ReceiverAntenna,
@@ -541,7 +546,7 @@ final class RadioSession: ObservableObject {
     }
 
     func stopRTTY() {
-        if activeBand == .rtty { cancelScan() }
+        stopReception(.rtty)
     }
 
     func startWSPRListening(frequency: UInt32, receiverID: UInt32? = nil, antenna: ReceiverAntenna? = nil,
@@ -555,6 +560,21 @@ final class RadioSession: ObservableObject {
         stopReception(.wspr)
     }
 
+    func wsprGain(for receiver: RadioDevice) -> ReceiverGainSettings {
+        wsprGainSettings[receiver.identity] ?? ReceiverGainSettings()
+    }
+
+    func setWSPRGain(_ gain: ReceiverGainSettings, for receiver: RadioDevice) {
+        wsprGainSettings[receiver.identity] = gain
+        if let data = try? JSONEncoder().encode(wsprGainSettings) {
+            preferences.set(data, forKey: Self.wsprGainSettingsKey)
+        }
+        if assignedReceiver(for: .wspr)?.id == receiver.id {
+            let receiverRadio = usesSpareReceiver(for: .wspr) ? backgroundRadio : radio
+            receiverRadio?.setServiceGain(gain)
+        }
+    }
+
     func startFTListening(frequency: UInt32, receiverID: UInt32?, antenna: ReceiverAntenna?,
                           onAudio: @escaping @Sendable ([Float], Date) -> Void) -> Bool {
         startDigitalReception(.ftDigital, frequency: frequency, mode: .amateurUSB, status: \.ftReceiverStatus,
@@ -566,14 +586,22 @@ final class RadioSession: ObservableObject {
         stopReception(.ftDigital)
     }
 
+    func ftGain(for receiver: RadioDevice) -> ReceiverGainSettings {
+        ftGainSettings[receiver.identity] ?? ReceiverGainSettings()
+    }
+
     func ftTunerGain(for receiver: RadioDevice) -> Int? {
-        let gain = ftGainSettings[receiver.identity] ?? deskSettings.gainByReceiver[receiver.identity]
-        return gain?.rtlManualGain
+        ftGain(for: receiver).rtlManualGain
     }
 
     func setFTTunerGain(_ value: Int?, for receiver: RadioDevice) {
         guard receiver.family == .rtlSDR else { return }
-        let gain = ReceiverGainSettings(rtlManualGain: value)
+        var gain = ftGain(for: receiver)
+        gain.rtlManualGain = value
+        setFTGain(gain, for: receiver)
+    }
+
+    func setFTGain(_ gain: ReceiverGainSettings, for receiver: RadioDevice) {
         ftGainSettings[receiver.identity] = gain
         if let data = try? JSONEncoder().encode(ftGainSettings) {
             preferences.set(data, forKey: Self.ftGainSettingsKey)
@@ -609,7 +637,7 @@ final class RadioSession: ObservableObject {
     }
 
     func stopNAVTEXListening() {
-        if activeBand == .navtex { cancelScan() }
+        stopReception(.navtex)
     }
 
     func startAISTracking(receiverID: UInt32? = nil, antenna: ReceiverAntenna? = nil) {
@@ -619,7 +647,7 @@ final class RadioSession: ObservableObject {
     }
 
     func stopAISTracking() {
-        if activeBand == .ais { cancelScan() }
+        stopReception(.ais)
     }
 
     private func startDigitalReception(_ band: ScanBand, frequency: UInt32, mode: ReceiverMode,
@@ -648,8 +676,12 @@ final class RadioSession: ObservableObject {
             background.setAudio(volume: Float(channelVolume), muted: channelMuted)
         }
         let serviceAntenna = device.family == .sdrplay ? antenna : nil
-        let gain = band == .ftDigital && device.family == .rtlSDR
-            ? ReceiverGainSettings(rtlManualGain: ftTunerGain(for: device)) : nil
+        let gain: ReceiverGainSettings?
+        switch band {
+        case .ftDigital: gain = ftGain(for: device)
+        case .wspr: gain = wsprGain(for: device)
+        default: gain = nil
+        }
         self[keyPath: status] = "Tuning the receiver…"
         startMeasurementScan(band, measureRF: false, receiver: background, backgroundDevice: background == nil ? nil : device,
                              silent: !audible, antenna: serviceAntenna, gain: gain,
@@ -772,7 +804,9 @@ final class RadioSession: ObservableObject {
         guard antenna != nil || !scanning else { return }
         let background = serviceRadio(device)
         let input = device.family == .sdrplay ? antenna : nil
-        if background == nil, input == nil, !scanning {
+        // An explicit service request needs an assignment even when its RTL-SDR
+        // has no antenna selector. Legacy desk-only tuning still uses listen().
+        if background == nil, antenna == nil, !scanning {
             listen(frequency, mode: mode)
             return
         }
@@ -835,10 +869,11 @@ final class RadioSession: ObservableObject {
     }
 
     func startAircraftTracking(receiverID: UInt32? = nil, antenna: ReceiverAntenna? = nil) {
-        guard !scanning else { return }
+        guard canScheduleDigitalReception(.aircraft) else { return }
         let frequency = AircraftSignalDecoder.frequency
-        guard let device = receiverForTuning(frequency, mode: .adsb, requestedID: receiverID, antenna: antenna) else {
-            aircraftStatus = "Choose a receiver and antenna input that can tune 1090 MHz."
+        guard let device = receiverForDigitalReception(.aircraft, frequency: frequency, mode: .adsb,
+                                                       requestedID: receiverID, antenna: antenna) else {
+            aircraftStatus = "Choose an available receiver and antenna input that can tune 1090 MHz."
             return
         }
         let background = serviceRadio(device)
@@ -846,7 +881,7 @@ final class RadioSession: ObservableObject {
         let serviceAntenna = device.family == .sdrplay ? antenna : nil
         aircraftStatus = "Tuning to 1090 MHz…"
         startMeasurementScan(.aircraft, measureRF: false, receiver: background, backgroundDevice: background == nil ? nil : device,
-                             antenna: serviceAntenna) { [self] in
+                             antenna: serviceAntenna, concurrentDevice: primaryScanning ? device : nil) { [self] in
             defer {
                 let snapshot = radio.snapshot()
                 if snapshot.mode == .adsb, !snapshot.aircraft.isEmpty {
@@ -871,7 +906,7 @@ final class RadioSession: ObservableObject {
     }
 
     func stopAircraftTracking() {
-        if activeBand == .aircraft { cancelScan() }
+        stopReception(.aircraft)
     }
 
     func refreshFullFMSpectrum() {
@@ -1576,10 +1611,12 @@ enum ScanBand: Hashable {
     case activity(ActivityService), channel(String), noaaWeather(Int)
 
     func canListenAlongside(_ other: ScanBand) -> Bool {
-        switch (self, other) {
-        case (.wspr, .noaaWeather), (.noaaWeather, .wspr),
-             (.wspr, .ftDigital), (.ftDigital, .wspr),
-             (.ftDigital, .noaaWeather), (.noaaWeather, .ftDigital): true
+        self != other && supportsIndependentReception && other.supportsIndependentReception
+    }
+
+    var supportsIndependentReception: Bool {
+        switch self {
+        case .aircraft, .wspr, .ftDigital, .ais, .navtex, .aprs, .weatherFax, .rtty, .meshtastic, .noaaWeather, .channel: true
         default: false
         }
     }

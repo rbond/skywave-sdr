@@ -85,7 +85,7 @@ private final class UATWeatherStore: ObservableObject {
 struct UATWeatherView: View {
     @State private var receiverChoice = ServiceReceiverChoice()
     @State private var antenna = ReceiverAntenna.a
-    private var device: RadioDevice? { session.receiverForService(receiverChoice.requestedID) { _ in true } }
+    private var device: RadioDevice? { session.receiverForExternalReception(AviationDataMode.weather.name, requestedID: receiverChoice.requestedID) { _ in true } }
     @ObservedObject var session: RadioSession
     @StateObject private var receiver = AviationDataReceiver()
     @StateObject private var weather = UATWeatherStore()
@@ -137,7 +137,7 @@ struct UATWeatherView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!receiver.active && (session.scanning || device == nil))
+                .disabled(!receiver.active && device == nil)
             }
             HStack(spacing: 14) {
                 let assigned = session.externalReceiver(for: AviationDataMode.weather.name)

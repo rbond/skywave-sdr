@@ -77,6 +77,14 @@ enum WeatherSensorSource: String, Hashable {
     case demo = "Sample data"
 }
 
+enum WeatherSensorReceptionStatus: String {
+    case live = "Live"
+    case stale = "Stale"
+    case stopped = "Stopped"
+    case imported = "Imported"
+    case sample = "Sample data"
+}
+
 struct WeatherSensorReading {
     struct Key: Hashable {
         let band: WeatherSensorBand
@@ -104,6 +112,17 @@ struct WeatherSensorSeries: Identifiable {
     var lastSeen: Date
     var battery: Double?
     private var batteryTime: Date = .distantPast
+
+    var staleAt: Date { lastSeen.addingTimeInterval(10 * 60) }
+
+    func receptionStatus(listeningOn band: WeatherSensorBand?, at now: Date) -> WeatherSensorReceptionStatus {
+        switch id.source {
+        case .live where band != id.band: .stopped
+        case .live: now >= staleAt ? .stale : .live
+        case .imported: .imported
+        case .demo: .sample
+        }
+    }
 
     init(_ reading: WeatherSensorReading) {
         id = reading.key
@@ -207,6 +226,7 @@ final class WeatherSensorReceiver: ObservableObject {
     @Published private(set) var sensors: [WeatherSensorReading.Key: WeatherSensorSeries] = [:]
     @Published private(set) var status = "Choose your sensor’s frequency or load sample readings."
     @Published private(set) var busy = false
+    @Published private(set) var listeningBand: WeatherSensorBand?
     @Published private(set) var problem = false
 
     private var process: Process?
@@ -292,6 +312,7 @@ final class WeatherSensorReceiver: ObservableObject {
 
         process = child
         sampleFeed = input?.feed
+        listeningBand = band
         let feedFinished = DispatchGroup()
         if let input {
             DispatchQueue.global(qos: .utility).async(group: feedFinished) {
@@ -352,6 +373,7 @@ final class WeatherSensorReceiver: ObservableObject {
     func stop() {
         guard busy, !stopRequested else { return }
         stopRequested = true
+        listeningBand = nil
         status = "Stopping reception…"
         sampleFeed?.cancel()
         guard let child = process, child.isRunning else { return }
@@ -366,6 +388,7 @@ final class WeatherSensorReceiver: ObservableObject {
 
     func stopForApplicationTermination() {
         stopRequested = true
+        listeningBand = nil
         sampleFeed?.cancel()
         guard let child = process, child.isRunning else { return }
         child.terminate()
@@ -379,6 +402,7 @@ final class WeatherSensorReceiver: ObservableObject {
     private func finish(_ message: String, error: Bool = false) {
         process = nil
         sampleFeed = nil
+        listeningBand = nil
         busy = false
         stopRequested = false
         problem = error

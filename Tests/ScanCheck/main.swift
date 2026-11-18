@@ -53,6 +53,8 @@ final class FakeRadio: ScanRadio, @unchecked Sendable {
     func setAudio(volume:Float,muted:Bool) { audioVolume=volume; audioMuted=muted }
     func setCBSquelch(_ value:Float) { squelch=value }
     func setPersonalSquelch(_ value:Float) { personalGate=value }
+    var serviceGain: ReceiverGainSettings?
+    func setServiceGain(_ gain: ReceiverGainSettings?) { serviceGain = gain }
     func start(device:UInt32,frequency:UInt32) {
         startedDevice=device; startedAntenna=antenna; running=true; self.frequency=frequency
     }
@@ -146,9 +148,14 @@ private final class TestSweepConnection: IQReceiverConnection, @unchecked Sendab
     @MainActor static func main() async throws {
         try await checkRTLReindexAndScanRecovery()
         checkGPSFixLossAndLicenseEdges()
+        checkWeatherSensorReceptionStatus()
         try checkLocationProfiles()
         await checkBackgroundPinScan()
         await checkGMRSAntennaSelection()
+        await checkAircraftCompanionReception()
+        await checkDigitalModesGain()
+        await checkWSPRGain()
+        await checkIndependentReceptionPairs()
         precondition(FMScanSignal.frequencies.count==100 && FMScanSignal.frequencies.first==88_100_000 && FMScanSignal.frequencies.last==107_900_000)
         precondition(FMScanSignal.margin([Float](repeating:-75,count:256))==0)
         var spur=[Float](repeating:-75,count:256); spur[128] = -10
@@ -442,11 +449,435 @@ private final class TestSweepConnection: IQReceiverConnection, @unchecked Sendab
     private final class ProfilePreferences: UserDefaults {
         private var selected = 0
         private var strings: [String: String] = [:]
+        private var blobs: [String: Data] = [:]
         override func integer(forKey defaultName: String) -> Int { selected }
         override func set(_ value: Int, forKey defaultName: String) { selected = value }
         override func string(forKey defaultName: String) -> String? { strings[defaultName] }
-        override func set(_ value: Any?, forKey defaultName: String) { strings[defaultName] = value as? String }
-        override func data(forKey defaultName: String) -> Data? { nil }
+        override func set(_ value: Any?, forKey defaultName: String) {
+            strings[defaultName] = value as? String
+            blobs[defaultName] = value as? Data
+        }
+        override func data(forKey defaultName: String) -> Data? { blobs[defaultName] }
+    }
+
+    @MainActor private static func checkDigitalModesGain() async {
+        let rtl = RadioDevice(id: 0, name: "RTL-SDR", family: .rtlSDR, identity: "rtl:gain-test")
+        let rsp = RadioDevice(id: SDRplayReceiver.firstDeviceID, name: "RSP2pro", family: .sdrplay, identity: "rsp:gain-test")
+        let preferences = ProfilePreferences()
+        let legacyRTL = ReceiverGainSettings(rtlManualGain: 297)
+        preferences.set(try! JSONEncoder().encode([rtl.identity: legacyRTL]), forKey: "DigitalModesRTLTunerGains")
+        let database = URL(fileURLWithPath: ".build/digital-gain-\(UUID().uuidString).sqlite")
+        let clips = database.deletingPathExtension().appendingPathExtension("clips")
+        defer {
+            try? FileManager.default.removeItem(at: database)
+            try? FileManager.default.removeItem(at: clips)
+        }
+        for deskReceiver in [rtl, rsp] {
+            let desk = FakeRadio()
+            let spare = FakeRadio()
+            desk.devices = [rtl, rsp]
+            spare.devices = desk.devices
+            desk.running = false
+            spare.running = false
+            let session = RadioSession(radio: desk, preferences: preferences, pinDatabaseURL: database,
+                                       transmissionFolder: clips, backgroundRadio: spare)
+            session.selectReceiver(deskReceiver.id)
+            precondition(session.ftTunerGain(for: rtl) == 297, "Existing RTL-SDR Digital Modes gain was not restored")
+            let deskGain = ReceiverGainSettings(rtlManualGain: 125, rspLNA: 1, rspAutomaticIF: true)
+            session.setDeskGain(deskGain)
+            let rspGain = ReceiverGainSettings(rspLNA: 4, rspAutomaticIF: false, rspIFReduction: 47)
+            session.setFTGain(rspGain, for: rsp)
+            precondition(session.deskGain == deskGain && session.ftGain(for: rtl) == legacyRTL)
+
+            for target in [rtl, rsp] {
+                let other = target == rtl ? rsp : rtl
+                let digital = target == deskReceiver ? desk : spare
+                let weather = target == deskReceiver ? spare : desk
+                let wx = WeatherChannel.all[0]
+                // Start the other service first so Digital Modes occupies the concurrent slot.
+                precondition(session.startNOAAWeather(wx, receiverID: other.id, antenna: .a) { _, _ in })
+                precondition(session.startFTListening(frequency: 28_074_000, receiverID: target.id, antenna: .b) { _, _ in })
+                for _ in 0..<100 where digital.audioTapForEpochEpoch == nil || weather.audioTapForEpochEpoch == nil {
+                    try? await Task.sleep(for: .milliseconds(10))
+                }
+                precondition(digital.serviceGain == (target == rtl ? legacyRTL : rspGain))
+                precondition(weather.serviceGain == nil && weather.running)
+                if target == rtl {
+                    session.setFTTunerGain(402, for: rtl)
+                    precondition(digital.serviceGain?.rtlManualGain == 402)
+                    session.setFTTunerGain(nil, for: rtl)
+                    precondition(digital.serviceGain?.rtlManualGain == nil)
+                    session.setFTTunerGain(297, for: rtl)
+                } else {
+                    var updated = rspGain
+                    updated.rspAutomaticIF = true
+                    updated.rspLNA = 2
+                    session.setFTGain(updated, for: rsp)
+                    precondition(digital.serviceGain == updated && session.ftTunerGain(for: rtl) == 297)
+                }
+                precondition(weather.serviceGain == nil && session.deskGain == deskGain,
+                             "Digital Modes gain changed Receiver Desk or another active receiver")
+                session.stopFTListening()
+                for _ in 0..<100 where session.assignedReceiver(for: .ftDigital) != nil {
+                    try? await Task.sleep(for: .milliseconds(10))
+                }
+                precondition(digital.serviceGain == nil && weather.running)
+                session.stopNOAAWeather(channelID: wx.id)
+                for _ in 0..<100 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
+            }
+            let reloaded = RadioSession(radio: desk, preferences: preferences, pinDatabaseURL: database,
+                                         transmissionFolder: clips, backgroundRadio: spare)
+            precondition(reloaded.ftGain(for: rtl) == legacyRTL)
+            precondition(reloaded.ftGain(for: rsp) == ReceiverGainSettings(rspLNA: 2, rspAutomaticIF: true, rspIFReduction: 47))
+        }
+        print("PASS: Digital Modes RTL/SDRplay gain restoration, live routing, automatic/manual gain, cleanup, and Receiver Desk isolation")
+    }
+
+    @MainActor private static func checkWSPRGain() async {
+        let rtl = RadioDevice(id: 0, name: "RTL-SDR", family: .rtlSDR, identity: "rtl:wspr-gain")
+        let rsp = RadioDevice(id: SDRplayReceiver.firstDeviceID, name: "RSP2pro", family: .sdrplay, identity: "rsp:wspr-gain")
+        for deskReceiver in [rtl, rsp] {
+            for target in [rtl, rsp] {
+                for wsprFirst in [false, true] {
+                    let desk = FakeRadio()
+                    let spare = FakeRadio()
+                    desk.devices = [rtl, rsp]
+                    spare.devices = desk.devices
+                    desk.running = false
+                    spare.running = false
+                    let preferences = ProfilePreferences()
+                    let database = URL(fileURLWithPath: ".build/wspr-gain-\(UUID().uuidString).sqlite")
+                    let clips = database.deletingPathExtension().appendingPathExtension("clips")
+                    defer {
+                        try? FileManager.default.removeItem(at: database)
+                        try? FileManager.default.removeItem(at: clips)
+                    }
+                    let session = RadioSession(radio: desk, preferences: preferences, pinDatabaseURL: database,
+                                               transmissionFolder: clips, backgroundRadio: spare)
+                    session.selectReceiver(deskReceiver.id)
+                    let deskGain = ReceiverGainSettings(rtlManualGain: 125, rspLNA: 1)
+                    session.setDeskGain(deskGain)
+                    let ftGain = ReceiverGainSettings(rtlManualGain: 297, rspLNA: 3, rspAutomaticIF: true)
+                    let wsprGain = ReceiverGainSettings(rtlManualGain: 402, rspLNA: 4, rspAutomaticIF: false, rspIFReduction: 48)
+                    precondition(session.wsprGain(for: target) == ReceiverGainSettings())
+                    for receiver in [rtl, rsp] {
+                        session.setFTGain(ftGain, for: receiver)
+                        session.setWSPRGain(wsprGain, for: receiver)
+                    }
+                    let other = target == rtl ? rsp : rtl
+                    let wsprRadio = target == deskReceiver ? desk : spare
+                    let ftRadio = target == deskReceiver ? spare : desk
+                    func startWSPR() -> Bool {
+                        session.startWSPRListening(frequency: WSPRBand.meters20.rawValue, receiverID: target.id,
+                                                   antenna: .b) { _, _ in }
+                    }
+                    func startFT() -> Bool {
+                        session.startFTListening(frequency: 28_074_000, receiverID: other.id, antenna: .a) { _, _ in }
+                    }
+                    if wsprFirst { precondition(startWSPR() && startFT()) }
+                    else { precondition(startFT() && startWSPR()) }
+                    for _ in 0..<100 where wsprRadio.audioTapForEpochEpoch == nil || ftRadio.audioTapForEpochEpoch == nil {
+                        try? await Task.sleep(for: .milliseconds(10))
+                    }
+                    precondition(wsprRadio.serviceGain == wsprGain && ftRadio.serviceGain == ftGain)
+                    var automatic = wsprGain
+                    automatic.rtlManualGain = nil
+                    automatic.rspAutomaticIF = true
+                    automatic.rspLNA = 2
+                    session.setWSPRGain(automatic, for: target)
+                    precondition(wsprRadio.serviceGain == automatic && ftRadio.serviceGain == ftGain)
+                    precondition(session.deskGain == deskGain && session.ftGain(for: target) == ftGain)
+                    session.setFTGain(ReceiverGainSettings(), for: other)
+                    precondition(ftRadio.serviceGain == ReceiverGainSettings() && wsprRadio.serviceGain == automatic)
+
+                    session.stopWSPRListening()
+                    for _ in 0..<100 where session.assignedReceiver(for: .wspr) != nil {
+                        try? await Task.sleep(for: .milliseconds(10))
+                    }
+                    precondition(wsprRadio.serviceGain == nil && ftRadio.running)
+                    precondition(startWSPR())
+                    for _ in 0..<100 where wsprRadio.audioTapForEpochEpoch == nil { try? await Task.sleep(for: .milliseconds(10)) }
+                    precondition(wsprRadio.serviceGain == automatic)
+                    session.stopFTListening()
+                    for _ in 0..<100 where session.assignedReceiver(for: .ftDigital) != nil {
+                        try? await Task.sleep(for: .milliseconds(10))
+                    }
+                    precondition(ftRadio.serviceGain == nil && wsprRadio.running)
+                    session.stopWSPRListening()
+                    for _ in 0..<100 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
+                    precondition(wsprRadio.serviceGain == nil && !desk.running && !spare.running)
+                    let reloaded = RadioSession(radio: desk, preferences: preferences, pinDatabaseURL: database,
+                                                 transmissionFolder: clips, backgroundRadio: spare)
+                    precondition(reloaded.wsprGain(for: target) == automatic && reloaded.wsprGain(for: other) == wsprGain)
+                    precondition(reloaded.ftGain(for: target) == ftGain && reloaded.ftGain(for: other) == ReceiverGainSettings())
+                }
+            }
+        }
+        print("PASS: WSPR RTL/SDRplay gains, both start orders and desk assignments, live updates, persistence, restart, and Digital Modes/Desk isolation")
+    }
+
+    @MainActor private static func checkIndependentReceptionPairs() async {
+        struct Reception {
+            let band: ScanBand?
+            let frequency: UInt32
+            let mode: ReceiverMode
+        }
+        let wx = WeatherChannel.all[0]
+        let helper = "Independent helper check"
+        let modes = [
+            Reception(band: .ftDigital, frequency: 14_074_000, mode: .amateurUSB),
+            Reception(band: .aircraft, frequency: AircraftSignalDecoder.frequency, mode: .adsb),
+            Reception(band: .wspr, frequency: 14_095_600, mode: .amateurUSB),
+            Reception(band: .noaaWeather(wx.id), frequency: wx.frequency, mode: .weather),
+            Reception(band: .aprs, frequency: APRSDecoder.frequency, mode: .amateurFM),
+            Reception(band: .ais, frequency: AISSignalDecoder.frequency, mode: .ais),
+            Reception(band: .navtex, frequency: NAVTEXDecoder.dialFrequency, mode: .amateurUSB),
+            Reception(band: .rtty, frequency: 14_083_000, mode: .amateurUSB),
+            Reception(band: .weatherFax, frequency: 6_338_600, mode: .amateurUSB),
+            Reception(band: .meshtastic, frequency: 906_875_000, mode: .amateurFM),
+            Reception(band: .channel("Independent check"), frequency: 462_562_500, mode: .gmrsFM),
+            Reception(band: nil, frequency: 433_920_000, mode: .amateurFM)
+        ]
+        let rtl = RadioDevice(id: 0, name: "RTL-SDR", family: .rtlSDR)
+        let rsp = RadioDevice(id: SDRplayReceiver.firstDeviceID, name: "RSP2pro", family: .sdrplay)
+        var checked = 0
+        for deskReceiver in [rtl, rsp] {
+            for a in modes.indices {
+                for b in modes.indices where b > a {
+                    for reverseStart in [false, true] {
+                        for reverseStop in [false, true] {
+                            let desk = FakeRadio()
+                            let spare = FakeRadio()
+                            desk.devices = [rtl, rsp]
+                            spare.devices = desk.devices
+                            desk.running = false
+                            spare.running = false
+                            let database = URL(fileURLWithPath: ".build/reception-pair-\(UUID().uuidString).sqlite")
+                            let clips = database.deletingPathExtension().appendingPathExtension("clips")
+                            defer {
+                                try? FileManager.default.removeItem(at: database)
+                                try? FileManager.default.removeItem(at: clips)
+                            }
+                            let session = RadioSession(radio: desk, preferences: ProfilePreferences(), pinDatabaseURL: database,
+                                                       transmissionFolder: clips, backgroundRadio: spare)
+                            session.selectReceiver(deskReceiver.id)
+                            func assigned(_ reception: Reception) -> RadioDevice? {
+                                reception.band.map { session.assignedReceiver(for: $0) } ?? session.externalReceiver(for: helper)
+                            }
+                            func available(_ reception: Reception, id: UInt32?) -> RadioDevice? {
+                                if let band = reception.band {
+                                    return session.receiverForDigitalReception(band, frequency: reception.frequency,
+                                                                                mode: reception.mode, requestedID: id, antenna: .b)
+                                }
+                                return session.receiverForExternalReception(helper, requestedID: id)
+                            }
+                            func start(_ reception: Reception, id: UInt32?) async -> Bool {
+                                switch reception.band {
+                                case .ftDigital: return session.startFTListening(frequency: reception.frequency, receiverID: id, antenna: .b) { _, _ in }
+                                case .aircraft: session.startAircraftTracking(receiverID: id, antenna: .b)
+                                case .wspr: return session.startWSPRListening(frequency: reception.frequency, receiverID: id, antenna: .b) { _, _ in }
+                                case .noaaWeather: return session.startNOAAWeather(wx, receiverID: id, antenna: .b) { _, _ in }
+                                case .aprs: return session.startAPRSListening(receiverID: id, antenna: .b) { _, _ in }
+                                case .ais: session.startAISTracking(receiverID: id, antenna: .b)
+                                case .navtex: return session.startNAVTEXListening(receiverID: id, antenna: .b) { _, _ in }
+                                case .rtty: return session.startRTTY(frequency: reception.frequency, receiverID: id, antenna: .b) { _, _ in }
+                                case .weatherFax: return session.startWeatherFax(frequency: reception.frequency, receiverID: id) { _, _ in }
+                                case .meshtastic: session.startMeshtasticMonitor(frequency: reception.frequency, receiverID: id, antenna: .b)
+                                case .channel(let owner): session.listenOnChannel(reception.frequency, mode: reception.mode, owner: owner,
+                                                                                 receiverID: id, antenna: .b)
+                                case nil: return await session.releaseForExternalReceiver(helper, receiverID: id, frequency: reception.frequency)
+                                default: preconditionFailure("Unexpected reception mode")
+                                }
+                                return assigned(reception) != nil
+                            }
+                            func stop(_ reception: Reception) {
+                                switch reception.band {
+                                case .ftDigital: session.stopFTListening()
+                                case .aircraft: session.stopAircraftTracking()
+                                case .wspr: session.stopWSPRListening()
+                                case .noaaWeather: session.stopNOAAWeather(channelID: wx.id)
+                                case .aprs: session.stopAPRSListening()
+                                case .ais: session.stopAISTracking()
+                                case .navtex: session.stopNAVTEXListening()
+                                case .rtty: session.stopRTTY()
+                                case .weatherFax: session.stopWeatherFax()
+                                case .meshtastic: session.stopMeshtasticMonitor()
+                                case .channel(let owner): session.stopChannel(owner: owner)
+                                case nil: session.restoreAfterExternalReceiver()
+                                default: preconditionFailure("Unexpected reception mode")
+                                }
+                            }
+                            let first = reverseStart ? modes[b] : modes[a]
+                            let second = reverseStart ? modes[a] : modes[b]
+                            let firstDevice = reverseStart ? rtl : rsp
+                            let secondDevice = reverseStart ? rsp : rtl
+                            let context = "\(String(describing: first.band)) on \(firstDevice.name), \(String(describing: second.band)) on \(secondDevice.name), desk \(deskReceiver.name)"
+                            let startedFirst = await start(first, id: firstDevice.id)
+                            precondition(startedFirst, "First reception failed: \(context). \(session.receiverRequestError ?? "")")
+                            precondition(available(second, id: firstDevice.id) == nil, "A second mode claimed an occupied radio")
+                            precondition(available(second, id: nil) == secondDevice, "Auto did not find the free radio")
+                            let startedSecond = await start(second, id: nil)
+                            precondition(startedSecond, "Second reception failed: \(context)")
+                            for _ in 0..<100 where (modes[a].band != nil && !(deskReceiver == rsp ? desk : spare).running) ||
+                                (modes[b].band != nil && !(deskReceiver == rtl ? desk : spare).running) {
+                                try? await Task.sleep(for: .milliseconds(10))
+                            }
+                            precondition(assigned(modes[a]) == rsp && assigned(modes[b]) == rtl)
+                            for (reception, device) in [(modes[a], rsp), (modes[b], rtl)] where reception.band != nil {
+                                let radio = device == deskReceiver ? desk : spare
+                                precondition(radio.running && radio.frequency == reception.frequency && radio.mode == reception.mode)
+                            }
+                            precondition(available(first, id: nil) == nil && available(second, id: nil) == nil)
+                            if modes[a].band == .ftDigital && modes[b].band == .aircraft {
+                                let gain = ReceiverGainSettings(rspLNA: 3, rspAutomaticIF: false, rspIFReduction: 46)
+                                session.setFTGain(gain, for: rsp)
+                                let digital = deskReceiver == rsp ? desk : spare
+                                let aircraft = deskReceiver == rtl ? desk : spare
+                                precondition(digital.serviceGain == gain && aircraft.running && aircraft.mode == .adsb &&
+                                             aircraft.frequency == AircraftSignalDecoder.frequency && aircraft.serviceGain == nil)
+                            }
+                            let stopFirst = reverseStop ? modes[b] : modes[a]
+                            let remaining = reverseStop ? modes[a] : modes[b]
+                            stop(stopFirst)
+                            for _ in 0..<100 where assigned(stopFirst) != nil { try? await Task.sleep(for: .milliseconds(10)) }
+                            precondition(assigned(stopFirst) == nil && assigned(remaining) != nil && session.scanning)
+                            if let band = remaining.band { precondition(session.snapshot(for: band).running) }
+                            stop(remaining)
+                            for _ in 0..<100 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
+                            precondition(!session.scanning && !desk.running && !spare.running)
+                            checked += 1
+                        }
+                    }
+                }
+            }
+        }
+        print("PASS: \(checked) independent receiver combinations, both start/stop orders, both desk assignments, Auto selection, occupied-radio rejection, and SDRplay Digital Modes gain isolation from RTL aircraft")
+    }
+
+    @MainActor private static func checkAircraftCompanionReception() async {
+        let rtl = RadioDevice(id: 0, name: "RTL-SDR", family: .rtlSDR)
+        let rsp = RadioDevice(id: SDRplayReceiver.firstDeviceID, name: "RSP2pro", family: .sdrplay)
+        let acars = AviationDataMode.acars.name
+        for deskReceiver in [rtl, rsp] {
+            for useACARS in [false, true] {
+                for aircraftFirst in [false, true] {
+                    for stopAircraftFirst in [false, true] {
+                        let desk = FakeRadio()
+                        let spare = FakeRadio()
+                        desk.devices = [rtl, rsp]
+                        spare.devices = desk.devices
+                        desk.running = false
+                        spare.running = false
+                        let database = URL(fileURLWithPath: ".build/aircraft-companion-\(UUID().uuidString).sqlite")
+                        let clips = database.deletingPathExtension().appendingPathExtension("clips")
+                        defer {
+                            try? FileManager.default.removeItem(at: database)
+                            try? FileManager.default.removeItem(at: clips)
+                        }
+                        let session = RadioSession(radio: desk, preferences: ProfilePreferences(),
+                                                   pinDatabaseURL: database, transmissionFolder: clips, backgroundRadio: spare)
+                        session.selectReceiver(deskReceiver.id)
+                        let aircraftRadio = deskReceiver == rsp ? desk : spare
+                        let aprsRadio = deskReceiver == rtl ? desk : spare
+
+                        func startCompanion() async {
+                            if useACARS {
+                                precondition(session.receiverForExternalReception(acars, requestedID: nil) == rtl)
+                                let acquired = await session.releaseForExternalReceiver(acars, receiverID: rtl.id,
+                                                                                        frequency: AviationDataMode.acars.frequency)
+                                precondition(acquired && session.externalReceiver(for: acars) == rtl)
+                            } else {
+                                precondition(session.receiverForDigitalReception(.aprs, frequency: APRSDecoder.frequency,
+                                                                                 mode: .amateurFM, requestedID: nil) == rtl)
+                                precondition(session.startAPRSListening { _, _ in })
+                            }
+                        }
+                        func stopCompanion() {
+                            if useACARS { session.restoreAfterExternalReceiver() }
+                            else { session.stopAPRSListening() }
+                        }
+
+                        if aircraftFirst {
+                            session.startAircraftTracking(receiverID: rsp.id, antenna: .b)
+                            precondition(session.receiverForDigitalReception(.aprs, frequency: APRSDecoder.frequency,
+                                                                             mode: .amateurFM, requestedID: rsp.id) == nil)
+                            let busy = await session.releaseForExternalReceiver(acars, receiverID: rsp.id)
+                            precondition(!busy && session.externalReceiverName == nil)
+                            await startCompanion()
+                        } else {
+                            // Explicitly choose RTL when no receiver is occupied yet.
+                            if useACARS {
+                                let acquired = await session.releaseForExternalReceiver(acars, receiverID: rtl.id,
+                                                                                        frequency: AviationDataMode.acars.frequency)
+                                precondition(acquired)
+                            } else {
+                                precondition(session.startAPRSListening(receiverID: rtl.id) { _, _ in })
+                            }
+                            precondition(session.receiverForDigitalReception(.aircraft, frequency: AircraftSignalDecoder.frequency,
+                                                                             mode: .adsb, requestedID: rtl.id) == nil)
+                            session.startAircraftTracking(antenna: .b)
+                        }
+                        for _ in 0..<100 where !aircraftRadio.running || (!useACARS && aprsRadio.audioTapForEpochEpoch == nil) {
+                            try? await Task.sleep(for: .milliseconds(10))
+                        }
+                        precondition(session.assignedReceiver(for: .aircraft) == rsp && aircraftRadio.running &&
+                                     aircraftRadio.mode == .adsb && aircraftRadio.startedAntenna == .b)
+                        precondition(session.receiverForDigitalReception(.aircraft, frequency: AircraftSignalDecoder.frequency,
+                                                                         mode: .adsb, requestedID: rtl.id) == nil)
+                        precondition(session.receiverForExternalReception(acars, requestedID: rsp.id) == nil)
+                        precondition(session.receiverForExternalReception("Another decoder", requestedID: nil) == nil)
+                        if !useACARS {
+                            precondition(session.assignedReceiver(for: .aprs) == rtl && aprsRadio.mode == .amateurFM &&
+                                         aprsRadio.frequency == APRSDecoder.frequency && aprsRadio.audioTapForEpochEpoch != nil)
+                        }
+
+                        if stopAircraftFirst {
+                            session.stopAircraftTracking()
+                            for _ in 0..<100 where session.assignedReceiver(for: .aircraft) != nil {
+                                try? await Task.sleep(for: .milliseconds(10))
+                            }
+                            precondition(!aircraftRadio.running && session.scanning)
+                            if useACARS { precondition(session.externalReceiver(for: acars) == rtl) }
+                            else { precondition(aprsRadio.running && session.receiverActivities.contains(.aprs)) }
+                            stopCompanion()
+                        } else {
+                            stopCompanion()
+                            for _ in 0..<100 where session.assignedReceiver(for: .aprs) != nil {
+                                try? await Task.sleep(for: .milliseconds(10))
+                            }
+                            precondition(aircraftRadio.running && session.assignedReceiver(for: .aircraft) == rsp)
+                            if !useACARS { precondition(!aprsRadio.running && aprsRadio.audioTapForEpochEpoch == nil) }
+                            session.stopAircraftTracking()
+                        }
+                        for _ in 0..<100 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
+                        precondition(!session.scanning && !desk.running && !spare.running)
+                    }
+                }
+            }
+        }
+        print("PASS: SDRplay aircraft with RTL-SDR APRS/ACARS, either desk assignment, both start/stop orders, and occupied receiver rejection")
+    }
+
+    private static func checkWeatherSensorReceptionStatus() {
+        let heardAt = Date(timeIntervalSince1970: 1_700_000_000)
+        let band = WeatherSensorBand.uhf433
+        let expiration = heardAt.addingTimeInterval(600)
+        func reading(source: WeatherSensorSource, at time: Date) -> WeatherSensorReading {
+            let key = WeatherSensorReading.Key(band: band, source: source, model: "Test sensor", sensorID: "1", channel: nil)
+            return WeatherSensorReading(key: key, time: time, values: [.temperature: 20], battery: nil)
+        }
+        var live = WeatherSensorSeries(reading(source: .live, at: heardAt))
+        precondition(live.receptionStatus(listeningOn: band, at: expiration.addingTimeInterval(-1)) == .live)
+        precondition(live.receptionStatus(listeningOn: band, at: expiration) == .stale)
+        precondition(live.receptionStatus(listeningOn: nil, at: heardAt) == .stopped)
+        precondition(live.receptionStatus(listeningOn: .uhf915, at: heardAt) == .stopped)
+        live.add(reading(source: .live, at: expiration))
+        precondition(live.receptionStatus(listeningOn: band, at: expiration) == .live)
+        let imported = WeatherSensorSeries(reading(source: .imported, at: heardAt))
+        let sample = WeatherSensorSeries(reading(source: .demo, at: heardAt))
+        precondition(imported.receptionStatus(listeningOn: band, at: expiration) == .imported)
+        precondition(sample.receptionStatus(listeningOn: nil, at: expiration) == .sample)
+        print("PASS: Backyard Sensors statuses reflect listening, 10-minute expiry, and new packets")
     }
 
     @MainActor private static func checkGMRSAntennaSelection() async {
@@ -653,7 +1084,7 @@ private final class TestSweepConnection: IQReceiverConnection, @unchecked Sendab
 
             precondition(session.receiverForExternalReception(sensors, requestedID: nil) == rsp)
             precondition(session.receiverForExternalReception(sensors, requestedID: rtl.id) == nil)
-            precondition(session.receiverForExternalReception("Another decoder", requestedID: rsp.id) == nil)
+            precondition(session.receiverForExternalReception("Another decoder", requestedID: rsp.id) == rsp)
             let sensorReception = await session.releaseForExternalReceiver(sensors, frequency: 433_920_000)
             precondition(sensorReception && session.externalReceiver(for: sensors) == rsp && digital.running)
             precondition(session.externalReceiverUsesListeningReceiver == (deskReceiver == rsp))
@@ -668,9 +1099,51 @@ private final class TestSweepConnection: IQReceiverConnection, @unchecked Sendab
             precondition(digital.running && session.assignedReceiver(for: .ftDigital) == rtl)
             session.stopFTListening()
             for _ in 0..<100 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
+
+            let aircraft = deskReceiver == rsp ? listening : scanner
+            let noaa = deskReceiver == rtl ? listening : scanner
+            for aircraftFirst in [true, false] {
+                if aircraftFirst {
+                    session.startAircraftTracking(receiverID: rsp.id, antenna: .b)
+                    precondition(session.receiverForDigitalReception(weatherBand, frequency: wx1.frequency, mode: .weather,
+                                                                     requestedID: rsp.id, antenna: .a) == nil)
+                    precondition(session.startNOAAWeather(wx1, receiverID: rtl.id, antenna: .a) { _, _ in })
+                } else {
+                    precondition(session.startNOAAWeather(wx1, receiverID: rtl.id, antenna: .a) { _, _ in })
+                    precondition(session.receiverForDigitalReception(.aircraft, frequency: AircraftSignalDecoder.frequency,
+                                                                     mode: .adsb, requestedID: rtl.id, antenna: .b) == nil)
+                    session.startAircraftTracking(antenna: .b)
+                }
+                for _ in 0..<100 where !aircraft.running || noaa.audioTapForEpochEpoch == nil {
+                    try? await Task.sleep(for: .milliseconds(10))
+                }
+                precondition(session.assignedReceiver(for: .aircraft) == rsp && aircraft.startedDevice == rsp.id &&
+                             aircraft.startedAntenna == .b && aircraft.mode == .adsb && aircraft.muted &&
+                             session.snapshot(for: .aircraft).tunedFrequency == AircraftSignalDecoder.frequency)
+                precondition(session.assignedReceiver(for: weatherBand) == rtl && noaa.startedDevice == rtl.id &&
+                             noaa.mode == .weather && noaa.frequency == wx1.frequency && !noaa.muted &&
+                             noaa.audioTapForEpochEpoch != nil)
+
+                if deskReceiver == rtl {
+                    session.stopAircraftTracking()
+                    for _ in 0..<100 where session.assignedReceiver(for: .aircraft) != nil {
+                        try? await Task.sleep(for: .milliseconds(10))
+                    }
+                    precondition(!aircraft.running && noaa.running && session.noaaWeatherChannelID == wx1.id)
+                    session.stopNOAAWeather(channelID: wx1.id)
+                } else {
+                    session.stopNOAAWeather(channelID: wx1.id)
+                    for _ in 0..<100 where session.noaaWeatherChannelID != nil { try? await Task.sleep(for: .milliseconds(10)) }
+                    precondition(!noaa.running && aircraft.running && session.assignedReceiver(for: .aircraft) == rsp)
+                    session.stopAircraftTracking()
+                }
+                for _ in 0..<100 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
+                precondition(!session.scanning && !aircraft.running && !noaa.running)
+            }
         }
         print("PASS: Digital Modes on RTL-SDR leaves SDRplay and its antenna input available for NOAA WX1")
         print("PASS: Backyard Sensors and Digital Modes share separate receivers and stop independently")
+        print("PASS: SDRplay aircraft tracking and RTL-SDR NOAA WX1 start in either order and stop independently")
         print("PASS: independent FM/AM scans, band monitor handoff, channel audio, native decoding, and helper leases")
     }
 

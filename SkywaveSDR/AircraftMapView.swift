@@ -19,10 +19,10 @@ struct AircraftMapView: View {
     }
 
     private let refresh = Timer.publish(every: 0.4, on: .main, in: .common).autoconnect()
-    private var running: Bool { session.activeBand == .aircraft }
+    private var running: Bool { session.receiverActivities.contains(.aircraft) }
     private var device: RadioDevice? {
-        session.receiverForTuning(AircraftSignalDecoder.frequency, mode: .adsb,
-                                  requestedID: receiverChoice.requestedID, antenna: antenna)
+        session.receiverForDigitalReception(.aircraft, frequency: AircraftSignalDecoder.frequency, mode: .adsb,
+                                            requestedID: receiverChoice.requestedID, antenna: antenna)
     }
     private var positioned: [AircraftTrack] { tracks.filter { $0.position != nil } }
     private var selectedTrack: AircraftTrack? { tracks.first { $0.id == selected } }
@@ -57,13 +57,13 @@ struct AircraftMapView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(session.scanning && !running)
+                .disabled(!running && device == nil)
             }
             HStack(spacing: 14) {
-                let assigned = running ? session.assignedReceiver : nil
+                let assigned = session.assignedReceiver(for: .aircraft)
                 ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned)
                 if (assigned ?? device)?.family == .sdrplay {
-                    SDRplayAntennaPicker(antenna: $antenna).disabled(session.scanning)
+                    SDRplayAntennaPicker(antenna: $antenna).disabled(running)
                 }
             }
             Text(session.aircraftStatus).font(.callout).foregroundStyle(.secondary)

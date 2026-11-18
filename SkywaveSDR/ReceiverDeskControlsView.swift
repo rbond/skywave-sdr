@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 struct ReceiverDeskControlsView: View {
@@ -72,7 +73,9 @@ struct ReceiverDeskControlsView: View {
             }
             .disabled(state.running || session.scanning)
             .help("Stop reception to switch antenna inputs.")
-            Picker("LNA state", selection: Binding(
+            Text("Gain").font(.subheadline.weight(.semibold))
+                .padding(.top, 3)
+            Picker("LNA", selection: Binding(
                 get: { session.deskGain.rspLNA.map { max(0, min(maximum, $0)) } },
                 set: { gainBinding(\.rspLNA).wrappedValue = $0 }
             )) {
@@ -81,6 +84,9 @@ struct ReceiverDeskControlsView: View {
                     Text(state == 0 ? "0 · Max gain" : "\(state)").tag(Optional(state))
                 }
             }
+            .pickerStyle(.menu)
+            .accessibilityLabel("SDRplay LNA state")
+            .help("Controls the internal low-noise amplifier on the selected antenna input. State 0 gives maximum RF gain; higher states reduce gain.")
             Toggle("Automatic IF gain", isOn: gainBinding(\.rspAutomaticIF))
             if !session.deskGain.rspAutomaticIF {
                 LabeledContent("IF gain reduction") {
@@ -137,6 +143,98 @@ struct ReceiverDeskControlsView: View {
 
     static func kilohertz(_ hertz: Int) -> String {
         "\((Double(hertz) / 1_000).formatted(.number.precision(.fractionLength(0...3)))) kHz"
+    }
+}
+
+@MainActor
+struct ServiceReceiverGainControls: View {
+    @ObservedObject var session: RadioSession
+    let band: ScanBand
+    let receiver: RadioDevice
+    let tunerFrequency: UInt32
+    let antenna: ReceiverAntenna
+    @Binding var gain: ReceiverGainSettings
+    @State private var snapshot = RadioSnapshot()
+    @State private var tunerGainSteps: [String: [Int]] = [:]
+    private let timer = Timer.publish(every: 0.2, on: .main, in: .common).autoconnect()
+
+    private var running: Bool { session.receiverActivities.contains(band) }
+    private var hasLiveSnapshot: Bool { running && snapshot.running && snapshot.deskGainDevice == receiver.id }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .top, spacing: 12) {
+                switch receiver.family {
+                case .rtlSDR: rtlControls
+                case .sdrplay: rspControls
+                }
+                if hasLiveSnapshot {
+                    let label = receiver.family == .rtlSDR ? "I/Q clipping" : "RF overload"
+                    Label("\(label): \(snapshot.rfOverload ? "Yes" : "No")",
+                          systemImage: snapshot.rfOverload ? "exclamationmark.triangle.fill" : "checkmark.circle")
+                        .foregroundStyle(snapshot.rfOverload ? Color.orange : Color.secondary)
+                        .font(.caption)
+                }
+                Spacer(minLength: 0)
+            }
+            if hasLiveSnapshot, let error = snapshot.gainError {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+            }
+        }
+        .font(.callout)
+        .onAppear(perform: refresh)
+        .onChange(of: receiver) { _, _ in refresh() }
+        .onChange(of: running) { _, _ in refresh() }
+        .onReceive(timer) { _ in refresh() }
+    }
+
+    @ViewBuilder private var rtlControls: some View {
+        if let gains = tunerGainSteps[receiver.identity] {
+            RTLTunerGainPicker(gains: gains, selection: $gain.rtlManualGain).fixedSize()
+        } else {
+            Text("Tuner gain: \(gain.rtlManualGain.map(RTLTunerGainPicker.label) ?? "Automatic")")
+                .foregroundStyle(.secondary)
+                .help("Start listening to load this receiver’s supported gain steps")
+        }
+    }
+
+    private var rspControls: some View {
+        let maximum = ReceiverGainSettings.rspMaximumLNA(at: tunerFrequency, antenna: antenna)
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 12) {
+                Picker("LNA state", selection: Binding(
+                    get: { gain.rspLNA.map { max(0, min(maximum, $0)) } },
+                    set: { gain.rspLNA = $0 }
+                )) {
+                    Text("Default").tag(nil as Int?)
+                    ForEach(0...maximum, id: \.self) { state in
+                        Text(state == 0 ? "0 · Max gain" : "\(state)").tag(Optional(state))
+                    }
+                }
+                .pickerStyle(.menu)
+                .fixedSize()
+                .help("Higher LNA states reduce RF gain to help prevent receiver overload.")
+                Toggle("Automatic IF gain", isOn: $gain.rspAutomaticIF).fixedSize()
+            }
+            if !gain.rspAutomaticIF {
+                HStack(spacing: 12) {
+                    Text("IF gain reduction")
+                    Slider(value: Binding(get: { Double(gain.rspIFReduction) }, set: { gain.rspIFReduction = Int($0) }),
+                           in: 20...59, step: 1) { Text("IF gain reduction") }
+                        .labelsHidden()
+                        .frame(width: 150)
+                    Text("\(gain.rspIFReduction) dB").monospacedDigit()
+                }
+            }
+        }
+    }
+
+    private func refresh() {
+        snapshot = running ? session.snapshot(for: band) : session.radio.snapshot()
+        if snapshot.deskGainDevice == receiver.id, !snapshot.rtlTunerGains.isEmpty {
+            tunerGainSteps[receiver.identity] = snapshot.rtlTunerGains
+        }
     }
 }
 

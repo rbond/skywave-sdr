@@ -24,7 +24,7 @@ struct MeshtasticExplorerView: View {
 
     private let timer = Timer.publish(every: 0.06, on: .main, in: .common).autoconnect()
     private let historyDepth = 80
-    private var monitoring: Bool { session.activeBand == .meshtastic }
+    private var monitoring: Bool { session.receiverActivities.contains(.meshtastic) }
 
     private var frequencyHz: UInt32? {
         guard let mhz = Double(frequency), (0.001...2_000).contains(mhz) else { return nil }
@@ -33,7 +33,7 @@ struct MeshtasticExplorerView: View {
 
     private var device: RadioDevice? {
         guard let frequencyHz else { return nil }
-        return session.receiverForTuning(frequencyHz, mode: .amateurFM, requestedID: choice.requestedID, antenna: antenna)
+        return session.receiverForDigitalReception(.meshtastic, frequency: frequencyHz, mode: .amateurFM, requestedID: choice.requestedID, antenna: antenna)
     }
 
     var body: some View {
@@ -100,14 +100,14 @@ struct MeshtasticExplorerView: View {
     private var activity: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                ServiceReceiverPicker(session: session, choice: $choice, assigned: monitoring ? session.assignedReceiver : nil)
-                if (monitoring ? session.assignedReceiver : device)?.family == .sdrplay {
+                ServiceReceiverPicker(session: session, choice: $choice, assigned: session.assignedReceiver(for: .meshtastic))
+                if (monitoring ? session.assignedReceiver(for: .meshtastic) : device)?.family == .sdrplay {
                     SDRplayAntennaPicker(antenna: $antenna).disabled(monitoring)
                 }
                 Spacer()
                 Button(monitoring ? "Stop Monitor" : "Start Monitor", action: toggleMonitor)
                     .buttonStyle(.borderedProminent)
-                    .disabled(!monitoring && (device == nil || session.scanning))
+                    .disabled(!monitoring && device == nil)
             }
             HStack {
                 TextField("Center frequency", text: $frequency).frame(width: 130)

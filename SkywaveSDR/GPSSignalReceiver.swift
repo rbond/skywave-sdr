@@ -139,7 +139,9 @@ final class GPSSignalReceiver: ObservableObject {
         let signal = "\(constellation.rawValue) \(constellation.signalName)"
         let searching = "Searching for \(signal). A first fix can take several minutes."
         let live = input == nil
-        let device = live ? session.receiverForService(receiverID) { Self.supports($0, in: session, constellation: constellation) } : nil
+        let device = live ? session.receiverForExternalReception("GNSS Lab", requestedID: receiverID) {
+            Self.supports($0, in: session, constellation: constellation)
+        } : nil
         if live && device == nil {
             session.radio.discover()
             showError(constellation == .glonass ? "Connect an SDRplay receiver for live GLONASS reception."

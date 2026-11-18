@@ -21,7 +21,11 @@ struct WeatherFaxView: View {
 
     private let archive = URL.applicationSupportDirectory.appendingPathComponent("Skywave SDR/Weather Fax", isDirectory: true)
     private var station: WeatherFaxStation { WeatherFaxStation.allCases.first { $0.id == stationID } ?? WeatherFaxStation.allCases[0] }
-    private var listening: Bool { session.activeBand == .weatherFax }
+    private var listening: Bool { session.receiverActivities.contains(.weatherFax) }
+    private var device: RadioDevice? {
+        session.receiverForDigitalReception(.weatherFax, frequency: carrier - 1_900, mode: .amateurUSB,
+                                            requestedID: receiverChoice.requestedID)
+    }
     private var setupLocked: Bool { listening || scheduled != nil }
     private var rowCount: Int { pixels.count / WeatherFaxDecoder.width }
 
@@ -37,13 +41,13 @@ struct WeatherFaxView: View {
                        systemImage: listening ? "stop.fill" : "dot.radiowaves.left.and.right") {
                     if listening { session.stopWeatherFax() }
                     else {
-                        receiverChoice.tune(carrier - 1_900, mode: .amateurUSB, session: session) { id in start(receiverID: id) }
+                        receiverChoice.run(on: device, session: session) { id in start(receiverID: id) }
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!listening && (session.scanning || scheduled != nil))
+                .disabled(!listening && (device == nil || scheduled != nil))
             }
-            ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: listening ? session.assignedReceiver : nil)
+            ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: session.assignedReceiver(for: .weatherFax))
                 .disabled(scheduled != nil)
             HStack {
                 Picker("Station", selection: $stationID) {
@@ -113,8 +117,8 @@ struct WeatherFaxView: View {
         .onChange(of: session.weatherFaxStatus) { _, value in
             if run != nil && !receivingImage { status = value }
         }
-        .onChange(of: session.activeBand) { _, band in
-            if band != .weatherFax {
+        .onChange(of: listening) { _, listening in
+            if !listening {
                 if run != nil { status = session.weatherFaxStatus }
                 run = nil
                 decoder = nil
@@ -171,12 +175,15 @@ struct WeatherFaxView: View {
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             scheduled = nil
             scheduledTime = nil
-            let device = session.receiverForTuning(carrier - 1_900, mode: .amateurUSB, requestedID: receiverChoice.requestedID)
-            if let device, device.id == session.listeningReceiver?.id, session.radio.snapshot().running {
+            guard let device else {
+                status = "Scheduled capture skipped because no compatible receiver was available."
+                return
+            }
+            if device.id == session.listeningReceiver?.id, session.radio.snapshot().running {
                 status = "Scheduled capture skipped because its receiver was in use."
                 return
             }
-            start(receiverID: device?.id ?? receiverChoice.requestedID, scheduledCapture: true)
+            start(receiverID: device.id, scheduledCapture: true)
         }
         status = "Scheduled for \(utc(next)). Leave this window open."
     }

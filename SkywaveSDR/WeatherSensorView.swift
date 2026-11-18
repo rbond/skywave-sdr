@@ -43,11 +43,14 @@ struct WeatherSensorView: View {
                 header
                 controls
                 if let current {
-                    HStack(alignment: .top, spacing: 14) {
-                        sensorList
-                            .frame(width: 270)
-                        readings(current)
-                            .frame(maxWidth: .infinity)
+                    TimelineView(.explicit(sensorStatusUpdates)) { timeline in
+                        let now = max(timeline.date, .now)
+                        HStack(alignment: .top, spacing: 14) {
+                            sensorList(at: now)
+                                .frame(width: 270)
+                            readings(current, at: now)
+                                .frame(maxWidth: .infinity)
+                        }
                     }
                 } else {
                     emptyState
@@ -211,7 +214,14 @@ struct WeatherSensorView: View {
         .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 12))
     }
 
-    private var sensorList: some View {
+    private var sensorStatusUpdates: [Date] {
+        let now = Date.now
+        guard receiver.listeningBand == band else { return [now] }
+        let expirations = stations.filter { $0.id.source == .live && $0.staleAt > now }.map(\.staleAt)
+        return [now] + expirations.sorted()
+    }
+
+    private func sensorList(at now: Date) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("Sensors").font(.headline)
@@ -221,6 +231,7 @@ struct WeatherSensorView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 5) {
                     ForEach(stations) { station in
+                        let status = station.receptionStatus(listeningOn: receiver.listeningBand, at: now)
                         Button {
                             selection = station.id
                         } label: {
@@ -230,9 +241,10 @@ struct WeatherSensorView: View {
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
-                                Text(station.id.source.rawValue)
+                                Text(status.rawValue)
                                     .font(.caption2.weight(.medium))
-                                    .foregroundStyle(station.id.source == .live ? Color.green : Color.secondary)
+                                    .foregroundStyle(status == .live ? Color.green : status == .stale ? .orange : .secondary)
+                                    .help(status == .stale ? "No packets received for at least 10 minutes." : "")
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(9)
@@ -251,7 +263,8 @@ struct WeatherSensorView: View {
         .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 12))
     }
 
-    private func readings(_ station: WeatherSensorSeries) -> some View {
+    private func readings(_ station: WeatherSensorSeries, at now: Date) -> some View {
+        let status = station.receptionStatus(listeningOn: receiver.listeningBand, at: now)
         let available = WeatherSensorMetric.allCases.filter { station.history[$0] != nil }
         let activeMetric = available.contains(metric) ? metric : available[0]
         let points = station.history[activeMetric] ?? []
@@ -259,7 +272,7 @@ struct WeatherSensorView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(station.id.model).font(.headline)
-                    Text("\(identity(station)) · \(station.id.source.rawValue)")
+                    Text("\(identity(station)) · \(status.rawValue)")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -302,19 +315,32 @@ struct WeatherSensorView: View {
     }
 
     private func history(_ points: [WeatherSensorSeries.Point], metric: WeatherSensorMetric) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+        let chart = Chart(points) { point in
+            let time = PlottableValue.value("Time", point.time)
+            let value = PlottableValue.value(metric.unit, metric.displayValue(point.value))
+            if points.count > 1 {
+                LineMark(x: time, y: value).foregroundStyle(.cyan)
+            }
+            if points.count == 1 || (metric == .temperature && point.id == points.last?.id) {
+                PointMark(x: time, y: value).foregroundStyle(.cyan)
+            }
+        }
+        .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) }
+        .chartYAxisLabel(metric.unit)
+
+        return VStack(alignment: .leading, spacing: 5) {
             Text("\(metric.rawValue) History").font(.subheadline.bold())
-            Chart(points) { point in
-                let time = PlottableValue.value("Time", point.time)
-                let value = PlottableValue.value(metric.unit, metric.displayValue(point.value))
-                if points.count > 1 {
-                    LineMark(x: time, y: value).foregroundStyle(.cyan)
+            Group {
+                if metric == .temperature,
+                   let low = points.lazy.map(\.value).min(), let high = points.lazy.map(\.value).max() {
+                    let minimum = metric.displayValue(low)
+                    let maximum = metric.displayValue(high)
+                    let padding = max(0.5, (maximum - minimum) * 0.1)
+                    chart.chartYScale(domain: (minimum - padding)...(maximum + padding))
                 } else {
-                    PointMark(x: time, y: value).foregroundStyle(.cyan)
+                    chart
                 }
             }
-            .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) }
-            .chartYAxisLabel(metric.unit)
             .frame(height: 170)
             Text("Latest \(points.count) readings · stored for this window session")
                 .font(.caption).foregroundStyle(.secondary)

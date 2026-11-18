@@ -98,13 +98,13 @@ private struct RadioSoftwareGroup: Identifiable {
     static let catalog: [Self] = {
         var groups = [
             Self(name: "Receiver access", entries: [
-                .init("rtl-sdr / librtlsdr", "Receiver Desk · RTL-SDR features",
-                      "Opens, tunes, and streams I/Q from RTL-SDR devices. The rtl_sdr and rtl_fm tools also feed aviation and balloon decoders.",
+                .init("rtl-sdr / librtlsdr", "Receiver Desk · Digital Modes Activity Map · WSPR Propagation Map · RTL-SDR features",
+                      "Opens, tunes, adjusts tuner gain, and streams I/Q from RTL-SDR devices, including Digital Modes and WSPR. The rtl_sdr and rtl_fm tools also feed aviation and balloon decoders.",
                       "https://github.com/osmocom/rtl-sdr"),
                 .init("libusb", "RTL-SDR USB access",
                       "Provides the USB transfers used by librtlsdr.", "https://libusb.info/"),
-                .init("SDRplay Hardware API", "RSP2pro reception · Live Aircraft Map · Backyard Sensors · GMRS Radio · NOAA Weather Radio",
-                      "SDRplay’s separately installed API supplies I/Q samples and controls tuning, gain, and antenna inputs. Live Aircraft Map uses its ADS-B sampling and filtering settings.",
+                .init("SDRplay Hardware API", "RSP2pro reception · Digital Modes Activity Map · WSPR Propagation Map · Live Aircraft Map · Backyard Sensors · GMRS Radio · NOAA Weather Radio",
+                      "SDRplay’s separately installed API supplies I/Q samples and controls tuning, gain, and antenna inputs. Digital Modes and WSPR use its LNA and IF gain controls. Live Aircraft Map uses its ADS-B sampling and filtering settings.",
                       "https://sdrplay.com/hardware-api/"),
                 .init("SoapySDR and SoapyRTLSDR", "GNSS Lab",
                       "Provide the RTL-SDR backend used by Pocket SDR for live satellite reception.",

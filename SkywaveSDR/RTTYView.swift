@@ -24,7 +24,7 @@ struct RTTYView: View {
         ("70 cm", 432_110_000), ("33 cm", 902_100_000), ("23 cm", 1_296_100_000)
     ]
 
-    private var listening: Bool { session.activeBand == .rtty }
+    private var listening: Bool { session.receiverActivities.contains(.rtty) }
     private var dial: UInt32? {
         guard let mhz = Double(markText.trimmingCharacters(in: .whitespacesAndNewlines)),
               mhz.isFinite, (0.004...2_000).contains(mhz),
@@ -32,7 +32,7 @@ struct RTTYView: View {
         return mark - RTTYDecoder.markTone
     }
     private var device: RadioDevice? {
-        dial.flatMap { session.receiverForTuning($0, mode: .amateurUSB, requestedID: receiverChoice.requestedID, antenna: antenna) }
+        dial.flatMap { session.receiverForDigitalReception(.rtty, frequency: $0, mode: .amateurUSB, requestedID: receiverChoice.requestedID, antenna: antenna) }
     }
 
     var body: some View {
@@ -44,11 +44,11 @@ struct RTTYView: View {
                        systemImage: listening ? "stop.fill" : "dot.radiowaves.left.and.right",
                        action: toggleListening)
                     .buttonStyle(.borderedProminent)
-                    .disabled(!listening && (session.scanning || device == nil))
+                    .disabled(!listening && device == nil)
             }
             HStack {
-                ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: listening ? session.assignedReceiver : nil)
-                if (listening ? session.assignedReceiver : device)?.family == .sdrplay ||
+                ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: session.assignedReceiver(for: .rtty))
+                if (listening ? session.assignedReceiver(for: .rtty) : device)?.family == .sdrplay ||
                     session.availableReceivers.contains(where: { $0.family == .sdrplay }) {
                     Picker("Input", selection: $antenna) {
                         ForEach(ReceiverAntenna.allCases, id: \.self) { Text($0.label).tag($0) }
@@ -139,8 +139,8 @@ struct RTTYView: View {
             session.updateReceiverSelection(session.radio.snapshot().devices)
             collectText()
         }
-        .onChange(of: session.activeBand) { _, active in
-            if active != .rtty {
+        .onChange(of: listening) { _, listening in
+            if !listening {
                 collectText()
                 decoder = nil
             }
@@ -150,9 +150,8 @@ struct RTTYView: View {
 
     private var status: String {
         if listening { return session.rttyStatus }
-        if session.scanning { return "Stop the active receiver task before starting RTTY." }
         if dial == nil { return "Enter a valid upper tone frequency in MHz." }
-        if device == nil { return "Choose a receiver and antenna input that can tune this frequency." }
+        if device == nil { return "Choose an available receiver and antenna input that can tune this frequency." }
         return session.rttyStatus
     }
 

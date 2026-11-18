@@ -81,8 +81,8 @@ final class AviationDataReceiver: ObservableObject {
                antenna: ReceiverAntenna = .a, acarsChannel: UInt32? = nil,
                received: @escaping @MainActor ([String]) -> Void) {
         guard !active else { return }
-        guard let device = session.receiverForService(receiverID) else {
-            status = "Connect and select a receiver to start listening."
+        guard let device = session.receiverForExternalReception(mode.name, requestedID: receiverID) else {
+            status = "Choose an available receiver to start listening."
             return
         }
         let piped = mode == .acars || device.family == .sdrplay
@@ -107,7 +107,7 @@ final class AviationDataReceiver: ObservableObject {
         launch = Task {
             let acquired = await session.releaseForExternalReceiver(mode.name, receiverID: device.id,
                                                                     frequency: frequency)
-            guard acquired, let assigned = session.externalReceiverDevice else {
+            guard acquired, let assigned = session.externalReceiver(for: mode.name) else {
                 active = false
                 status = stopping ? "Reception stopped." : "The tuner is in use. Stop the current radio mode first."
                 return

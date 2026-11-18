@@ -87,7 +87,9 @@ struct VDLInboxView: View {
     let mode: AviationDataMode
     @State private var receiverChoice = ServiceReceiverChoice()
     @State private var antenna = ReceiverAntenna.a
-    private var device: RadioDevice? { session.receiverForService(receiverChoice.requestedID) { _ in true } }
+    private var device: RadioDevice? {
+        session.receiverForExternalReception(mode.name, requestedID: receiverChoice.requestedID)
+    }
     @ObservedObject var session: RadioSession
     @StateObject private var receiver = AviationDataReceiver()
     @StateObject private var archive: VDLArchive
@@ -150,7 +152,7 @@ struct VDLInboxView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!receiver.active && (session.scanning || device == nil))
+                .disabled(!receiver.active && device == nil)
             }
             HStack(spacing: 14) {
                 let assigned = session.externalReceiver(for: mode.name)
@@ -199,7 +201,7 @@ struct VDLInboxView: View {
             }
             DisclosureGroup("Antenna and reception guide", isExpanded: $guide) {
                 Text(mode == .acars
-                     ? "Use a vertically polarized VHF airband antenna covering 129–132 MHz. Stop Live Aircraft Map or any other active receiver task before starting ACARS."
+                     ? "Use a vertically polarized VHF airband antenna covering 129–132 MHz. ACARS and Live Aircraft Map can run together using separate receivers."
                      : "Try a vertically polarized VHF airband antenna that covers 137 MHz, mounted with a clear view toward nearby air traffic. Your attic antenna may work if it covers the band. One receiver can monitor either these VDL channels or the separate 1090 MHz aircraft map.")
                     .font(.callout).foregroundStyle(.secondary).padding(.vertical, 6)
             }

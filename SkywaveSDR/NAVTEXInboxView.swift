@@ -125,13 +125,13 @@ struct NAVTEXInboxView: View {
     @State private var importing = false
     @State private var guideExpanded = false
 
-    private var listening: Bool { session.activeBand == .navtex }
+    private var listening: Bool { session.receiverActivities.contains(.navtex) }
     private var device: RadioDevice? {
-        session.receiverForTuning(NAVTEXDecoder.dialFrequency, mode: .amateurUSB,
+        session.receiverForDigitalReception(.navtex, frequency: NAVTEXDecoder.dialFrequency, mode: .amateurUSB,
                                   requestedID: receiverChoice.requestedID, antenna: antenna)
     }
     private var usesSDRplay: Bool {
-        let receiver = listening ? session.assignedReceiver : device
+        let receiver = listening ? session.assignedReceiver(for: .navtex) : device
         return receiver?.family == .sdrplay
     }
     private var visible: [NAVTEXMessage] {
@@ -173,8 +173,8 @@ struct NAVTEXInboxView: View {
         .frame(minWidth: 790, minHeight: 575)
         .onAppear { inbox.load() }
         .onDisappear { stop() }
-        .onChange(of: session.activeBand) { _, band in
-            if band != .navtex { run = nil }
+        .onChange(of: listening) { _, listening in
+            if !listening { run = nil }
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText]) { result in
             switch result {
@@ -205,11 +205,11 @@ struct NAVTEXInboxView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(session.scanning && !listening)
+                .disabled(!listening && device == nil)
             }
             HStack(spacing: 14) {
                 ServiceReceiverPicker(session: session, choice: $receiverChoice,
-                                      assigned: listening ? session.assignedReceiver : nil)
+                                      assigned: session.assignedReceiver(for: .navtex))
                 if usesSDRplay {
                     Picker("Input", selection: $antenna) {
                         Text("High-Z (recommended)").tag(ReceiverAntenna.highZ)

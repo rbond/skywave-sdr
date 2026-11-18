@@ -33,7 +33,7 @@ struct SkywaveApp: App {
     @State private var noaaChannel = WeatherChannel.all[0]
     var body: some Scene {
         Window("Skywave SDR", id:"receiver") {
-            ReceiverView(session: session, spaceWeatherAlerts: appDelegate.spaceWeatherAlerts, noaaChannel: $noaaChannel)
+            ReceiverView(session: session, spaceWeatherAlerts: appDelegate.spaceWeatherAlerts)
         }
             .defaultSize(width: 1100, height: 760)
             .commands {
@@ -87,6 +87,7 @@ struct SkywaveApp: App {
             .defaultSize(width: 1020, height: 720)
         Window("WSPR Propagation Map", id: "wspr") { WSPRView(session: session) }
             .defaultSize(width: 1050, height: 760)
+            .windowResizability(.contentMinSize)
         Window("Nearby Public Safety Radio",id:"nearby-radio") { NearbyRadioView(session: session, refresh: fccRefresh) }
             .defaultSize(width: 1200, height: 750)
         Window("Nearby Amateur Repeaters", id: "nearby-repeaters") {
@@ -104,6 +105,7 @@ struct SkywaveApp: App {
         }
         Window("Digital Modes Activity Map", id: "ft-activity") { FTActivityView(session: session) }
             .defaultSize(width: 1020, height: 780)
+            .windowResizability(.contentMinSize)
         Window("Cellular Explorer", id: "cellular-explorer") { CellularExplorerView(session: session) }
             .defaultSize(width: 980, height: 820)
         Window("GMRS Radio",id:"gmrs-radio") { PersonalRadioView(session:session,service:.gmrs) }.defaultSize(width:900,height:850)
@@ -162,7 +164,6 @@ struct SkywaveApp: App {
 struct ReceiverView: View {
     @ObservedObject var session: RadioSession
     let spaceWeatherAlerts: SpaceWeatherAlerts
-    @Binding var noaaChannel: WeatherChannel
     @Environment(\.openWindow) private var openWindow
     private var radio: any ScanRadio { session.radio }
     @State private var state = RadioSnapshot()
@@ -338,7 +339,7 @@ struct ReceiverView: View {
                 }
 
                 sidebarSection("Weather") {
-                    noaaChannelButtons
+                    shortcut("NOAA Weather Radio", icon: "cloud.bolt.rain", window: "noaa-wx")
                     weatherPreset("Aviation WX", icon: "airplane", value: 128_125_000, mode: .aviationAM)
                     shortcut("HD Weather", icon: "cloud.rain", window: "hd-weather")
                     shortcut("GOES Satellite Weather", icon: "globe.americas.fill", window: "goes-weather")
@@ -439,30 +440,6 @@ struct ReceiverView: View {
             .accessibilityAddTraits(.isHeader)
             if expanded { content() }
         }
-    }
-
-    private var noaaChannelButtons: some View {
-        sidebarSection("NOAA Weather Radio", icon: "cloud.bolt.rain") {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 4), spacing: 4) {
-                ForEach(WeatherChannel.all) { channel in
-                    Button {
-                        noaaChannel = channel
-                        openWindow(id: "noaa-wx")
-                    } label: {
-                        Text(channel.name)
-                            .font(.caption.monospacedDigit())
-                            .frame(maxWidth: .infinity, minHeight: 24)
-                            .background(.cyan.opacity(0.13), in: RoundedRectangle(cornerRadius: 5))
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("NOAA \(channel.name), \(channel.frequencyLabel) MHz")
-                    .help("Open \(channel.name) at \(channel.frequencyLabel) MHz")
-                }
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
     }
 
     private func shortcut(_ title: String, icon: String, window: String) -> some View {

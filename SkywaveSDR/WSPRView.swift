@@ -20,7 +20,7 @@ struct WSPRView: View {
     @State private var historyError: String?
     @State private var importing = false
     @State private var importID: UUID?
-    @State private var camera: MapCameraPosition = .automatic
+    @State private var camera: MapCameraPosition = .rect(.world)
     @State private var selection: String?
     @State private var sourceFilter: WSPRSpot.Source?
     @State private var sort: Sort = .recent
@@ -48,6 +48,7 @@ struct WSPRView: View {
     private var importBusy: Bool { importID != nil }
     private var origin: WSPRGrid? { WSPRGrid(receiverGrid.trimmingCharacters(in: .whitespacesAndNewlines)) }
     private var visibleSpots: [WSPRSpot] { spots.filter { sourceFilter == nil || $0.source == sourceFilter } }
+    private var mappedSpots: [WSPRSpot] { WSPRMapLayout.plottedSpots(visibleSpots, selectedID: selection) }
 
     private var stations: [WSPRSpot] {
         var seen = Set<String>()
@@ -62,25 +63,12 @@ struct WSPRView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            header
-            controls
-            status
-            antennaGuide
-            HStack(spacing: 14) {
-                map
-                stationList.frame(width: 306)
+        GeometryReader { geometry in
+            ScrollView(.vertical) {
+                content(mapHeight: max(300, geometry.size.height * 0.55))
+                    .frame(minHeight: geometry.size.height, alignment: .top)
             }
-            HStack {
-                Text("\(visibleSpots.count) spots · \(stations.count) stations")
-                    .monospacedDigit()
-                Spacer()
-                Text("Map markers show the center of each reported grid.")
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
         }
-        .padding(18)
         .frame(minWidth: 880, minHeight: 575)
         .task { setup() }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText, .wav]) { result in
@@ -90,10 +78,38 @@ struct WSPRView: View {
         .onChange(of: running) { _, running in
             if !running { liveRun = nil }
         }
+        .onChange(of: sourceFilter) { _, _ in selection = nil }
+        .onChange(of: selection) { _, station in
+            if let station { focusStation(station) }
+        }
         .onDisappear {
             stop()
             importID = nil
         }
+    }
+
+    private func content(mapHeight: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            header
+            controls
+                .fixedSize(horizontal: false, vertical: true)
+            status
+            antennaGuide
+            HStack(spacing: 14) {
+                map
+                stationList.frame(width: 306)
+            }
+            .frame(height: mapHeight)
+            HStack {
+                Text("\(visibleSpots.count) spots · \(stations.count) stations · \(mappedSpots.count) mapped")
+                    .monospacedDigit()
+                Spacer()
+                Text("Map markers show the center of each reported grid.")
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        .padding(18)
     }
 
     private var header: some View {
@@ -140,11 +156,16 @@ struct WSPRView: View {
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 145)
                     .help("Optional Maidenhead grid locator. Skywave uses it to calculate approximate distances locally.")
-                Button("Fit Map", systemImage: "arrow.up.left.and.arrow.down.right") {
-                    selection = nil
-                    camera = .automatic
-                }
-                .disabled(visibleSpots.isEmpty)
+                Button("Fit Map", systemImage: "arrow.up.left.and.arrow.down.right", action: fitMap)
+                    .disabled(mappedSpots.isEmpty && origin == nil)
+            }
+            if let receiver = session.assignedReceiver(for: .wspr) ?? receiver {
+                ServiceReceiverGainControls(session: session, band: .wspr, receiver: receiver,
+                                            tunerFrequency: band.rawValue + ReceiverMode.amateurUSB.tunerOffset,
+                                            antenna: antenna, gain: Binding(
+                                                get: { session.wsprGain(for: receiver) },
+                                                set: { session.setWSPRGain($0, for: receiver) }
+                                            ))
             }
         }
     }
@@ -191,28 +212,30 @@ struct WSPRView: View {
     }
 
     private var map: some View {
-        let plotted = visibleSpots.reduce(into: [String: WSPRSpot]()) { stations, spot in
-            if stations[spot.stationKey] == nil, spot.locator != nil { stations[spot.stationKey] = spot }
-        }
-        let mapSpots = plotted.values.sorted { $0.time > $1.time }.prefix(350)
         return Map(position: $camera, selection: $selection) {
             if let origin { Marker("My grid", systemImage: "house.fill", coordinate: origin.coordinate).tint(.orange) }
-            ForEach(Array(mapSpots)) { spot in
+            ForEach(mappedSpots, id: \.stationKey) { spot in
                 if let coordinate = coordinate(for: spot) {
                     Marker(spot.callsign, systemImage: "antenna.radiowaves.left.and.right", coordinate: coordinate)
                         .tint(spot.source == .live ? .teal : .indigo)
                         .tag(spot.stationKey)
                 }
             }
-            if let origin, let selectedSpot = selection.flatMap({ plotted[$0] }),
+            if let origin, let selectedSpot = mappedSpots.first(where: { $0.stationKey == selection }),
                let coordinate = coordinate(for: selectedSpot) {
                 MapPolyline(coordinates: [origin.coordinate, coordinate], contourStyle: .geodesic)
                     .stroke(.cyan, lineWidth: 2)
             }
         }
+        .mapStyle(.standard(pointsOfInterest: .excludingAll))
+        .mapControls {
+            MapCompass()
+            MapScaleView()
+            MapZoomStepper()
+        }
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .overlay(alignment: .topLeading) {
-            if mapSpots.isEmpty {
+            if mappedSpots.isEmpty {
                 Text("Grid locations appear after a decode or import.")
                     .font(.caption)
                     .padding(9)
@@ -261,11 +284,8 @@ struct WSPRView: View {
 
     private func stationRow(_ spot: WSPRSpot) -> some View {
         Button {
-            selection = spot.stationKey
-            if let coordinate = coordinate(for: spot) {
-                camera = .region(MKCoordinateRegion(center: coordinate, latitudinalMeters: 1_300_000,
-                                                   longitudinalMeters: 1_300_000))
-            }
+            if selection == spot.stationKey { focusStation(spot.stationKey) }
+            else { selection = spot.stationKey }
         } label: {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
@@ -296,6 +316,23 @@ struct WSPRView: View {
         spot.locator.flatMap(WSPRGrid.init)?.coordinate
     }
 
+    private func fitMap() {
+        selection = nil
+        let plotted = WSPRMapLayout.plottedSpots(visibleSpots, selectedID: nil)
+        guard let rect = WSPRMapLayout.fittingRect(for: plotted, origin: origin) else {
+            camera = .rect(.world)
+            return
+        }
+        camera = .rect(rect)
+    }
+
+    private func focusStation(_ id: String) {
+        guard let spot = mappedSpots.first(where: { $0.stationKey == id }),
+              let coordinate = coordinate(for: spot) else { return }
+        camera = .region(MKCoordinateRegion(center: coordinate, latitudinalMeters: 1_300_000,
+                                           longitudinalMeters: 1_300_000))
+    }
+
     private func distance(to spot: WSPRSpot) -> Double? {
         guard let origin, let location = spot.locator.flatMap(WSPRGrid.init) else { return nil }
         return CLLocation(latitude: origin.latitude, longitude: origin.longitude)
@@ -317,6 +354,8 @@ struct WSPRView: View {
                 spots = try JSONDecoder().decode([WSPRSpot].self, from: data)
             }
         } catch { historyError = "WSPR history could not be read. \(error.localizedDescription)" }
+        // Frame saved stations once when opening; subsequent decodes leave the camera alone.
+        fitMap()
     }
 
     private func chooseDecoder() {
@@ -421,14 +460,12 @@ struct WSPRView: View {
         case .failure(let error):
             resultStatus = error.localizedDescription
         case .success(let decoded):
-            let wasEmpty = spots.isEmpty
             let slot = time.map { " · \(Self.utcTime.string(from: $0))" } ?? ""
             var ids = Set(spots.map(\.id))
             let newSpots = decoded.filter { ids.insert($0.id).inserted }
             resultStatus = "\(decoded.count) decoded · \(newSpots.count) new\(slot)"
             guard !newSpots.isEmpty else { return }
             spots = Array((spots + newSpots).sorted { $0.time > $1.time }.prefix(Self.historyLimit))
-            if wasEmpty { camera = .automatic }
             do {
                 let url = try WSPRFiles.historyURL()
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -437,8 +474,4 @@ struct WSPRView: View {
             } catch { historyError = "WSPR history could not be saved. \(error.localizedDescription)" }
         }
     }
-}
-
-private extension WSPRGrid {
-    var coordinate: CLLocationCoordinate2D { CLLocationCoordinate2D(latitude: latitude, longitude: longitude) }
 }

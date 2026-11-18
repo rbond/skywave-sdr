@@ -23,21 +23,27 @@ Install the [SDRplay Hardware API 3.15 for macOS](https://sdrplay.com/download/h
 
 With both receivers connected, use the **Receiver** picker in scan, radio channel, and live decoder windows. **Auto** prefers a compatible spare receiver. The window shows which radio it is using and asks before taking over a receiver that is playing in Receiver Desk. **Scan My Pins** can record on the spare receiver, and a channel opened on the spare receiver has its own mute and volume controls.
 
+Independent reception windows can run together on separate receivers, including Digital Modes on SDRplay with Live Aircraft Map on RTL-SDR. Starting or stopping one leaves the other running. Receiver selection checks the radio's tuning range and whether it is already assigned to another service.
+
+**Signal Controls** in Receiver Desk shows the selected radio's gain controls. **Digital Modes Activity Map** and **WSPR Propagation Map** also expose receiver-specific controls: RTL-SDR automatic/manual tuner gain, or SDRplay LNA state and automatic/manual IF gain. Each map saves gain settings per receiver, separately from Receiver Desk and from the other map. SDRplay LNA state 0 gives maximum gain; higher states reduce gain. Live indicators report I/Q clipping or RF overload.
+
 **Channel Lists → Broadcast TV** offers ATSC 1.0 preview and continuous playback with a wideband USB receiver such as the RSP2pro. Choose a physical RF channel and antenna input, then select **Watch Live** or use **Capture & Play** to discover program numbers. **Decoder Folder** accepts an environment containing Python with GNU Radio, FFmpeg, and FFprobe. The development build detects the project-local runtime under `.build/broadcast-tv/bootstrap/runtime` when present.
 
 **Channel Lists → Amateur Radio** offers U.S. FM simplex calling presets at 146.520 and 446.000 MHz, plus the 14.300 MHz Maritime Mobile Service Net in upper sideband. Each preset has its own antenna guide. The maritime preset supports 25 Hz fine tuning.
 
-**Positioning → Live Aircraft Map** uses the shared receiver to track local 1090 MHz ADS-B broadcasts. Start tracking to pause the current station. Stop tracking to restore it. Select an aircraft on the map or in the list for received position, altitude, and motion details when available. The bundled FAA index adds tail number, make, model, and year for matching U.S. aircraft. Open Flight Tracker opens FlightAware in your browser when a callsign or tail number is available.
+**Positioning → Live Aircraft Map** tracks local 1090 MHz ADS-B broadcasts on its selected receiver. Using a spare receiver leaves Receiver Desk and other reception on a separate radio running. If tracking takes over Receiver Desk's radio, stopping restores its previous tuning. Select an aircraft on the map or in the list for received position, altitude, and motion details when available. The bundled FAA index adds tail number, make, model, and year for matching U.S. aircraft. Open Flight Tracker opens FlightAware in your browser when a callsign or tail number is available.
 
 **Activity Calendar** builds from the time **Scan My Pins** actually spends observing each channel. Quiet and unmonitored hours are distinct. Select an hour to inspect the readings and open any matching Transmission Inbox clips.
 
 ## Satellite weather, WSPR, and backyard sensors
 
 - **Weather → GOES Satellite Weather** receives the 1694.100 MHz HRIT/EMWIN signal through SatDump. Use an aimed L-band dish and a filtered low-noise amplifier. The window groups decoded imagery into series with a time-lapse player and can open a folder of previously decoded images.
-- **Workspace → WSPR Propagation Map** listens in upper sideband on the selected amateur band. It decodes complete two-minute UTC slots with WSJT-X's `wsprd`, maps reported grid squares, and saves spots locally. An optional receiver grid enables path distances. Use an HF antenna for the selected band. The window also imports WSJT-X spot logs and 12 kHz WAV recordings.
+- **Space Weather → WSPR Propagation Map** listens in upper sideband on the selected amateur band. It decodes complete two-minute UTC slots with WSJT-X's `wsprd`, maps reported grid squares, and saves spots locally. An optional receiver grid enables path distances. Use an HF antenna for the selected band. The window also imports WSJT-X spot logs and 12 kHz WAV recordings. Its map initially frames saved stations, then keeps its position and size as new decodes arrive. Use **Fit Map** to reframe mapped stations and your receiver grid, or select a station to focus it. The results list scrolls independently of the map's display area.
 - **Weather → Backyard Sensors** listens on either 433.92 or 915 MHz with the RTL-SDR or RSP2pro and displays supported sensors by model and radio ID. Select the frequency on the sensor label or in its manual. With the RSP2pro, choose the connected antenna input. Skywave sends its samples to `rtl_433` through a local pipe. A demo and JSON Lines import are available without a receiver.
 
 Each live mode reserves its receiver until you stop it or close its window. Backyard Sensors and GOES can use either spare receiver while Receiver Desk plays through the other. The three decoder helpers run as separate programs. This Mac's development build can use the project-local copies in `.build`. The windows also let you choose a compatible helper from an existing installation. [SatDump releases](https://github.com/SatDump/SatDump/releases) · [WSJT-X releases](https://github.com/WSJTX/wsjtx/releases) · [rtl_433 releases](https://github.com/merbanan/rtl_433/releases)
+
+Backyard Sensors marks live readings **Stale** after ten minutes without a new packet while listening on that frequency. Stopping reception marks those readings **Stopped**; imported and sample readings keep their own labels. Temperature charts retain a visible range even for a single reading.
 
 ## Marine reception
 
@@ -76,6 +82,8 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -project Sky
 
 Build output stays in `.build/Xcode`. The existing Package.swift builds the earlier command-line hardware probe only.
 
+Build both Apple Silicon installer editions with `Tools/package_skywave.sh --both 0.5.3 13`. This uses the staged decoder runtimes described in the script and writes the with-ATSC and without-ATSC DMGs to `.build/releases`. The packaged app and installation notes record the source commit, version, and build number. Packages target macOS 27.2 and use a local ad-hoc signature.
+
 ## Work constraints
 
 Keep project files and generated outputs in this folder. Discuss system-wide installations before performing them. Do not run Homebrew cleanup. The user permits access to python_projects; avoid unrelated changes.
@@ -95,7 +103,7 @@ swiftc -O -module-cache-path .build/module-cache SkywaveSDR/FMDemodulator.swift 
 
 ## NOAA Weather Radio
 
-In the sidebar, choose a **WX1–WX7** button under **Weather → NOAA Weather Radio**. Each channel opens its own window with a receiver picker and a **Listen** button. **Auto** prefers a spare receiver when it can tune the channel, so Receiver Desk can keep playing. Skywave listens to one NOAA channel at a time. The conventional numbering is WX1 162.550, WX2 162.400, WX3 162.475, WX4 162.425, WX5 162.450, WX6 162.500, and WX7 162.525 MHz. [NWS channel information](https://www.weather.gov/mqt/nwrpg_basic_info)
+In the sidebar, choose **Weather → NOAA Weather Radio**, then select **WX1–WX7** inside the weather window. It includes a receiver picker and a **Listen** button. **Auto** prefers a spare receiver when it can tune the channel, so Receiver Desk can keep playing. Skywave listens to one NOAA channel at a time. The conventional numbering is WX1 162.550, WX2 162.400, WX3 162.475, WX4 162.425, WX5 162.450, WX6 162.500, and WX7 162.525 MHz. [NWS channel information](https://www.weather.gov/mqt/nwrpg_basic_info)
 
 While listening, turn on **Live Transcript** to read the broadcast as it plays. The newest words may change as Apple Speech gets more context. Transcription runs on the Mac on macOS 26 or later and may download the English speech model on first use.
 

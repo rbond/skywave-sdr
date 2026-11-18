@@ -19,7 +19,7 @@ struct BalloonTrackerView: View {
 
     private var tools: BalloonDecoderTools? { BalloonDecoderTools.locate(preferred: decoderFolder) }
     private var device: RadioDevice? {
-        session.receiverForService(receiverChoice.requestedID, compatible: compatible)
+        session.receiverForExternalReception("Weather Balloon Tracker", requestedID: receiverChoice.requestedID, compatible: compatible)
     }
 
     private func compatible(_ device: RadioDevice) -> Bool {
@@ -114,7 +114,7 @@ struct BalloonTrackerView: View {
                 }
             }
             .buttonStyle(.borderedProminent)
-            .disabled(!receiver.busy && (session.scanning || tunedHz == nil || tools == nil || device == nil))
+            .disabled(!receiver.busy && (tunedHz == nil || tools == nil || device == nil))
         }
     }
 

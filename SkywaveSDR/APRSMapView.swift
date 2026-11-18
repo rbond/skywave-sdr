@@ -19,10 +19,10 @@ struct APRSMapView: View {
         var weather: APRSWeather?
     }
 
-    private var listening: Bool { session.activeBand == .aprs }
+    private var listening: Bool { session.receiverActivities.contains(.aprs) }
     private var device: RadioDevice? {
-        session.receiverForTuning(APRSDecoder.frequency, mode: .amateurFM,
-                                  requestedID: receiverChoice.requestedID, antenna: antenna)
+        session.receiverForDigitalReception(.aprs, frequency: APRSDecoder.frequency, mode: .amateurFM,
+                                            requestedID: receiverChoice.requestedID, antenna: antenna)
     }
     private var mapped: [Station] {
         stations.values.filter { $0.position != nil }.sorted { $0.packet.time > $1.packet.time }
@@ -46,13 +46,13 @@ struct APRSMapView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(session.scanning && !listening)
+                .disabled(!listening && device == nil)
             }
             HStack(spacing: 14) {
-                let assigned = listening ? session.assignedReceiver : nil
+                let assigned = session.assignedReceiver(for: .aprs)
                 ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned)
                 if (assigned ?? device)?.family == .sdrplay {
-                    SDRplayAntennaPicker(antenna: $antenna).disabled(session.scanning)
+                    SDRplayAntennaPicker(antenna: $antenna).disabled(listening)
                 }
             }
             Text(sample ? "Sample packets · preview only" : session.aprsStatus)
@@ -97,7 +97,7 @@ struct APRSMapView: View {
         .padding(18)
         .frame(minWidth: 800, minHeight: 590)
         .onAppear { antenna = session.selectedAntenna == .highZ ? .a : session.selectedAntenna }
-        .onChange(of: session.activeBand) { _, band in if band != .aprs { run = nil } }
+        .onChange(of: listening) { _, listening in if !listening { run = nil } }
         .onChange(of: selection) { _, station in
             if let station, let location = stations[station]?.position {
                 camera = .region(MKCoordinateRegion(center: coordinate(location),

@@ -21,7 +21,7 @@ struct GPSSignalLabView: View {
     private var executable: URL? { GPSSignalPocketSDR.executable(preferredPath: decoderPath) }
     private var constellation: GNSSConstellation { receiver.constellation }
     private var device: RadioDevice? {
-        session.receiverForService(receiverChoice.requestedID, compatible: supports)
+        session.receiverForExternalReception("GNSS Lab", requestedID: receiverChoice.requestedID, compatible: supports)
     }
     private func supports(_ device: RadioDevice) -> Bool {
         GPSSignalReceiver.supports(device, in: session, constellation: constellation)
@@ -131,7 +131,7 @@ struct GPSSignalLabView: View {
                 }
             }
             .buttonStyle(.borderedProminent)
-            .disabled(!receiver.busy && (executable == nil || device == nil || session.scanning))
+            .disabled(!receiver.busy && (executable == nil || device == nil))
         }
     }
 

@@ -13,9 +13,9 @@ struct AISMapView: View {
     @State private var fitted = false
     private let refresh = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
 
-    private var running: Bool { session.activeBand == .ais }
+    private var running: Bool { session.receiverActivities.contains(.ais) }
     private var device: RadioDevice? {
-        session.receiverForTuning(AISSignalDecoder.frequency, mode: .ais,
+        session.receiverForDigitalReception(.ais, frequency: AISSignalDecoder.frequency, mode: .ais,
                                   requestedID: receiverChoice.requestedID, antenna: antenna)
     }
     private var positioned: [AISVessel] { vessels.filter { $0.position != nil } }
@@ -51,13 +51,13 @@ struct AISMapView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(session.scanning && !running)
+                .disabled(!running && device == nil)
             }
             HStack(spacing: 14) {
-                let assigned = running ? session.assignedReceiver : nil
+                let assigned = session.assignedReceiver(for: .ais)
                 ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned)
                 if (assigned ?? device)?.family == .sdrplay {
-                    SDRplayAntennaPicker(antenna: $antenna).disabled(session.scanning)
+                    SDRplayAntennaPicker(antenna: $antenna).disabled(running)
                 }
             }
             Text(session.aisStatus).font(.callout).foregroundStyle(.secondary)

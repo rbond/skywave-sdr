@@ -22,7 +22,7 @@ struct GOESWeatherView: View {
 
     private var executable: URL? { GOESSatDump.executable(preferredPath: satDumpPath) }
     private var device: RadioDevice? {
-        session.receiverForService(receiverChoice.requestedID) { GOESWeatherReceiver.supports($0, in: session) }
+        session.receiverForExternalReception("GOES Satellite Weather", requestedID: receiverChoice.requestedID) { GOESWeatherReceiver.supports($0, in: session) }
     }
     private var usesSDRplay: Bool {
         (session.externalReceiver(for: "GOES Satellite Weather") ?? device)?.family == .sdrplay
@@ -50,7 +50,7 @@ struct GOESWeatherView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!receiver.active && (executable == nil || device == nil || session.scanning))
+                .disabled(!receiver.active && (executable == nil || device == nil))
             }
             HStack(spacing: 14) {
                 ServiceReceiverPicker(session: session, choice: $receiverChoice,
@@ -324,7 +324,7 @@ private final class GOESWeatherReceiver: ObservableObject {
     func start(executable: URL, gain: Int, session: RadioSession, receiverID: UInt32? = nil,
                antenna: ReceiverAntenna = .a) {
         guard !active else { return }
-        guard let device = session.receiverForService(receiverID, compatible: { Self.supports($0, in: session) }) else {
+        guard let device = session.receiverForExternalReception("GOES Satellite Weather", requestedID: receiverID, compatible: { Self.supports($0, in: session) }) else {
             showError("Connect an SDRplay receiver or one RTL-SDR for satellite reception.")
             return
         }
