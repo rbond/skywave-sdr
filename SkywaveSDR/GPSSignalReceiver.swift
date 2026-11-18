@@ -10,6 +10,11 @@ enum GPSSignalIQFormat: String, CaseIterable, Identifiable {
     var label: String { self == .cs8 ? "Signed 8-bit I/Q" : "Signed 16-bit I/Q" }
 }
 
+enum GNSSLiveSource: String, CaseIterable, Identifiable {
+    case sdr = "SDR receiver", kenwood = "Kenwood USB GPS"
+    var id: Self { self }
+}
+
 enum GPSSignalPocketSDR {
     static func sampleRate(for constellation: GNSSConstellation, sdrplay: Bool) -> UInt32 {
         guard sdrplay else { return 2_400_000 }
@@ -99,7 +104,7 @@ private final class GPSSpectrumTap: @unchecked Sendable {
 final class GPSSignalReceiver: ObservableObject {
     enum Source: String {
         case live = "RTL-SDR · Live", sdrplay = "SDRplay · Live", iq = "I/Q recording",
-             nmea = "Imported NMEA", example = "Example data"
+             nmea = "Imported NMEA", example = "Example data", kenwood = "Kenwood USB GPS · Live"
     }
 
     @Published private(set) var busy = false
@@ -119,6 +124,8 @@ final class GPSSignalReceiver: ObservableObject {
     private var sampleFeed: IQPipeFeed?
     private var run: Task<Void, Never>?
     private var stopping = false
+    private var kenwoodTask: Task<Void, Error>?
+    private var kenwoodRun: UUID?
 
     static func supports(_ device: RadioDevice, in session: RadioSession, constellation: GNSSConstellation) -> Bool {
         if constellation == .glonass { return device.family == .sdrplay }
@@ -129,6 +136,72 @@ final class GPSSignalReceiver: ObservableObject {
         guard !busy else { return }
         reset(source: nil, constellation: constellation)
         status = "Ready to listen for \(constellation.rawValue) \(constellation.signalName)."
+    }
+
+    func startKenwood(portID: String, baud: Int = 9_600,
+                      discover: @escaping @Sendable () -> [SerialPacketPort] = { SerialPacketPort.discover() },
+                      connect: @escaping @Sendable (SerialPacketPort, Int) throws -> any SerialPacketTransport = { try SerialPacketConnection(port: $0, baud: $1, allowWrites: true) }) {
+        guard !busy else { return }
+        reset(source: .kenwood, constellation: .gps)
+        busy = true; stopping = false
+        status = "Opening Kenwood GPS; its TNC mode and GPS output will be restored when stopped…"
+        let token = UUID(); kenwoodRun = token
+        KenwoodUseMonitor.shared.begin(id: token, portID: portID, owner: .gnss)
+        let worker = Task.detached(priority: .utility) { [weak self] in
+            guard let port = discover().first(where: { $0.id == portID }), port.supportsKenwoodSetup else {
+                throw KenwoodControlError.message("Select a connected TH-D74 USB port.")
+            }
+            try await KenwoodControlSession(transport: connect(port, baud)).monitorGPS(batteryUpdate: { [weak self] reading in
+                Task { @MainActor [weak self] in
+                    guard let self, self.kenwoodRun == token, !self.stopping else { return }
+                    KenwoodBatteryMonitor.shared.record(reading, for: portID)
+                }
+            }) { [weak self] lines, fix in
+                Task { @MainActor [weak self] in
+                    guard let self, self.kenwoodRun == token, !self.stopping else { return }
+                    self.updateKenwood(lines: lines, fix: fix)
+                }
+            }
+        }
+        kenwoodTask = worker
+        run = Task { [self] in
+            defer {
+                KenwoodUseMonitor.shared.end(token)
+                kenwoodTask = nil; kenwoodRun = nil
+                busy = false; stopping = false; run = nil
+                fix = nil; satellites = []; utcClock = nil
+            }
+            do { try await worker.value }
+            catch is CancellationError {
+                status = "Kenwood GPS stopped; original radio mode and GPS output restored."
+            } catch {
+                SkywaveLog.failure(.receiver, "GNSS Lab Kenwood GPS input failed.", error)
+                var message = error.localizedDescription
+                if let serial = error as? SerialPacketError, case .system(_, let code) = serial, code == EBUSY {
+                    message += " Stop APRS or any other session using this Kenwood USB port first."
+                }
+                showError(message)
+            }
+        }
+    }
+
+    private func updateKenwood(lines: [String], fix current: KenwoodGPSFix?) {
+        KenwoodUseMonitor.shared.update(kenwoodRun, phase: .connected)
+        for line in lines { parsed.ingestNMEA(line) }
+        satellites = parsed.satellites(live: true).map { satellite in
+            var satellite = satellite
+            if current == nil { satellite.used = false }
+            return satellite
+        }
+        let metadata = parsed.currentFix(live: true)
+        fix = current.map { current in
+            let matched = metadata.flatMap { abs($0.latitude - current.latitude) < 0.00001 && abs($0.longitude - current.longitude) < 0.00001 ? $0 : nil }
+            let seconds = Int(current.timestamp.timeIntervalSince1970).quotientAndRemainder(dividingBy: 86_400).remainder
+            return GPSSignalFix(latitude: current.latitude, longitude: current.longitude, altitude: matched?.altitude,
+                                hdop: matched?.hdop, satellitesUsed: matched?.satellitesUsed ?? 0, utc: GPSUTCClock.text(seconds: seconds))
+        }
+        status = current != nil ? "Kenwood GPS position received."
+            : "Kenwood GPS connected · no current fix. Enable GPS (400), USB GPS output (981) and give the radio a clear view of the sky."
     }
 
     func start(executable: URL, session: RadioSession, input: URL? = nil,
@@ -297,6 +370,13 @@ final class GPSSignalReceiver: ObservableObject {
     func stop() {
         guard busy, !stopping else { return }
         stopping = true
+        if source == .kenwood {
+            KenwoodUseMonitor.shared.update(kenwoodRun, phase: .stopping)
+            kenwoodRun = nil
+            status = "Stopping Kenwood GPS and restoring its original settings…"
+            kenwoodTask?.cancel()
+            return
+        }
         status = "Stopping satellite reception…"
         sampleFeed?.cancel()
         guard let child = process, child.isRunning else { return }

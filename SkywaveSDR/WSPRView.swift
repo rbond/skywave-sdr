@@ -7,6 +7,10 @@ import UniformTypeIdentifiers
 @MainActor
 struct WSPRView: View {
     @State private var receiverChoice = ServiceReceiverChoice()
+    @AppStorage("WSPRReceiverSource") private var inputSource = DigitalReceiverSource.sdr
+    @AppStorage("KenwoodDigitalPort") private var kenwoodPortID = ""
+    @AppStorage("KenwoodDigitalAudio") private var kenwoodAudioID = ""
+    @StateObject private var kenwoodInput = KenwoodDigitalInput()
     @ObservedObject var session: RadioSession
     @AppStorage("WSPRReceiverGrid") private var receiverGrid = ""
     @AppStorage("WSPRDecoderPath") private var decoderPath = ""
@@ -33,12 +37,16 @@ struct WSPRView: View {
     private static let historyLimit = 10_000
     private static let utcTime = WSPRSpot.utcFormatter("HH:mm 'UTC'")
     private static let utcDate = WSPRSpot.utcFormatter("MMM d, HH:mm 'UTC'")
-    private var running: Bool { session.receiverActivities.contains(.wspr) }
+    private var usesKenwood: Bool { inputSource == .kenwood }
+    private var running: Bool { usesKenwood ? kenwoodInput.active : session.receiverActivities.contains(.wspr) }
+    private var canStart: Bool { usesKenwood ? !kenwoodPortID.isEmpty && !kenwoodAudioID.isEmpty && KenwoodDigitalInput.supports(band.rawValue) : receiver != nil }
     private var receiver: RadioDevice? {
-        session.receiverForDigitalReception(.wspr, frequency: band.rawValue, mode: .amateurUSB,
+        guard !usesKenwood else { return nil }
+        return session.receiverForDigitalReception(.wspr, frequency: band.rawValue, mode: .amateurUSB,
                                              requestedID: receiverChoice.requestedID, antenna: antenna)
     }
     private var showsAntennaPicker: Bool {
+        guard !usesKenwood else { return false }
         if let assigned = session.assignedReceiver(for: .wspr) { return assigned.family == .sdrplay }
         if let id = receiverChoice.requestedID {
             return session.availableReceivers.first(where: { $0.id == id })?.family == .sdrplay
@@ -86,6 +94,7 @@ struct WSPRView: View {
             stop()
             importID = nil
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in stop() }
     }
 
     private func content(mapHeight: CGFloat) -> some View {
@@ -124,26 +133,33 @@ struct WSPRView: View {
             Button(running ? "Stop Listening" : "Start Listening",
                    systemImage: running ? "stop.fill" : "dot.radiowaves.left.and.right") {
                 if running { stop() }
+                else if usesKenwood { start(receiverID: nil, antenna: antenna) }
                 else {
                     let input = antenna
                     receiverChoice.run(on: receiver, session: session) { start(receiverID: $0, antenna: input) }
                 }
             }
             .buttonStyle(.borderedProminent)
-            .disabled(!running && (receiver == nil || decoderURL == nil))
+            .disabled(!running && (!canStart || decoderURL == nil))
         }
     }
 
     private var controls: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
+                Picker("Source", selection: $inputSource) {
+                    ForEach(DigitalReceiverSource.allCases) { Text($0.rawValue).tag($0) }
+                }.fixedSize().disabled(running)
+                if !usesKenwood {
                 ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: session.assignedReceiver(for: .wspr))
+                }
                 if showsAntennaPicker {
                     SDRplayAntennaPicker(antenna: $antenna, supportsHighZ: true)
                         .disabled(running)
                         .help("Stop listening to switch antenna inputs.")
                 }
             }
+            if usesKenwood { KenwoodDigitalControls(input: kenwoodInput, portID: $kenwoodPortID, audioID: $kenwoodAudioID) }
             HStack(spacing: 10) {
                 Picker("Band", selection: $band) {
                     ForEach(WSPRBand.allCases) { band in Text(band.label).tag(band) }
@@ -159,7 +175,7 @@ struct WSPRView: View {
                 Button("Fit Map", systemImage: "arrow.up.left.and.arrow.down.right", action: fitMap)
                     .disabled(mappedSpots.isEmpty && origin == nil)
             }
-            if let receiver = session.assignedReceiver(for: .wspr) ?? receiver {
+            if !usesKenwood, let receiver = session.assignedReceiver(for: .wspr) ?? receiver {
                 ServiceReceiverGainControls(session: session, band: .wspr, receiver: receiver,
                                             tunerFrequency: band.rawValue + ReceiverMode.amateurUSB.tunerOffset,
                                             antenna: antenna, gain: Binding(
@@ -183,7 +199,7 @@ struct WSPRView: View {
                     Link("Get WSJT-X", destination: url)
                 }
             }
-            Text(!running && session.scanning && receiver == nil
+            Text(usesKenwood ? kenwoodInput.status : !running && session.scanning && receiver == nil
                  ? "Choose a free receiver to listen for WSPR." : session.wsprReceiverStatus)
                 .font(.callout).foregroundStyle(.secondary)
             if let resultStatus { Text(resultStatus).font(.callout).foregroundStyle(.secondary) }
@@ -383,15 +399,24 @@ struct WSPRView: View {
             let capture = WSPRCapture { recording in
                 decoder.submit(recording, frequency: frequency, source: .live) { result in
                     Task { @MainActor in
-                        guard liveRun == id else { return }
+                        guard liveRun == id, !usesKenwood || kenwoodInput.receiving else { return }
                         apply(result, time: recording.start)
                         if case .failure = result { stop() }
                     }
                 }
             }
-            if session.startWSPRListening(frequency: frequency, receiverID: receiverID, antenna: antenna, onAudio: { samples, time in
+            let receiveAudio: @Sendable ([Float], Date) -> Void = { samples, time in
                 capture.append(samples, endingAt: time)
-            }) {
+            }
+            let started: Bool
+            if usesKenwood {
+                kenwoodInput.start(session: session, owner: .wspr, mode: "WSPR", frequency: frequency,
+                                   portID: kenwoodPortID, audioID: kenwoodAudioID, receive: receiveAudio)
+                started = kenwoodInput.active
+            } else {
+                started = session.startWSPRListening(frequency: frequency, receiverID: receiverID, antenna: antenna, onAudio: receiveAudio)
+            }
+            if started {
                 liveRun = id
                 resultStatus = "First results arrive after the receiver completes a full UTC slot."
             } else { resultStatus = nil }
@@ -400,7 +425,7 @@ struct WSPRView: View {
 
     private func stop() {
         liveRun = nil
-        session.stopWSPRListening()
+        if usesKenwood { kenwoodInput.stop() } else { session.stopWSPRListening() }
     }
 
     private func importFile(_ url: URL) {

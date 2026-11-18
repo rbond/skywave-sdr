@@ -1,8 +1,40 @@
 import Combine
 import SwiftUI
 
+/// Metadata discovery only: never opens serial control, captures audio or requests microphone access.
+@MainActor final class KenwoodSetupHardware: ObservableObject {
+    @Published private(set) var ports: [SerialPacketPort] = []
+    @Published private(set) var audio: [KenwoodAudioDevice] = []
+    private let serialDiscovery: () -> [SerialPacketPort]
+    private let audioDiscovery: () -> [KenwoodAudioDevice]
+    init(serialDiscovery: @escaping () -> [SerialPacketPort] = { SerialPacketPort.discover() },
+         audioDiscovery: @escaping () -> [KenwoodAudioDevice] = { KenwoodAudioDevice.discover() }) {
+        self.serialDiscovery = serialDiscovery; self.audioDiscovery = audioDiscovery
+    }
+    func refresh() {
+        ports = serialDiscovery().filter(\.supportsKenwoodSetup)
+        audio = audioDiscovery()
+    }
+}
+
 struct ReceiverSetupView: View {
     @ObservedObject var session: RadioSession
+    @StateObject private var kenwoodHardware: KenwoodSetupHardware
+    @StateObject private var kenwoodSetup: KenwoodSetupModel
+    @ObservedObject private var kenwoodUse = KenwoodUseMonitor.shared
+    @AppStorage("ReceiverSetupSource") private var source = ReceiverDeskSource.sdr
+    @AppStorage("ReceiverSetupKenwoodPort") private var kenwoodPortID = ""
+    @State private var setupPort: SerialPacketPort?
+
+    init(session: RadioSession, kenwoodHardware: KenwoodSetupHardware? = nil, kenwoodSetup: KenwoodSetupModel? = nil) {
+        self.session = session
+        _kenwoodHardware = StateObject(wrappedValue: kenwoodHardware ?? KenwoodSetupHardware())
+        _kenwoodSetup = StateObject(wrappedValue: kenwoodSetup ?? KenwoodSetupModel())
+    }
+    private var usesKenwood: Bool { source == .kenwood }
+    private var kenwoodPort: SerialPacketPort? { kenwoodHardware.ports.first { $0.id == kenwoodPortID } }
+    private var currentKenwoodUse: KenwoodPortUse? { kenwoodUse.use(for: kenwoodPortID) }
+    private var canConfigureKenwood: Bool { kenwoodPort != nil && currentKenwoodUse == nil && !kenwoodSetup.isBusy }
     @State private var receiver = RadioSnapshot()
     @State private var checking = false
     @State private var lastDiscovery = Date.distantPast
@@ -19,10 +51,10 @@ struct ReceiverSetupView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 Label("Receiver Setup", systemImage: "cable.connector").font(.largeTitle.bold())
-                Text("Connect your USB receiver, find a strong FM signal, and listen.")
+                Text("Connect your receiver and choose how you want to use it.")
                     .foregroundStyle(.secondary)
                 hardware
-                findStation
+                if usesKenwood { kenwoodFeatures } else { findStation }
                 DisclosureGroup("Try a demo without hardware", isExpanded: $showDemo) {
                     if showDemo { ReceiverDemoView() }
                 }
@@ -32,14 +64,25 @@ struct ReceiverSetupView: View {
         .frame(minWidth: 690, minHeight: 590)
         .task {
             receiver = session.radio.snapshot()
+            refreshKenwood()
+            if receiver.devices.isEmpty && !kenwoodHardware.ports.isEmpty { source = .kenwood }
             if !receiver.running && receiver.devices.isEmpty { checkHardware() }
         }
+        .sheet(item: $setupPort) { port in
+            KenwoodSetupView(model: kenwoodSetup, port: port,
+                operationInProgress: currentKenwoodUse != nil && !kenwoodSetup.isBusy,
+                read: { _ = await kenwoodSetup.execute(portID: port.id, baud: 9_600, apply: false) },
+                apply: { _ = await kenwoodSetup.execute(portID: port.id, baud: 9_600, apply: true) }, pausesReception: false)
+        }
+        .onChange(of: kenwoodPortID) { _, _ in kenwoodSetup.reset() }
+        .onDisappear { kenwoodSetup.cancel() }
         .onReceive(Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()) { _ in
             receiver = session.radio.snapshot()
             session.updateReceiverSelection(receiver.devices)
-            if !receiver.running, !session.scanning, receiver.devices.isEmpty,
-               Date().timeIntervalSince(lastDiscovery) >= 3 {
-                checkHardware()
+            if Date().timeIntervalSince(lastDiscovery) >= 3 {
+                refreshKenwood()
+                if !receiver.running, !session.scanning, receiver.devices.isEmpty { checkHardware() }
+                else { lastDiscovery = .now }
             }
         }
     }
@@ -51,28 +94,30 @@ struct ReceiverSetupView: View {
                     Label("1. Check your receiver", systemImage: "checkmark.circle").font(.headline)
                     Spacer()
                     Button("Check Again") { checkHardware() }
-                        .disabled(session.scanning || checking)
+                        .disabled(checking || kenwoodSetup.isBusy)
                 }
-                if receiver.devices.isEmpty {
-                    Text(checking ? "Looking for USB receivers…" : "No receiver detected")
+                receiverPicker
+                if receiver.devices.count + kenwoodHardware.ports.count > 1 {
+                    ForEach(receiver.devices) { device in
+                        HStack { Text(device.name); Spacer(); Text(receiverRole(device)).foregroundStyle(.secondary) }
+                            .font(.callout)
+                    }
+                    ForEach(kenwoodHardware.ports) { port in
+                        HStack {
+                            Text(port.name)
+                            Spacer()
+                            Text(kenwoodUse.use(for: port.id).map { "\($0.owner.rawValue) · \($0.phase.rawValue)" } ?? "USB detected")
+                                .foregroundStyle(.secondary)
+                        }.font(.callout)
+                    }
+                }
+                if usesKenwood { kenwoodDetails }
+                else if receiver.devices.isEmpty {
+                    Text(checking ? "Looking for USB receivers…" : "No SDR receiver detected")
                         .font(.subheadline.weight(.medium))
-                    Text("Plug in an RTL-SDR or SDRplay RSP2pro. If it’s already connected, quit other SDR apps and check again.")
+                    Text("Plug in an RTL-SDR or SDRplay RSP2pro, then check again.")
                         .foregroundStyle(.secondary).font(.callout)
                 } else {
-                    Picker("USB receiver", selection: Binding(get: { session.selectedDevice }, set: session.selectReceiver)) {
-                        ForEach(receiver.devices) { Text($0.name).tag($0.id) }
-                    }
-                    .disabled(receiver.running || session.scanning)
-                    if receiver.devices.count > 1 {
-                        ForEach(receiver.devices) { device in
-                            HStack {
-                                Text(device.name)
-                                Spacer()
-                                Text(receiverRole(device)).foregroundStyle(.secondary)
-                            }
-                            .font(.callout)
-                        }
-                    }
                     if session.listeningReceiver?.family == .sdrplay {
                         Picker("Antenna input", selection: Binding(get: { session.selectedAntenna }, set: session.selectAntenna)) {
                             ForEach(ReceiverAntenna.allCases, id: \.self) { Text($0.label).tag($0) }
@@ -82,14 +127,124 @@ struct ReceiverSetupView: View {
                     Text(receiver.running && !receiver.spectrum.isEmpty ? "Samples are arriving from the receiver." : "Receiver detected. Run Find FM Stations to verify reception.")
                         .foregroundStyle(.secondary).font(.callout)
                 }
-                Text(receiver.status).font(.caption).foregroundStyle(.secondary)
+                if !usesKenwood { Text(receiver.status).font(.caption).foregroundStyle(.secondary) }
             }
             .padding(5)
         }
     }
 
+    private var receiverPicker: some View {
+        Picker("USB receiver", selection: Binding(
+            get: { usesKenwood ? "kenwood:\(kenwoodPortID)" : "sdr:\(session.selectedDevice)" },
+            set: { value in
+                if value.hasPrefix("kenwood:") {
+                    kenwoodPortID = String(value.dropFirst(8)); source = .kenwood
+                } else if let id = UInt32(value.dropFirst(4)),
+                          id == session.selectedDevice || (!receiver.running && !session.scanning && !session.listeningBusy) {
+                    if id != session.selectedDevice { session.selectReceiver(id) }
+                    source = .sdr
+                }
+            })) {
+                if receiver.devices.isEmpty { Text("SDR receiver · not detected").tag("sdr:\(session.selectedDevice)") }
+                ForEach(receiver.devices) { device in
+                    Text(device.name).tag("sdr:\(device.id)")
+                        .disabled(device.id != session.selectedDevice && (receiver.running || session.scanning || session.listeningBusy))
+                }
+                if kenwoodHardware.ports.isEmpty { Text("Kenwood TH-D74 · not detected").tag("kenwood:\(kenwoodPortID)") }
+                else if kenwoodPort == nil { Text("Select Kenwood TH-D74").tag("kenwood:") }
+                ForEach(kenwoodHardware.ports) { port in Text(port.name).tag("kenwood:\(port.id)") }
+        }
+        .disabled(kenwoodSetup.isBusy || setupPort != nil)
+    }
+
+    private var kenwoodDetails: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Label(kenwoodPort == nil ? "USB serial not detected" : "USB serial detected", systemImage: "cable.connector")
+                Spacer()
+                KenwoodBatteryIndicator(portID: kenwoodPortID,
+                    current: currentKenwoodUse?.phase == .receiving || currentKenwoodUse?.phase == .connected)
+            }
+            if kenwoodHardware.audio.isEmpty {
+                Text("Kenwood USB audio not detected. Set Menu 980 to COM + AF/IF Output for audio reception.")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else {
+                ForEach(kenwoodHardware.audio) { device in
+                    Label("USB audio detected · \(device.name) · \(Int(device.sampleRate / 1_000)) kHz", systemImage: "waveform")
+                        .font(.callout)
+                }
+            }
+            Text("USB detection does not open the radio or verify reception. Serial control and audio are checked separately.")
+                .font(.caption).foregroundStyle(.secondary)
+            if let use = currentKenwoodUse {
+                HStack {
+                    Text("\(use.owner.rawValue) · \(use.phase.rawValue)").font(.callout.weight(.medium))
+                    Spacer()
+                    if use.owner != .setup { Button("Open \(use.owner.rawValue)") { openWindow(id: use.owner.windowID) } }
+                }
+                if use.owner != .setup {
+                    Text("Stop that Kenwood session before reading or changing settings here. Both SDRs can keep running.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if let settings = kenwoodSetup.settings {
+                Text("Verified: \(settings.model) · Firmware \(settings.firmware ?? "not reported") · \(settings.mode.label) · \(settings.band.label) · Last read")
+                    .font(.callout)
+            }
+            HStack {
+                Button("Read Settings") {
+                    Task { _ = await kenwoodSetup.execute(portID: kenwoodPortID, baud: 9_600, apply: false) }
+                }.disabled(!canConfigureKenwood)
+                Button("Configure Radio…") { setupPort = kenwoodPort }.disabled(!canConfigureKenwood)
+                if kenwoodSetup.isBusy { ProgressView().controlSize(.small) }
+            }
+            Text(kenwoodSetup.status).font(.caption).foregroundStyle(kenwoodSetup.failed ? Color.orange : Color.secondary)
+        }
+    }
+
+    private var kenwoodFeatures: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 14) {
+                Label("2. Choose a Kenwood feature", systemImage: "radio").font(.headline)
+                kenwoodFeature("Receiver Desk", detail: "Listen and tune Band B using USB audio. Choose Kenwood TH-D74 in Listening receiver.", window: "receiver")
+                kenwoodFeature("Local APRS Map", detail: "Choose Kenwood APRS output for reception, or KISS TNC for optional messaging and manual beacons. Menus 982/983 → USB; 580 → Raw Packets for APRS output.", window: "aprs-map")
+                kenwoodFeature("GNSS Lab", detail: "Choose Kenwood USB GPS. Enable GPS (400) and PC Output GPS → USB (981). A position requires a GPS fix.", window: "gps-lab")
+                kenwoodFeature("Digital Modes", detail: "Choose Kenwood USB audio for FT8 and other supported audio decoders. Menu 980 → COM + AF/IF Output.", window: "ft-activity")
+                kenwoodFeature("WSPR Map", detail: "Choose Kenwood USB audio to capture and decode WSPR. The two SDRs remain available.", window: "wspr")
+                Text("Opening a feature leaves running sessions and radio settings alone. Use one Kenwood USB session at a time. This radio uses battery or external DC power; USB carries control and audio.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }.padding(5)
+        }
+    }
+    private func kenwoodFeature(_ title: String, detail: String, window: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.callout.weight(.medium))
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 12)
+            Button("Open") { openWindow(id: window) }.accessibilityLabel("Open \(title)")
+        }
+    }
+    private func refreshKenwood() {
+        guard !kenwoodSetup.isBusy else { return }
+        kenwoodHardware.refresh()
+        if !kenwoodHardware.ports.contains(where: { $0.id == kenwoodPortID }) {
+            kenwoodPortID = kenwoodHardware.ports.count == 1 ? kenwoodHardware.ports[0].id : ""
+        }
+    }
+
     private func receiverRole(_ device: RadioDevice) -> String {
         if session.externalReceiverDevice?.id == device.id { return session.externalReceiverName ?? "In use" }
+        if let band = session.receiverActivities.first(where: { session.assignedReceiver(for: $0)?.id == device.id }) {
+            switch band {
+            case .aircraft: return "Aircraft tracking"
+            case .ftDigital: return "Digital Modes"
+            case .wspr: return "WSPR"
+            case .aprs: return "SDR APRS"
+            default: return "In use"
+            }
+        }
         if session.backgroundScanReceiver?.id == device.id { return "Background scan" }
         if session.selectedDevice == device.id { return receiver.running ? "Listening" : "Selected for listening" }
         return "Available"
@@ -151,6 +306,8 @@ struct ReceiverSetupView: View {
 
     private func checkHardware() {
         lastDiscovery = Date()
+        refreshKenwood()
+        guard !receiver.running, !session.scanning, !session.listeningBusy else { return }
         checking = true
         session.radio.discover()
         Task {

@@ -98,17 +98,20 @@ private struct RadioSoftwareGroup: Identifiable {
     static let catalog: [Self] = {
         var groups = [
             Self(name: "Receiver access", entries: [
-                .init("rtl-sdr / librtlsdr", "Receiver Desk · Digital Modes Activity Map · WSPR Propagation Map · RTL-SDR features",
-                      "Opens, tunes, adjusts tuner gain, and streams I/Q from RTL-SDR devices, including Digital Modes and WSPR. The rtl_sdr and rtl_fm tools also feed aviation and balloon decoders.",
+                .init("rtl-sdr / librtlsdr", "Receiver Desk · Digital Modes Activity Map · WSPR Propagation Map · Local APRS Map and inbox · RTL-SDR features",
+                      "Opens, tunes, adjusts tuner gain, and streams I/Q from RTL-SDR devices, including Digital Modes, WSPR and the native APRS map/message decoder. The rtl_sdr and rtl_fm tools also feed aviation and balloon decoders.",
                       "https://github.com/osmocom/rtl-sdr"),
                 .init("libusb", "RTL-SDR USB access",
                       "Provides the USB transfers used by librtlsdr.", "https://libusb.info/"),
-                .init("SDRplay Hardware API", "RSP2pro reception · Digital Modes Activity Map · WSPR Propagation Map · Live Aircraft Map · Backyard Sensors · GMRS Radio · NOAA Weather Radio",
-                      "SDRplay’s separately installed API supplies I/Q samples and controls tuning, gain, and antenna inputs. Digital Modes and WSPR use its LNA and IF gain controls. Live Aircraft Map uses its ADS-B sampling and filtering settings.",
+                .init("SDRplay Hardware API", "RSP2pro reception · Digital Modes Activity Map · WSPR Propagation Map · Local APRS Map and inbox · Live Aircraft Map · Backyard Sensors · GMRS Radio · NOAA Weather Radio",
+                      "SDRplay’s separately installed API supplies I/Q samples and controls tuning, gain, and antenna inputs. Digital Modes and WSPR use its LNA and IF gain controls. It also feeds the native APRS map/message decoder. Live Aircraft Map uses its ADS-B sampling and filtering settings.",
                       "https://sdrplay.com/hardware-api/"),
-                .init("SoapySDR and SoapyRTLSDR", "GNSS Lab",
+                .init("SoapySDR and SoapyRTLSDR", "GNSS Lab · SDR reception",
                       "Provide the RTL-SDR backend used by Pocket SDR for live satellite reception.",
-                      "https://github.com/pothosware/SoapySDR")
+                      "https://github.com/pothosware/SoapySDR"),
+                .init("TH-D74 PC command reference", "Receiver Setup Kenwood detection and configuration · Receiver Desk Kenwood USB · Digital Modes and WSPR Kenwood audio · Local APRS Map · Kenwood Setup · Beacon Radio GPS · GNSS Lab Kenwood source",
+                      "Documents commands used by Skywave’s native TH-D74 receiver, setup and GPS adapters. Receiver Setup reuses verified settings reads and manual configuration; device detection uses native macOS metadata without opening the radio. Receiver Desk controls Band B VFO tuning, mode, AF output and squelch, then restores temporary settings. Digital Modes and WSPR use the same adapter for verified USB dial tuning and native Core Audio AF capture. GPS readers likewise restore output/sentences. USB audio uses native macOS Core Audio; no external control runtime is bundled.",
+                      "https://github.com/LA3QMA/TH-D74-Kenwood")
             ]),
             Self(name: "Broadcast and amateur digital", entries: [
                 .init("nrsc5", "HD Radio / IBOC · HD Weather",
@@ -121,7 +124,7 @@ private struct RadioSoftwareGroup: Identifiable {
                       "Supplies fast Fourier transforms used in digital signal processing, including Skywave’s HD Radio decoder.",
                       "https://www.fftw.org/"),
                 .init("WSJT-X", "Digital Modes Activity Map · WSPR Propagation Map",
-                      "Supplies jt9 for FT8, FT4, JT4, JT9, JT65, Q65, FST4, FST4W, and MSK144, and wsprd for WSPR.",
+                      "Supplies jt9 for FT8, FT4, JT4, JT9, JT65, Q65, FST4, FST4W, and MSK144, and wsprd for WSPR. Decodes recordings from SDR demodulation or the Kenwood’s native USB AF audio input.",
                       "https://wsjt.sourceforge.io/"),
                 .init("Qt", "WSJT-X helper runtime",
                       "Provides runtime libraries used by the packaged WSJT-X decoder.",
@@ -161,7 +164,7 @@ private struct RadioSoftwareGroup: Identifiable {
                 .init("cJSON", "ACARS Inbox",
                       "Supplies the JSON output routines used by the packaged acarsdec helper.",
                       "https://github.com/DaveGamble/cJSON"),
-                .init("Pocket SDR", "GNSS Lab",
+                .init("Pocket SDR", "GNSS Lab · SDR reception and I/Q recordings",
                       "Runs pocket_trk to acquire and track GPS, Galileo, BeiDou, and GLONASS satellite signals.",
                       "https://github.com/tomojitakasu/PocketSDR")
             ])

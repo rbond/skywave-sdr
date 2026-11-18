@@ -1,0 +1,161 @@
+import Combine
+import Darwin
+import Foundation
+
+@MainActor
+final class KenwoodDeskModel: ObservableObject {
+    @Published private(set) var busy = false
+    @Published private(set) var authorizing = false
+    @Published private(set) var listening = false
+    @Published private(set) var status = "Select the TH-D74 serial port and USB audio input in Signal Controls, then Start."
+    @Published private(set) var problem = false
+    @Published private(set) var receiverState: KenwoodDeskState?
+    @Published private(set) var audioState = KenwoodDeskAudioState()
+    @Published var volume = 0.25 { didSet { audio?.setAudio(volume: Float(volume), muted: muted) } }
+    @Published var muted = false { didSet { audio?.setAudio(volume: Float(volume), muted: muted) } }
+    private let discover: @Sendable () -> [SerialPacketPort]
+    private let audioDevices: @Sendable () -> [KenwoodAudioDevice]
+    private let connect: @Sendable (SerialPacketPort, Int) throws -> any SerialPacketTransport
+    private let audioInput: @Sendable () -> any KenwoodAudioInput
+    private let permission: @Sendable () async -> Bool
+    private let monitorAudio: Bool
+    private let commands = KenwoodDeskCommands()
+    private var worker: Task<Void, Error>?
+    private var job: Task<Void, Never>?
+    private var token: UUID?
+    private var useID: UUID?
+    private var stopping = false
+    private var input: (any KenwoodAudioInput)?
+    private var audio: KenwoodDeskAudio?
+    private var audioFailure: String?
+    private var pendingFrequency: UInt32?
+
+    init(discover: @escaping @Sendable () -> [SerialPacketPort] = { SerialPacketPort.discover() },
+         audioDevices: @escaping @Sendable () -> [KenwoodAudioDevice] = { KenwoodAudioDevice.discover() },
+         connect: @escaping @Sendable (SerialPacketPort, Int) throws -> any SerialPacketTransport = { try SerialPacketConnection(port: $0, baud: $1, allowWrites: true) },
+         audioInput: @escaping @Sendable () -> any KenwoodAudioInput = { KenwoodUSBInput() },
+         permission: @escaping @Sendable () async -> Bool = { await KenwoodAudioDevice.requestPermission() },
+         monitorAudio: Bool = true) {
+        self.discover = discover; self.audioDevices = audioDevices; self.connect = connect
+        self.audioInput = audioInput; self.permission = permission; self.monitorAudio = monitorAudio
+    }
+
+    func start(portID: String, audioID: String, initialFrequency: UInt32? = nil, useOwner: KenwoodUseOwner = .receiverDesk,
+               receiveAudio: (@Sendable ([Float], Date) -> Void)? = nil) async {
+        guard !busy else { return }
+        guard let device = audioDevices().first(where: { $0.id == audioID }), device.sampleRate == 48_000 else {
+            fail("Select the connected Kenwood 48 kHz USB audio input."); return
+        }
+        let useID = UUID(); self.useID = useID
+        KenwoodUseMonitor.shared.begin(id: useID, portID: portID, owner: useOwner)
+        busy = true; stopping = false; problem = false; audioFailure = nil
+        receiverState = nil; audioState = KenwoodDeskAudioState(); pendingFrequency = nil; commands.clear()
+        authorizing = true
+        let allowed = await permission()
+        authorizing = false
+        guard allowed, !stopping else {
+            busy = false
+            KenwoodUseMonitor.shared.end(useID); self.useID = nil
+            if !allowed { fail("Allow audio input for Skywave in System Settings → Privacy & Security → Microphone to hear the Kenwood USB receiver.") }
+            return
+        }
+        status = "Opening Kenwood Band B; temporary receiver settings will be restored on Stop…"
+        SkywaveLog.event(.receiver, "Kenwood Receiver Desk opening native USB control and AF audio.")
+        let run = UUID(); token = run
+        let discover = discover, connect = connect, commands = commands
+        let task = Task.detached(priority: .utility) { [weak self] in
+            guard let port = discover().first(where: { $0.id == portID }), port.supportsKenwoodSetup else {
+                throw KenwoodControlError.message("The selected TH-D74 USB serial port is not connected.")
+            }
+            try await KenwoodControlSession(transport: connect(port, 9_600)).receiverDesk(commands: commands, initialFrequency: initialFrequency) { [weak self] state in
+                Task { @MainActor [weak self] in
+                    guard let self, self.token == run, !self.stopping else { return }
+                    if self.receiverState != state { self.receiverState = state }
+                    KenwoodBatteryMonitor.shared.record(state.battery, for: portID)
+                    if self.pendingFrequency == state.frequency {
+                        self.pendingFrequency = nil
+                        self.status = "Receiving Band B · Kenwood USB AF audio · 48 kHz mono"
+                    }
+                    if self.input == nil && self.audioFailure == nil {
+                        do {
+                            let audio = KenwoodDeskAudio()
+                            try audio.start(monitor: self.monitorAudio)
+                            audio.setAudio(volume: Float(self.volume), muted: self.muted)
+                            self.audio = audio
+                            let input = self.audioInput()
+                            try input.start(device: device) { samples in
+                                audio.receive(samples)
+                                receiveAudio?(samples, .now)
+                            }
+                            self.input = input; self.listening = true
+                            KenwoodUseMonitor.shared.update(self.useID, phase: .connected)
+                            self.status = "Receiving Band B · Kenwood USB AF audio · 48 kHz mono"
+                            SkywaveLog.event(.receiver, "Kenwood Receiver Desk USB audio started (48 kHz mono).")
+                        } catch {
+                            self.audioFailure = error.localizedDescription
+                            self.worker?.cancel()
+                        }
+                    }
+                }
+            }
+        }
+        worker = task
+        job = Task { [self] in
+            defer {
+                input?.stop(); input = nil; audio?.stop(); audio = nil
+                commands.clear(); worker = nil; job = nil; token = nil
+                busy = false; stopping = false; listening = false
+                receiverState = nil
+                KenwoodUseMonitor.shared.end(useID); self.useID = nil
+            }
+            do { try await task.value }
+            catch is CancellationError {
+                if let audioFailure { fail(audioFailure) }
+                else {
+                    status = "Stopped; original radio settings restored."
+                    SkywaveLog.event(.receiver, "Kenwood Receiver Desk stopped; original radio settings restored.")
+                }
+            } catch {
+                SkywaveLog.failure(.receiver, "Kenwood Receiver Desk failed.", error)
+                var message = error.localizedDescription
+                if let serial = error as? SerialPacketError, case .system(_, let code) = serial, code == EBUSY {
+                    message += " Stop the other Kenwood session (Receiver Desk, APRS, GNSS or digital reception) before connecting."
+                }
+                fail(message)
+            }
+        }
+    }
+
+    func stop() {
+        guard busy else { return }
+        KenwoodUseMonitor.shared.update(useID, phase: .stopping)
+        stopping = true; token = nil; commands.clear()
+        input?.stop(); input = nil; audio?.stop(); audio = nil; listening = false
+        status = "Stopping audio and restoring the Kenwood’s original settings…"
+        worker?.cancel()
+    }
+    func stopAndWait() async { stop(); await job?.value }
+    func refreshAudio() {
+        if let audio {
+            let next = audio.snapshot()
+            if !stopping, next.frames > 0 { KenwoodUseMonitor.shared.update(useID, phase: .receiving) }
+            if next.frames != audioState.frames || next.replaying != audioState.replaying || next.replaySeconds != audioState.replaySeconds {
+                audioState = next
+            }
+            if !problem && pendingFrequency == nil {
+                let nextStatus = audioState.frames == 0 ? "USB audio connected · waiting for audio frames…" : "Receiving Band B · Kenwood USB AF audio · 48 kHz mono"
+                if status != nextStatus { status = nextStatus }
+            }
+        }
+    }
+    func replay(_ enabled: Bool) { audio?.replay(enabled) }
+    func useVFO() { if listening { commands.send(.vfo) } }
+    func tune(frequency: String, mode: KenwoodReceiveMode) {
+        guard listening, receiverState?.memoryMode == 0 else { fail("Select VFO before tuning. Memory channels are not programmed."); return }
+        var draft = KenwoodSetupDraft(); draft.frequencyMHz = frequency
+        do { let value = try draft.frequency(); problem = false; pendingFrequency = value; status = "Tuning and verifying the radio…"; commands.send(.tune(value, mode)) }
+        catch { fail(error.localizedDescription) }
+    }
+    func squelch(_ value: Int) { if listening && (0...5).contains(value) { commands.send(.squelch(value)) } }
+    private func fail(_ message: String) { problem = true; status = message }
+}

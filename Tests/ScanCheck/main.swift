@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 final class FakeRadio: ScanRadio, @unchecked Sendable {
@@ -144,8 +145,92 @@ private final class TestSweepConnection: IQReceiverConnection, @unchecked Sendab
     func close() {}
 }
 
+private final class TestPacketConnection: SerialPacketTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var delivered = false
+    private var disconnected = false
+    private var closed = false
+    var isClosed: Bool { lock.withLock { closed } }
+    private let source: APRSInputSource
+    private(set) var writes = 0
+    init(source: APRSInputSource) { self.source = source }
+    func disconnect() { lock.withLock { disconnected = true } }
+    func read() throws -> [UInt8]? {
+        Thread.sleep(forTimeInterval: 0.005)
+        return try lock.withLock {
+            if disconnected { throw SerialPacketError.unavailable }
+            guard !delivered else { return nil }
+            delivered = true
+            if source == .kiss {
+                let packet = try APRSOutboundPacket.beacon(from: "N0TEST", path: "", latitude: 39.656, longitude: -104.98, symbol: "-", comment: "Test")
+                return KISSFrame.data(packet.ax25)
+            }
+            return Array("N0TEST>APRS:!3939.38N/10459.00W>Test position\r\n".utf8)
+        }
+    }
+    func close() { lock.withLock { closed = true } }
+    func write(_ bytes: [UInt8]) throws {
+        try lock.withLock {
+            if disconnected { throw SerialPacketError.unavailable }
+            writes += 1
+        }
+    }
+}
+
+private final class QuietACARSConnection: IQReceiverConnection, @unchecked Sendable {
+    let lock = NSLock()
+    var emitSamples = false
+    var failConfiguration = false
+    var cancelled = false
+    var closed = false
+    var configuredFrequency: UInt32?
+    func configure(frequency: UInt32, sampleRate: UInt32) throws {
+        try lock.withLock {
+            if failConfiguration { throw RadioError.message("Simulated ACARS configuration failure") }
+            configuredFrequency = frequency
+        }
+    }
+    func read(_ receive: @escaping (UnsafeMutablePointer<UInt8>, Int) -> Bool) throws {
+        var bytes = [UInt8](repeating: 127, count: 4096)
+        while !lock.withLock({ cancelled }) {
+            if lock.withLock({ emitSamples }), !bytes.withUnsafeMutableBufferPointer({ receive($0.baseAddress!, $0.count) }) { return }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+    }
+    func cancel() { lock.withLock { cancelled = true } }
+    func close() { lock.withLock { closed = true } }
+}
+
+private struct QuietACARSBackend: IQReceiverBackend {
+    let devices: [RadioDevice]
+    let receiverID: UInt32
+    let connection: QuietACARSConnection
+    func discover() throws -> [RadioDevice] { devices }
+    func open(device: UInt32, antenna: ReceiverAntenna) throws -> any IQReceiverConnection {
+        precondition(device == receiverID, "ACARS opened the wrong receiver")
+        return connection
+    }
+}
+
 @main struct ScanChecks {
     @MainActor static func main() async throws {
+        if CommandLine.arguments.contains("--kenwood-audio-fixtures") {
+            try await KenwoodDigitalChecks.checkHelperFixtures()
+            return
+        }
+        if CommandLine.arguments.contains("--kenwood-digital") {
+            try await KenwoodDigitalChecks.run()
+            return
+        }
+        if CommandLine.arguments.contains("--usb-activity") {
+            await checkUSBPacketReceiverIndependence()
+            return
+        }
+        if CommandLine.arguments.contains("--acars-banner") {
+            try await checkACARSActivity()
+            await checkAircraftCompanionReception()
+            return
+        }
         try await checkRTLReindexAndScanRecovery()
         checkGPSFixLossAndLicenseEdges()
         checkWeatherSensorReceptionStatus()
@@ -153,8 +238,11 @@ private final class TestSweepConnection: IQReceiverConnection, @unchecked Sendab
         await checkBackgroundPinScan()
         await checkGMRSAntennaSelection()
         await checkAircraftCompanionReception()
+        try await checkACARSActivity()
         await checkDigitalModesGain()
         await checkWSPRGain()
+        await checkUSBPacketReceiverIndependence()
+        await checkKenwoodSetupIndependence()
         await checkIndependentReceptionPairs()
         precondition(FMScanSignal.frequencies.count==100 && FMScanSignal.frequencies.first==88_100_000 && FMScanSignal.frequencies.last==107_900_000)
         precondition(FMScanSignal.margin([Float](repeating:-75,count:256))==0)
@@ -616,6 +704,201 @@ private final class TestSweepConnection: IQReceiverConnection, @unchecked Sendab
         print("PASS: WSPR RTL/SDRplay gains, both start orders and desk assignments, live updates, persistence, restart, and Digital Modes/Desk isolation")
     }
 
+    @MainActor private static func checkUSBPacketReceiverIndependence() async {
+        let rtl = RadioDevice(id: 0, name: "RTL-SDR", family: .rtlSDR)
+        let rsp = RadioDevice(id: SDRplayReceiver.firstDeviceID, name: "RSP2pro", family: .sdrplay)
+        let port = SerialPacketPort(id: "kenwood-test", name: "TH-D74", path: "/dev/test", isKenwood: true)
+        var checked = 0
+        for source in [APRSInputSource.kenwood, .kiss] {
+            for deskReceiver in [rtl, rsp] {
+                for usbFirst in [false, true] {
+                    for stopUSBFirst in [false, true] {
+                        let desk = FakeRadio(), spare = FakeRadio()
+                        desk.devices = [rtl, rsp]; spare.devices = desk.devices
+                        desk.running = false; spare.running = false
+                        let database = URL(fileURLWithPath: ".build/usb-independence-\(UUID().uuidString).sqlite")
+                        let clips = database.deletingPathExtension().appendingPathExtension("clips")
+                        defer {
+                            try? FileManager.default.removeItem(at: database)
+                            try? FileManager.default.removeItem(at: clips)
+                        }
+                        let session = RadioSession(radio: desk, preferences: ProfilePreferences(), pinDatabaseURL: database,
+                                                   transmissionFolder: clips, backgroundRadio: spare)
+                        session.selectReceiver(deskReceiver.id)
+                        let connection = TestPacketConnection(source: source)
+                        let input = APRSSerialInput(discover: { [port] }, connect: { _, _, _ in connection },
+                                                    retryDelay: .milliseconds(10), maximumReconnects: 1)
+                        let activityUpdates = input.$activity.sink { session.updateUSBAPRSActivity($0) }
+                        defer { activityUpdates.cancel() }
+                        input.refreshPorts()
+                        var packets = 0
+                        func startUSB() {
+                            input.start(portID: port.id, source: source, baud: 9_600, allowTransmit: source == .kiss) { _ in packets += 1 }
+                        }
+                        if usbFirst { startUSB() }
+                        precondition(session.startFTListening(frequency: 14_074_000, receiverID: rsp.id, antenna: .b) { _, _ in })
+                        session.startAircraftTracking(receiverID: rtl.id, antenna: .a)
+                        if !usbFirst { startUSB() }
+                        for _ in 0..<200 where !input.isConnected || packets == 0 || !desk.running || !spare.running {
+                            try? await Task.sleep(for: .milliseconds(10))
+                        }
+                        precondition(input.isConnected && packets == 1 && desk.running && spare.running)
+                        precondition(!session.receiverActivities.contains(.aprs), "USB APRS reserved an SDR activity")
+                        precondition(session.usbAPRSActivity?.receiverName == port.name &&
+                                     session.usbAPRSActivity?.source == source &&
+                                     session.usbAPRSActivity?.packetCount == 1 &&
+                                     session.usbAPRSActivity?.isConnected == true,
+                                     "Receiver Desk did not show USB APRS alongside the SDR activities")
+                        let digital = deskReceiver == rsp ? desk : spare
+                        let aircraft = deskReceiver == rtl ? desk : spare
+                        let digitalEpoch = digital.epoch, aircraftEpoch = aircraft.epoch
+                        func checkSDRs() {
+                            precondition(session.assignedReceiver(for: .ftDigital) == rsp && session.assignedReceiver(for: .aircraft) == rtl)
+                            precondition(digital.running && digital.frequency == 14_074_000 && digital.mode == .amateurUSB && digital.epoch == digitalEpoch)
+                            precondition(aircraft.running && aircraft.frequency == AircraftSignalDecoder.frequency && aircraft.mode == .adsb && aircraft.epoch == aircraftEpoch)
+                        }
+                        checkSDRs()
+                        if source == .kiss {
+                            let beacon = try! APRSOutboundPacket.beacon(from: "N0TEST", path: "", latitude: 33.95, longitude: -84.55, symbol: "-", comment: "Test")
+                            do { try await input.sendAX25(beacon.ax25) } catch { preconditionFailure("KISS write failed: \(error)") }
+                            checkSDRs()
+                        }
+                        if stopUSBFirst {
+                            input.stop()
+                            precondition(session.usbAPRSActivity == nil)
+                            checkSDRs()
+                            startUSB()
+                            for _ in 0..<100 where !input.isConnected { try? await Task.sleep(for: .milliseconds(10)) }
+                            connection.disconnect()
+                            for _ in 0..<100 where input.isRunning { try? await Task.sleep(for: .milliseconds(10)) }
+                            precondition(!input.isRunning && input.status.contains("exhausted"))
+                            precondition(session.usbAPRSActivity == nil)
+                            checkSDRs()
+                        }
+                        session.stopFTListening()
+                        for _ in 0..<100 where session.assignedReceiver(for: .ftDigital) != nil {
+                            try? await Task.sleep(for: .milliseconds(10))
+                        }
+                        precondition(aircraft.running && session.assignedReceiver(for: .aircraft) == rtl)
+                        session.stopAircraftTracking()
+                        for _ in 0..<100 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
+                        precondition(!session.scanning)
+                        if !stopUSBFirst {
+                            precondition(input.isRunning && input.isConnected && session.usbAPRSActivity?.isConnected == true)
+                        }
+                        input.stop()
+                        precondition(session.usbAPRSActivity == nil)
+                        checked += 1
+                    }
+                }
+            }
+        }
+        print("PASS: \(checked) Kenwood/KISS USB + SDRplay Digital Modes + RTL aircraft combinations, KISS transmit isolation, either desk/start/stop order, USB reconnect failure isolation and independent release")
+    }
+
+    @MainActor private static func checkKenwoodSetupIndependence() async {
+        let rtl = RadioDevice(id: 0, name: "RTL-SDR", family: .rtlSDR)
+        let rsp = RadioDevice(id: SDRplayReceiver.firstDeviceID, name: "RSP2pro", family: .sdrplay)
+        let port = SerialPacketPort(id: "kenwood-setup", name: "TH-D74", path: "/dev/test-setup", isKenwood: true)
+        for deskReceiver in [rtl, rsp] {
+            let desk = FakeRadio(), spare = FakeRadio()
+            desk.devices = [rtl, rsp]; spare.devices = desk.devices
+            desk.running = false; spare.running = false
+            let database = URL(fileURLWithPath: ".build/kenwood-setup-\(UUID().uuidString).sqlite")
+            let clips = database.deletingPathExtension().appendingPathExtension("clips")
+            defer { try? FileManager.default.removeItem(at: database); try? FileManager.default.removeItem(at: clips) }
+            let session = RadioSession(radio: desk, preferences: ProfilePreferences(), pinDatabaseURL: database,
+                                       transmissionFolder: clips, backgroundRadio: spare)
+            session.selectReceiver(deskReceiver.id)
+            precondition(session.startFTListening(frequency: 14_074_000, receiverID: rsp.id, antenna: .b) { _, _ in })
+            session.startAircraftTracking(receiverID: rtl.id, antenna: .a)
+            for _ in 0..<100 where !desk.running || !spare.running { try? await Task.sleep(for: .milliseconds(10)) }
+            let digital = deskReceiver == rsp ? desk : spare
+            let aircraft = deskReceiver == rtl ? desk : spare
+            let de = digital.epoch, ae = aircraft.epoch
+            func checkSDRs() {
+                precondition(digital.running && digital.frequency == 14_074_000 && digital.mode == .amateurUSB && digital.epoch == de)
+                precondition(aircraft.running && aircraft.frequency == AircraftSignalDecoder.frequency && aircraft.mode == .adsb && aircraft.epoch == ae)
+                precondition(session.assignedReceiver(for: .ftDigital) == rsp && session.assignedReceiver(for: .aircraft) == rtl)
+            }
+            let packets = TestPacketConnection(source: .kiss)
+            let input = APRSSerialInput(discover: { [port] }, connect: { _, _, _ in packets })
+            input.refreshPorts()
+            input.start(portID: port.id, source: .kiss, baud: 9_600, allowTransmit: true) { _ in }
+            for _ in 0..<100 where !input.isConnected { try? await Task.sleep(for: .milliseconds(10)) }
+            await input.stopAndWait()
+            precondition(packets.isClosed && !input.isRunning && !input.transmitEnabled)
+            let radio = TestKenwoodTransport(); radio.mode = 2
+            let setup = KenwoodSetupModel(discover: { [port] }, connect: { _, _ in
+                precondition(packets.isClosed, "Setup opened the serial port before packet reception released it")
+                return radio
+            })
+            let read = await setup.execute(portID: port.id, baud: 9_600, apply: false)
+            precondition(read?.mode == .kiss)
+            checkSDRs()
+            setup.draft.speed = .baud9600
+            let applied = await setup.execute(portID: port.id, baud: 9_600, apply: true)
+            precondition(applied?.speed == .baud9600 && applied?.mode == .kiss)
+            checkSDRs()
+            for mode in [KenwoodTNCMode.aprs, .kiss] {
+                setup.prepare(for: mode)
+                checkSDRs()
+                let guided = await setup.execute(portID: port.id, baud: 9_600, apply: true)
+                precondition(guided?.mode == mode && guided?.speed == .baud1200)
+                checkSDRs()
+                setup.useManualSetup()
+                setup.draft.speed = .baud9600
+                let manual = await setup.execute(portID: port.id, baud: 9_600, apply: true)
+                precondition(manual?.mode == mode && manual?.speed == .baud9600)
+                checkSDRs()
+            }
+            let gps = try! await radio.session().readGPS(timeout: .milliseconds(30))
+            precondition(gps.fix == nil && radio.mode == 2 && radio.gpsMode == [1, 0] && radio.gpsSentences == [0, 0, 0, 1, 0, 0])
+            checkSDRs()
+            radio.gpsSentence = TestKenwoodTransport.currentGPSReports
+            let lab = GPSSignalReceiver()
+            lab.startKenwood(portID: port.id, discover: { [port] }, connect: { _, _ in radio })
+            for _ in 0..<1_000 where lab.fix == nil || lab.satellites.count < 2 { try? await Task.sleep(for: .milliseconds(5)) }
+            precondition(lab.busy && lab.source == .kenwood && lab.fix != nil && lab.satellites.count == 2 && !lab.problem)
+            precondition(lab.spectrum == nil && lab.navigation.subframes.isEmpty && lab.broadcastTime == nil && lab.utcClock == nil)
+            precondition(lab.satellites.allSatisfy { $0.doppler == nil && $0.carrierFrequency == nil })
+            checkSDRs()
+            radio.lock.withLock { radio.gpsSentence = TestKenwoodTransport.nmea("GPRMC,000000,V,,,,,,,181126,,,N") }
+            for _ in 0..<500 where lab.fix != nil { try? await Task.sleep(for: .milliseconds(5)) }
+            precondition(lab.fix == nil && lab.busy && !lab.satellites.contains(where: \.used))
+            lab.stop()
+            for _ in 0..<1_000 where lab.busy { try? await Task.sleep(for: .milliseconds(5)) }
+            precondition(!lab.busy && !lab.problem && radio.mode == 2 && radio.gpsMode == [1, 0] && radio.gpsSentences == [0, 0, 0, 1, 0, 0] && radio.closed)
+            checkSDRs()
+            input.start(portID: port.id, source: .kiss, baud: 9_600) { _ in }
+            for _ in 0..<100 where !input.isConnected { try? await Task.sleep(for: .milliseconds(10)) }
+            precondition(input.isConnected && !input.canTransmit)
+            checkSDRs()
+            await input.stopAndWait()
+            let audioDevice = KenwoodAudioDevice(id: "kenwood-test-audio", name: "ADC stream IN", sampleRate: 48000)
+            let usbAudio = FakeDeskAudio()
+            let deskModel = KenwoodDeskModel(discover: { [port] }, audioDevices: { [audioDevice] },
+                connect: { _, _ in radio }, audioInput: { usbAudio }, permission: { true }, monitorAudio: false)
+            session.receiverDeskClosed()
+            checkSDRs()
+            await deskModel.start(portID: port.id, audioID: audioDevice.id)
+            for _ in 0..<1500 where !deskModel.listening { try? await Task.sleep(for: .milliseconds(5)) }
+            precondition(deskModel.listening && !deskModel.problem)
+            deskModel.tune(frequency: "146.520", mode: .nfm)
+            for _ in 0..<1000 where deskModel.receiverState?.frequency != 146_520_000 { try? await Task.sleep(for: .milliseconds(5)) }
+            precondition(deskModel.receiverState?.frequency == 146_520_000)
+            checkSDRs()
+            await deskModel.stopAndWait()
+            precondition(!deskModel.busy && radio.mode == 2 && radio.frequencies[0] == 144_390_000 && radio.closed && usbAudio.stopped)
+            session.receiverDeskOpened()
+            checkSDRs()
+            session.stopFTListening(); session.stopAircraftTracking()
+            for _ in 0..<100 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
+            precondition(!session.scanning)
+        }
+        print("PASS: Kenwood setup, GPS, GNSS and Receiver Desk audio/tuning/source handoff/cleanup leave both SDRs tuned and streaming, for either Receiver Desk assignment")
+    }
+
     @MainActor private static func checkIndependentReceptionPairs() async {
         struct Reception {
             let band: ScanBand?
@@ -856,6 +1139,70 @@ private final class TestSweepConnection: IQReceiverConnection, @unchecked Sendab
             }
         }
         print("PASS: SDRplay aircraft with RTL-SDR APRS/ACARS, either desk assignment, both start/stop orders, and occupied receiver rejection")
+    }
+
+    @MainActor private static func checkACARSActivity() async throws {
+        let rtl = RadioDevice(id: 0, name: "RTL-SDR", family: .rtlSDR)
+        let rsp = RadioDevice(id: SDRplayReceiver.firstDeviceID, name: "SDRplay", family: .sdrplay)
+        let folder = URL(fileURLWithPath: ".build/acars-banner-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let helper = folder.appendingPathComponent("acarsdec")
+        // Consume synthetic IQ silently: no decoded output is needed to prove reception.
+        try "#!/usr/bin/env python3\nimport sys\nwhile sys.stdin.buffer.read(4096): pass\n".write(to: helper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
+        for target in [rtl, rsp] {
+            for desk in [rtl, rsp] {
+                for channel in [nil, 131_550_000] as [UInt32?] {
+                    let connection = QuietACARSConnection()
+                    let radio = ReceiverRadio(backend: QuietACARSBackend(devices: [rtl, rsp], receiverID: target.id, connection: connection), monitorAudio: false)
+                    radio.discover()
+                    for _ in 0..<200 where radio.snapshot().devices.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+                    let path = folder.appendingPathComponent(UUID().uuidString)
+                    let session = RadioSession(radio: radio, preferences: ProfilePreferences(), pinDatabaseURL: path.appendingPathExtension("sqlite"), transmissionFolder: path.appendingPathExtension("clips"))
+                    session.selectReceiver(desk.id)
+                    let receiver = AviationDataReceiver()
+                    var receivingUpdates = 0, messages = 0
+                    let observation = session.$externalReceiverActivity.sink {
+                        if $0?.state == .receiving { receivingUpdates += 1 }
+                    }
+                    receiver.start(.acars, folder: folder.path, session: session, receiverID: target.id, acarsChannel: channel) { messages += $0.count }
+                    for _ in 0..<200 where session.externalReceiverActivity == nil { try await Task.sleep(for: .milliseconds(10)) }
+                    precondition(session.externalReceiver(for: AviationDataMode.acars.name) == target)
+                    precondition(session.externalReceiverActivity?.state == .starting && receivingUpdates == 0)
+                    precondition(session.externalReceiverActivity?.frequencies == (channel.map { [$0] } ?? AviationDataMode.acarsChannels))
+                    connection.lock.withLock { connection.emitSamples = true }
+                    for _ in 0..<200 where receivingUpdates == 0 { try await Task.sleep(for: .milliseconds(10)) }
+                    try await Task.sleep(for: .milliseconds(60))
+                    precondition(receivingUpdates == 1 && messages == 0, "Receiving depended on decoded output or was announced repeatedly")
+                    precondition(connection.lock.withLock { connection.configuredFrequency } == (channel.map { $0 + 100_000 } ?? AviationDataMode.acars.frequency))
+                    session.updateExternalReceiverActivity(.init(state: .failed, frequencies: [], detail: "Wrong owner"), for: "Another decoder")
+                    precondition(session.externalReceiverActivity?.state == .receiving)
+                    receiver.stop()
+                    for _ in 0..<500 where receiver.active { try await Task.sleep(for: .milliseconds(10)) }
+                    precondition(!receiver.active && session.externalReceiverActivity == nil && session.externalReceiverFrequency == nil)
+                    precondition(connection.lock.withLock { connection.closed })
+                    observation.cancel()
+                }
+            }
+        }
+        let failedConnection = QuietACARSConnection()
+        failedConnection.failConfiguration = true
+        let failedRadio = ReceiverRadio(backend: QuietACARSBackend(devices: [rtl], receiverID: rtl.id, connection: failedConnection), monitorAudio: false)
+        failedRadio.discover()
+        for _ in 0..<200 where failedRadio.snapshot().devices.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        let failedSession = RadioSession(radio: failedRadio, preferences: ProfilePreferences(), pinDatabaseURL: folder.appendingPathComponent("failed.sqlite"), transmissionFolder: folder.appendingPathComponent("failed-clips"))
+        let failedReceiver = AviationDataReceiver()
+        var announcedFailureAsReceiving = false
+        let failureObservation = failedSession.$externalReceiverActivity.sink {
+            if $0?.state == .receiving { announcedFailureAsReceiving = true }
+        }
+        failedReceiver.start(.acars, folder: folder.path, session: failedSession, receiverID: rtl.id) { _ in }
+        for _ in 0..<500 where failedReceiver.active { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(!failedReceiver.active && !announcedFailureAsReceiving && failedSession.externalReceiverActivity == nil)
+        precondition(failedReceiver.status.contains("Simulated ACARS configuration failure"))
+        failureObservation.cancel()
+        print("PASS: ACARS Receiving from first synthetic IQ samples with zero messages, both SDR families/desk roles, single/main channel readouts, offset-center separation, owner isolation and stop cleanup")
     }
 
     private static func checkWeatherSensorReceptionStatus() {

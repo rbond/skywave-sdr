@@ -1,6 +1,15 @@
 import Combine
 import SwiftUI
 
+struct ReceiverUSBPowerIndicator: View {
+    var body: some View {
+        Label("USB power", systemImage: "powerplug.fill")
+            .font(.caption).foregroundStyle(.secondary).fixedSize()
+            .help("This SDR receives its operating power through USB.")
+            .accessibilityLabel("Powered by USB")
+    }
+}
+
 struct ReceiverDeskControlsView: View {
     @ObservedObject var session: RadioSession
     let state: RadioSnapshot

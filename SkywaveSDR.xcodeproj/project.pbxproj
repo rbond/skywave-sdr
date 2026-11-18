@@ -269,6 +269,7 @@
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Skywave uses Bluetooth to show nearby advertising devices and signal strength when you scan.";
 				INFOPLIST_KEY_NSLocationUsageDescription = "Skywave uses location permission to look up nearby licensed radio transmitters or to show Wi-Fi network details when you scan.";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Skywave uses location permission to look up nearby licensed radio transmitters or to show Wi-Fi network details when you scan.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Skywave captures the selected Kenwood USB receiver audio for listening and audio spectrum displays.";
 				OTHER_LDFLAGS = "-lsqlite3";
 				PRODUCT_BUNDLE_IDENTIFIER = com.skywave.sdr;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -300,6 +301,7 @@
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Skywave uses Bluetooth to show nearby advertising devices and signal strength when you scan.";
 				INFOPLIST_KEY_NSLocationUsageDescription = "Skywave uses location permission to look up nearby licensed radio transmitters or to show Wi-Fi network details when you scan.";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Skywave uses location permission to look up nearby licensed radio transmitters or to show Wi-Fi network details when you scan.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Skywave captures the selected Kenwood USB receiver audio for listening and audio spectrum displays.";
 				OTHER_LDFLAGS = "-lsqlite3";
 				PRODUCT_BUNDLE_IDENTIFIER = com.skywave.sdr;
 				PRODUCT_NAME = "$(TARGET_NAME)";

@@ -1,6 +1,26 @@
 import Foundation
 import Combine
 
+struct ExternalReceiverActivity: Equatable, Sendable {
+    enum State: Equatable, Sendable {
+        case starting, listening, receiving, stopping, failed
+
+        var label: String {
+            switch self {
+            case .starting: "Starting"
+            case .listening: "Listening"
+            case .receiving: "Receiving"
+            case .stopping: "Stopping"
+            case .failed: "Error"
+            }
+        }
+    }
+
+    var state: State
+    let frequencies: [UInt32]
+    var detail: String
+}
+
 struct FMScanResult: Identifiable {
     let id: UInt32
     var margin: Float
@@ -233,6 +253,23 @@ final class RadioSession: ObservableObject {
     @Published var activeBand: ScanBand?
     var receiverActivities: [ScanBand] { [activeBand, concurrentReception?.band].compactMap { $0 } }
 
+    // Status from the Local APRS Map's independent USB input. Keep it outside the
+    // SDR activities so displaying a Kenwood/TNC never changes receiver allocation.
+    @Published private(set) var usbAPRSActivity: APRSSerialActivity?
+    func updateUSBAPRSActivity(_ activity: APRSSerialActivity?) {
+        if usbAPRSActivity != activity { usbAPRSActivity = activity }
+    }
+    let kenwoodDigitalSignal = KenwoodDigitalSignal()
+    @Published private(set) var kenwoodDigitalActivities: [KenwoodDigitalActivity] = []
+    func updateKenwoodDigitalActivity(_ activity: KenwoodDigitalActivity) {
+        if let index = kenwoodDigitalActivities.firstIndex(where: { $0.id == activity.id }) {
+            if kenwoodDigitalActivities[index] != activity { kenwoodDigitalActivities[index] = activity }
+        } else { kenwoodDigitalActivities.append(activity) }
+    }
+    func removeKenwoodDigitalActivity(_ id: UUID) {
+        kenwoodDigitalActivities.removeAll { $0.id == id }
+    }
+
     var noaaWeatherChannelID: Int? {
         for case .noaaWeather(let channel) in receiverActivities { return channel }
         return nil
@@ -430,6 +467,7 @@ final class RadioSession: ObservableObject {
         didSet { if !scanning { restoreDeskPlayback = true } }
     }
     @Published private(set) var externalReceiverFrequency: UInt32?
+    @Published private(set) var externalReceiverActivity: ExternalReceiverActivity?
     private(set) var externalReceiverUsesListeningReceiver = false
     private var externalReceiverRestore: (() -> Void)?
 
@@ -460,6 +498,7 @@ final class RadioSession: ObservableObject {
         let saved = radio.settings()
         let foreground = device.id == listeningReceiver?.id
         externalReceiverUsesListeningReceiver = foreground
+        externalReceiverActivity = nil
         externalReceiverName = name
         externalReceiverDevice = device
         externalReceiverRestore = { [radio] in
@@ -487,6 +526,11 @@ final class RadioSession: ObservableObject {
         externalReceiverFrequency = frequency
     }
 
+    func updateExternalReceiverActivity(_ activity: ExternalReceiverActivity, for name: String) {
+        guard externalReceiverName == name else { return }
+        externalReceiverActivity = activity
+    }
+
     func restoreAfterExternalReceiver() {
         guard let restore = externalReceiverRestore else { return }
         externalReceiverRestore = nil
@@ -494,6 +538,7 @@ final class RadioSession: ObservableObject {
         if restoreDeskPlayback { restore() }
         externalReceiverName = nil
         externalReceiverFrequency = nil
+        externalReceiverActivity = nil
         externalReceiverUsesListeningReceiver = false
         externalReceiverDevice = nil
     }

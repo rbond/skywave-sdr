@@ -1,0 +1,108 @@
+import Combine
+import Foundation
+
+@MainActor
+final class KenwoodSetupModel: ObservableObject {
+    @Published private(set) var settings: KenwoodSettings?
+    @Published var draft = KenwoodSetupDraft()
+    @Published private(set) var isBusy = false
+    @Published private(set) var status = "Read the connected radio before editing settings."
+    @Published private(set) var failed = false
+    @Published private(set) var guidedMode: KenwoodTNCMode?
+    private var worker: Task<KenwoodSettings, Error>?
+    private let discover: @Sendable () -> [SerialPacketPort]
+    private let connect: @Sendable (SerialPacketPort, Int) throws -> any SerialPacketTransport
+
+    init(discover: @escaping @Sendable () -> [SerialPacketPort] = { SerialPacketPort.discover() },
+         connect: @escaping @Sendable (SerialPacketPort, Int) throws -> any SerialPacketTransport = { try SerialPacketConnection(port: $0, baud: $1, allowWrites: true) }) {
+        self.discover = discover; self.connect = connect
+    }
+
+    deinit { worker?.cancel() }
+    func cancel() { worker?.cancel() }
+    func reset() {
+        guard !isBusy else { return }
+        settings = nil; failed = false; draft = KenwoodSetupDraft(); guidedMode = nil
+        status = "Read the connected radio before editing settings."
+    }
+
+    func selectBand(_ band: KenwoodBand) {
+        draft.band = band
+        draft.frequencyMHz = settings?.bands[band]?.frequency.map(KenwoodSetupDraft.mhz) ?? ""
+    }
+
+    func prepare(for mode: KenwoodTNCMode) {
+        guard !isBusy, let settings, mode != .off else { return }
+        guidedMode = mode
+        draft = settings.draft()
+        draft.mode = mode
+        draft.speed = .baud1200
+        draft.frequencyMHz = "144.390000"
+    }
+
+    func useManualSetup() { guidedMode = nil }
+
+    var changes: [String] {
+        guard let settings else { return [] }
+        return (try? draft.changes(from: settings)) ?? []
+    }
+    var problem: String? {
+        guard let settings else { return nil }
+        if guidedMode != nil {
+            guard settings.speed != nil, settings.bands[draft.band]?.frequency != nil,
+                  settings.bands[draft.band]?.memoryMode != nil, settings.bands[draft.band]?.modulation != nil else {
+                return "The radio did not report all settings needed for guided configuration. Read again, or use Adjust Manually for the supported controls."
+            }
+            if guidedMode == .kiss, settings.mode == .kiss, !settings.kissOnUSB {
+                return "Set Menu 983 (KISS TNC) to USB on the handheld, then read the settings again."
+            }
+        }
+        do { _ = try draft.changes(from: settings); return nil }
+        catch { return error.localizedDescription }
+    }
+
+    func execute(portID: String, baud: Int, apply: Bool) async -> KenwoodSettings? {
+        guard !isBusy else { return nil }
+        guard !apply || settings != nil else {
+            failed = true; status = "Read Current Settings before applying changes."
+            return nil
+        }
+        if apply, let problem {
+            failed = true; status = problem
+            return nil
+        }
+        let useID = UUID()
+        KenwoodUseMonitor.shared.begin(id: useID, portID: portID, owner: .setup)
+        isBusy = true; failed = false
+        if !apply { guidedMode = nil }
+        status = apply ? "Applying settings and checking the radio’s read-back…" : "Reading radio settings; KISS may pause briefly…"
+        let discover = discover, connect = connect, proposed = apply ? draft : nil
+        let expected = apply ? settings : nil
+        let task = Task.detached(priority: .utility) {
+            guard let port = discover().first(where: { $0.id == portID }), port.supportsKenwoodSetup else {
+                throw KenwoodControlError.message("The selected TH-D74 USB interface is not connected. Refresh the serial ports and select it again.")
+            }
+            let transport = try connect(port, baud)
+            return try await KenwoodControlSession(transport: transport).run(apply: proposed, expected: expected)
+        }
+        worker = task
+        defer { isBusy = false; worker = nil; KenwoodUseMonitor.shared.end(useID) }
+        do {
+            let result = try await task.value
+            settings = result; draft = result.draft()
+            KenwoodBatteryMonitor.shared.record(result.battery, for: portID)
+            status = apply ? "Settings applied and verified. Skywave transmission remains disabled."
+                           : "Settings read\(result.mode == .kiss && result.kissOnUSB ? "; KISS restored on USB" : "")."
+            if result.mode == .kiss && !result.kissOnUSB {
+                status += " KISS is routed to another interface; set Menu 983 to USB on the handheld."
+            }
+            SkywaveLog.event(.receiver, apply ? "Kenwood setup applied and verified." : "Kenwood setup read completed.")
+            return result
+        } catch {
+            settings = nil; failed = true
+            status = "\(error.localizedDescription) Reception is stopped; read the radio again before continuing."
+            SkywaveLog.failure(.receiver, "Kenwood setup failed.", error)
+            return nil
+        }
+    }
+}

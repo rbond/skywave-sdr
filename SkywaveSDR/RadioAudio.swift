@@ -24,6 +24,7 @@ final class RadioAudio {
     func stop() { engine.stop(); samples.reset() }
     func flush() { samples.reset() }
     func write(_ audio: [Float], volume: Float) { samples.write(audio, volume: volume) }
+    func setPlaybackVolume(_ volume: Float) { engine.mainMixerNode.outputVolume = max(0, min(1, volume)) }
     func enableReplay() { samples.enableReplay(seconds: 60) }
     func startReplay() { samples.startReplay() }
     func goLive() { samples.goLive() }

@@ -71,6 +71,7 @@ final class IQPipeFeed: @unchecked Sendable {
 
     func stream(radio: ReceiverRadio, device: UInt32, antenna: ReceiverAntenna, to writer: FileHandle,
                 transform: ((UnsafeMutablePointer<UInt8>, Int) -> Data)? = nil,
+                onFirstSamples: (@Sendable () -> Void)? = nil,
                 configure: (any IQReceiverConnection) throws -> Void) {
         defer { try? writer.close() }
         do {
@@ -84,10 +85,15 @@ final class IQPipeFeed: @unchecked Sendable {
                 guard !cancelled else { throw CancellationError() }
                 self.connection = connection
             }
+            var announcedSamples = false
             try connection.read { buffer, count in
                 do {
                     let samples = transform?(buffer, count) ?? Data(bytesNoCopy: buffer, count: count, deallocator: .none)
                     try writer.write(contentsOf: samples)
+                    if !samples.isEmpty, !announcedSamples {
+                        announcedSamples = true
+                        onFirstSamples?()
+                    }
                     return true
                 } catch {
                     return false

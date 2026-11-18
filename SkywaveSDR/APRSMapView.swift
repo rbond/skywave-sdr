@@ -3,6 +3,22 @@ import SwiftUI
 
 @MainActor
 struct APRSMapView: View {
+    @AppStorage("aprsInputSource") private var inputSource = APRSInputSource.sdr
+    @AppStorage("aprsSerialPortID") private var serialPortID = ""
+    @AppStorage("aprsSerialBaud") private var serialBaud = 9_600
+    @AppStorage("aprsStationCallsign") private var stationCallsign = ""
+    @AppStorage("aprsTransmitPath") private var transmitPath = ""
+    @StateObject private var serialInput = APRSSerialInput()
+    @StateObject private var inbox = APRSMessageInbox()
+    @StateObject private var kenwoodSetup = KenwoodSetupModel()
+    @StateObject private var kenwoodGPS = KenwoodGPSModel()
+    @State private var showKenwoodSetup = false
+    @State private var setupTarget: KenwoodTNCMode?
+    @State private var setupBusy = false
+    @State private var allowKISSTransmit = false
+    @State private var acknowledgeMessages = true
+    @State private var configurationError: String?
+    @AppStorage("aprsActivityPanel") private var panel = APRSActivityPanel.packets
     @State private var receiverChoice = ServiceReceiverChoice()
     @State private var antenna = ReceiverAntenna.a
     @ObservedObject var session: RadioSession
@@ -13,13 +29,49 @@ struct APRSMapView: View {
     @State private var sample = false
     @State private var run: UUID?
 
+    private var selectedPanel: APRSActivityPanel { inputSource.supportedPanel(panel) }
+    private var selectedSerialPort: SerialPacketPort? { serialInput.ports.first { $0.id == serialPortID } }
+
+    private var packetSender: APRSPacketSender? {
+        guard inputSource.supportsTransmission, serialInput.canTransmit else { return nil }
+        let input = serialInput
+        return { try await input.sendAX25($0) }
+    }
+
+    private var stationSettingsLocked: Bool {
+        setupBusy || inbox.hasPending || (inputSource == .kiss && listening && allowKISSTransmit)
+    }
+
     private struct Station {
         var packet: APRSPacket
         var position: APRSPosition?
         var weather: APRSWeather?
     }
 
-    private var listening: Bool { session.receiverActivities.contains(.aprs) }
+    private var listening: Bool {
+        inputSource == .sdr ? session.receiverActivities.contains(.aprs) : serialInput.isRunning
+    }
+    private var canStart: Bool {
+        startBlocker == nil
+    }
+    private var startBlocker: String? {
+        if inputSource == .sdr { return device == nil ? "No SDR receiver is available for APRS." : nil }
+        guard serialInput.ports.contains(where: { $0.id == serialPortID }) else {
+            return "Select a connected USB radio, or use Refresh Ports to find it."
+        }
+        if inputSource.supportsTransmission && allowKISSTransmit {
+            return APRSOutboundPacket.stationProblem(callsign: stationCallsign, path: transmitPath)
+        }
+        return nil
+    }
+    private var transmitBlocker: String? {
+        guard inputSource.supportsTransmission else { return "This source supports reception only." }
+        guard allowKISSTransmit else { return "Select Enable KISS transmit before starting the connection." }
+        if let problem = APRSOutboundPacket.stationProblem(callsign: stationCallsign, path: transmitPath) { return problem }
+        guard serialInput.isRunning else { return "Start Listening to connect the KISS TNC before sending." }
+        guard serialInput.isConnected else { return "Wait for the KISS TNC USB connection to open." }
+        return nil
+    }
     private var device: RadioDevice? {
         session.receiverForDigitalReception(.aprs, frequency: APRSDecoder.frequency, mode: .amateurFM,
                                             requestedID: receiverChoice.requestedID, antenna: antenna)
@@ -29,82 +81,341 @@ struct APRSMapView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label("Local APRS Map", systemImage: "antenna.radiowaves.left.and.right").font(.title2.bold())
-                    Text("144.390 MHz · North American VHF packet radio").foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button("Load Sample Packets", action: loadSamples).disabled(listening)
-                Button(listening ? "Stop Listening" : "Start Listening",
-                       systemImage: listening ? "stop.fill" : "dot.radiowaves.left.and.right") {
-                    if listening { session.stopAPRSListening() }
-                    else {
-                        let input = antenna
-                        receiverChoice.run(on: device, session: session) { id in start(receiverID: id, antenna: input) }
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(!listening && device == nil)
-            }
-            HStack(spacing: 14) {
-                let assigned = session.assignedReceiver(for: .aprs)
-                ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned)
-                if (assigned ?? device)?.family == .sdrplay {
-                    SDRplayAntennaPicker(antenna: $antenna).disabled(listening)
-                }
-            }
-            Text(sample ? "Sample packets · preview only" : session.aprsStatus)
-                .font(.callout).foregroundStyle(sample ? Color.orange : Color.secondary)
-            HSplitView {
-                map.frame(minWidth: 430)
-                VStack(alignment: .leading, spacing: 9) {
-                    if let selection, let station = stations[selection] { details(station) }
-                    Text("Recent Packets").font(.headline)
-                    List(recent) { packet in
-                        Button { selection = packet.station } label: {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(packet.station).font(.callout.weight(.semibold))
-                                Text(packet.body).font(.caption.monospaced()).lineLimit(1)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .overlay {
-                        if recent.isEmpty {
-                            ContentUnavailableView("No Packets Yet", systemImage: "dot.radiowaves.left.and.right",
-                                                   description: Text("Listen for nearby amateur radio stations."))
-                        }
-                    }
-                }
-                .frame(minWidth: 290, idealWidth: 320)
-            }
-            HStack {
-                Text("\(stations.count) stations · \(mapped.count) mapped").monospacedDigit()
-                Spacer()
-                Button("Fit Stations") { camera = .automatic }.disabled(mapped.isEmpty)
-            }
-            .font(.caption).foregroundStyle(.secondary)
-            DisclosureGroup("Antenna and reception guide") {
-                Text("Use a vertically polarized 2-meter antenna. Your attic VHF antenna is a good first test if it covers 144 MHz. A station can send its position and weather readings in separate packets.")
-                    .font(.callout).foregroundStyle(.secondary).padding(.top, 7)
+        GeometryReader { geometry in
+            ScrollView(.vertical) {
+                content(mapHeight: max(360, geometry.size.height * 0.58))
+                    .frame(minHeight: geometry.size.height, alignment: .top)
             }
         }
-        .padding(18)
-        .frame(minWidth: 800, minHeight: 590)
-        .onAppear { antenna = session.selectedAntenna == .highZ ? .a : session.selectedAntenna }
-        .onChange(of: listening) { _, listening in if !listening { run = nil } }
+        .frame(minWidth: 800, minHeight: 680)
+        .onAppear {
+            antenna = session.selectedAntenna == .highZ ? .a : session.selectedAntenna
+            refreshSerialPorts()
+            panel = selectedPanel
+        }
+        .onChange(of: listening) { _, listening in
+            if !listening { run = nil; inbox.cancelPending() }
+        }
+        .onChange(of: serialInput.isConnected) { _, connected in
+            if !connected { inbox.cancelPending(reason: "USB disconnected; further transmissions cancelled.") }
+        }
+        .onReceive(serialInput.$activity) { session.updateUSBAPRSActivity($0) }
+        .onChange(of: inputSource) { _, _ in
+            inbox.cancelPending()
+            allowKISSTransmit = false
+            configurationError = nil
+            panel = selectedPanel
+        }
+        .onChange(of: stationCallsign) { _, _ in configurationError = nil }
+        .onChange(of: transmitPath) { _, _ in configurationError = nil }
+        .onChange(of: allowKISSTransmit) { _, _ in configurationError = nil }
+        .onChange(of: serialPortID) { _, _ in configurationError = nil; kenwoodSetup.reset(); kenwoodGPS.reset() }
         .onChange(of: selection) { _, station in
             if let station, let location = stations[station]?.position {
                 camera = .region(MKCoordinateRegion(center: coordinate(location),
                                                      latitudinalMeters: 18_000, longitudinalMeters: 18_000))
             }
         }
-        .onDisappear { session.stopAPRSListening() }
+        .onDisappear {
+            kenwoodSetup.cancel(); kenwoodGPS.cancel(); stop()
+            session.updateUSBAPRSActivity(nil)
+        }
+        .sheet(isPresented: $showKenwoodSetup) {
+            if let port = selectedSerialPort {
+                KenwoodSetupView(model: kenwoodSetup, port: port, operationInProgress: setupBusy,
+                                 read: { await performKenwoodSetup(apply: false) },
+                                 apply: { await performKenwoodSetup(apply: true) }, guidedMode: setupTarget)
+            }
+        }
+    }
+
+    private func content(mapHeight: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("Local APRS Map", systemImage: "antenna.radiowaves.left.and.right").font(.title2.bold())
+                    Text(inputSource == .sdr ? "144.390 MHz · North American VHF packet radio"
+                         : allowKISSTransmit ? "USB packet radio · KISS transmit enabled" : "USB packet radio · receive only")
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Load Sample Packets", action: loadSamples).disabled(listening || setupBusy)
+                Button(listening ? "Stop Listening" : "Start Listening",
+                       systemImage: listening ? "stop.fill" : "dot.radiowaves.left.and.right") {
+                    if listening { stop() }
+                    else if inputSource == .sdr {
+                        let input = antenna
+                        receiverChoice.run(on: device, session: session) { id in start(receiverID: id, antenna: input) }
+                    } else {
+                        startSerial()
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(setupBusy || (!listening && !canStart))
+                .help(listening ? "Stop this APRS input." : startBlocker ?? "Connect the selected APRS input.")
+            }
+            HStack(spacing: 14) {
+                Picker("Source", selection: Binding(get: { inputSource }, set: { source in
+                    inputSource = source
+                    offerKenwoodConfiguration()
+                })) {
+                    ForEach(APRSInputSource.allCases) { source in Text(source.label).tag(source) }
+                }
+                .fixedSize()
+                .disabled(listening || setupBusy)
+                if inputSource == .sdr {
+                    let assigned = session.assignedReceiver(for: .aprs)
+                    ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned)
+                    if (assigned ?? device)?.family == .sdrplay {
+                        SDRplayAntennaPicker(antenna: $antenna).disabled(listening)
+                    }
+                } else if selectedSerialPort?.supportsKenwoodSetup == true {
+                    KenwoodBatteryIndicator(portID: serialPortID)
+                    Button("Kenwood Setup…", systemImage: "slider.horizontal.3") {
+                        setupTarget = nil
+                        kenwoodSetup.useManualSetup()
+                        showKenwoodSetup = true
+                    }
+                        .disabled(setupBusy)
+                }
+            }
+            if inputSource != .sdr {
+                serialControls
+                if selectedSerialPort?.supportsKenwoodSetup == true {
+                    HStack {
+                        Button("Configure radio for \(inputSource == .kiss ? "KISS" : "APRS")…") { offerKenwoodConfiguration() }
+                            .disabled(listening || setupBusy)
+                        Text("Reads settings and previews changes before applying.").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Text(configurationError ?? (!listening ? startBlocker : nil) ?? (sample ? "Sample packets · preview only" : inputSource == .sdr ? session.aprsStatus : serialInput.status))
+                .font(.callout).foregroundStyle(configurationError != nil || (!listening && startBlocker != nil) || sample ? Color.orange : Color.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HSplitView {
+                map.frame(minWidth: 430)
+                VStack(alignment: .leading, spacing: 9) {
+                    Picker("Activity", selection: Binding(get: { selectedPanel }, set: { panel = $0 })) {
+                        ForEach(inputSource.activityPanels) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(setupBusy)
+                    switch selectedPanel {
+                    case .messages:
+                        APRSMessageView(inbox: inbox, callsign: $stationCallsign, path: $transmitPath,
+                                        source: inputSource, settingsLocked: stationSettingsLocked,
+                                        transmitBlocker: transmitBlocker, send: packetSender)
+                    case .beacon:
+                        APRSBeaconView(callsign: $stationCallsign, path: $transmitPath,
+                                       settingsLocked: stationSettingsLocked, transmitBlocker: transmitBlocker, send: packetSender,
+                                       readRadioGPS: selectedSerialPort?.supportsKenwoodSetup == true ? { await readBeaconGPS() } : nil,
+                                       radioGPSStatus: kenwoodGPS.status)
+                    case .packets:
+                        if let selection, let station = stations[selection] { details(station) }
+                        Text("Recent Packets").font(.headline)
+                        List(recent) { packet in
+                            Button { selection = packet.station } label: {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(packet.station).font(.callout.weight(.semibold))
+                                    Text(packet.body).font(.caption.monospaced()).lineLimit(1)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .overlay {
+                            if recent.isEmpty {
+                                ContentUnavailableView("No Packets Yet", systemImage: "dot.radiowaves.left.and.right",
+                                                       description: Text("Listen for nearby amateur radio stations."))
+                            }
+                        }
+                    }
+                }
+                .frame(minWidth: 290, idealWidth: 320)
+            }
+            .frame(height: mapHeight)
+            HStack {
+                Text("\(stations.count) stations · \(mapped.count) mapped").monospacedDigit()
+                Spacer()
+                Button("Fit Stations") { camera = .automatic }.disabled(mapped.isEmpty)
+            }
+            .font(.caption).foregroundStyle(.secondary)
+            DisclosureGroup(inputSource == .sdr ? "Antenna and reception guide" : "USB radio setup") {
+                Text(setupGuide)
+                    .font(.callout).foregroundStyle(.secondary).padding(.top, 7)
+            }
+        }
+        .padding(18)
+    }
+
+    private var serialControls: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 12) {
+                Picker("Port", selection: Binding(get: { serialPortID }, set: { port in
+                    serialPortID = port
+                    offerKenwoodConfiguration()
+                })) {
+                    Text("Select a USB radio").tag("")
+                    ForEach(serialInput.ports) { port in
+                        Text("\(port.name) · \(URL(fileURLWithPath: port.path).lastPathComponent)").tag(port.id)
+                    }
+                }
+                .disabled(listening || setupBusy)
+                Picker("Baud", selection: $serialBaud) {
+                    ForEach([9_600, 19_200, 38_400, 57_600, 115_200], id: \.self) { rate in
+                        Text(String(rate)).tag(rate)
+                    }
+                }
+                .frame(width: 150)
+                .disabled(listening || setupBusy)
+                Button("Refresh Ports", action: refreshSerialPorts).disabled(listening || setupBusy)
+            }
+            HStack(spacing: 14) {
+                Label("SDR receivers stay available", systemImage: "radio")
+                if listening {
+                    Label(serialInput.isConnected ? "Connected" : "Reconnecting",
+                          systemImage: serialInput.isConnected ? "cable.connector" : "arrow.clockwise")
+                }
+                if listening || serialInput.packetCount > 0 {
+                    Text("\(serialInput.packetCount) packets").monospacedDigit()
+                    if let time = serialInput.lastPacketAt {
+                        Text("Last packet \(time.formatted(date: .omitted, time: .standard))")
+                    }
+                }
+                if serialInput.transmitEnabled { Text("\(serialInput.transmittedPackets) to TNC").monospacedDigit() }
+            }
+            .font(.caption).foregroundStyle(.secondary)
+            if inputSource == .kiss {
+                HStack(spacing: 14) {
+                    Toggle("Enable KISS transmit", isOn: $allowKISSTransmit)
+                    Toggle("Auto-ack messages to my callsign", isOn: $acknowledgeMessages)
+                        .disabled(!allowKISSTransmit)
+                }
+                .font(.callout).disabled(listening || setupBusy)
+                if allowKISSTransmit {
+                    Text("Configure your callsign and path in Messages or Beacon before starting. Enables RF messages, acknowledgements and manual beacons.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var setupGuide: String {
+        switch inputSource {
+        case .sdr:
+            "Use a vertically polarized 2-meter antenna. Your attic VHF antenna is a good first test if it covers 144 MHz. A station can send its position and weather readings in separate packets."
+        case .kenwood:
+            "TH-D74: use Configure radio for APRS to read the radio and review the mode, 1200 bps and 144.390 MHz settings before applying them. Kenwood Setup remains available for manual adjustments. Select VFO on the handheld first if a frequency change is needed. Set Menu 980 to COM + AF/IF Output, Menu 982 (PC Output APRS) to USB, and Menu 580 (PC Output) to Raw Packets on the handheld. For the TH-D74 USB connection, leave Baud at 9600."
+        case .kiss:
+            "TH-D74: use Configure radio for KISS to read and preview settings for local North American APRS, then Apply to Radio. Kenwood Setup remains available for manual adjustments. Select VFO first if the data-band frequency needs changing. Set Menu 980 to COM + AF/IF Output and Menu 983 (KISS TNC) to USB on the handheld. KISS is receive-only unless Enable KISS transmit is selected before starting. Messages, acknowledgements and manual beacons use KISS; the inbox also works with Kenwood APRS output and SDR reception. Normal GPS/APRS PC output is suspended in KISS mode. Other USB KISS TNCs must already be in KISS mode; choose their configured serial baud rate."
+        }
+    }
+
+    private func refreshSerialPorts() {
+        serialInput.refreshPorts()
+        if !serialInput.ports.contains(where: { $0.id == serialPortID }) {
+            serialPortID = serialInput.ports.first(where: \.isKenwood)?.id ?? ""
+        }
+    }
+
+    private func startSerial() {
+        configurationError = nil
+        if inputSource == .kiss && allowKISSTransmit {
+            do {
+                _ = try APRSAddress(stationCallsign)
+                _ = try APRSOutboundPacket.route(transmitPath)
+            } catch {
+                configurationError = "Configure Messages or Beacon first: \(error.localizedDescription)"
+                panel = .messages
+                return
+            }
+        }
+        let token = UUID()
+        run = token
+        let messages = inbox
+        serialInput.start(portID: serialPortID, source: inputSource, baud: serialBaud, allowTransmit: allowKISSTransmit,
+                          onDisconnect: { messages.cancelPending(reason: "USB disconnected; further transmissions cancelled.") }) { packet in
+            if run == token { receive(packet) }
+        }
+        if serialInput.isRunning {
+            if sample { clear() }
+            sample = false
+        } else {
+            run = nil
+        }
+    }
+
+    private func performKenwoodSetup(apply: Bool) async {
+        guard !setupBusy, selectedSerialPort?.supportsKenwoodSetup == true else { return }
+        setupBusy = true
+        defer { setupBusy = false }
+        let resumeReception = serialInput.isRunning
+        run = nil
+        allowKISSTransmit = false
+        inbox.cancelPending(reason: "Kenwood setup paused reception; outstanding transmissions were cancelled.")
+        // This releases only the USB packet connection, never either RadioSession SDR.
+        await serialInput.stopAndWait()
+        guard let result = await kenwoodSetup.execute(portID: serialPortID, baud: serialBaud, apply: apply) else {
+            serialInput.rememberFrequency(nil, for: serialPortID)
+            configurationError = kenwoodSetup.status
+            return
+        }
+        configurationError = nil
+        rememberRadioFrequency(result)
+        // A guided read previews the user's chosen source without replacing it with the old mode.
+        if apply || resumeReception {
+            if result.mode == .kiss, result.kissOnUSB { inputSource = .kiss }
+            else if result.mode == .aprs { inputSource = .kenwood }
+        }
+        if resumeReception && (result.mode == .aprs || (result.mode == .kiss && result.kissOnUSB)) { startSerial() }
+    }
+
+    private func offerKenwoodConfiguration() {
+        guard inputSource != .sdr, selectedSerialPort?.supportsKenwoodSetup == true,
+              !listening, !setupBusy else { return }
+        kenwoodSetup.reset()
+        setupTarget = inputSource == .kiss ? .kiss : .aprs
+        showKenwoodSetup = true
+    }
+
+    private func readBeaconGPS() async -> KenwoodGPSFix? {
+        guard !setupBusy, selectedSerialPort?.supportsKenwoodSetup == true else { return nil }
+        setupBusy = true
+        defer { setupBusy = false }
+        let resumeReception = serialInput.isRunning
+        let source = inputSource
+        run = nil
+        inbox.cancelPending(reason: "Reading radio GPS; outstanding transmissions were cancelled.")
+        await serialInput.stopAndWait()
+        guard let result = await kenwoodGPS.read(portID: serialPortID, baud: serialBaud) else {
+            serialInput.rememberFrequency(nil, for: serialPortID)
+            configurationError = kenwoodGPS.status
+            return nil
+        }
+        configurationError = nil
+        rememberRadioFrequency(result.settings)
+        // Preserve the user's existing transmit opt-in, but never replay pending packets.
+        // A GPS read restores the radio's original mode rather than applying a new setup.
+        if resumeReception && ((source == .kiss && result.settings.mode == .kiss && result.settings.kissOnUSB)
+                               || (source == .kenwood && result.settings.mode == .aprs)) { startSerial() }
+        return result.fix
+    }
+
+    private func rememberRadioFrequency(_ settings: KenwoodSettings) {
+        let readback = settings.bands[settings.band]?.frequency.map {
+            APRSRadioFrequency(hertz: $0, bandLabel: settings.band.label, readAt: .now)
+        }
+        serialInput.rememberFrequency(readback, for: serialPortID)
+    }
+
+    private func stop() {
+        inbox.cancelPending()
+        run = nil
+        if inputSource == .sdr { session.stopAPRSListening() }
+        else { serialInput.stop() }
     }
 
     private var map: some View {
@@ -169,6 +480,10 @@ struct APRSMapView: View {
     }
 
     private func receive(_ packet: APRSPacket) {
+        if !sample {
+            inbox.receive(packet, localCallsign: stationCallsign, path: transmitPath,
+                          acknowledge: acknowledgeMessages, send: packetSender)
+        }
         let prior = stations[packet.station]
         if prior == nil, stations.count >= 500,
            let oldest = stations.min(by: { $0.value.packet.time < $1.value.packet.time }) {

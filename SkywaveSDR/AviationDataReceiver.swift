@@ -61,6 +61,21 @@ final class AviationDataReceiver: ObservableObject {
     private var feedTask: Task<Void, Never>?
     private var problem: String?
     private var runID = UUID()
+    private weak var activeSession: RadioSession?
+    private var activity: ExternalReceiverActivity?
+    private var ownerName = ""
+
+    private func publishActivity(_ state: ExternalReceiverActivity.State) {
+        guard lease, var activity else { return }
+        activity.state = state
+        self.activity = activity
+        activeSession?.updateExternalReceiverActivity(activity, for: ownerName)
+    }
+
+    private func receivedSamples(id: UUID) {
+        guard active, lease, !stopping, runID == id else { return }
+        publishActivity(.receiving)
+    }
 
     static func program(_ name: String, folder: String = "") -> URL? {
         var candidates: [URL] = []
@@ -104,7 +119,7 @@ final class AviationDataReceiver: ObservableObject {
         status = "Waiting for \(device.name)…"
         let id = UUID()
         runID = id
-        launch = Task {
+        launch = Task { [self] in
             let acquired = await session.releaseForExternalReceiver(mode.name, receiverID: device.id,
                                                                     frequency: frequency)
             guard acquired, let assigned = session.externalReceiver(for: mode.name) else {
@@ -113,6 +128,13 @@ final class AviationDataReceiver: ObservableObject {
                 return
             }
             lease = true
+            activeSession = session
+            ownerName = mode.name
+            let channels = mode == .acars ? acarsChannels : mode == .datalink
+                ? [136_650_000, 136_700_000, 136_800_000, 136_975_000] : [mode.frequency]
+            activity = ExternalReceiverActivity(state: .starting, frequencies: channels,
+                                                detail: "Starting receiver and decoder…")
+            publishActivity(.starting)
             guard !stopping, !Task.isCancelled else { await finish(session); return }
 
             let output = Pipe()
@@ -120,6 +142,7 @@ final class AviationDataReceiver: ObservableObject {
             streams = [output, diagnostics]
             watch(output) { [self] lines in
                 guard runID == id else { return }
+                receivedSamples(id: id)
                 received(lines)
             }
             let diagnosticLine: @MainActor ([String]) -> Void = { [self] lines in
@@ -152,8 +175,12 @@ final class AviationDataReceiver: ObservableObject {
                     try run(child, id: id, session: session)
                     let feed = IQPipeFeed()
                     sampleFeed = feed
+                    let samplesStarted: @Sendable () -> Void = { [weak self] in
+                        Task { @MainActor [weak self] in self?.receivedSamples(id: id) }
+                    }
                     feedTask = Task.detached(priority: .utility) {
-                        feed.stream(radio: radio, device: assigned.id, antenna: antenna, to: iq.fileHandleForWriting) {
+                        feed.stream(radio: radio, device: assigned.id, antenna: antenna, to: iq.fileHandleForWriting,
+                                    onFirstSamples: samplesStarted) {
                             try $0.configure(frequency: frequency, sampleRate: mode.sampleRate)
                         }
                     }
@@ -182,9 +209,13 @@ final class AviationDataReceiver: ObservableObject {
                     status = acarsChannel.map { "Listening for aircraft on \(AviationDataMode.mhz($0)) MHz." }
                         ?? "Listening for aircraft on \(acarsChannels.count) VHF ACARS channels."
                 }
+                activity?.detail = status
+                publishActivity(piped ? .starting : .listening)
             } catch {
                 SkywaveLog.failure(.decoder, "Could not start \(mode.name).", error)
                 problem = "Could not start reception. \(error.localizedDescription)"
+                activity?.detail = problem ?? status
+                publishActivity(.failed)
                 if processes.isEmpty { await finish(session) } else { terminate() }
             }
         }
@@ -194,6 +225,7 @@ final class AviationDataReceiver: ObservableObject {
         guard active else { return }
         stopping = true
         status = "Stopping reception…"
+        publishActivity(.stopping)
         launch?.cancel()
         sampleFeed?.cancel()
         terminate()
@@ -250,6 +282,8 @@ final class AviationDataReceiver: ObservableObject {
             lease = false
             session.restoreAfterExternalReceiver()
         }
+        activity = nil
+        activeSession = nil
         // Release an unwired write end after a partial launch as well as normal exit.
         for stream in streams { try? stream.fileHandleForWriting.close() }
         streams.removeAll()

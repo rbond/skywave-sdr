@@ -14,6 +14,10 @@ struct FTActivityView: View {
     @AppStorage("FTMonitorAudio") private var monitorAudio = false
     @AppStorage("FTMonitorVolume") private var monitorVolume = 0.25
     @State private var receiverChoice = ServiceReceiverChoice()
+    @AppStorage("FTReceiverSource") private var inputSource = DigitalReceiverSource.sdr
+    @AppStorage("KenwoodDigitalPort") private var kenwoodPortID = ""
+    @AppStorage("KenwoodDigitalAudio") private var kenwoodAudioID = ""
+    @StateObject private var kenwoodInput = KenwoodDigitalInput()
     @State private var antenna = ReceiverAntenna.a
     @State private var mode = FTDigitalMode.ft8
     @State private var preset = FTDigitalMode.ft8.defaultFrequency
@@ -50,16 +54,21 @@ struct FTActivityView: View {
     private var currentExecutable: URL? {
         mode == .wspr ? wsprExecutable : executable
     }
-    private var listening: Bool { session.receiverActivities.contains(.ftDigital) }
+    private var usesKenwood: Bool { inputSource == .kenwood }
+    private var canStart: Bool {
+        usesKenwood ? frequency.map(KenwoodDigitalInput.supports) == true && !kenwoodPortID.isEmpty && !kenwoodAudioID.isEmpty : device != nil
+    }
+    private var listening: Bool { usesKenwood ? kenwoodInput.active : session.receiverActivities.contains(.ftDigital) }
     private var assignedReceiver: RadioDevice? { session.assignedReceiver(for: .ftDigital) }
-    private var liveSnapshot: RadioSnapshot? { listening ? session.snapshot(for: .ftDigital) : nil }
+    private var liveSnapshot: RadioSnapshot? { !usesKenwood && listening ? session.snapshot(for: .ftDigital) : nil }
     private var device: RadioDevice? {
-        guard let frequency else { return nil }
+        guard !usesKenwood, let frequency else { return nil }
         return session.receiverForDigitalReception(.ftDigital, frequency: frequency, mode: .amateurUSB,
                                                   requestedID: receiverChoice.requestedID, antenna: antenna)
     }
 
     private var showsAntennaPicker: Bool {
+        guard !usesKenwood else { return false }
         if listening { return assignedReceiver?.family == .sdrplay }
         if let id = receiverChoice.requestedID {
             return session.availableReceivers.first { $0.id == id }?.family == .sdrplay
@@ -104,6 +113,7 @@ struct FTActivityView: View {
             resetGraph()
         }
         .onChange(of: frequency) { _, _ in resetGraph() }
+        .onChange(of: inputSource) { _, _ in resetGraph(); status = nil }
         .onChange(of: spectrumSmoothing) { _, smoothing in
             spectrumTrace = ReceiverSpectrumTrace()
             if let last = spectrumHistory.last { spectrumTrace.update(last.levels, smoothing: smoothing) }
@@ -117,6 +127,7 @@ struct FTActivityView: View {
         }
         .onReceive(spectrumTimer) { _ in updateGraph() }
         .onDisappear { stop() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in stop() }
     }
 
     private var content: some View {
@@ -130,7 +141,7 @@ struct FTActivityView: View {
                 Button(listening ? "Stop Listening" : "Start Listening",
                        systemImage: listening ? "stop.fill" : "dot.radiowaves.left.and.right", action: toggleListening)
                     .buttonStyle(.borderedProminent)
-                    .disabled(!listening && (decoding || currentExecutable == nil || device == nil))
+                    .disabled(!listening && (decoding || currentExecutable == nil || !canStart))
             }
             controls
                 .fixedSize(horizontal: false, vertical: true)
@@ -161,7 +172,7 @@ struct FTActivityView: View {
 
     private var spectrumToolbar: some View {
         let receiver = liveSnapshot
-        let dial = receiver.flatMap { $0.running && $0.tunedFrequency > 0 ? $0.tunedFrequency : nil }
+        let dial = usesKenwood ? kenwoodInput.frequency : receiver.flatMap { $0.running && $0.tunedFrequency > 0 ? $0.tunedFrequency : nil }
         return SpectrumToolbar(title: "Wide Graph", expanded: $wideGraphExpanded, spectrumRange: $spectrumRange,
                                spectrumSmoothing: $spectrumSmoothing) {
             SpectrumReadouts(frequencyLabel: dial.map { String(format: "%.4f MHz USB", Double($0) / 1_000_000) },
@@ -216,6 +227,10 @@ struct FTActivityView: View {
     }
 
     private var receiverStatus: String {
+        if usesKenwood {
+            if let frequency, !KenwoodDigitalInput.supports(frequency) { return "Choose a TH-D74 frequency between 0.100 and 524 MHz." }
+            return kenwoodInput.status
+        }
         guard !listening else { return session.ftReceiverStatus }
         guard let frequency else { return "Enter the USB dial frequency or downconverter IF in MHz." }
         if device == nil, !session.availableReceivers.isEmpty {
@@ -232,10 +247,15 @@ struct FTActivityView: View {
     private var controls: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
+                Picker("Source", selection: $inputSource) {
+                    ForEach(DigitalReceiverSource.allCases) { Text($0.rawValue).tag($0) }
+                }.fixedSize().disabled(listening)
+                if !usesKenwood {
                 ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assignedReceiver) { receiver in
                     guard let frequency else { return true }
                     return session.receptionIssue(frequency, mode: .amateurUSB, receiver: receiver,
                                                   antenna: receiver.family == .sdrplay ? .a : nil) == nil
+                }
                 }
                 if showsAntennaPicker {
                     Picker("Input", selection: $antenna) {
@@ -248,6 +268,7 @@ struct FTActivityView: View {
                 Button("Fit Map") { camera = .automatic }
                     .disabled(markers.isEmpty)
             }
+            if usesKenwood { KenwoodDigitalControls(input: kenwoodInput, portID: $kenwoodPortID, audioID: $kenwoodAudioID) }
             HStack(spacing: 12) {
                 Picker("Mode", selection: $mode) {
                     ForEach(FTDigitalMode.allCases) { Text($0.rawValue).tag($0) }
@@ -287,7 +308,7 @@ struct FTActivityView: View {
                 .fixedSize()
                 .disabled(listening)
             }
-            if let receiver = listening ? assignedReceiver : device {
+            if !usesKenwood, let receiver = listening ? assignedReceiver : device {
                 ServiceReceiverGainControls(session: session, band: .ftDigital, receiver: receiver,
                                             tunerFrequency: (frequency ?? 0) + ReceiverMode.amateurUSB.tunerOffset,
                                             antenna: antenna, gain: Binding(
@@ -384,6 +405,7 @@ struct FTActivityView: View {
 
     private func toggleListening() {
         if listening { stop(); return }
+        if usesKenwood { start(receiverID: nil, antenna: antenna); return }
         let input = antenna
         receiverChoice.run(on: device, session: session) { id in start(receiverID: id, antenna: input) }
     }
@@ -405,14 +427,14 @@ struct FTActivityView: View {
         let monitor = FTAudioMonitor()
         let capture = WSPRCapture(slotSeconds: period, captureSeconds: captureSeconds, clockTolerance: 0.25) { recording in
             Task { @MainActor in
-                guard liveRun == run, !decoding else { return }
+                guard liveRun == run, !decoding, !usesKenwood || kenwoodInput.receiving else { return }
                 decoding = true
                 let result = await Task.detached(priority: .utility) {
                     await Self.decode(recording, settings: settings, frequency: frequency,
                                       executable: executable, wsprDecoder: wsprDecoder)
                 }.value
                 decoding = false
-                guard liveRun == run else { return }
+                guard liveRun == run, !usesKenwood || kenwoodInput.receiving else { return }
                 switch result {
                 case .success(let spots):
                     messages = Array((spots + messages).prefix(500))
@@ -424,12 +446,18 @@ struct FTActivityView: View {
                 }
             }
         }
-        guard session.startFTListening(frequency: frequency, receiverID: receiverID, antenna: antenna,
-                                       onAudio: { audio, time in
+        let receiveAudio: @Sendable ([Float], Date) -> Void = { audio, time in
             capture.append(audio, endingAt: time)
             spectrum?.append(audio, endingAt: time)
             monitor.append(audio)
-        }) else { return }
+        }
+        if usesKenwood {
+            kenwoodInput.start(session: session, owner: .digitalModes, mode: mode.rawValue, frequency: frequency,
+                               portID: kenwoodPortID, audioID: kenwoodAudioID, receive: receiveAudio)
+            guard kenwoodInput.active else { return }
+        } else {
+            guard session.startFTListening(frequency: frequency, receiverID: receiverID, antenna: antenna, onAudio: receiveAudio) else { return }
+        }
         resetGraph()
         spectrumInput = spectrum
         audioError = nil
@@ -459,7 +487,7 @@ struct FTActivityView: View {
         liveRun = nil
         spectrumInput = nil
         stopAudioMonitoring()
-        session.stopFTListening()
+        if usesKenwood { kenwoodInput.stop() } else { session.stopFTListening() }
     }
 
     private func updateAudioMonitor() {

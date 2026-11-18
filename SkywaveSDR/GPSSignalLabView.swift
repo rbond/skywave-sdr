@@ -17,6 +17,15 @@ struct GPSSignalLabView: View {
     @State private var fileFormat: GPSSignalIQFormat = .cs8
     @State private var selected: Int?
     @State private var mapCamera: MapCameraPosition = .automatic
+    @AppStorage("gnssLiveSource") private var liveSource = GNSSLiveSource.sdr
+    @AppStorage("gnssKenwoodPortID") private var kenwoodPortID = ""
+    @State private var kenwoodPorts: [SerialPacketPort] = []
+    private var usesKenwood: Bool { liveSource == .kenwood }
+
+    init(session: RadioSession, receiver: GPSSignalReceiver? = nil) {
+        self.session = session
+        _receiver = StateObject(wrappedValue: receiver ?? GPSSignalReceiver())
+    }
 
     private var executable: URL? { GPSSignalPocketSDR.executable(preferredPath: decoderPath) }
     private var constellation: GNSSConstellation { receiver.constellation }
@@ -41,19 +50,33 @@ struct GPSSignalLabView: View {
                 header
                 utcReadout
                 HStack(spacing: 14) {
-                    ServiceReceiverPicker(session: session, choice: $receiverChoice,
-                                          assigned: session.externalReceiver(for: "GNSS Lab"),
-                                          compatible: supports)
-                    if usesSDRplay { SDRplayAntennaPicker(antenna: $antenna).disabled(receiver.busy) }
-                    if usesSDRplay || usesRTLWithBiasT {
-                        Toggle(usesSDRplay ? "Power active antenna (4.7 V)" : "Power active antenna (4.5 V)", isOn: $biasT)
-                            .disabled(receiver.busy || !canPowerAntenna)
-                            .help(usesSDRplay ? "Bias-T supplies power over the coax on Port B."
-                                              : "Bias-T supplies power over the RTL-SDR Blog V4’s coax.")
+                    Picker("Source", selection: Binding(get: { liveSource }, set: { source in
+                        liveSource = source
+                        selected = nil
+                        receiver.select(source == .kenwood ? .gps : constellation)
+                    })) {
+                        ForEach(GNSSLiveSource.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    .fixedSize().disabled(receiver.busy)
+                    Spacer()
+                }
+                if !usesKenwood {
+                    HStack(spacing: 14) {
+                        ServiceReceiverPicker(session: session, choice: $receiverChoice,
+                                              assigned: session.externalReceiver(for: "GNSS Lab"),
+                                              compatible: supports)
+                        if usesSDRplay { SDRplayAntennaPicker(antenna: $antenna).disabled(receiver.busy) }
+                        if usesSDRplay || usesRTLWithBiasT {
+                            Toggle(usesSDRplay ? "Power active antenna (4.7 V)" : "Power active antenna (4.5 V)", isOn: $biasT)
+                                .disabled(receiver.busy || !canPowerAntenna)
+                                .help(usesSDRplay ? "Bias-T supplies power over the coax on Port B."
+                                                  : "Bias-T supplies power over the RTL-SDR Blog V4’s coax.")
+                        }
                     }
                 }
+                if usesKenwood { kenwoodControls }
                 status
-                setup
+                if !usesKenwood { setup }
                 DisclosureGroup(isExpanded: $constellationInfoExpanded) {
                     GNSSConstellationInfoView(constellation: constellation)
                         .padding(.top, 9)
@@ -72,14 +95,21 @@ struct GPSSignalLabView: View {
                     }
                     .frame(minWidth: 350, maxWidth: .infinity)
                 }
-                if constellation == .gps { GPSNavigationView(data: receiver.navigation) }
+                if !usesKenwood, constellation == .gps { GPSNavigationView(data: receiver.navigation) }
                 positionMap
-                spectrumPanel
+                if usesKenwood {
+                    Text("Kenwood reports GPS fixes and NMEA satellite data. RF spectrum, Doppler and broadcast navigation subframes require an SDR source.")
+                        .font(.callout).foregroundStyle(.secondary)
+                } else { spectrumPanel }
             }
             .padding(18)
         }
         .frame(minWidth: 810, minHeight: 620)
-        .onAppear { antenna = session.selectedAntenna == .highZ ? .a : session.selectedAntenna }
+        .onAppear {
+            antenna = session.selectedAntenna == .highZ ? .a : session.selectedAntenna
+            refreshKenwoodPorts()
+            if usesKenwood { receiver.select(.gps) }
+        }
         .onChange(of: antenna) { _, input in
             if usesSDRplay && input != .b { biasT = false }
         }
@@ -102,17 +132,19 @@ struct GPSSignalLabView: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Label("GNSS Lab", systemImage: "location.circle.fill").font(.title2.bold())
-                Text("\(constellation.rawValue) \(constellation.signalName) · \(constellation.centerLabel)")
+                Text(usesKenwood ? "GPS positions and satellite reports from the TH-D74" : "\(constellation.rawValue) \(constellation.signalName) · \(constellation.centerLabel)")
                     .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
             }
             Spacer()
-            Picker("Constellation", selection: Binding(get: { constellation }, set: { receiver.select($0) })) {
+            if !usesKenwood {
+                Picker("Constellation", selection: Binding(get: { constellation }, set: { receiver.select($0) })) {
                 ForEach(GNSSConstellation.allCases) { system in Text(system.rawValue).tag(system) }
             }
             .fixedSize()
             .disabled(receiver.busy)
+            }
             Menu("Explore", systemImage: "square.and.arrow.down") {
-                Button("Load GPS Example", action: receiver.loadExample)
+                Button("Load GPS Example") { liveSource = .sdr; receiver.loadExample() }
                 Button("Open NMEA Log…") { chooseNMEA() }
                 Button("Decode I/Q Recording…") { chooseIQ() }.disabled(executable == nil)
             }
@@ -120,6 +152,10 @@ struct GPSSignalLabView: View {
             Button(receiver.busy ? "Stop" : "Start Listening",
                    systemImage: receiver.busy ? "stop.fill" : "dot.radiowaves.left.and.right") {
                 if receiver.busy { receiver.stop() }
+                else if usesKenwood {
+                    selected = nil
+                    receiver.startKenwood(portID: kenwoodPortID)
+                }
                 else if let executable, let device {
                     let input = antenna
                     let powerAntenna = canPowerAntenna && biasT
@@ -131,8 +167,29 @@ struct GPSSignalLabView: View {
                 }
             }
             .buttonStyle(.borderedProminent)
-            .disabled(!receiver.busy && (executable == nil || device == nil))
+            .disabled(!receiver.busy && (usesKenwood ? !kenwoodPorts.contains(where: { $0.id == kenwoodPortID }) : executable == nil || device == nil))
         }
+    }
+
+    private var kenwoodControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Picker("USB radio", selection: $kenwoodPortID) {
+                    Text("Select TH-D74").tag("")
+                    ForEach(kenwoodPorts) { Text("\($0.name) · \(URL(fileURLWithPath: $0.path).lastPathComponent)").tag($0.id) }
+                }
+                KenwoodBatteryIndicator(portID: kenwoodPortID)
+                Button("Refresh Ports", action: refreshKenwoodPorts)
+            }
+            .disabled(receiver.busy)
+            Text("Enable GPS (Menu 400), set USB function to COM + AF/IF Output (980) and GPS output to USB (981). Stop APRS listening on this Kenwood first. GNSS Lab holds its USB connection; KISS pauses until Stop restores the original mode. Both SDRs remain available.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func refreshKenwoodPorts() {
+        kenwoodPorts = SerialPacketPort.discover().filter(\.supportsKenwoodSetup)
+        if !kenwoodPorts.contains(where: { $0.id == kenwoodPortID }) { kenwoodPortID = kenwoodPorts.first?.id ?? "" }
     }
 
     private var status: some View {
@@ -142,7 +199,8 @@ struct GPSSignalLabView: View {
                 Image(systemName: receiver.problem ? "exclamationmark.circle" : "antenna.radiowaves.left.and.right")
                     .foregroundStyle(receiver.problem ? Color.orange : Color.secondary)
             }
-            Text(constellation == .glonass && device == nil && receiver.source == nil && !receiver.problem
+            Text(usesKenwood && receiver.source == nil ? "Ready to read GPS from the selected TH-D74 USB port."
+                 : constellation == .glonass && device == nil && receiver.source == nil && !receiver.problem
                  ? "Connect an SDRplay receiver for the full GLONASS L1 band, or open an I/Q recording."
                  : receiver.status)
                 .foregroundStyle(receiver.problem ? Color.orange : Color.secondary)
@@ -166,6 +224,8 @@ struct GPSSignalLabView: View {
                 utcRow(clock.text(at: now), detail: holdover ? "Running from last update · " + source : source,
                        macOffset: holdover ? nil : clock.offsetFromMac(at: now, macTime: macTime))
             }
+        } else if usesKenwood {
+            utcRow(receiver.fix?.utc, detail: receiver.fix == nil ? "Waiting for a current GPS fix from the radio" : "NMEA UTC reported by the TH-D74")
         } else {
             utcSnapshot
         }
@@ -188,7 +248,7 @@ struct GPSSignalLabView: View {
 
     private func utcRow(_ time: String?, detail: String, macOffset: TimeInterval? = nil) -> some View {
         HStack(spacing: 14) {
-            Label("Satellite UTC", systemImage: "clock").font(.headline)
+            Label(usesKenwood ? "Receiver UTC" : "Satellite UTC", systemImage: "clock").font(.headline)
             Text(time ?? "—").font(.title2.monospacedDigit().bold()).textSelection(.enabled)
             if let macOffset {
                 let milliseconds = Int((macOffset * 1_000).rounded())
@@ -264,7 +324,7 @@ struct GPSSignalLabView: View {
                 .accessibilityLabel("Polar chart of satellite azimuth and elevation")
             Text(receiver.satellites.contains(where: { $0.azimuth != nil })
                  ? "The center is directly overhead. Orange satellites are used in the fix."
-                 : "Satellite positions appear when the decoder can calculate their angles.")
+                 : usesKenwood ? "Sky positions appear when the radio reports satellite angles in GSV sentences." : "Satellite positions appear when the decoder can calculate their angles.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding(12)
@@ -279,7 +339,8 @@ struct GPSSignalLabView: View {
                 HStack(spacing: 12) {
                     if let altitude = fix.altitude { Text("\(altitude, format: .number.precision(.fractionLength(1))) m elevation") }
                     if let hdop = fix.hdop { Text("HDOP \(hdop, format: .number.precision(.fractionLength(1)))") }
-                    Text("\(fix.satellitesUsed) used")
+                    if usesKenwood && fix.satellitesUsed == 0 { Text("Used count not reported") }
+                    else { Text("\(fix.satellitesUsed) used") }
                 }
                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 if !fix.utc.isEmpty { Text(fix.utc).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
@@ -315,7 +376,7 @@ struct GPSSignalLabView: View {
                 .accessibilityLabel("Receiver position map")
             } else {
                 ContentUnavailableView("Waiting for a Position Fix", systemImage: "mappin.and.ellipse",
-                                       description: Text("The map appears when the decoder reports a position."))
+                                       description: Text("The map appears when the receiver reports a valid position."))
                     .frame(height: 145)
             }
         }
@@ -389,8 +450,10 @@ struct GPSSignalLabView: View {
                 HStack(spacing: 8) {
                     Text(constellation == .glonass ? "Slot / FCN" : "PRN").frame(width: 62, alignment: .leading)
                     Text("Strength · dB-Hz").frame(maxWidth: .infinity, alignment: .leading)
-                    Text("Doppler").frame(width: 70, alignment: .trailing)
-                    Text("Closing Speed").frame(width: 95, alignment: .trailing)
+                    if !usesKenwood {
+                        Text("Doppler").frame(width: 70, alignment: .trailing)
+                        Text("Closing Speed").frame(width: 95, alignment: .trailing)
+                    }
                 }
                 .padding(.horizontal, 3)
                 .font(.caption).foregroundStyle(.secondary)
@@ -405,7 +468,7 @@ struct GPSSignalLabView: View {
                     }
                 }
                 .frame(height: 192)
-                Text("Estimated from raw Doppler · + closing · − moving away")
+                Text(usesKenwood ? "Sky position and strength are reported by the radio’s GPS receiver." : "Estimated from raw Doppler · + closing · − moving away")
                     .font(.caption).foregroundStyle(.secondary)
                     .help("The SDR’s frequency error can shift the estimated line-of-sight speed.")
             }
@@ -433,10 +496,12 @@ struct GPSSignalLabView: View {
                 .frame(height: 5)
                 Text(strength, format: .number.precision(.fractionLength(1))).frame(width: 34, alignment: .trailing)
             } else { Text("—").frame(maxWidth: .infinity, alignment: .leading) }
-            Text(satellite.doppler.map { "\(Int($0.rounded())) Hz" } ?? "—")
-                .frame(width: 70, alignment: .trailing).foregroundStyle(.secondary)
-            Text(closingSpeed.map { "\($0.formatted(.number.sign(strategy: .always(includingZero: false)))) m/s" } ?? "—")
-                .frame(width: 95, alignment: .trailing).foregroundStyle(.secondary)
+            if !usesKenwood {
+                Text(satellite.doppler.map { "\(Int($0.rounded())) Hz" } ?? "—")
+                    .frame(width: 70, alignment: .trailing).foregroundStyle(.secondary)
+                Text(closingSpeed.map { "\($0.formatted(.number.sign(strategy: .always(includingZero: false)))) m/s" } ?? "—")
+                    .frame(width: 95, alignment: .trailing).foregroundStyle(.secondary)
+            }
         }
         .font(.caption.monospacedDigit()).padding(.vertical, 5).padding(.horizontal, 3)
         .contentShape(Rectangle())
@@ -459,6 +524,7 @@ struct GPSSignalLabView: View {
 
     private func chooseNMEA() {
         if let url = pick(title: "Open a GNSS NMEA log") {
+            liveSource = .sdr
             selected = nil
             receiver.importNMEA(url)
         }
@@ -466,6 +532,7 @@ struct GPSSignalLabView: View {
 
     private func chooseIQ() {
         guard let executable, let url = pick(title: "Open a \(constellation.rawValue) I/Q recording") else { return }
+        liveSource = .sdr
         selected = nil
         receiver.start(executable: executable, session: session, input: url, format: fileFormat, rate: fileSampleRate)
     }

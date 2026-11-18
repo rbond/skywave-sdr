@@ -1,0 +1,266 @@
+import Combine
+import Foundation
+
+/// Historical radio read-back, never a live frequency inferred from APRS packets.
+struct APRSRadioFrequency: Equatable, Sendable {
+    let hertz: UInt32
+    let bandLabel: String
+    let readAt: Date
+}
+
+/// A display-only report; USB packet reception never reserves an SDR.
+struct APRSSerialActivity: Equatable, Sendable {
+    let receiverName: String
+    let source: APRSInputSource
+    let isConnected: Bool
+    let status: String
+    let packetCount: Int
+    var lastReadFrequency: APRSRadioFrequency? = nil
+    var kenwoodPortID: String? = nil
+
+    var title: String { "APRS reception · \(receiverName) · \(source == .kiss ? "KISS" : "APRS output")" }
+}
+
+/// Owns a packet connection independently of RadioSession and its two SDR allocations.
+@MainActor
+final class APRSSerialInput: ObservableObject {
+    @Published private(set) var ports: [SerialPacketPort] = []
+    @Published private(set) var isRunning = false
+    @Published private(set) var isConnected = false
+    @Published private(set) var status = "Connect a USB radio and select its serial port."
+    @Published private(set) var packetCount = 0
+    @Published private(set) var lastPacketAt: Date?
+    @Published private(set) var transmitEnabled = false
+    @Published private(set) var transmittedPackets = 0
+    @Published private(set) var activity: APRSSerialActivity?
+    var canTransmit: Bool { isRunning && isConnected && transmitEnabled }
+    private var task: Task<Void, Never>?
+    private var run: UUID?
+    private let discover: @Sendable () -> [SerialPacketPort]
+    private let connect: @Sendable (SerialPacketPort, Int, Bool) throws -> any SerialPacketTransport
+    private let retryDelay: Duration
+    private let maximumReconnects: Int
+    private let transmissionLifetime: Duration
+    private struct Transmission: Sendable {
+        let id: UUID
+        let frame: [UInt8]
+        let completion: CheckedContinuation<Void, Error>
+        let deadline: ContinuousClock.Instant
+    }
+    private var outgoing: [Transmission] = []
+    private var onDisconnect: (@MainActor () -> Void)?
+    private var activityReceiver: (id: String, name: String, source: APRSInputSource, supportsReadback: Bool)?
+    private var monitoredUseID: UUID?
+    private var frequencyReadbacks: [String: APRSRadioFrequency] = [:]
+
+    func rememberFrequency(_ frequency: APRSRadioFrequency?, for portID: String) {
+        frequencyReadbacks[portID] = frequency
+        publishActivity()
+    }
+
+    private func publishActivity() {
+        guard isRunning, let receiver = activityReceiver else {
+            activity = nil; KenwoodUseMonitor.shared.end(monitoredUseID); monitoredUseID = nil; return
+        }
+        if receiver.supportsReadback, let run {
+            monitoredUseID = run
+            KenwoodUseMonitor.shared.begin(id: run, portID: receiver.id, owner: receiver.source == .kiss ? .kiss : .aprs)
+            KenwoodUseMonitor.shared.update(run, phase: isConnected ? .connected : .starting)
+        }
+        activity = APRSSerialActivity(receiverName: receiver.name, source: receiver.source,
+                                     isConnected: isConnected, status: status, packetCount: packetCount,
+                                     lastReadFrequency: receiver.supportsReadback ? frequencyReadbacks[receiver.id] : nil,
+                                     kenwoodPortID: receiver.supportsReadback ? receiver.id : nil)
+    }
+
+    init(discover: @escaping @Sendable () -> [SerialPacketPort] = { SerialPacketPort.discover() },
+         connect: @escaping @Sendable (SerialPacketPort, Int, Bool) throws -> any SerialPacketTransport = { try SerialPacketConnection(port: $0, baud: $1, allowWrites: $2) },
+         retryDelay: Duration = .seconds(2), maximumReconnects: Int = 5, transmissionLifetime: Duration = .seconds(30)) {
+        self.discover = discover
+        self.connect = connect
+        self.retryDelay = retryDelay
+        self.maximumReconnects = maximumReconnects
+        self.transmissionLifetime = transmissionLifetime
+    }
+
+    deinit {
+        task?.cancel()
+        for request in outgoing { request.completion.resume(throwing: CancellationError()) }
+    }
+
+    func refreshPorts() { ports = discover() }
+
+    func start(portID: String, source: APRSInputSource, baud: Int, allowTransmit: Bool = false,
+               onDisconnect: @escaping @MainActor () -> Void = {},
+               onPacket: @escaping @MainActor (APRSPacket) -> Void) {
+        guard !isRunning, source != .sdr else { return }
+        guard let port = ports.first(where: { $0.id == portID }) else {
+            status = "Select a connected USB serial port first."
+            return
+        }
+        let token = UUID()
+        run = token
+        self.onDisconnect = onDisconnect
+        activityReceiver = (port.id, port.name, source, port.supportsKenwoodSetup)
+        isRunning = true
+        isConnected = false
+        packetCount = 0
+        lastPacketAt = nil
+        transmitEnabled = source == .kiss && allowTransmit
+        transmittedPackets = 0
+        status = "Connecting to the USB radio…"
+        publishActivity()
+        SkywaveLog.event(.receiver, "APRS USB input started (\(source.rawValue), \(transmitEnabled ? "KISS transmit enabled" : "receive only")).")
+        let discover = discover, connect = connect, retryDelay = retryDelay, maximumReconnects = maximumReconnects
+        let writable = transmitEnabled
+        task = Task.detached(priority: .utility) { [weak self] in
+            var failures = 0
+            while !Task.isCancelled {
+                do {
+                    // Resolve the same device identity again; a replug can change /dev/cu.*.
+                    guard let port = discover().first(where: { $0.id == portID }) else { throw SerialPacketError.unavailable }
+                    let connection = try connect(port, baud, writable)
+                    defer { connection.close() }
+                    guard !Task.isCancelled else { return }
+                    await self?.connected(token: token)
+                    var parser = APRSPacketInput(source: source)
+                    while !Task.isCancelled {
+                        if let request = await self?.nextTransmission(token: token) {
+                            do {
+                                try Task.checkCancellation()
+                                try connection.write(request.frame)
+                                request.completion.resume()
+                                await self?.transmitted(token: token)
+                            } catch {
+                                request.completion.resume(throwing: error)
+                                throw error
+                            }
+                        }
+                        if let bytes = try connection.read() {
+                            failures = 0
+                            let packets = parser.append(bytes, at: .now)
+                            if !packets.isEmpty { await self?.deliver(packets, token: token, onPacket: onPacket) }
+                        }
+                    }
+                    return
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    failures += 1
+                    let detail = (error as? SerialPacketError)?.diagnostic ?? "connection error"
+                    let message = error.localizedDescription
+                    let retry = failures <= maximumReconnects
+                    await self?.failed(message: message, diagnostic: detail, attempt: failures,
+                                       retry: retry, token: token)
+                    guard retry else { return }
+                    do { try await Task.sleep(for: retryDelay) } catch { return }
+                }
+            }
+        }
+    }
+
+    func stop() {
+        guard isRunning else { return }
+        run = nil
+        task?.cancel()
+        task = nil
+        isRunning = false
+        isConnected = false
+        transmitEnabled = false
+        failOutgoing()
+        onDisconnect?()
+        onDisconnect = nil
+        status = "USB packet reception stopped."
+        activityReceiver = nil
+        publishActivity()
+        SkywaveLog.event(.receiver, "APRS USB input stopped.")
+    }
+
+    func stopAndWait() async {
+        let worker = task
+        stop()
+        await worker?.value
+    }
+
+    private func connected(token: UUID) {
+        guard run == token else { return }
+        isConnected = true
+        status = "USB radio connected · waiting for APRS packets."
+        publishActivity()
+        SkywaveLog.event(.receiver, "APRS USB connection opened (\(transmitEnabled ? "KISS transmit enabled" : "receive only")).")
+    }
+
+    private func deliver(_ packets: [APRSPacket], token: UUID,
+                         onPacket: @MainActor (APRSPacket) -> Void) {
+        guard run == token else { return }
+        packetCount += packets.count
+        lastPacketAt = packets.last?.time
+        status = "Receiving APRS packets over USB."
+        publishActivity()
+        for packet in packets { onPacket(packet) }
+    }
+
+    private func failed(message: String, diagnostic: String, attempt: Int, retry: Bool, token: UUID) {
+        guard run == token else { return }
+        isConnected = false
+        failOutgoing()
+        onDisconnect?()
+        SkywaveLog.event(.receiver, "APRS USB connection failed (\(diagnostic)); \(retry ? "reconnect \(attempt)/\(maximumReconnects)" : "retries exhausted").", level: .error)
+        status = retry ? "\(message) Reconnecting (\(attempt)/\(maximumReconnects))…" : "\(message) Reconnect attempts exhausted. Refresh ports and start again."
+        if !retry {
+            run = nil
+            isRunning = false
+            transmitEnabled = false
+            task = nil
+            onDisconnect = nil
+            activityReceiver = nil
+        }
+        publishActivity()
+    }
+
+    /// Encodes only a KISS data frame; this API cannot send TNC configuration commands.
+    func sendAX25(_ frame: [UInt8]) async throws {
+        guard canTransmit else { throw APRSOperationError.invalid("Connect KISS TNC with Enable KISS transmit selected first.") }
+        guard frame.count <= 512, APRSPacket(ax25: frame, time: .now) != nil else {
+            throw APRSOperationError.invalid("Invalid APRS AX.25 frame.")
+        }
+        guard outgoing.count < 16 else { throw APRSOperationError.invalid("The TNC transmit queue is full. Try again shortly.") }
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            try await withCheckedThrowingContinuation { completion in
+                outgoing.append(Transmission(id: id, frame: KISSFrame.data(frame), completion: completion,
+                                             deadline: ContinuousClock.now.advanced(by: transmissionLifetime)))
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.cancelTransmission(id) }
+        }
+    }
+
+    private func nextTransmission(token: UUID) -> Transmission? {
+        guard run == token, canTransmit else { return nil }
+        while !outgoing.isEmpty {
+            let request = outgoing.removeFirst()
+            if ContinuousClock.now < request.deadline { return request }
+            request.completion.resume(throwing: APRSOperationError.invalid("The queued packet expired. Send it again if still needed."))
+        }
+        return nil
+    }
+
+    private func transmitted(token: UUID) {
+        guard run == token else { return }
+        transmittedPackets += 1
+        SkywaveLog.event(.receiver, "APRS KISS packet handed to the TNC.")
+    }
+
+    private func cancelTransmission(_ id: UUID) {
+        if let index = outgoing.firstIndex(where: { $0.id == id }) {
+            outgoing.remove(at: index).completion.resume(throwing: CancellationError())
+        }
+    }
+
+    private func failOutgoing() {
+        let requests = outgoing
+        outgoing.removeAll()
+        for request in requests { request.completion.resume(throwing: APRSOperationError.invalid("The USB connection closed before the packet was handed to the TNC.")) }
+    }
+}

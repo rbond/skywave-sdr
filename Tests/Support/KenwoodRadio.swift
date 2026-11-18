@@ -1,0 +1,154 @@
+import Foundation
+
+final class TestKenwoodTransport: SerialPacketTransport, @unchecked Sendable {
+    static func nmea(_ body: String) -> String { "$" + body + String(format: "*%02X", body.utf8.reduce(UInt8(0), ^)) }
+    static var currentGPSReports: String {
+        let format = DateFormatter(); format.locale = Locale(identifier: "en_US_POSIX"); format.timeZone = TimeZone(secondsFromGMT: 0)
+        format.dateFormat = "HHmmss"; let time = format.string(from: Date())
+        format.dateFormat = "ddMMyy"; let date = format.string(from: Date())
+        return ["GPRMC,\(time),A,4807.038,N,01131.000,E,0,0,\(date),,,A",
+                "GPGGA,\(time),4807.038,N,01131.000,E,1,06,0.9,545.4,M,46.9,M,,",
+                "GPGSA,A,3,03,08,,,,,,,,,,,1.4,0.9,1.1",
+                "GPGSV,1,1,02,03,19,178,32,08,62,083,44"].map(nmea).joined(separator: "\r")
+    }
+    let lock = NSLock()
+    var mode = 0
+    var band = 0
+    var speed = 0
+    var frequencies = [0: UInt32(144_390_000), 1: UInt32(433_000_000)]
+    var memories = [0: 0, 1: 0]
+    var modulations = [0: 0, 1: 0]
+    var beacon = 0
+    var kissUSB = true
+    var model = "TH-D74"
+    var commands: [String] = []
+    var unsupported: Set<String> = []
+    var ignoreNextSet: String?
+    var stall: Set<String> = []
+    var closed = false
+    var settleAfterExit = Duration.zero
+    var busyReplies: [String: Int] = [:]
+    var dropReplies: [String: Int] = [:]
+    var unfinishedKISSFrame = false
+    var gpsMode = [1, 0]
+    var gpsSentences = [0, 0, 0, 1, 0, 0]
+    var gpsSentence: String?
+    var ifOutput = 0
+    var controlBand = 0
+    var dualBand = 0
+    var squelches = [0: 2, 1: 3]
+    var batteryLevel = 3
+    var vfoFrequencies: [Int: UInt32] = [0: 145_000_000, 1: 146_520_000]
+    var memoryFrequencies: [Int: UInt32] = [:]
+    var vfoModulations = [0: 0, 1: 0]
+    var memoryModulations: [Int: Int] = [:]
+    private var readyAt = ContinuousClock.now
+    private var bytes: [UInt8] = []
+
+    func write(_ data: [UInt8]) throws {
+        lock.withLock {
+            if data == [0xC0, 0xFF, 0xC0] {
+                commands.append("KISS_RETURN")
+                if mode == 2 && kissUSB {
+                    mode = 0
+                    readyAt = ContinuousClock.now.advanced(by: settleAfterExit)
+                    if unfinishedKISSFrame { bytes += [0xC0, 0, 0x82, 0xA0] }
+                }
+                return
+            }
+            precondition(data.first != 0xC0, "Setup attempted to transmit a KISS data packet")
+            precondition(data.last == 13)
+            let command = String(decoding: data.dropLast(), as: UTF8.self)
+            let parts = command.split(separator: " ", maxSplits: 1)
+            let name = String(parts[0])
+            precondition(["ID", "FV", "TN", "AS", "FQ", "VM", "MD", "PT", "GP", "GS", "IO", "BC", "DL", "SQ", "BL"].contains(name), "Unexpected command \(command)")
+            commands.append(command)
+            if mode == 2 && kissUSB { return }
+            if ContinuousClock.now < readyAt { return }
+            if let remaining = dropReplies[command], remaining > 0 { dropReplies[command] = remaining - 1; return }
+            if let remaining = busyReplies[command], remaining > 0 {
+                busyReplies[command] = remaining - 1
+                reply("?"); return
+            }
+            if stall.contains(command) { return }
+            if unsupported.contains(command) { reply("N"); return }
+            let values = parts.count == 2 ? parts[1].split(separator: ",").compactMap { UInt32($0) } : []
+            let ignore = ignoreNextSet == name && (["AS", "PT", "IO", "BC", "DL"].contains(name) ? values.count == 1 : values.count == 2)
+            if ignore { ignoreNextSet = nil }
+            switch name {
+            case "BL":
+                precondition(parts.count == 1, "Battery query attempted a setting write")
+                reply("BL \(batteryLevel)")
+            case "IO":
+                if values.count == 1, !ignore { ifOutput = Int(values[0]) }
+                reply("IO \(ifOutput)")
+            case "BC":
+                if values.count == 1, !ignore { controlBand = Int(values[0]) }
+                reply("BC \(controlBand)")
+            case "DL":
+                if values.count == 1, !ignore { dualBand = Int(values[0]) }
+                reply("DL \(dualBand)")
+            case "SQ":
+                guard let b = values.first.map(Int.init) else { reply("N"); return }
+                if values.count == 2, !ignore { squelches[b] = Int(values[1]) }
+                reply("SQ \(b),\(squelches[b] ?? 0)")
+            case "GP":
+                if values.count == 2, !ignore { gpsMode = values.map(Int.init) }
+                reply("GP " + gpsMode.map(String.init).joined(separator: ","))
+            case "GS":
+                if values.count == 6, !ignore { gpsSentences = values.map(Int.init) }
+                reply("GS " + gpsSentences.map(String.init).joined(separator: ","))
+            case "ID": reply("ID \(model)")
+            case "FV": reply("FV 1.11")
+            case "TN":
+                if values.count == 2, !ignore { mode = Int(values[0]); band = Int(values[1]) }
+                reply("TN \(mode),\(band)")
+            case "AS":
+                if values.count == 1, !ignore { speed = Int(values[0]) }
+                reply("AS \(speed)")
+            case "PT":
+                if values.count == 1, !ignore { beacon = Int(values[0]) }
+                reply("PT \(beacon)")
+            case "FQ", "VM", "MD":
+                guard let first = values.first else { reply("N"); return }
+                let b = Int(first)
+                if values.count == 2, !ignore {
+                    if name == "FQ" { precondition(memories[b] == 0, "A memory channel was programmed"); frequencies[b] = values[1] }
+                    if name == "VM" {
+                        let next = Int(values[1])
+                        if memories[b] != 0 && next == 0 {
+                            memoryFrequencies[b] = frequencies[b]; memoryModulations[b] = modulations[b]
+                            frequencies[b] = vfoFrequencies[b]; modulations[b] = vfoModulations[b]
+                        } else if memories[b] == 0 && next != 0 {
+                            vfoFrequencies[b] = frequencies[b]; vfoModulations[b] = modulations[b]
+                            frequencies[b] = memoryFrequencies[b] ?? frequencies[b]; modulations[b] = memoryModulations[b] ?? modulations[b]
+                        }
+                        memories[b] = next
+                    }
+                    if name == "MD" { precondition(memories[b] == 0, "A memory mode was programmed"); modulations[b] = Int(values[1]) }
+                }
+                if name == "FQ" { reply(String(format: "FQ %d,%010u", b, frequencies[b] ?? 0)) }
+                if name == "VM" { reply("VM \(b),\(memories[b] ?? 0)") }
+                if name == "MD" { reply("MD \(b),\(modulations[b] ?? 0)") }
+            default: preconditionFailure()
+            }
+        }
+    }
+    private func reply(_ text: String) { bytes += Array((text + "\r").utf8) }
+    func read() throws -> [UInt8]? {
+        Thread.sleep(forTimeInterval: 0.001)
+        return lock.withLock {
+            if bytes.isEmpty, mode != 2 || !kissUSB, gpsMode == [1, 1],
+               gpsSentences[0] == 1 || gpsSentences[4] == 1, let gpsSentence {
+                bytes += Array((gpsSentence + "\r").utf8)
+            }
+            guard !bytes.isEmpty else { return nil }
+            let result = Array(bytes.prefix(3)); bytes.removeFirst(result.count); return result
+        }
+    }
+    func close() { lock.withLock { closed = true } }
+    func session() -> KenwoodControlSession {
+        KenwoodControlSession(transport: self, timeout: .milliseconds(80), kissCheck: .milliseconds(20),
+                              transitionWait: .milliseconds(20), retryWait: .milliseconds(5))
+    }
+}
