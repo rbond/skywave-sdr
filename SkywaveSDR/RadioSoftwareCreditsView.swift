@@ -179,7 +179,7 @@ private struct RadioSoftwareGroup: Identifiable {
             .init("NumPy", "Broadcast TV decoder runtime",
                   "Handles sample arrays and numeric processing in Skywave’s ATSC script.", "https://numpy.org/"),
             .init("FFmpeg and FFprobe", "Broadcast TV playback and channel scan",
-                  "Discover programs in the transport stream and convert the selected program for playback.",
+                  "Discover programs in the transport stream and convert the selected program for playback. Live TV uses a continuously timestamped HLS playlist with bounded segment retention for continuous native-player playback.",
                   "https://ffmpeg.org/")
         ]))
         #endif

@@ -15,7 +15,7 @@ struct BroadcastTVView: View {
     @State private var job: BroadcastTVJob?
     @State private var watchingLive = false
     @State private var liveProgram = ""
-    @State private var livePacketErrors: Double?
+    @StateObject private var livePlayback = BroadcastTVLivePlayback()
     @State private var scanResults: [BroadcastTVChannel] = []
     @State private var scannedCount: Int?
     @State private var showingScanResults = false
@@ -70,6 +70,7 @@ struct BroadcastTVView: View {
                 .fixedSize().disabled(job != nil)
                 Spacer()
                 if let job {
+                    if watchingLive { Button("Go Live", action: livePlayback.goLive) }
                     Button(scannedCount != nil ? "Stop Scan" : watchingLive ? "Stop" : "Cancel") {
                         if watchingLive { player.pause() }
                         job.cancel()
@@ -137,7 +138,7 @@ struct BroadcastTVView: View {
                 ZStack {
                     RoundedRectangle(cornerRadius: 12).fill(.black)
                     if player.currentItem != nil {
-                        VideoPlayer(player: player).clipShape(RoundedRectangle(cornerRadius: 12))
+                        BroadcastTVPlayerView(player: player).clipShape(RoundedRectangle(cornerRadius: 12))
                     } else {
                         VStack(spacing: 10) {
                             Image(systemName: "tv").font(.system(size: 34))
@@ -155,7 +156,7 @@ struct BroadcastTVView: View {
             HStack(alignment: .top, spacing: 10) {
                 if job != nil && scannedCount == nil { ProgressView().controlSize(.small) }
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(status)
+                    Text(watchingLive && livePlayback.streamURL != nil ? livePlayback.status : status)
                     if let scannedCount {
                         ProgressView(value: Double(scannedCount), total: Double(BroadcastTV.channels.count)) {
                             Text("\(scannedCount) of \(BroadcastTV.channels.count) RF channels checked")
@@ -172,7 +173,7 @@ struct BroadcastTVView: View {
                             }
                         }
                     }
-                    if let livePacketErrors {
+                    if watchingLive, livePlayback.streamURL != nil, let livePacketErrors = livePlayback.packetErrorPercent {
                         Text("Recent transport packets with errors · \(livePacketErrors, specifier: "%.1f")%")
                             .foregroundStyle(.secondary)
                     }
@@ -198,7 +199,11 @@ struct BroadcastTVView: View {
                 catch { return }
             }
         }
+        .onChange(of: livePlayback.problem) { _, problem in
+            if watchingLive, problem != nil { job?.cancel() }
+        }
         .onDisappear {
+            livePlayback.stop()
             closing = true
             job?.cancel()
             player.pause()
@@ -238,7 +243,6 @@ struct BroadcastTVView: View {
         if channel != number {
             clearCapture()
             signal = nil
-            livePacketErrors = nil
             savedChannel = number
         }
         liveProgram = program.map(String.init) ?? ""
@@ -257,7 +261,6 @@ struct BroadcastTVView: View {
         guard !closing, job == nil, canUseReceiver else { return }
         clearCapture()
         signal = nil
-        livePacketErrors = nil
         scanResults = []
         showingScanResults = true
         scannedCount = 0
@@ -332,7 +335,6 @@ struct BroadcastTVView: View {
         guard job == nil, decoder.isAvailable else { return }
         clearCapture()
         signal = nil
-        livePacketErrors = nil
         let decoder = decoder
         let selectedChannel = channel
         let frequency = BroadcastTV.frequency(for: selectedChannel)
@@ -358,82 +360,19 @@ struct BroadcastTVView: View {
                 defer { session.restoreAfterExternalReceiver() }
                 let label = "RF \(selectedChannel)" + (program.map { " · Program \($0)" } ?? "")
                 status = "Looking for a TV signal · \(label)"
-                let playback = Task { await followLivePlayback(in: folder, label: label) }
-                defer { playback.cancel() }
+                try work.checkCancellation()
+                try await livePlayback.start(player: player, folder: folder, label: label)
+                defer { livePlayback.stop() }
+                try work.checkCancellation()
                 try await work.stream(radio: radio, device: receiverID, antenna: inputAntenna,
                                       frequency: frequency, program: program,
                                       decoder: decoder, folder: folder)
             } catch is CancellationError {
-                status = "Live TV stopped."
+                status = livePlayback.problem ?? "Live TV stopped."
             } catch {
                 show(error)
             }
         }
-    }
-
-    private func followLivePlayback(in folder: URL, label: String) async {
-        struct Health: Decodable { let packetErrorPercent: Double }
-        let list = folder.appendingPathComponent("segments.csv")
-        let health = folder.appendingPathComponent("transport.json")
-        var nextSegment = 0
-        var started = false
-        var lastSegment = ContinuousClock.now
-        while !Task.isCancelled {
-            if let data = try? Data(contentsOf: health), let report = try? JSONDecoder().decode(Health.self, from: data) {
-                livePacketErrors = report.packetErrorPercent
-            }
-            let segments = (try? String(contentsOf: list, encoding: .utf8))?.split(whereSeparator: \.isNewline)
-                .compactMap { line -> (number: Int, url: URL, duration: Double)? in
-                    let fields = line.split(separator: ",")
-                    guard fields.count == 3, let number = Self.segmentNumber(String(fields[0])),
-                          let start = Double(fields[1]), let end = Double(fields[2]) else { return nil }
-                    return (number, folder.appendingPathComponent(String(fields[0])), end - start)
-                } ?? []
-            let playable = segments.filter { $0.duration > 0 && $0.duration <= 8 }
-            if player.currentItem?.status == .failed { player.advanceToNextItem() }
-            if started || playable.count >= 2 {
-                let wasEmpty = player.items().isEmpty
-                for segment in playable where segment.number >= nextSegment {
-                    guard player.items().count < 3 else { break }
-                    let item = AVPlayerItem(url: segment.url)
-                    player.insert(item, after: player.items().last)
-                    nextSegment = segment.number + 1
-                    lastSegment = .now
-                }
-                if wasEmpty, !player.items().isEmpty {
-                    started = true
-                    player.play()
-                }
-            }
-            if let first = segments.first {
-                let inUse = Set(player.items().compactMap { ($0.asset as? AVURLAsset)?.url.lastPathComponent })
-                let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-                for file in files {
-                    if let number = Self.segmentNumber(file.lastPathComponent), number < first.number,
-                       !inUse.contains(file.lastPathComponent) {
-                        try? FileManager.default.removeItem(at: file)
-                    }
-                }
-            }
-            if player.timeControlStatus == .playing {
-                status = "Watching live · \(label)"
-            } else if player.currentItem != nil, player.timeControlStatus == .paused {
-                status = "Live playback paused · \(label)"
-            } else if ContinuousClock.now - lastSegment > .seconds(8) {
-                status = livePacketErrors == nil ? "Waiting for ATSC lock · \(label)" : "Waiting for playable video · \(label)"
-            } else if started || livePacketErrors != nil {
-                status = "Buffering live TV · \(label)"
-            }
-            do { try await Task.sleep(for: .milliseconds(300)) }
-            catch { return }
-        }
-    }
-
-    private static func segmentNumber(_ name: String) -> Int? {
-        guard name.hasPrefix("segment-"), name.hasSuffix(".mp4") else { return nil }
-        let digits = name.dropFirst(8).dropLast(4)
-        guard digits.count == 9, digits.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
-        return Int(digits)
     }
 
     private func openCapture() {
@@ -463,7 +402,6 @@ struct BroadcastTVView: View {
         clearCapture()
         showingScanResults = false
         signal = nil
-        livePacketErrors = nil
         let decoder = decoder
         let selectedChannel = channel
         let inputAntenna = antenna
@@ -567,6 +505,7 @@ struct BroadcastTVView: View {
     }
 
     private func clearCapture() {
+        livePlayback.stop()
         player.pause()
         player.removeAllItems()
         selectedProgram = nil

@@ -283,17 +283,7 @@ struct BroadcastTVDecoder {
     }
 
     func liveArguments(program: Int?) -> [String] {
-        let stream = program.map { "0:p:\($0)" } ?? "0"
-        return [
-            "-hide_banner", "-loglevel", "fatal", "-nostdin", "-y", "-f", "mpegts",
-            "-probesize", "4000000", "-analyzeduration", "3000000", "-dts_delta_threshold", "2", "-i", "pipe:0",
-            "-map", "\(stream):v:0", "-map", "\(stream):a:0?",
-            "-vf", "yadif=deint=interlaced", "-c:v", "libx264", "-threads", "2", "-preset", "ultrafast",
-            "-pix_fmt", "yuv420p", "-fps_mode", "vfr", "-force_key_frames", "expr:gte(t,n_forced*2)", "-c:a", "aac",
-            "-f", "segment", "-segment_time", "2", "-reset_timestamps", "1",
-            "-segment_list", "segments.csv", "-segment_list_size", "8", "-segment_list_flags", "+live",
-            "segment-%09d.mp4"
-        ]
+        BroadcastTVLiveStream.arguments(program: program)
     }
 
     func decode(_ iq: URL, in folder: URL, job: BroadcastTVJob, measureSignal: Bool = true) async throws -> BroadcastTVSignal? {

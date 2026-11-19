@@ -10,8 +10,8 @@ case "$variant" in
     --help|-h) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
 esac
-version="${2:-0.5.4}"
-build="${3:-14}"
+version="${2:-0.5.5}"
+build="${3:-15}"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build" =~ ^[0-9]+$ && $# -le 3 ]] || { usage >&2; exit 2; }
 root="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$root"
@@ -122,6 +122,11 @@ package() {
     test -f "$app/Contents/Frameworks/librtlsdr.0.dylib"
     test ! -e "$app/Contents/Resources/FCCNearby.sqlite"
     test "$(lipo -archs "$app/Contents/MacOS/SkywaveSDR")" = arm64
+    if [[ "$edition" == with-ATSC ]]; then
+        # The SwiftUI AVKit overlay alone does not load AVPlayerView's native
+        # framework; catch the post-lock playback abort before shipping an image.
+        otool -L "$app/Contents/MacOS/SkywaveSDR" | grep -F '/System/Library/Frameworks/AVKit.framework/' > /dev/null
+    fi
     codesign --force --sign - "$app"
     codesign --verify --deep --strict "$app"
 

@@ -35,6 +35,24 @@ The Kenwood supplies 48 kHz mono AF audio, which Skywave filters before feeding 
 
 **Channel Lists → Broadcast TV** offers ATSC 1.0 preview and continuous playback with a wideband USB receiver such as the RSP2pro. Choose a physical RF channel and antenna input, then select **Watch Live** or use **Capture & Play** to discover program numbers. **Decoder Folder** accepts an environment containing Python with GNU Radio, FFmpeg, and FFprobe. The development build detects the project-local runtime under `.build/broadcast-tv/bootstrap/runtime` when present.
 
+**Watch Live** plays a single [HLS](https://ffmpeg.org/ffmpeg-formats.html#hls-2) stream through the native player. FFmpeg preserves one continuous audio/video timeline; AVPlayer follows the rolling playlist instead of opening a new MP4 player item every two seconds. Playback begins after a small buffer fills. **Go Live** returns near the current broadcast after pausing or seeking. The playlist keeps a bounded window of media, and retired files are cleaned up by the encoder. Streaming uses an ephemeral, loopback-only native transport serving only the current session’s media. Stop and window close detach the player, close that transport, stop the decoder and restore the selected receiver. Other SDR sessions retain their assignments.
+
+Offline continuous-playback checks use a generated MPEG transport recording and the packaged FFmpeg, with muted audio and no radio connection:
+
+```
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swiftc -O -parse-as-library -swift-version 6 -module-cache-path .build/module-cache SkywaveSDR/BroadcastTVLiveStream.swift SkywaveSDR/BroadcastTVStreamServer.swift SkywaveSDR/BroadcastTVLivePlayback.swift SkywaveSDR/BroadcastTVPlayerView.swift SkywaveSDR/SkywaveLog.swift Tests/BroadcastTVLiveCheck/main.swift -o .build/tv-live-check
+.build/tv-live-check /path/to/ffmpeg /path/to/recording.ts
+```
+
+The checks cover media serving, byte ranges, file and URL isolation, one live player item across segment boundaries, decoded frames, pause/Go Live and cleanup. Omit both arguments to run transport-only checks. `--retention /path/to/ffmpeg /path/to/recording.ts` runs the muxer faster than real time to check the rolling playlist and bounded file retention.
+
+TV video uses a native macOS `AVPlayerView` hosted inside SwiftUI. This directly links the AVKit player framework and avoids the SwiftUI `VideoPlayer` superclass-metadata abort observed on macOS 27.2.1 when the first playable segment arrives. Receiver locking and transport decoding can succeed before this UI is created. The player check creates the view, swaps players, removes/recreates it, and can play two saved MP4 segments with audio muted, without opening a receiver:
+
+```
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swiftc -O -parse-as-library -module-cache-path .build/module-cache SkywaveSDR/BroadcastTVPlayerView.swift Tests/BroadcastTVPlayerCheck/main.swift -o .build/tv-player-check
+.build/tv-player-check /path/to/first.mp4 /path/to/second.mp4
+```
+
 **Channel Lists → Amateur Radio** offers U.S. FM simplex calling presets at 146.520 and 446.000 MHz, plus the 14.300 MHz Maritime Mobile Service Net in upper sideband. Each preset has its own antenna guide. The maritime preset supports 25 Hz fine tuning.
 
 **Positioning → Live Aircraft Map** tracks local 1090 MHz ADS-B broadcasts on its selected receiver. Using a spare receiver leaves Receiver Desk and other reception on a separate radio running. If tracking takes over Receiver Desk's radio, stopping restores its previous tuning. Select an aircraft on the map or in the list for received position, altitude, and motion details when available. The bundled FAA index adds tail number, make, model, and year for matching U.S. aircraft. Open Flight Tracker opens FlightAware in your browser when a callsign or tail number is available.
@@ -90,7 +108,7 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -project Sky
 
 Build output stays in `.build/Xcode`. The existing Package.swift builds the earlier command-line hardware probe only.
 
-Build both Apple Silicon installer editions with `Tools/package_skywave.sh --both 0.5.4 14`. This uses the staged decoder runtimes described in the script and writes the with-ATSC and without-ATSC DMGs to `.build/releases`. The packaged app and installation notes record the source commit, version, and build number. Packages target macOS 27.2 and use a local ad-hoc signature.
+Build both Apple Silicon installer editions with `Tools/package_skywave.sh --both 0.5.5 15`. This uses the staged decoder runtimes described in the script and writes the with-ATSC and without-ATSC DMGs to `.build/releases`. The packaged app and installation notes record the source commit, version, and build number. Packages target macOS 27.2 and use a local ad-hoc signature.
 
 ## Kenwood receiver in Receiver Desk
 
