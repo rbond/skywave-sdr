@@ -46,7 +46,9 @@ final class SkywaveAppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct SkywaveApp: App {
     @NSApplicationDelegateAdaptor(SkywaveAppDelegate.self) private var appDelegate
-    @StateObject private var session = RadioSession()
+    // Windows observe the session themselves. Observing it at App level also
+    // rebuilds the entire scene/window graph for each receiver status update.
+    @State private var session = RadioSession()
     @StateObject private var fccRefresh = FCCIndexRefreshController()
     @StateObject private var repeaterDirectory = AmateurRepeaterDirectory()
     @State private var noaaChannel = WeatherChannel.all[0]
@@ -84,6 +86,9 @@ struct SkywaveApp: App {
             .defaultSize(width: 790, height: 590)
         Window("Aviation WX", id: "aviation-wx") { AviationWeatherView(session: session) }
             .defaultSize(width: 1100, height: 780)
+            .windowResizability(.contentMinSize)
+        Window("HF Aviation", id: "hf-aviation") { HFAviationView(session: session) }
+            .defaultSize(width: 1180, height: 950)
             .windowResizability(.contentMinSize)
         Window("Weather Balloon Tracker", id: "balloon-tracker") { BalloonTrackerView(session: session) }
             .defaultSize(width: 1080, height: 760)
@@ -190,12 +195,22 @@ struct SkywaveApp: App {
 }
 struct ReceiverView: View {
     @ObservedObject var session: RadioSession
+    @ObservedObject private var externalTelemetry: ExternalReceiverTelemetry
     let spaceWeatherAlerts: SpaceWeatherAlerts
     @ObservedObject var kenwood: KenwoodDeskModel
     let usesKenwood: Bool
     let receiverSelector: AnyView
     var compactReceiverSelector: AnyView = AnyView(EmptyView())
     var inspectedReceiverID: UInt32? = nil
+
+    init(session: RadioSession, spaceWeatherAlerts: SpaceWeatherAlerts, kenwood: KenwoodDeskModel,
+         usesKenwood: Bool, receiverSelector: AnyView, compactReceiverSelector: AnyView = AnyView(EmptyView()),
+         inspectedReceiverID: UInt32? = nil) {
+        self.session = session; self.spaceWeatherAlerts = spaceWeatherAlerts; self.kenwood = kenwood
+        self.usesKenwood = usesKenwood; self.receiverSelector = receiverSelector
+        self.compactReceiverSelector = compactReceiverSelector; self.inspectedReceiverID = inspectedReceiverID
+        self._externalTelemetry = ObservedObject(wrappedValue: session.externalReceiverTelemetry)
+    }
     @Environment(\.openWindow) private var openWindow
     private var radio: any ScanRadio { session.radio }
     @State private var state = RadioSnapshot()
@@ -208,7 +223,6 @@ struct ReceiverView: View {
     @State private var waterfallZoom = 1.0
     @State private var spectrumDisplay = SpectrumDisplay.live
     @State private var liveBandExpanded = true
-    @State private var collapsedSidebarSections: Set<String> = []
     @State private var spectrumTrace = ReceiverSpectrumTrace()
     @State private var cpuMeter = ProcessCPUMeter()
     @AppStorage("ReceiverDeskSpectrumRange") private var spectrumRange = SpectrumLevelRange.automatic
@@ -254,7 +268,7 @@ struct ReceiverView: View {
     @State private var pinRemovalError: String?
     @State private var showingDetails = false
     @State private var inputError: String?
-    private let timer = Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()
+    @State private var timer = Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()
 
     private var hz: UInt32? {
         guard let mhz = Double(frequency), mhz.isFinite, (0.001...2000).contains(mhz) else { return nil }
@@ -427,150 +441,7 @@ struct ReceiverView: View {
         inspectedStateReceiverID = viewedReceiverID
     }
 
-    private var sidebar: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                sidebarSection("WORKSPACE") {
-                    Label("Receiver Desk", systemImage: "waveform")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(8)
-                        .background(.cyan.opacity(0.13), in: RoundedRectangle(cornerRadius: 7))
-                        .foregroundStyle(.cyan)
-                        .accessibilityAddTraits(.isSelected)
-                        .padding(.bottom, 8)
-                    shortcut("Receiver Setup", icon: "cable.connector", window: "receiver-setup")
-                    shortcut("Local Listening Guide", icon: "map", window: "listening-guide")
-                    shortcut("Transmission Inbox", icon: "tray", window: "transmission-inbox")
-                    shortcut("Activity Calendar", icon: "calendar", window: "activity-calendar")
-                }
-
-                sidebarSection("Scan") {
-                    shortcut("Broadcast FM", icon: "magnifyingglass", window: "fm-scan")
-                    shortcut("Broadcast AM", icon: "magnifyingglass", window: "am-scan")
-                    shortcut("Scan My Pins", icon: "pin.circle", window: "scan-pins")
-                    shortcut("Antenna A/B Test", icon: "antenna.radiowaves.left.and.right", window: "antenna-test")
-                }
-
-                sidebarSection("Weather") {
-                    shortcut("NOAA Weather Radio", icon: "cloud.bolt.rain", window: "noaa-wx")
-                    shortcut("Aviation WX", icon: "airplane", window: "aviation-wx")
-                    shortcut("HD Weather", icon: "cloud.rain", window: "hd-weather")
-                    shortcut("GOES Satellite Weather", icon: "globe.americas.fill", window: "goes-weather")
-                    shortcut("Backyard Sensors", icon: "thermometer.medium", window: "weather-sensors")
-                    shortcut("Marine Warning Inbox", icon: "envelope", window: "navtex-inbox")
-                    shortcut("Weather Balloon Tracker", icon: "balloon", window: "balloon-tracker")
-                    shortcut("Cockpit Weather", icon: "cloud.rain", window: "uat-weather")
-                    shortcut("Shortwave Weather Fax", icon: "photo.on.rectangle", window: "weather-fax")
-                }
-
-                sidebarSection("Positioning") {
-                    shortcut("Live Aircraft Map", icon: "airplane", window: "aircraft-map")
-                    shortcut("ACARS Inbox", icon: "envelope", window: "acars-inbox")
-                    shortcut("Live Ship Map", icon: "sailboat", window: "ais-map")
-                    shortcut("Local APRS Map", icon: "antenna.radiowaves.left.and.right", window: "aprs-map")
-                    shortcut("Aircraft Data Inbox", icon: "envelope", window: "vdl-inbox")
-                    shortcut("GNSS Lab", icon: "location.north.line", window: "gps-lab")
-                }
-
-                sidebarSection("Channel Lists") {
-                    #if !SKYWAVE_WITHOUT_ATSC
-                    shortcut("Broadcast TV", icon: "tv", window: "broadcast-tv")
-                    #endif
-                    shortcut("CB Radio", icon: "radio", window: "cb-radio")
-                    shortcut("GMRS", icon: "radio", window: "gmrs-radio")
-                    shortcut("FRS", icon: "radio", window: "frs-radio")
-                    shortcut("MURS", icon: "radio", window: "murs-radio")
-                    shortcut("Railroad", icon: "tram", window: "railroad-radio")
-                    shortcut("Marine VHF", icon: "radio", window: "marine-vhf")
-                    shortcut("Amateur Radio", icon: "antenna.radiowaves.left.and.right", window: "amateur-radio")
-                    shortcut("Amateur RTTY", icon: "text.alignleft", window: "rtty")
-                    shortcut("Shortwave Guide", icon: "radio", window: "shortwave-guide")
-                    shortcut("Digital Voice Hotspot", icon: "dot.radiowaves.left.and.right", window: "digital-voice-hotspot")
-                    shortcut("Meshtastic Explorer", icon: "point.3.connected.trianglepath.dotted", window: "meshtastic-explorer")
-                    shortcut("Wi-Fi", icon: "wifi", window: "wifi")
-                    shortcut("Bluetooth", icon: "antenna.radiowaves.left.and.right", window: "bluetooth")
-                }
-
-                sidebarSection("Nearby") {
-                    shortcut("FCC Radio Listings", icon: "location", window: "nearby-radio")
-                    shortcut("Amateur Repeaters", icon: "antenna.radiowaves.left.and.right", window: "nearby-repeaters")
-                }
-
-                sidebarSection("Spectrum") {
-                    shortcut("U.S. Allocations", icon: "chart.bar.xaxis", window: "us-spectrum-chart")
-                    shortcut("ARRL Band Chart", icon: "antenna.radiowaves.left.and.right", window: "arrl-spectrum-chart")
-                    shortcut("RF Band Guide", icon: "chart.bar.xaxis", window: "rf-band-guide")
-                    shortcut("Cellular Explorer", icon: "cellularbars", window: "cellular-explorer")
-                }
-
-                sidebarSection("Space Weather") {
-                    shortcut("Space Weather Now", icon: "sun.max", window: "space-weather")
-                    shortcut("WSPR Propagation Map", icon: "globe.americas", window: "wspr")
-                    shortcut("Digital Modes Activity Map", icon: "globe.americas", window: "ft-activity")
-                }
-
-                sidebarSection("Emcom") {
-                    shortcut("Emergency Frequencies", icon: "cross.case", window: "emergency-frequencies")
-                }
-
-                sidebarSection("FCC and Radio News") {
-                    shortcut("FCC Daily Digest", icon: "building.columns", window: "fcc-news")
-                    shortcut("ARRL News", icon: "newspaper", window: "arrl-news")
-                }
-
-                sidebarSection("Software Credits") {
-                    shortcut("Behind the Signal", icon: "waveform.path", window: "radio-software-credits")
-                }
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .frame(width: 192)
-        .background(.regularMaterial)
-    }
-
-    private func sidebarSection<Content: View>(_ title: String, icon: String? = nil,
-                                               @ViewBuilder content: () -> Content) -> some View {
-        let expanded = !collapsedSidebarSections.contains(title)
-        return VStack(alignment: .leading, spacing: 4) {
-            Button {
-                if expanded { collapsedSidebarSections.insert(title) }
-                else { collapsedSidebarSections.remove(title) }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .font(.caption2.weight(.semibold))
-                        .frame(width: 10)
-                        .accessibilityHidden(true)
-                    if let icon { Label(title, systemImage: icon) }
-                    else { Text(title).fontWeight(.semibold) }
-                    Spacer(minLength: 0)
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .padding(.vertical, 3)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(title)
-            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
-            .accessibilityAddTraits(.isHeader)
-            if expanded { content() }
-        }
-    }
-
-    private func shortcut(_ title: String, icon: String, window: String) -> some View {
-        Button { openWindow(id: window) } label: {
-            Label(title, systemImage: icon)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.borderless)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .help("Open \(title)")
-    }
+    private var sidebar: some View { ReceiverSidebar().equatable() }
 
     private var pinnedSection: some View {
         DisclosureGroup(isExpanded: $pinsExpanded) {
@@ -919,6 +790,7 @@ struct ReceiverView: View {
         case .weather: ("HD weather search", session.weatherSearchStatus, session.weatherSearchProgress)
         case .noaaWeather(let channel): ("NOAA WX\(channel)", session.noaaWeatherStatus, 0)
         case .aviationWeather: ("Aviation WX", session.aviationWeatherStatus, 0)
+        case .hfAviation: ("HF Aviation", session.hfAviationStatus, 0)
         case .pins: (session.backgroundScanReceiver.map { "Background scan · \($0.name)" } ?? "Pinned scan", session.pinScanStatus, 0)
         case .antenna: ("Antenna test", session.antennaStatus, session.antennaProgress)
         case .fullFM: ("Full FM sweep", session.fullFMStatus, session.fullFMProgress)
@@ -958,7 +830,10 @@ struct ReceiverView: View {
             if snapshot.running, snapshot.tunedFrequency > 0 {
                 Text("\(frequencyText(snapshot.tunedFrequency)) MHz").monospacedDigit().fixedSize()
             }
-            if band == .aviationWeather {
+            if band == .hfAviation {
+                Button("Open HF Aviation") { openWindow(id: "hf-aviation") }
+                Button("Stop Listening", action: session.stopHFAviation)
+            } else if band == .aviationWeather {
                 Button("Open Aviation WX") { openWindow(id: "aviation-wx") }
                 Button("Stop Listening", action: session.stopAviationWeather)
             } else if band == .aircraft {
@@ -1703,20 +1578,13 @@ struct WaterfallView: View {
     let rows: [[Float]]
     var historyDepth = 100
     var horizontalRange: ClosedRange<Double> = 0...1
+    @State private var imageCache = WaterfallImageCache()
     var body: some View {
+        let image = imageCache.image(rows: rows, historyDepth: historyDepth, horizontalRange: horizontalRange)
         Canvas { context, size in
             context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(white: 0.035)))
-            let rowHeight = size.height / CGFloat(historyDepth)
-            for (y, bins) in rows.prefix(historyDepth).enumerated() where !bins.isEmpty {
-                let columns = WaterfallColumns(binCount: bins.count, normalized: horizontalRange)
-                let columnWidth = size.width / CGFloat(columns.count)
-                for x in 0..<columns.count {
-                    let db = bins[columns.bins(in: x)].max() ?? -120
-                    let strength = Double(min(1, max(0, (db+85)/65)))
-                    let rect = CGRect(x: CGFloat(x) * columnWidth, y: CGFloat(y) * rowHeight,
-                                      width: columnWidth + 0.5, height: rowHeight + 0.5)
-                    context.fill(Path(rect), with: .color(Color(hue: 0.68-strength*0.55, saturation: 0.9, brightness: 0.12+strength*0.88)))
-                }
+            if let image {
+                context.draw(Image(decorative: image, scale: 1).interpolation(.none), in: CGRect(origin: .zero, size: size))
             }
         }.clipShape(RoundedRectangle(cornerRadius: 8))
     }

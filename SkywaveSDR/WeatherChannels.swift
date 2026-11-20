@@ -24,6 +24,7 @@ enum ReceiverMode: String, CaseIterable, Identifiable, Sendable, Codable {
     case cbAM = "CB AM"
     case broadcastAM = "Broadcast AM"
     case aviationAM = "Aviation AM"
+    case aviationHF = "HF Aviation USB"
     case amateurFM = "Amateur FM"
     case amateurUSB = "Amateur USB"
     case amateurLSB = "Amateur LSB"
@@ -38,7 +39,7 @@ enum ReceiverMode: String, CaseIterable, Identifiable, Sendable, Codable {
     }
     var sideband: ReceiverSideband? {
         switch self {
-        case .amateurUSB: .upper
+        case .amateurUSB, .aviationHF: .upper
         case .amateurLSB: .lower
         default: nil
         }
@@ -85,7 +86,7 @@ enum ReceiverMode: String, CaseIterable, Identifiable, Sendable, Codable {
         switch self {
         case .broadcastFM, .hdRadio: 200_000
         case .broadcastAM, .cbAM: 10_000
-        case .amateurUSB, .amateurLSB: 100
+        case .amateurUSB, .amateurLSB, .aviationHF: 100
         case .amateurAM: 1_000
         case .railroadFM, .aviationAM, .weather: 25_000
         default: 12_500

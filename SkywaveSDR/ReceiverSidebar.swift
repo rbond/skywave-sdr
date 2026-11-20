@@ -1,0 +1,155 @@
+import SwiftUI
+
+/// Navigation does not observe receiver samples, gain telemetry or live plot frames.
+struct ReceiverSidebar: View, Equatable {
+    @Environment(\.openWindow) private var openWindow
+    @State private var collapsedSidebarSections: Set<String> = []
+    static func == (lhs: Self, rhs: Self) -> Bool { true }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                sidebarSection("WORKSPACE") {
+                    Label("Receiver Desk", systemImage: "waveform")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(8)
+                        .background(.cyan.opacity(0.13), in: RoundedRectangle(cornerRadius: 7))
+                        .foregroundStyle(.cyan)
+                        .accessibilityAddTraits(.isSelected)
+                        .padding(.bottom, 8)
+                    shortcut("Receiver Setup", icon: "cable.connector", window: "receiver-setup")
+                    shortcut("Local Listening Guide", icon: "map", window: "listening-guide")
+                    shortcut("Transmission Inbox", icon: "tray", window: "transmission-inbox")
+                    shortcut("Activity Calendar", icon: "calendar", window: "activity-calendar")
+                }
+
+                sidebarSection("Scan") {
+                    shortcut("Broadcast FM", icon: "magnifyingglass", window: "fm-scan")
+                    shortcut("Broadcast AM", icon: "magnifyingglass", window: "am-scan")
+                    shortcut("Scan My Pins", icon: "pin.circle", window: "scan-pins")
+                    shortcut("Antenna A/B Test", icon: "antenna.radiowaves.left.and.right", window: "antenna-test")
+                }
+
+                sidebarSection("Weather") {
+                    shortcut("NOAA Weather Radio", icon: "cloud.bolt.rain", window: "noaa-wx")
+                    shortcut("Aviation WX", icon: "airplane", window: "aviation-wx")
+                    shortcut("HD Weather", icon: "cloud.rain", window: "hd-weather")
+                    shortcut("GOES Satellite Weather", icon: "globe.americas.fill", window: "goes-weather")
+                    shortcut("Backyard Sensors", icon: "thermometer.medium", window: "weather-sensors")
+                    shortcut("Marine Warning Inbox", icon: "envelope", window: "navtex-inbox")
+                    shortcut("Weather Balloon Tracker", icon: "balloon", window: "balloon-tracker")
+                    shortcut("Cockpit Weather", icon: "cloud.rain", window: "uat-weather")
+                    shortcut("Shortwave Weather Fax", icon: "photo.on.rectangle", window: "weather-fax")
+                }
+
+                sidebarSection("Positioning") {
+                    shortcut("Live Aircraft Map", icon: "airplane", window: "aircraft-map")
+                    shortcut("ACARS Inbox", icon: "envelope", window: "acars-inbox")
+                    shortcut("Live Ship Map", icon: "sailboat", window: "ais-map")
+                    shortcut("Local APRS Map", icon: "antenna.radiowaves.left.and.right", window: "aprs-map")
+                    shortcut("Aircraft Data Inbox", icon: "envelope", window: "vdl-inbox")
+                    shortcut("GNSS Lab", icon: "location.north.line", window: "gps-lab")
+                }
+
+                sidebarSection("Channel Lists") {
+                    shortcut("HF Aviation", icon: "airplane.circle", window: "hf-aviation")
+                    #if !SKYWAVE_WITHOUT_ATSC
+                    shortcut("Broadcast TV", icon: "tv", window: "broadcast-tv")
+                    #endif
+                    shortcut("CB Radio", icon: "radio", window: "cb-radio")
+                    shortcut("GMRS", icon: "radio", window: "gmrs-radio")
+                    shortcut("FRS", icon: "radio", window: "frs-radio")
+                    shortcut("MURS", icon: "radio", window: "murs-radio")
+                    shortcut("Railroad", icon: "tram", window: "railroad-radio")
+                    shortcut("Marine VHF", icon: "radio", window: "marine-vhf")
+                    shortcut("Amateur Radio", icon: "antenna.radiowaves.left.and.right", window: "amateur-radio")
+                    shortcut("Amateur RTTY", icon: "text.alignleft", window: "rtty")
+                    shortcut("Shortwave Guide", icon: "radio", window: "shortwave-guide")
+                    shortcut("Digital Voice Hotspot", icon: "dot.radiowaves.left.and.right", window: "digital-voice-hotspot")
+                    shortcut("Meshtastic Explorer", icon: "point.3.connected.trianglepath.dotted", window: "meshtastic-explorer")
+                    shortcut("Wi-Fi", icon: "wifi", window: "wifi")
+                    shortcut("Bluetooth", icon: "antenna.radiowaves.left.and.right", window: "bluetooth")
+                }
+
+                sidebarSection("Nearby") {
+                    shortcut("FCC Radio Listings", icon: "location", window: "nearby-radio")
+                    shortcut("Amateur Repeaters", icon: "antenna.radiowaves.left.and.right", window: "nearby-repeaters")
+                }
+
+                sidebarSection("Spectrum") {
+                    shortcut("U.S. Allocations", icon: "chart.bar.xaxis", window: "us-spectrum-chart")
+                    shortcut("ARRL Band Chart", icon: "antenna.radiowaves.left.and.right", window: "arrl-spectrum-chart")
+                    shortcut("RF Band Guide", icon: "chart.bar.xaxis", window: "rf-band-guide")
+                    shortcut("Cellular Explorer", icon: "cellularbars", window: "cellular-explorer")
+                }
+
+                sidebarSection("Space Weather") {
+                    shortcut("Space Weather Now", icon: "sun.max", window: "space-weather")
+                    shortcut("WSPR Propagation Map", icon: "globe.americas", window: "wspr")
+                    shortcut("Digital Modes Activity Map", icon: "globe.americas", window: "ft-activity")
+                }
+
+                sidebarSection("Emcom") {
+                    shortcut("Emergency Frequencies", icon: "cross.case", window: "emergency-frequencies")
+                }
+
+                sidebarSection("FCC and Radio News") {
+                    shortcut("FCC Daily Digest", icon: "building.columns", window: "fcc-news")
+                    shortcut("ARRL News", icon: "newspaper", window: "arrl-news")
+                }
+
+                sidebarSection("Software Credits") {
+                    shortcut("Behind the Signal", icon: "waveform.path", window: "radio-software-credits")
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(width: 192)
+        .background(.regularMaterial)
+    }
+
+    private func sidebarSection<Content: View>(_ title: String, icon: String? = nil,
+                                               @ViewBuilder content: () -> Content) -> some View {
+        let expanded = !collapsedSidebarSections.contains(title)
+        return VStack(alignment: .leading, spacing: 4) {
+            Button {
+                if expanded { collapsedSidebarSections.insert(title) }
+                else { collapsedSidebarSections.remove(title) }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .frame(width: 10)
+                        .accessibilityHidden(true)
+                    if let icon { Label(title, systemImage: icon) }
+                    else { Text(title).fontWeight(.semibold) }
+                    Spacer(minLength: 0)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.vertical, 3)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(title)
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+            .accessibilityAddTraits(.isHeader)
+            if expanded { content() }
+        }
+    }
+
+    private func shortcut(_ title: String, icon: String, window: String) -> some View {
+        Button { openWindow(id: window) } label: {
+            Label(title, systemImage: icon)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .help("Open \(title)")
+    }
+
+}

@@ -35,14 +35,17 @@ struct FTActivityView: View {
     @State private var camera = MapCameraPosition.automatic
     @State private var selection: String?
     @State private var wideGraphExpanded = true
-    @State private var spectrumInput: FTAudioSpectrum?
-    @State private var spectrumHistory: [FTAudioSpectrumFrame] = []
-    @State private var spectrumTrace = ReceiverSpectrumTrace()
-    @State private var cpuMeter = ProcessCPUMeter()
+    // Only graph subviews observe its frequent updates, not the controls/map/decode list.
+    @State private var graph: FTActivityGraphModel
     @State private var audioMonitor: FTAudioMonitor?
     @State private var audioError: String?
-    private let spectrumTimer = Timer.publish(every: 0.2, on: .main, in: .common).autoconnect()
     private static let utcClock = WSPRSpot.utcFormatter("HH:mm:ss 'UTC'")
+
+    init(session: RadioSession, initialDecodes: [FTDecode] = [], graph: FTActivityGraphModel? = nil) {
+        self.session = session
+        self._messages = State(initialValue: initialDecodes)
+        self._graph = State(initialValue: graph ?? FTActivityGraphModel())
+    }
 
     private var frequency: UInt32? {
         if preset != 0 { return preset }
@@ -60,7 +63,6 @@ struct FTActivityView: View {
     }
     private var listening: Bool { usesKenwood ? kenwoodInput.active : session.receiverActivities.contains(.ftDigital) }
     private var assignedReceiver: RadioDevice? { session.assignedReceiver(for: .ftDigital) }
-    private var liveSnapshot: RadioSnapshot? { !usesKenwood && listening ? session.snapshot(for: .ftDigital) : nil }
     private var device: RadioDevice? {
         guard !usesKenwood, let frequency else { return nil }
         return session.receiverForDigitalReception(.ftDigital, frequency: frequency, mode: .amateurUSB,
@@ -77,11 +79,13 @@ struct FTActivityView: View {
         return session.availableReceivers.contains { $0.family == .sdrplay }
     }
 
-    private var markers: [FTDecode] {
+    private var markers: [FTActivityMapMarker] {
         var seen = Set<String>()
-        return messages.filter { spot in
-            guard let station = spot.station, let locator = spot.locator else { return false }
-            return seen.insert("\(station)|\(locator)").inserted
+        return messages.compactMap { spot in
+            guard let station = spot.station, let locator = spot.locator,
+                  seen.insert("\(station)|\(locator)").inserted, let grid = WSPRGrid(locator) else { return nil }
+            return FTActivityMapMarker(id: spot.id, station: station, latitude: grid.latitude,
+                                       longitude: grid.longitude, mode: spot.mode)
         }
     }
 
@@ -114,18 +118,13 @@ struct FTActivityView: View {
         }
         .onChange(of: frequency) { _, _ in resetGraph() }
         .onChange(of: inputSource) { _, _ in resetGraph(); status = nil }
-        .onChange(of: spectrumSmoothing) { _, smoothing in
-            spectrumTrace = ReceiverSpectrumTrace()
-            if let last = spectrumHistory.last { spectrumTrace.update(last.levels, smoothing: smoothing) }
-        }
         .onChange(of: listening) { _, listening in
             if !listening {
                 liveRun = nil
-                spectrumInput = nil
+                graph.input = nil
                 stopAudioMonitoring()
             }
         }
-        .onReceive(spectrumTimer) { _ in updateGraph() }
         .onDisappear { stop() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in stop() }
     }
@@ -171,14 +170,14 @@ struct FTActivityView: View {
     }
 
     private var spectrumToolbar: some View {
-        let receiver = liveSnapshot
-        let dial = usesKenwood ? kenwoodInput.frequency : receiver.flatMap { $0.running && $0.tunedFrequency > 0 ? $0.tunedFrequency : nil }
-        return SpectrumToolbar(title: "Wide Graph", expanded: $wideGraphExpanded, spectrumRange: $spectrumRange,
-                               spectrumSmoothing: $spectrumSmoothing) {
-            SpectrumReadouts(frequencyLabel: dial.map { String(format: "%.4f MHz USB", Double($0) / 1_000_000) },
-                             noiseFloor: spectrumTrace.noiseFloor,
-                             rfOverload: dial == nil ? nil : receiver?.rfOverload, cpuCores: cpuMeter.cores,
-                             overloadLabel: assignedReceiver?.family == .rtlSDR ? "I/Q clipping" : "RF overload")
+        FTActivityGraphToolbar(graph: graph, expanded: $wideGraphExpanded, range: $spectrumRange,
+                               smoothing: $spectrumSmoothing,
+                               overloadLabel: assignedReceiver?.family == .rtlSDR ? "I/Q clipping" : "RF overload") {
+            if usesKenwood { return FTGraphReceiverReadout(frequency: kenwoodInput.frequency) }
+            guard listening else { return FTGraphReceiverReadout() }
+            let snapshot = session.snapshot(for: .ftDigital)
+            return FTGraphReceiverReadout(frequency: snapshot.running && snapshot.tunedFrequency > 0 ? snapshot.tunedFrequency : nil,
+                                           overload: snapshot.rfOverload)
         }
     }
 
@@ -186,9 +185,7 @@ struct FTActivityView: View {
         if wideGraphExpanded {
             VSplitView {
                 let selected = messages.first { $0.id == selection && $0.frequency == frequency && $0.mode == mode }
-                let levels = spectrumRange.limits(noiseFloor: spectrumTrace.noiseFloor, peak: spectrumTrace.bins.max())
-                FTWideGraph(trace: spectrumTrace, levels: levels, history: spectrumHistory, selected: selected,
-                            period: period, listening: listening)
+                FTActivityGraphPlot(graph: graph, range: spectrumRange, selected: selected, period: period, listening: listening)
                     .frame(minHeight: 210, idealHeight: 220)
                 mapAndDecodes.frame(minHeight: 225)
             }
@@ -202,28 +199,12 @@ struct FTActivityView: View {
     }
 
     private var mapAndDecodes: some View {
-        HSplitView {
-            map.frame(minWidth: 430)
-            decodePane.frame(minWidth: 315, idealWidth: 350)
-        }
-    }
-
-    private func updateGraph() {
-        cpuMeter.update()
-        guard let frames = spectrumInput?.drain(), !frames.isEmpty else { return }
-        for frame in frames {
-            if let previous = spectrumHistory.last, frame.end <= previous.end { resetGraph() }
-            spectrumTrace.update(frame.levels, smoothing: spectrumSmoothing)
-            spectrumHistory.append(frame)
-        }
-        if spectrumHistory.count > FTAudioSpectrumFrame.historyDepth {
-            spectrumHistory.removeFirst(spectrumHistory.count - FTAudioSpectrumFrame.historyDepth)
-        }
+        FTActivityResultsView(messages: messages, markers: markers, receiverGrid: receiverGrid,
+                              camera: $camera, selection: $selection).equatable()
     }
 
     private func resetGraph() {
-        spectrumTrace = ReceiverSpectrumTrace()
-        spectrumHistory.removeAll(keepingCapacity: true)
+        graph.reset()
     }
 
     private var receiverStatus: String {
@@ -334,53 +315,6 @@ struct FTActivityView: View {
         .font(.callout)
     }
 
-    private var map: some View {
-        Map(position: $camera, selection: $selection) {
-            ForEach(markers) { spot in
-                if let station = spot.station, let locator = spot.locator, let grid = WSPRGrid(locator) {
-                    Marker(station, coordinate: CLLocationCoordinate2D(latitude: grid.latitude, longitude: grid.longitude))
-                        .tint(spot.mode == .ft8 ? .teal : .indigo)
-                        .tag(spot.id)
-                }
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-    }
-
-    private var decodePane: some View {
-        let selected = messages.first { $0.id == selection }
-        return ZStack {
-            recentDecodes
-                .opacity(selected == nil ? 1 : 0)
-                .disabled(selected != nil)
-                .accessibilityHidden(selected != nil)
-            if let selected {
-                FTDecodeDetailsView(decode: selected, receiverGrid: receiverGrid) { selection = nil }
-            }
-        }
-    }
-
-    private var recentDecodes: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Recent Decodes · \(messages.count)").font(.headline)
-            List(messages, selection: $selection) { spot in
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(spot.message).font(.callout.monospaced()).textSelection(.enabled)
-                    Text("\(Self.utcClock.string(from: spot.time)) · \(spot.mode.rawValue) · \(spot.snr) dB · \(spot.audioOffset.formatted(.number.sign(strategy: .always(includingZero: false)))) Hz")
-                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                }
-                .padding(.vertical, 3)
-                .tag(spot.id)
-            }
-            .overlay {
-                if messages.isEmpty {
-                    ContentUnavailableView("No Decodes Yet", systemImage: "waveform.path",
-                                           description: Text("Start listening and wait for a full UTC slot."))
-                }
-            }
-        }
-    }
-
     private func chooseDecoder() {
         let panel = NSOpenPanel()
         let helper = mode == .wspr ? "wsprd" : "jt9"
@@ -459,7 +393,7 @@ struct FTActivityView: View {
             guard session.startFTListening(frequency: frequency, receiverID: receiverID, antenna: antenna, onAudio: receiveAudio) else { return }
         }
         resetGraph()
-        spectrumInput = spectrum
+        graph.input = spectrum
         audioError = nil
         audioMonitor = monitor
         updateAudioMonitor()
@@ -485,7 +419,7 @@ struct FTActivityView: View {
 
     private func stop() {
         liveRun = nil
-        spectrumInput = nil
+        graph.input = nil
         stopAudioMonitoring()
         if usesKenwood { kenwoodInput.stop() } else { session.stopFTListening() }
     }

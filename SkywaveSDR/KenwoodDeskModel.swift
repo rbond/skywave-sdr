@@ -66,7 +66,7 @@ final class KenwoodDeskModel: ObservableObject {
             return
         }
         status = "Opening Kenwood Band B; temporary receiver settings will be restored on Stop…"
-        SkywaveLog.event(.receiver, "Kenwood Receiver Desk opening native USB control and AF audio.")
+        SkywaveLog.event(.receiver, "Kenwood \(useOwner.rawValue) opening native USB control and \(output.label) audio.")
         let run = UUID(); token = run
         let discover = discover, connect = connect, commands = commands
         let task = Task.detached(priority: .utility) { [weak self] in
@@ -96,7 +96,7 @@ final class KenwoodDeskModel: ObservableObject {
                             self.input = input; self.listening = true
                             KenwoodUseMonitor.shared.update(self.useID, phase: .connected)
                             self.status = "Receiving Band B · Kenwood USB \(output.label) · 48 kHz mono"
-                            SkywaveLog.event(.receiver, "Kenwood Receiver Desk USB audio started (48 kHz mono).")
+                            SkywaveLog.event(.receiver, "Kenwood \(useOwner.rawValue) USB \(output.label) audio started (48 kHz mono).")
                         } catch {
                             self.audioFailure = error.localizedDescription
                             self.worker?.cancel()
@@ -119,10 +119,10 @@ final class KenwoodDeskModel: ObservableObject {
                 if let audioFailure { fail(audioFailure) }
                 else {
                     status = "Stopped; original radio settings restored."
-                    SkywaveLog.event(.receiver, "Kenwood Receiver Desk stopped; original radio settings restored.")
+                    SkywaveLog.event(.receiver, "Kenwood \(useOwner.rawValue) stopped; original radio settings restored.")
                 }
             } catch {
-                SkywaveLog.failure(.receiver, "Kenwood Receiver Desk failed.", error)
+                SkywaveLog.failure(.receiver, "Kenwood \(useOwner.rawValue) failed.", error)
                 var message = error.localizedDescription
                 if let serial = error as? SerialPacketError, case .system(_, let code) = serial, code == EBUSY {
                     message += " Stop the other Kenwood session (Receiver Desk, APRS, GNSS or digital reception) before connecting."

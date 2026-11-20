@@ -299,13 +299,23 @@ final class KenwoodControlSession: @unchecked Sendable {
             while true {
                 try Task<Never, Never>.checkCancellation()
                 if let command = commands.next() { try deskCommand(command) }
-                guard Self.scalar(try query("IO"), prefix: "IO") == output.rawValue else {
+                let currentOutput: Int = try monitoredValue("IO", label: "USB output mode") { response in
+                    Self.scalar(response, prefix: "IO").flatMap { (0...2).contains($0) ? $0 : nil }
+                }
+                guard currentOutput == output.rawValue else {
                     throw KenwoodControlError.message("The Kenwood USB output mode changed. Reception stopped to avoid decoding the wrong signal.")
                 }
-                guard let frequency = Self.bandValue(try query("FQ 1"), prefix: "FQ", band: .b).flatMap(UInt32.init),
-                      let mode = Self.bandValue(try query("MD 1"), prefix: "MD", band: .b).flatMap(Int.init),
-                      let memory = Self.bandValue(try query("VM 1"), prefix: "VM", band: .b).flatMap(Int.init) else {
-                    throw KenwoodControlError.message("The radio stopped reporting Receiver Desk settings.")
+                let frequency: UInt32 = try monitoredValue("FQ 1", label: "Band B frequency") { response in
+                    Self.bandValue(response, prefix: "FQ", band: .b).flatMap(UInt32.init)
+                        .flatMap { (100_000...524_000_000).contains($0) ? $0 : nil }
+                }
+                let mode: Int = try monitoredValue("MD 1", label: "Band B modulation") { response in
+                    Self.bandValue(response, prefix: "MD", band: .b).flatMap(Int.init)
+                        .flatMap { (0...9).contains($0) ? $0 : nil }
+                }
+                let memory: Int = try monitoredValue("VM 1", label: "Band B VFO/memory state") { response in
+                    Self.bandValue(response, prefix: "VM", band: .b).flatMap(Int.init)
+                        .flatMap { (0...3).contains($0) ? $0 : nil }
                 }
                 let squelch = Self.bandValue(try query("SQ 1"), prefix: "SQ", band: .b).flatMap(Int.init)
                 if ContinuousClock.now >= nextBatteryRead {
@@ -317,6 +327,23 @@ final class KenwoodControlSession: @unchecked Sendable {
                 try pauseBeforeRetry()
             }
         }
+    }
+
+    /// Retry only idempotent live readbacks. A valid changed setting is returned
+    /// immediately so the owner can stop instead of decoding a different signal.
+    private func monitoredValue<T>(_ command: String, label: String, parse: (String?) -> T?) throws -> T {
+        for attempt in 0..<3 {
+            if let value = parse(try query(command)) {
+                if attempt > 0 { SkywaveLog.event(.receiver, "Kenwood read-only \(command) monitor recovered after \(attempt) retries.") }
+                return value
+            }
+            if attempt < 2 {
+                SkywaveLog.event(.receiver, "Kenwood read-only \(command) monitor response missing or invalid; retry \(attempt + 1)/2.", level: .warning)
+                try pauseBeforeRetry()
+            }
+        }
+        SkywaveLog.event(.receiver, "Kenwood read-only \(command) monitor failed after 3 checks; stopping reception.", level: .error)
+        throw KenwoodControlError.message("The radio stopped reporting its \(label) after 3 read-only checks. Reception stopped; check the USB connection and start again.")
     }
 
     private func deskCommand(_ command: KenwoodDeskCommand) throws {

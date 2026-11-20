@@ -58,6 +58,7 @@ struct WaterfallViewport {
         case .adsb: [1_089_000_000...1_091_000_000]
         case .ais: [161_962_500...162_037_500]
         case .aviationAM: [118_000_000...137_000_000]
+        case .aviationHF: [(tuned - 50_000)...(tuned + 50_000)]
         // Public safety frequencies are assigned individually. Limit the view to the receiver's channel.
         case .publicSafetyFM: [(tuned - 6_250)...(tuned + 6_250)]
         case .publicSafetyWideFM: [(tuned - 10_000)...(tuned + 10_000)]

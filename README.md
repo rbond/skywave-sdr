@@ -6,6 +6,14 @@ Project checkpoints and bookmarked future features are in [PROGRESS.md](PROGRESS
 
 ## Current preview
 
+Receiver displays keep high-rate graph and signal updates separate from navigation, maps and inboxes. Digital Modes retains its display timer across receiver-status updates, and Receiver Desk's RF waterfall caches colored history rows instead of rebuilding thousands of drawing commands for each frame. Busy receiver status, frequency, gain and overload readouts continue updating through the owning stream. A three-radio standalone burn-in passed 45 minutes; an earlier Xcode-launched MapKit render-queue hang remains under investigation, so this is not a claim that every intermittent hang is resolved.
+
+**Channel Lists → HF Aviation** opens a worldwide HF voice and VOLMET directory: 15 regions, 279 listings, a clickable region-marker map, service/network/search filters and per-channel **Tune** buttons. Browsing never tunes. Each listing distinguishes regional allocations from named station listings, links its official source/edition, and shows published hours or UTC broadcast slots where verified. The bundled frequency snapshot and original schematic world overview work offline. The overview stays fixed while browsing; markers are approximate locations, not operational boundaries or reception predictions. The initial sources were checked on November 20, 2026; older source editions are shown explicitly and the directory does not claim live frequency availability.
+
+Choose an SDR or **Kenwood USB audio**. Tune selects upper sideband automatically. SDR gain is saved per radio under this feature, separate from APRS, Digital Modes, WSPR and Receiver Desk; SDRplay includes LNA, IF gain and High-Z input support below 30 MHz. The Kenwood uses Band B USB AF and restores temporary radio settings on Stop. An HF-capable receiver and antenna are required; the RTL-SDR Blog V4 supports this frequency range. Busy radios stay with their owning windows, and an explicit confirmation protects ordinary desk playback when it must be interrupted. Stop/window close releases only this feature's session. Receiver Desk mirrors HF frequency, receive state, signal plots and an **Open HF Aviation** button. The HF window shows RF I/Q plots for an SDR and a correctly labeled 0–24 kHz audio plot for Kenwood AF. No new decoder package or Windows runtime is added.
+
+Kenwood live audio sessions retry missing or invalid read-only output/frequency/mode/VFO monitor replies up to three checks. A single missed reply no longer ends a healthy audio session. Persistent control loss still stops and restores the radio, and a valid changed frequency, modulation, VFO or output mode is acted on immediately. Diagnostics name the owning feature and failed command without recording raw replies or packets; support-file records include the process ID. Simulated checks can set an absolute `SKYWAVE_TEST_LOG_DIRECTORY` to keep their events separate from the installed app's log.
+
 - RTL-SDR discovery and direct USB reception using the libraries in the app bundle.
 - Frequency entry in MHz, automatic gain, 2.048 MS/s acquisition.
 - Windowed 1024-point complex FFT, relative dBFS spectrum and scrolling waterfall.
@@ -120,7 +128,7 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -project Sky
 
 Build output stays in `.build/Xcode`. The existing Package.swift builds the earlier command-line hardware probe only.
 
-Build both Apple Silicon installer editions with `Tools/package_skywave.sh --both 0.5.6 16`. This uses the staged decoder runtimes described in the script and writes the with-ATSC and without-ATSC DMGs to `.build/releases`. The packaged app and installation notes record the source commit, version, and build number. Packages target macOS 27.2 and use a local ad-hoc signature.
+Build both Apple Silicon installer editions with `Tools/package_skywave.sh --both 0.5.6 50`. This uses the staged decoder runtimes described in the script and writes the with-ATSC and without-ATSC DMGs to `.build/releases`. The packaged app and installation notes record the source commit, version, and build number. Packages target macOS 27.2 and use a local ad-hoc signature.
 
 ## Kenwood receiver in Receiver Desk
 

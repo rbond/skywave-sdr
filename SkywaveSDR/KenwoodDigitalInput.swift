@@ -7,18 +7,18 @@ enum DigitalReceiverSource: String, CaseIterable, Identifiable {
 }
 
 enum KenwoodDigitalOwner: String {
-    case digitalModes, wspr, noaaWeather, aviationWeather, ais
+    case digitalModes, wspr, noaaWeather, aviationWeather, hfAviation, ais
     var title: String {
-        switch self { case .digitalModes: "Digital Modes"; case .wspr: "WSPR reception"; case .noaaWeather: "NOAA Weather Radio"; case .aviationWeather: "Aviation WX"; case .ais: "Live Ship Map" }
+        switch self { case .digitalModes: "Digital Modes"; case .wspr: "WSPR reception"; case .noaaWeather: "NOAA Weather Radio"; case .aviationWeather: "Aviation WX"; case .hfAviation: "HF Aviation"; case .ais: "Live Ship Map" }
     }
     var windowID: String {
-        switch self { case .digitalModes: "ft-activity"; case .wspr: "wspr"; case .noaaWeather: "noaa-wx"; case .aviationWeather: "aviation-wx"; case .ais: "ais-map" }
+        switch self { case .digitalModes: "ft-activity"; case .wspr: "wspr"; case .noaaWeather: "noaa-wx"; case .aviationWeather: "aviation-wx"; case .hfAviation: "hf-aviation"; case .ais: "ais-map" }
     }
     var openLabel: String {
-        switch self { case .digitalModes: "Open Digital Modes"; case .wspr: "Open WSPR Map"; case .noaaWeather: "Open NOAA Weather"; case .aviationWeather: "Open Aviation WX"; case .ais: "Open Ship Map" }
+        switch self { case .digitalModes: "Open Digital Modes"; case .wspr: "Open WSPR Map"; case .noaaWeather: "Open NOAA Weather"; case .aviationWeather: "Open Aviation WX"; case .hfAviation: "Open HF Aviation"; case .ais: "Open Ship Map" }
     }
     var useOwner: KenwoodUseOwner {
-        switch self { case .digitalModes: .digitalModes; case .wspr: .wspr; case .noaaWeather: .noaaWeather; case .aviationWeather: .aviationWeather; case .ais: .ais }
+        switch self { case .digitalModes: .digitalModes; case .wspr: .wspr; case .noaaWeather: .noaaWeather; case .aviationWeather: .aviationWeather; case .hfAviation: .hfAviation; case .ais: .ais }
     }
 }
 
@@ -198,11 +198,12 @@ final class KenwoodDigitalInput: ObservableObject {
                 if model.listening, !stopping {
                     session.kenwoodDigitalSignal.update(id: id, audioID: audioID, audio: model.audioState)
                 }
-                if let state = model.receiverState {
+                if !stopping, let state = model.receiverState {
                     if state.frequency != requested || state.mode != receiveMode.rawValue || state.memoryMode != 0 {
                         failure = "The Kenwood tuning changed. Reception stopped to avoid labeling decodes with the wrong frequency."
+                        SkywaveLog.event(.receiver, "Kenwood \(owner.title) stopped: verified tuning, modulation or VFO state changed.", level: .warning)
                         stop()
-                    } else { frequency = state.frequency }
+                    } else if frequency != state.frequency { frequency = state.frequency }
                 }
                 if model.listening {
                     if openedAt == nil { openedAt = .now }
@@ -212,12 +213,17 @@ final class KenwoodDigitalInput: ObservableObject {
                     let reference = lastAudio ?? openedAt!
                     if !stopping, reference.duration(to: .now) > .seconds(lastAudio == nil ? 5 : 3) {
                         failure = "Kenwood USB audio stopped delivering samples. Check the USB connection and start again."
+                        SkywaveLog.event(.receiver, "Kenwood \(owner.title) stopped: USB audio sample delivery timed out.", level: .error)
                         stop()
                     }
                 }
-                receiving = !stopping && frequency != nil && lastAudio != nil
-                status = failure ?? (stopping ? "Stopping Kenwood audio and restoring the radio…"
+                let nextReceiving = !stopping && frequency != nil && lastAudio != nil
+                if receiving != nextReceiving { receiving = nextReceiving }
+                let nextStatus = failure ?? (stopping ? "Stopping Kenwood audio and restoring the radio…"
                     : receiving ? "Receiving \(mode) · Band B \(receiveMode.label) · 48 kHz Kenwood \(output.label)" : model.status)
+                // Audio previews have their own publisher. Repeating unchanged connection
+                // state here invalidates every owning window at the audio polling rate.
+                if status != nextStatus { status = nextStatus }
                 session.updateKenwoodDigitalActivity(.init(id: id, owner: owner, mode: mode, portID: portID,
                                                           receiving: receiving, stopping: stopping, frequency: frequency, status: status, modulation: receiveMode, output: output))
                 try? await Task.sleep(for: .milliseconds(200))

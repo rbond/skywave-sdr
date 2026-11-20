@@ -46,6 +46,20 @@ struct ReceiverSignalPreview: Equatable, Sendable {
     let sampleRate: UInt32
 }
 
+/// Signal frames and hardware telemetry are consumed by receiver displays, not
+/// by every map, inbox and the app's window/scene graph.
+@MainActor final class ExternalReceiverTelemetry: ObservableObject {
+    @Published private(set) var activities: [String: ExternalReceiverActivity] = [:]
+    func update(_ activity: ExternalReceiverActivity, for owner: String) {
+        guard activities[owner] != activity else { return }
+        activities[owner] = activity
+    }
+    func remove(_ owner: String) {
+        guard activities[owner] != nil else { return }
+        activities.removeValue(forKey: owner)
+    }
+}
+
 struct FMScanResult: Identifiable {
     let id: UInt32
     var margin: Float
@@ -116,6 +130,7 @@ final class RadioSession: ObservableObject {
     @Published private var ftGainSettings: [String: ReceiverGainSettings] = [:]
     @Published private var wsprGainSettings: [String: ReceiverGainSettings] = [:]
     @Published private var aprsGainSettings: [String: ReceiverGainSettings] = [:]
+    @Published private var hfAviationGainSettings: [String: ReceiverGainSettings] = [:]
 
     var activeProfile: LocationProfile? { locationProfiles.first { $0.id == activeProfileID } }
 
@@ -124,6 +139,10 @@ final class RadioSession: ObservableObject {
         self.radio = radio
         self.backgroundRadio = backgroundRadio ?? (radio as? ReceiverRadio)?.independentReceiver()
         self.preferences = preferences
+        if let data = preferences.data(forKey: "HFAviationReceiverGains"),
+           let saved = try? JSONDecoder().decode([String: ReceiverGainSettings].self, from: data) {
+            hfAviationGainSettings = saved
+        }
         if let data = preferences.data(forKey: "APRSReceiverGainSettings"),
            let saved = try? JSONDecoder().decode([String: ReceiverGainSettings].self, from: data) {
             aprsGainSettings = saved
@@ -524,8 +543,14 @@ final class RadioSession: ObservableObject {
         return (88_100_000...107_900_000).contains(value) ? UInt32(value):nil
     }()
     private var task: Task<Void,Never>?
-    @Published private(set) var externalReceiverReservations: [ExternalReceiverReservation] = [] {
-        didSet { if !scanning { restoreDeskPlayback = true } }
+    let externalReceiverTelemetry = ExternalReceiverTelemetry()
+    @Published private var externalReceiverLeases: [ExternalReceiverReservation] = []
+    var externalReceiverReservations: [ExternalReceiverReservation] {
+        externalReceiverLeases.map { lease in
+            var current = lease
+            current.activity = externalReceiverTelemetry.activities[lease.name] ?? lease.activity
+            return current
+        }
     }
     // Foreground summaries keep the desk readout tied to its own receiver.
     var foregroundExternalReceiver: ExternalReceiverReservation? {
@@ -569,7 +594,8 @@ final class RadioSession: ObservableObject {
                                                                           compatible: compatible) else { return false }
         let saved = radio.settings()
         let foreground = device.id == listeningReceiver?.id
-        externalReceiverReservations.append(.init(name: name, device: device,
+        if !scanning { restoreDeskPlayback = true }
+        externalReceiverLeases.append(.init(name: name, device: device,
                                                   usesListeningReceiver: foreground, frequency: frequency))
         externalReceiverRestores[name] = { [radio] in
             guard foreground, saved.running else { return }
@@ -591,20 +617,27 @@ final class RadioSession: ObservableObject {
     }
 
     func updateExternalReceiverFrequency(_ frequency: UInt32, for name: String) {
-        guard let index = externalReceiverReservations.firstIndex(where: { $0.name == name }) else { return }
-        externalReceiverReservations[index].frequency = frequency
+        guard let index = externalReceiverLeases.firstIndex(where: { $0.name == name }),
+              externalReceiverLeases[index].frequency != frequency else { return }
+        externalReceiverLeases[index].frequency = frequency
     }
 
     func updateExternalReceiverActivity(_ activity: ExternalReceiverActivity, for name: String) {
-        guard let index = externalReceiverReservations.firstIndex(where: { $0.name == name }),
-              externalReceiverReservations[index].activity != activity else { return }
-        externalReceiverReservations[index].activity = activity
+        guard let index = externalReceiverLeases.firstIndex(where: { $0.name == name }) else { return }
+        externalReceiverTelemetry.update(activity, for: name)
+        // Start/receive/failure/stop transitions still update availability and
+        // summaries everywhere. New FFT frames don't invalidate unrelated windows.
+        if externalReceiverLeases[index].activity?.state != activity.state {
+            var summary = activity; summary.signal = nil
+            externalReceiverLeases[index].activity = summary
+        }
     }
 
     func restoreAfterExternalReceiver(_ name: String) {
         guard let restore = externalReceiverRestores.removeValue(forKey: name) else { return }
         let shouldRestore = restoreDeskPlayback
-        externalReceiverReservations.removeAll { $0.name == name }
+        externalReceiverTelemetry.remove(name)
+        externalReceiverLeases.removeAll { $0.name == name }
         SkywaveLog.event(.decoder, "\(name) released its receiver.")
         if shouldRestore { restore() }
     }
@@ -619,6 +652,7 @@ final class RadioSession: ObservableObject {
     @Published private(set) var ftReceiverStatus = "Choose a mode and band, then start listening."
     @Published private(set) var noaaWeatherStatus = ""
     @Published private(set) var aviationWeatherStatus = "Choose an airport weather broadcast."
+    @Published private(set) var hfAviationStatus = "Choose a region and HF channel, then Tune."
     @Published private(set) var navtexReceiverStatus = "Start listening for NAVTEX broadcasts on 518 kHz."
     @Published private(set) var aisStatus = "Start tracking to listen on both AIS channels."
     @Published private(set) var aprsStatus = "Start listening for APRS packets on 144.390 MHz."
@@ -769,6 +803,37 @@ final class RadioSession: ObservableObject {
         await previous?.value
     }
 
+    @discardableResult
+    func startHFAviation(frequency: UInt32, station: String, receiverID: UInt32?, antenna: ReceiverAntenna) -> Bool {
+        guard (2_000_000...30_000_000).contains(frequency) else {
+            hfAviationStatus = "Choose a published HF aviation channel between 2 and 30 MHz."
+            return false
+        }
+        return startDigitalReception(.hfAviation, frequency: frequency, mode: .aviationHF,
+            status: \.hfAviationStatus, receiving: "Receiving \(station) · USB.", receiverID: receiverID, antenna: antenna, audible: true)
+    }
+
+    func stopHFAviation() { stopReception(.hfAviation) }
+
+    func stopHFAviationAndWait() async {
+        let previous = activeBand == .hfAviation ? task : concurrentReception?.band == .hfAviation ? concurrentTask : nil
+        stopHFAviation()
+        await previous?.value
+    }
+
+    func hfAviationGain(for receiver: RadioDevice) -> ReceiverGainSettings {
+        hfAviationGainSettings[receiver.identity] ?? ReceiverGainSettings()
+    }
+
+    func setHFAviationGain(_ gain: ReceiverGainSettings, for receiver: RadioDevice) {
+        hfAviationGainSettings[receiver.identity] = gain
+        if let data = try? JSONEncoder().encode(hfAviationGainSettings) { preferences.set(data, forKey: "HFAviationReceiverGains") }
+        if assignedReceiver(for: .hfAviation)?.id == receiver.id {
+            let receiverRadio = usesSpareReceiver(for: .hfAviation) ? backgroundRadio : radio
+            receiverRadio?.setServiceGain(gain)
+        }
+    }
+
     private func stopReception(_ band: ScanBand) {
         if activeBand == band { cancelScan() }
         else if concurrentReception?.band == band { concurrentTask?.cancel() }
@@ -827,6 +892,7 @@ final class RadioSession: ObservableObject {
         case .ftDigital: gain = ftGain(for: device)
         case .wspr: gain = wsprGain(for: device)
         case .aprs: gain = aprsGain(for: device)
+        case .hfAviation: gain = hfAviationGain(for: device)
         default: gain = nil
         }
         self[keyPath: status] = "Tuning the receiver…"
@@ -1754,7 +1820,7 @@ final class RadioSession: ObservableObject {
 }
 
 enum ScanBand: Hashable {
-    case fm, am, weather, pins, antenna, fullFM, cellular, aircraft, wspr, ftDigital, ais, navtex, aprs, weatherFax, rtty, meshtastic, aviationWeather
+    case fm, am, weather, pins, antenna, fullFM, cellular, aircraft, wspr, ftDigital, ais, navtex, aprs, weatherFax, rtty, meshtastic, aviationWeather, hfAviation
     case activity(ActivityService), channel(String), noaaWeather(Int)
 
     func canListenAlongside(_ other: ScanBand) -> Bool {
@@ -1763,7 +1829,7 @@ enum ScanBand: Hashable {
 
     var supportsIndependentReception: Bool {
         switch self {
-        case .aircraft, .wspr, .ftDigital, .ais, .navtex, .aprs, .weatherFax, .rtty, .meshtastic, .noaaWeather, .aviationWeather, .channel: true
+        case .aircraft, .wspr, .ftDigital, .ais, .navtex, .aprs, .weatherFax, .rtty, .meshtastic, .noaaWeather, .aviationWeather, .hfAviation, .channel: true
         default: false
         }
     }
@@ -1777,6 +1843,7 @@ enum ScanBand: Hashable {
         case .channel: "Channel reception"
         case .noaaWeather(let channel): "NOAA WX\(channel) reception"
         case .aviationWeather: "Aviation WX reception"
+        case .hfAviation: "HF Aviation reception"
         case .activity(let service): "\(service.rawValue) activity monitor"
         default: String(describing: self)
         }

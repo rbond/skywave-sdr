@@ -4,8 +4,10 @@ import Foundation
 final class DeskSamples: @unchecked Sendable {
  let lock = NSLock()
  var state: KenwoodDeskState?
- func update(_ value: KenwoodDeskState) { lock.withLock { state = value } }
+ var updates = 0
+ func update(_ value: KenwoodDeskState) { lock.withLock { state = value; updates += 1 } }
  func read() -> KenwoodDeskState? { lock.withLock { state } }
+ func count() -> Int { lock.withLock { updates } }
 }
 @main struct KenwoodDeskChecks {
  static func wait(_ condition: () -> Bool) async throws {
@@ -17,6 +19,7 @@ final class DeskSamples: @unchecked Sendable {
   try await checkBattery()
   try await checkProtocol()
   try await checkDigitalTuning()
+  try await checkReadbackRecovery()
   try await checkFailure()
   try await checkModel()
   try await checkModeSelection()
@@ -130,6 +133,37 @@ final class DeskSamples: @unchecked Sendable {
   ifTask.cancel(); do { try await ifTask.value; preconditionFailure() } catch {}
   precondition(intermediate.ifOutput == 1 && intermediate.controlBand == 1 && intermediate.dualBand == 1 && intermediate.closed)
   print("PASS: failed read-back restores the radio and memory-channel tuning is refused")
+ }
+ static func checkReadbackRecovery() async throws {
+  for command in ["IO", "FQ 1", "MD 1", "VM 1"] {
+   for missing in [1, 2] {
+    let radio = TestKenwoodTransport(), samples = DeskSamples()
+    let task = Task.detached { try await radio.session().receiverDesk(commands: KenwoodDeskCommands(), initialFrequency: 14_074_000) { samples.update($0) } }
+    try await wait { samples.read() != nil }
+    let count = samples.count()
+    radio.lock.withLock { radio.dropReplies[command] = missing }
+    try await wait { samples.count() > count + 2 && radio.lock.withLock { radio.dropReplies[command] == 0 } }
+    precondition(samples.read()?.frequency == 14_074_000 && samples.read()?.mode == 4 && !radio.closed)
+    task.cancel(); do { try await task.value; preconditionFailure() } catch is CancellationError {} catch { throw error }
+    precondition(radio.closed && radio.frequencies[1] == 433_000_000 && radio.modulations[1] == 0)
+   }
+   let radio = TestKenwoodTransport(), samples = DeskSamples()
+   let task = Task.detached { try await radio.session().receiverDesk(commands: KenwoodDeskCommands(), initialFrequency: 14_074_000) { samples.update($0) } }
+   try await wait { samples.read() != nil }
+   radio.lock.withLock { radio.dropReplies[command] = 3 }
+   do { try await task.value; preconditionFailure("Persistent readback loss was ignored") }
+   catch { precondition(error.localizedDescription.contains("3 read-only checks"), error.localizedDescription) }
+   precondition(radio.closed && radio.frequencies[1] == 433_000_000 && radio.modulations[1] == 0)
+  }
+  print("PASS: one/two missing IO/FQ/MD/VM monitor replies recover without retuning; three missing replies stop with command-specific diagnostics and restore the radio")
+  let radio = TestKenwoodTransport(), samples = DeskSamples()
+  let task = Task.detached { try await radio.session().receiverDesk(commands: KenwoodDeskCommands(), initialFrequency: 14_074_000) { samples.update($0) } }
+  try await wait { samples.read() != nil }
+  radio.lock.withLock { radio.modulations[1] = 7 }
+  try await wait { samples.read()?.mode == 7 }
+  task.cancel(); do { try await task.value; preconditionFailure() } catch is CancellationError {} catch { throw error }
+  precondition(radio.closed && radio.modulations[1] == 0)
+  print("PASS: a valid changed mode outside the audio picker reaches the owner immediately instead of being treated as a missing reply")
  }
  @MainActor static func checkModel() async throws {
   let port = SerialPacketPort(id: "test", name: "TH-D74", path: "/dev/test", isKenwood: true)

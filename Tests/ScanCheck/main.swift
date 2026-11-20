@@ -318,8 +318,8 @@ private struct QuietACARSBackend: IQReceiverBackend {
         radio.discover(); try await wait { !radio.snapshot().devices.isEmpty }
         let session = RadioSession(radio: radio, preferences: ProfilePreferences(), pinDatabaseURL: folder.appendingPathComponent("failed.sqlite"), transmissionFolder: folder.appendingPathComponent("failed-clips"))
         var falselyReceiving = false
-        let observation = session.$externalReceiverReservations.sink { reservations in
-            if reservations.first(where: { $0.name == "GNSS Lab" })?.activity?.state == .receiving { falselyReceiving = true }
+        let observation = session.externalReceiverTelemetry.$activities.sink { activities in
+            if activities["GNSS Lab"]?.state == .receiving { falselyReceiving = true }
         }
         let receiver = GPSSignalReceiver(); receiver.start(executable: helper, session: session, receiverID: rtl.id)
         try await wait { !receiver.busy }
@@ -413,6 +413,7 @@ private struct QuietACARSBackend: IQReceiverBackend {
                 let closing = await session.releaseForExternalReceiver("Close test", receiverID: desk.id)
                 precondition(closing)
                 session.receiverDeskClosed()
+                session.updateExternalReceiverActivity(.init(state: .receiving, frequencies: [101_100_000], detail: "Samples after desk close"), for: "Close test")
                 session.restoreAfterExternalReceiver("Close test")
                 precondition(!radio.running)
             }
@@ -1168,6 +1169,7 @@ private struct QuietACARSBackend: IQReceiverBackend {
             Reception(band: .rtty, frequency: 14_083_000, mode: .amateurUSB),
             Reception(band: .weatherFax, frequency: 6_338_600, mode: .amateurUSB),
             Reception(band: .aviationWeather, frequency: 128_125_000, mode: .aviationAM),
+            Reception(band: .hfAviation, frequency: 8_864_000, mode: .aviationHF),
             Reception(band: .meshtastic, frequency: 906_875_000, mode: .amateurFM),
             Reception(band: .channel("Independent check"), frequency: 462_562_500, mode: .gmrsFM),
             Reception(band: nil, frequency: 433_920_000, mode: .amateurFM)
@@ -1212,6 +1214,7 @@ private struct QuietACARSBackend: IQReceiverBackend {
                                 case .wspr: return session.startWSPRListening(frequency: reception.frequency, receiverID: id, antenna: .b) { _, _ in }
                                 case .noaaWeather: return session.startNOAAWeather(wx, receiverID: id, antenna: .b) { _, _ in }
                                 case .aviationWeather: return session.startAviationWeather(frequency: reception.frequency, station: "KRYY ATIS", receiverID: id, antenna: .b)
+                                case .hfAviation: return session.startHFAviation(frequency: reception.frequency, station: "Gander Radio", receiverID: id, antenna: .b)
                                 case .aprs: return session.startAPRSListening(receiverID: id, antenna: .b) { _, _ in }
                                 case .ais: session.startAISTracking(receiverID: id, antenna: .b)
                                 case .navtex: return session.startNAVTEXListening(receiverID: id, antenna: .b) { _, _ in }
@@ -1232,6 +1235,7 @@ private struct QuietACARSBackend: IQReceiverBackend {
                                 case .wspr: session.stopWSPRListening()
                                 case .noaaWeather: session.stopNOAAWeather(channelID: wx.id)
                                 case .aviationWeather: session.stopAviationWeather()
+                                case .hfAviation: session.stopHFAviation()
                                 case .aprs: session.stopAPRSListening()
                                 case .ais: session.stopAISTracking()
                                 case .navtex: session.stopNAVTEXListening()
@@ -1417,8 +1421,8 @@ private struct QuietACARSBackend: IQReceiverBackend {
                     let receiver = AviationDataReceiver()
                     var receivingUpdates = 0, messages = 0
                     var lastState: ExternalReceiverActivity.State?
-                    let observation = session.$externalReceiverReservations.sink { reservations in
-                        let state = reservations.first(where: { $0.name == AviationDataMode.acars.name })?.activity?.state
+                    let observation = session.externalReceiverTelemetry.$activities.sink { activities in
+                        let state = activities[AviationDataMode.acars.name]?.state
                         if state == .receiving && lastState != .receiving { receivingUpdates += 1 }
                         lastState = state
                     }
@@ -1453,8 +1457,8 @@ private struct QuietACARSBackend: IQReceiverBackend {
         let failedSession = RadioSession(radio: failedRadio, preferences: ProfilePreferences(), pinDatabaseURL: folder.appendingPathComponent("failed.sqlite"), transmissionFolder: folder.appendingPathComponent("failed-clips"))
         let failedReceiver = AviationDataReceiver()
         var announcedFailureAsReceiving = false
-        let failureObservation = failedSession.$externalReceiverReservations.sink { reservations in
-            if reservations.first(where: { $0.name == AviationDataMode.acars.name })?.activity?.state == .receiving { announcedFailureAsReceiving = true }
+        let failureObservation = failedSession.externalReceiverTelemetry.$activities.sink { activities in
+            if activities[AviationDataMode.acars.name]?.state == .receiving { announcedFailureAsReceiving = true }
         }
         failedReceiver.start(.acars, folder: folder.path, session: failedSession, receiverID: rtl.id) { _ in }
         for _ in 0..<500 where failedReceiver.active { try await Task.sleep(for: .milliseconds(10)) }

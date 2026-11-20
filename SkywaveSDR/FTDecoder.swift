@@ -155,7 +155,7 @@ struct FTDecodeSettings: Sendable {
     }
 }
 
-struct FTDecode: Identifiable, Sendable {
+struct FTDecode: Identifiable, Equatable, Sendable {
     enum MessageKind: String, Sendable {
         case cq = "Calling CQ"
         case qrz = "Asking who called"
@@ -169,7 +169,7 @@ struct FTDecode: Identifiable, Sendable {
         case other = "Other message"
     }
 
-    struct MessageDetails: Sendable {
+    struct MessageDetails: Equatable, Sendable {
         var kind = MessageKind.other
         var station: String?
         var recipient: String?
@@ -187,7 +187,16 @@ struct FTDecode: Identifiable, Sendable {
     let message: String
     let details: MessageDetails
 
-    var id: String { "\(time.timeIntervalSince1970)|\(mode)|\(frequency)|\(audioOffset)|\(message)" }
+    let id: String
+    init(time: Date, mode: FTDigitalMode, frequency: UInt32, snr: Int, audioOffset: Int,
+         timingOffset: Double?, message: String, details: MessageDetails) {
+        self.time = time; self.mode = mode; self.frequency = frequency; self.snr = snr
+        self.audioOffset = audioOffset; self.timingOffset = timingOffset
+        self.message = message; self.details = details
+        // List diffing and selection look this up repeatedly. A decode is immutable,
+        // so construct the existing deterministic identity once when it arrives.
+        self.id = "\(time.timeIntervalSince1970)|\(mode)|\(frequency)|\(audioOffset)|\(message)"
+    }
     var station: String? { details.station }
     var locator: String? { details.locator }
     var signalFrequency: Int64? {

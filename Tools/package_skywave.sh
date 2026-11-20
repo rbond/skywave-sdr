@@ -11,7 +11,7 @@ case "$variant" in
     *) usage >&2; exit 2 ;;
 esac
 version="${2:-0.5.6}"
-build="${3:-47}"
+build="${3:-50}"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build" =~ ^[0-9]+$ && $# -le 3 ]] || { usage >&2; exit 2; }
 root="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$root"

@@ -121,7 +121,7 @@ extension KenwoodReceiveMode {
     static func matching(_ mode: ReceiverMode, frequency: UInt32) -> Self? {
         if mode == .broadcastFM { return .wfm }
         if mode.isAM { return .am }
-        if mode == .amateurUSB { return .usb }
+        if mode == .amateurUSB || mode == .aviationHF { return .usb }
         if mode == .amateurLSB { return .lsb }
         if mode == .weather { return .nfm }
         if mode.isPersonalFM { return mode.narrowVoice(at: frequency) ? .nfm : .fm }

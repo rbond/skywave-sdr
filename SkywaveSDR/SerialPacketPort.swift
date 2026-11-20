@@ -6,7 +6,7 @@ import IOKit
 /// Ownership and shutdown coordination. Discovery never takes over a live USB session.
 enum KenwoodUseOwner: String {
     case receiverDesk = "Receiver Desk", digitalModes = "Digital Modes", wspr = "WSPR", noaaWeather = "NOAA Weather Radio", aviationWeather = "Aviation WX",
-         ais = "Live Ship Map", aprs = "APRS output", kiss = "KISS APRS", gnss = "GNSS Lab", beaconGPS = "Beacon GPS", setup = "Radio settings"
+         hfAviation = "HF Aviation", ais = "Live Ship Map", aprs = "APRS output", kiss = "KISS APRS", gnss = "GNSS Lab", beaconGPS = "Beacon GPS", setup = "Radio settings"
     var windowID: String {
         switch self {
         case .receiverDesk: "receiver"
@@ -14,6 +14,7 @@ enum KenwoodUseOwner: String {
         case .wspr: "wspr"
         case .noaaWeather: "noaa-wx"
         case .aviationWeather: "aviation-wx"
+        case .hfAviation: "hf-aviation"
         case .ais: "ais-map"
         case .aprs, .kiss, .beaconGPS: "aprs-map"
         case .gnss: "gps-lab"

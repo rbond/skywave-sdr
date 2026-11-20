@@ -1,0 +1,1104 @@
+{
+  "verifiedDate": "2026-11-20",
+  "regions": [
+    {
+      "id": "NAT",
+      "name": "North Atlantic",
+      "latitude": 48,
+      "longitude": -40
+    },
+    {
+      "id": "CAR",
+      "name": "Caribbean",
+      "latitude": 20,
+      "longitude": -70
+    },
+    {
+      "id": "CEP",
+      "name": "Central East Pacific",
+      "latitude": 15,
+      "longitude": -135
+    },
+    {
+      "id": "CWP",
+      "name": "Central West Pacific",
+      "latitude": 20,
+      "longitude": 155
+    },
+    {
+      "id": "NP",
+      "name": "North Pacific",
+      "latitude": 55,
+      "longitude": -165
+    },
+    {
+      "id": "SP",
+      "name": "South Pacific",
+      "latitude": -30,
+      "longitude": -145
+    },
+    {
+      "id": "SAM",
+      "name": "South America",
+      "latitude": -15,
+      "longitude": -65
+    },
+    {
+      "id": "SAT",
+      "name": "South Atlantic",
+      "latitude": -20,
+      "longitude": -20
+    },
+    {
+      "id": "EUR",
+      "name": "Europe",
+      "latitude": 55,
+      "longitude": 10
+    },
+    {
+      "id": "AFI",
+      "name": "Africa",
+      "latitude": 5,
+      "longitude": 20
+    },
+    {
+      "id": "MID",
+      "name": "Middle East",
+      "latitude": 30,
+      "longitude": 45
+    },
+    {
+      "id": "INO",
+      "name": "Indian Ocean",
+      "latitude": -20,
+      "longitude": 75
+    },
+    {
+      "id": "NCA",
+      "name": "North Central Asia",
+      "latitude": 63,
+      "longitude": 95
+    },
+    {
+      "id": "EA",
+      "name": "East Asia",
+      "latitude": 38,
+      "longitude": 120
+    },
+    {
+      "id": "SEA",
+      "name": "Southeast Asia",
+      "latitude": 5,
+      "longitude": 105
+    }
+  ],
+  "sources": [
+    {
+      "id": "fcc",
+      "name": "FCC · 47 CFR 87.263(d)",
+      "edition": "2025 CFR edition · regional allocations",
+      "url": "https://www.govinfo.gov/content/pkg/CFR-2025-title47-vol5/pdf/CFR-2025-title47-vol5-part87.pdf"
+    },
+    {
+      "id": "faa",
+      "name": "FAA AIP · GEN 3.4",
+      "edition": "Online AIP checked 20 Nov 2026",
+      "url": "https://www.faa.gov/Air_traffic/Publications/atpubs/aip_html/part1_gen_section_3.4.html"
+    },
+    {
+      "id": "icao",
+      "name": "ICAO · NAT Doc 003",
+      "edition": "Version 4.0 · June 2024",
+      "url": "https://www.icao.int/EURNAT/EUR%20and%20NAT%20Documents/NAT%20Documents/NAT%20Documents/NAT%20Doc%20003/NAT%20Doc%20003%20-%20HF%20Guidance%20v4.0.0_2024.pdf"
+    },
+    {
+      "id": "shannon",
+      "name": "AirNav Ireland · GEN 3.5",
+      "edition": "AIP effective 29 Oct 2026",
+      "url": "https://www.airnav.ie/AIRAC/2026-10-29-AIRAC/html/eAIP/EI-GEN-3.5-en-IE.html"
+    },
+    {
+      "id": "hongkong",
+      "name": "Hong Kong CAD · GEN 3.5",
+      "edition": "AIP section effective 3 Sep 2026",
+      "url": "https://www.ais.gov.hk/eaip_20261001/2026-09-03-000000/html/eAIP/VH-GEN-3.5-en-US.html"
+    },
+    {
+      "id": "auckland",
+      "name": "CAA New Zealand · GEN 3.7",
+      "edition": "Published table effective 7 Oct 2021 · checked 20 Nov 2026",
+      "url": "https://www.aip.net.nz/assets/AIP/General-GEN/3-SERVICES/GEN_3.7.pdf"
+    },
+    {
+      "id": "india",
+      "name": "Airports Authority of India · GEN 3.5",
+      "edition": "eAIP April 2026 edition",
+      "url": "https://aim-india.aai.aero.in/eaip/eaip-v2-04-2026/eAIP/IN-GEN%203.5-en-GB.html"
+    }
+  ],
+  "groups": [
+    {
+      "id": "allocation-CEP",
+      "regions": [
+        "CEP"
+      ],
+      "frequenciesKHz": [
+        2869,
+        3413,
+        4657,
+        5547,
+        5574,
+        6673,
+        8843,
+        10057,
+        11282,
+        13300,
+        17904
+      ],
+      "network": "Regional allocations",
+      "station": "",
+      "sourceID": "fcc",
+      "service": "Air-ground voice",
+      "hours": "Not specified per frequency",
+      "schedule": "",
+      "notes": "Allocated frequencies; this is not a station schedule or evidence of current activity. Frequency assignments and monitoring vary.",
+      "allocation": true
+    },
+    {
+      "id": "allocation-CWP",
+      "regions": [
+        "CWP"
+      ],
+      "frequenciesKHz": [
+        2998,
+        3455,
+        4666,
+        5652,
+        5661,
+        6532,
+        6562,
+        8903,
+        10081,
+        11384,
+        13300,
+        17904
+      ],
+      "network": "Regional allocations",
+      "station": "",
+      "sourceID": "fcc",
+      "service": "Air-ground voice",
+      "hours": "Not specified per frequency",
+      "schedule": "",
+      "notes": "Allocated frequencies; this is not a station schedule or evidence of current activity. Frequency assignments and monitoring vary.",
+      "allocation": true
+    },
+    {
+      "id": "allocation-NP",
+      "regions": [
+        "NP"
+      ],
+      "frequenciesKHz": [
+        2932,
+        5628,
+        6655,
+        6661,
+        10048,
+        11330,
+        13300,
+        17904
+      ],
+      "network": "Regional allocations",
+      "station": "",
+      "sourceID": "fcc",
+      "service": "Air-ground voice",
+      "hours": "Not specified per frequency",
+      "schedule": "",
+      "notes": "Allocated frequencies; this is not a station schedule or evidence of current activity. Frequency assignments and monitoring vary.",
+      "allocation": true
+    },
+    {
+      "id": "allocation-SP",
+      "regions": [
+        "SP"
+      ],
+      "frequenciesKHz": [
+        3467,
+        5559,
+        5643,
+        8867,
+        10084,
+        11327,
+        13300,
+        17904
+      ],
+      "network": "Regional allocations",
+      "station": "",
+      "sourceID": "fcc",
+      "service": "Air-ground voice",
+      "hours": "Not specified per frequency",
+      "schedule": "",
+      "notes": "Allocated frequencies; this is not a station schedule or evidence of current activity. Frequency assignments and monitoring vary.",
+      "allocation": true
+    },
+    {
+      "id": "allocation-NAT",
+      "regions": [
+        "NAT"
+      ],
+      "frequenciesKHz": [
+        2872,
+        2899,
+        2962,
+        2971,
+        3016,
+        3476,
+        4675,
+        5598,
+        5616,
+        5649,
+        6622,
+        6628,
+        8825,
+        8831,
+        8864,
+        8879,
+        8891,
+        8906,
+        11279,
+        11309,
+        11336,
+        13291,
+        13306,
+        17946
+      ],
+      "network": "Regional allocations",
+      "station": "",
+      "sourceID": "fcc",
+      "service": "Air-ground voice",
+      "hours": "Not specified per frequency",
+      "schedule": "",
+      "notes": "Allocated frequencies; this is not a station schedule or evidence of current activity. Frequency assignments and monitoring vary.",
+      "allocation": true
+    },
+    {
+      "id": "allocation-EUR",
+      "regions": [
+        "EUR"
+      ],
+      "frequenciesKHz": [
+        3479,
+        5661,
+        6598,
+        10084,
+        13288,
+        17961
+      ],
+      "network": "Regional allocations",
+      "station": "",
+      "sourceID": "fcc",
+      "service": "Air-ground voice",
+      "hours": "Not specified per frequency",
+      "schedule": "",
+      "notes": "Allocated frequencies; this is not a station schedule or evidence of current activity. Frequency assignments and monitoring vary.",
+      "allocation": true
+    },
+    {
+      "id": "allocation-SAM",
+      "regions": [
+        "SAM"
+      ],
+      "frequenciesKHz": [
+        2944,
+        3479,
+        4669,
+        5526,
+        6649,
+        8855,
+        10024,
+        10096,
+        11360,
+        13297,
+        17907
+      ],
+      "network": "Regional allocations",
+      "station": "",
+      "sourceID": "fcc",
+      "service": "Air-ground voice",
+      "hours": "Not specified per frequency",
+      "schedule": "",
+      "notes": "Allocated frequencies; this is not a station schedule or evidence of current activity. Frequency assignments and monitoring vary.",
+      "allocation": true
+    },
+    {
+      "id": "allocation-SAT",
+      "regions": [
+        "SAT"
+      ],
+      "frequenciesKHz": [
+        2854,
+        2935,
+        3452,
+        5565,
+        6535,
+        8861,
+        11291,
+        13315,
+        13357,
+        17955
+      ],
+      "network": "Regional allocations",
+      "station": "",
+      "sourceID": "fcc",
+      "service": "Air-ground voice",
+      "hours": "Not specified per frequency",
+      "schedule": "",
+      "notes": "Allocated frequencies; this is not a station schedule or evidence of current activity. Frequency assignments and monitoring vary.",
+      "allocation": true
+    },
+    {
+      "id": "allocation-SEA",
+      "regions": [
+        "SEA"
+      ],
+      "frequenciesKHz": [
+        3470,
+        3485,
+        5649,
+        5655,
+        6556,
+        8942,
+        10066,
+        11396,
+        13309,
+        13318,
+        17907
+      ],
+      "network": "Regional allocations",
+      "station": "",
+      "sourceID": "fcc",
+      "service": "Air-ground voice",
+      "hours": "Not specified per frequency",
+      "schedule": "",
+      "notes": "Allocated frequencies; this is not a station schedule or evidence of current activity. Frequency assignments and monitoring vary.",
+      "allocation": true
+    },
+    {
+      "id": "allocation-EA",
+      "regions": [
+        "EA"
+      ],
+      "frequenciesKHz": [
+        3016,
+        3485,
+        3491,
+        5655,
+        5670,
+        6571,
+        8897,
+        10042,
+        11396,
+        13297,
+        13303,
+        13309,
+        17907
+      ],
+      "network": "Regional allocations",
+      "station": "",
+      "sourceID": "fcc",
+      "service": "Air-ground voice",
+      "hours": "Not specified per frequency",
+      "schedule": "",
+      "notes": "Allocated frequencies; this is not a station schedule or evidence of current activity. Frequency assignments and monitoring vary.",
+      "allocation": true
+    },
+    {
+      "id": "allocation-MID",
+      "regions": [
+        "MID"
+      ],
+      "frequenciesKHz": [
+        2944,
+        2992,
+        3467,
+        3473,
+        4669,
+        5658,
+        5667,
+        6625,
+        6631,
+        8918,
+        8951,
+        10018,
+        11375,
+        13288,
+        13312,
+        17961
+      ],
+      "network": "Regional allocations",
+      "station": "",
+      "sourceID": "fcc",
+      "service": "Air-ground voice",
+      "hours": "Not specified per frequency",
+      "schedule": "",
+      "notes": "Allocated frequencies; this is not a station schedule or evidence of current activity. Frequency assignments and monitoring vary.",
+      "allocation": true
+    },
+    {
+      "id": "allocation-AFI",
+      "regions": [
+        "AFI"
+      ],
+      "frequenciesKHz": [
+        2851,
+        2878,
+        3419,
+        3425,
+        3467,
+        4657,
+        5493,
+        5652,
+        5658,
+        6559,
+        6574,
+        6673,
+        8894,
+        8903,
+        11300,
+        11330,
+        13273,
+        13288,
+        13294,
+        17961
+      ],
+      "network": "Regional allocations",
+      "station": "",
+      "sourceID": "fcc",
+      "service": "Air-ground voice",
+      "hours": "Not specified per frequency",
+      "schedule": "",
+      "notes": "Allocated frequencies; this is not a station schedule or evidence of current activity. Frequency assignments and monitoring vary.",
+      "allocation": true
+    },
+    {
+      "id": "allocation-INO",
+      "regions": [
+        "INO"
+      ],
+      "frequenciesKHz": [
+        3476,
+        5634,
+        8879,
+        13306,
+        17961
+      ],
+      "network": "Regional allocations",
+      "station": "",
+      "sourceID": "fcc",
+      "service": "Air-ground voice",
+      "hours": "Not specified per frequency",
+      "schedule": "",
+      "notes": "Allocated frequencies; this is not a station schedule or evidence of current activity. Frequency assignments and monitoring vary.",
+      "allocation": true
+    },
+    {
+      "id": "allocation-NCA",
+      "regions": [
+        "NCA"
+      ],
+      "frequenciesKHz": [
+        3004,
+        3019,
+        4678,
+        5646,
+        5664,
+        6592,
+        10096,
+        13303,
+        13315,
+        17958
+      ],
+      "network": "Regional allocations",
+      "station": "",
+      "sourceID": "fcc",
+      "service": "Air-ground voice",
+      "hours": "Not specified per frequency",
+      "schedule": "",
+      "notes": "Allocated frequencies; this is not a station schedule or evidence of current activity. Frequency assignments and monitoring vary.",
+      "allocation": true
+    },
+    {
+      "id": "allocation-CAR",
+      "regions": [
+        "CAR"
+      ],
+      "frequenciesKHz": [
+        2887,
+        3455,
+        5520,
+        5550,
+        6577,
+        6586,
+        8846,
+        8918,
+        11387,
+        11396,
+        13297,
+        17907
+      ],
+      "network": "Regional allocations",
+      "station": "",
+      "sourceID": "fcc",
+      "service": "Air-ground voice",
+      "hours": "Not specified per frequency",
+      "schedule": "",
+      "notes": "Allocated frequencies; this is not a station schedule or evidence of current activity. Frequency assignments and monitoring vary.",
+      "allocation": true
+    },
+    {
+      "id": "newyork-A",
+      "regions": [
+        "NAT"
+      ],
+      "frequenciesKHz": [
+        3016,
+        5598,
+        8906,
+        13306,
+        17946,
+        21964
+      ],
+      "network": "NAT A",
+      "station": "New York Radio",
+      "sourceID": "faa",
+      "service": "Air-ground voice",
+      "hours": "Not specified per frequency",
+      "schedule": "",
+      "notes": "FAA station listing. Air-ground operators relay operational and ATC messages; the active primary and secondary channels vary.",
+      "allocation": false
+    },
+    {
+      "id": "newyork-E",
+      "regions": [
+        "NAT"
+      ],
+      "frequenciesKHz": [
+        2962,
+        6628,
+        8825,
+        11309,
+        13354,
+        17952
+      ],
+      "network": "NAT E",
+      "station": "New York Radio",
+      "sourceID": "faa",
+      "service": "Air-ground voice",
+      "hours": "Not specified per frequency",
+      "schedule": "",
+      "notes": "FAA station listing. Air-ground operators relay operational and ATC messages; the active primary and secondary channels vary.",
+      "allocation": false
+    },
+    {
+      "id": "caribbean-A",
+      "regions": [
+        "CAR"
+      ],
+      "frequenciesKHz": [
+        2887,
+        3455,
+        5550,
+        6577,
+        8846,
+        11396
+      ],
+      "network": "CAR A",
+      "station": "New York Radio",
+      "sourceID": "faa",
+      "service": "Air-ground voice",
+      "hours": "Not specified per frequency",
+      "schedule": "",
+      "notes": "",
+      "allocation": false
+    },
+    {
+      "id": "caribbean-B",
+      "regions": [
+        "CAR"
+      ],
+      "frequenciesKHz": [
+        5520,
+        6586,
+        8918,
+        11330,
+        13297,
+        17907
+      ],
+      "network": "CAR B",
+      "station": "New York Radio",
+      "sourceID": "faa",
+      "service": "Air-ground voice",
+      "hours": "Not specified per frequency",
+      "schedule": "",
+      "notes": "",
+      "allocation": false
+    },
+    {
+      "id": "sanfrancisco-CEP-1",
+      "regions": [
+        "CEP"
+      ],
+      "frequenciesKHz": [
+        3413,
+        3452,
+        5574,
+        5667,
+        6673,
+        8843,
+        10057,
+        11330,
+        13354
+      ],
+      "network": "CEP 1",
+      "station": "San Francisco Radio",
+      "sourceID": "faa",
+      "service": "Air-ground voice",
+      "hours": "Not specified per frequency",
+      "schedule": "",
+      "notes": "",
+      "allocation": false
+    },
+    {
+      "id": "sanfrancisco-CEP-2",
+      "regions": [
+        "CEP"
+      ],
+      "frequenciesKHz": [
+        2869,
+        5547,
+        11282,
+        13288,
+        21964
+      ],
+      "network": "CEP 2",
+      "station": "San Francisco Radio",
+      "sourceID": "faa",
+      "service": "Air-ground voice",
+      "hours": "Not specified per frequency",
+      "schedule": "",
+      "notes": "",
+      "allocation": false
+    },
+    {
+      "id": "sanfrancisco-CWP",
+      "regions": [
+        "CWP"
+      ],
+      "frequenciesKHz": [
+        2998,
+        4666,
+        6532,
+        8903,
+        11384,
+        13300,
+        17904,
+        21985
+      ],
+      "network": "CWP",
+      "station": "San Francisco Radio",
+      "sourceID": "faa",
+      "service": "Air-ground voice",
+      "hours": "Not specified per frequency",
+      "schedule": "",
+      "notes": "",
+      "allocation": false
+    },
+    {
+      "id": "sanfrancisco-SP",
+      "regions": [
+        "SP"
+      ],
+      "frequenciesKHz": [
+        3467,
+        5643,
+        8867,
+        13261,
+        17904
+      ],
+      "network": "SP",
+      "station": "San Francisco Radio",
+      "sourceID": "faa",
+      "service": "Air-ground voice",
+      "hours": "Not specified per frequency",
+      "schedule": "",
+      "notes": "",
+      "allocation": false
+    },
+    {
+      "id": "sanfrancisco-NP",
+      "regions": [
+        "NP"
+      ],
+      "frequenciesKHz": [
+        2932,
+        5628,
+        6655,
+        8915,
+        8951,
+        10048,
+        11330,
+        13273,
+        13339,
+        17946,
+        21925
+      ],
+      "network": "NP",
+      "station": "San Francisco Radio",
+      "sourceID": "faa",
+      "service": "Air-ground voice",
+      "hours": "Not specified per frequency",
+      "schedule": "",
+      "notes": "",
+      "allocation": false
+    },
+    {
+      "id": "gander-B",
+      "regions": [
+        "NAT"
+      ],
+      "frequenciesKHz": [
+        2899,
+        5616,
+        8864,
+        13291
+      ],
+      "network": "NAT B",
+      "station": "Gander Radio",
+      "sourceID": "icao",
+      "service": "Air-ground voice",
+      "hours": "Station H24; frequency assignment varies",
+      "schedule": "",
+      "notes": "ICAO station listing. Individual channels are selected for the route, propagation and operational demand.",
+      "allocation": false
+    },
+    {
+      "id": "gander-C",
+      "regions": [
+        "NAT"
+      ],
+      "frequenciesKHz": [
+        2872,
+        5649,
+        8879,
+        11336,
+        13306
+      ],
+      "network": "NAT C",
+      "station": "Gander Radio",
+      "sourceID": "icao",
+      "service": "Air-ground voice",
+      "hours": "Station H24; frequency assignment varies",
+      "schedule": "",
+      "notes": "ICAO station listing. Individual channels are selected for the route, propagation and operational demand.",
+      "allocation": false
+    },
+    {
+      "id": "gander-D",
+      "regions": [
+        "NAT"
+      ],
+      "frequenciesKHz": [
+        2971,
+        4675,
+        8891,
+        11279,
+        13291
+      ],
+      "network": "NAT D",
+      "station": "Gander Radio",
+      "sourceID": "icao",
+      "service": "Air-ground voice",
+      "hours": "Station H24; frequency assignment varies",
+      "schedule": "",
+      "notes": "ICAO station listing. Individual channels are selected for the route, propagation and operational demand.",
+      "allocation": false
+    },
+    {
+      "id": "gander-F",
+      "regions": [
+        "NAT"
+      ],
+      "frequenciesKHz": [
+        3476,
+        6622,
+        8831,
+        13291
+      ],
+      "network": "NAT F",
+      "station": "Gander Radio",
+      "sourceID": "icao",
+      "service": "Air-ground voice",
+      "hours": "Station H24; frequency assignment varies",
+      "schedule": "",
+      "notes": "ICAO station listing. Individual channels are selected for the route, propagation and operational demand.",
+      "allocation": false
+    },
+    {
+      "id": "auckland-voice",
+      "regions": [
+        "SP"
+      ],
+      "frequenciesKHz": [
+        3467,
+        5643,
+        8867,
+        13261,
+        17904
+      ],
+      "network": "SP 6",
+      "station": "Auckland Radio",
+      "sourceID": "auckland",
+      "service": "Air-ground voice",
+      "hours": "24 hours (H24)",
+      "schedule": "",
+      "notes": "",
+      "allocation": false
+    },
+    {
+      "id": "newyork-volmet-3485",
+      "regions": [
+        "NAT",
+        "CAR"
+      ],
+      "frequenciesKHz": [
+        3485
+      ],
+      "network": "New York VOLMET",
+      "station": "New York VOLMET",
+      "sourceID": "faa",
+      "service": "VOLMET weather",
+      "hours": "Night: 1 hour after sunset to 1 hour before sunrise",
+      "schedule": "UTC minutes 00–20 and 30–50; reports rotate in five-minute slots",
+      "notes": "Published weather broadcasts; no live activity detection is implied.",
+      "allocation": false
+    },
+    {
+      "id": "newyork-volmet-6604",
+      "regions": [
+        "NAT",
+        "CAR"
+      ],
+      "frequenciesKHz": [
+        6604
+      ],
+      "network": "New York VOLMET",
+      "station": "New York VOLMET",
+      "sourceID": "faa",
+      "service": "VOLMET weather",
+      "hours": "24-hour service; scheduled slots",
+      "schedule": "UTC minutes 00–20 and 30–50; reports rotate in five-minute slots",
+      "notes": "Published weather broadcasts; no live activity detection is implied.",
+      "allocation": false
+    },
+    {
+      "id": "newyork-volmet-10051",
+      "regions": [
+        "NAT",
+        "CAR"
+      ],
+      "frequenciesKHz": [
+        10051
+      ],
+      "network": "New York VOLMET",
+      "station": "New York VOLMET",
+      "sourceID": "faa",
+      "service": "VOLMET weather",
+      "hours": "24-hour service; scheduled slots",
+      "schedule": "UTC minutes 00–20 and 30–50; reports rotate in five-minute slots",
+      "notes": "Published weather broadcasts; no live activity detection is implied.",
+      "allocation": false
+    },
+    {
+      "id": "newyork-volmet-13270",
+      "regions": [
+        "NAT",
+        "CAR"
+      ],
+      "frequenciesKHz": [
+        13270
+      ],
+      "network": "New York VOLMET",
+      "station": "New York VOLMET",
+      "sourceID": "faa",
+      "service": "VOLMET weather",
+      "hours": "Day: 1 hour before sunrise to 1 hour after sunset",
+      "schedule": "UTC minutes 00–20 and 30–50; reports rotate in five-minute slots",
+      "notes": "Published weather broadcasts; no live activity detection is implied.",
+      "allocation": false
+    },
+    {
+      "id": "shannon-volmet-3413",
+      "regions": [
+        "EUR",
+        "NAT"
+      ],
+      "frequenciesKHz": [
+        3413
+      ],
+      "network": "Shannon VOLMET",
+      "station": "Shannon VOLMET",
+      "sourceID": "shannon",
+      "service": "VOLMET weather",
+      "hours": "Night propagation conditions (HN)",
+      "schedule": "Continuous rotating five-minute report slots",
+      "notes": "",
+      "allocation": false
+    },
+    {
+      "id": "shannon-volmet-5505",
+      "regions": [
+        "EUR",
+        "NAT"
+      ],
+      "frequenciesKHz": [
+        5505
+      ],
+      "network": "Shannon VOLMET",
+      "station": "Shannon VOLMET",
+      "sourceID": "shannon",
+      "service": "VOLMET weather",
+      "hours": "24 hours (H24)",
+      "schedule": "Continuous rotating five-minute report slots",
+      "notes": "",
+      "allocation": false
+    },
+    {
+      "id": "shannon-volmet-8957",
+      "regions": [
+        "EUR",
+        "NAT"
+      ],
+      "frequenciesKHz": [
+        8957
+      ],
+      "network": "Shannon VOLMET",
+      "station": "Shannon VOLMET",
+      "sourceID": "shannon",
+      "service": "VOLMET weather",
+      "hours": "24 hours (H24)",
+      "schedule": "Continuous rotating five-minute report slots",
+      "notes": "",
+      "allocation": false
+    },
+    {
+      "id": "shannon-volmet-13264",
+      "regions": [
+        "EUR",
+        "NAT"
+      ],
+      "frequenciesKHz": [
+        13264
+      ],
+      "network": "Shannon VOLMET",
+      "station": "Shannon VOLMET",
+      "sourceID": "shannon",
+      "service": "VOLMET weather",
+      "hours": "Day propagation conditions (HJ)",
+      "schedule": "Continuous rotating five-minute report slots",
+      "notes": "",
+      "allocation": false
+    },
+    {
+      "id": "hongkong-volmet",
+      "regions": [
+        "EA",
+        "CWP"
+      ],
+      "frequenciesKHz": [
+        6679,
+        8828,
+        13282
+      ],
+      "network": "Hong Kong VOLMET",
+      "station": "Hong Kong VOLMET",
+      "sourceID": "hongkong",
+      "service": "VOLMET weather",
+      "hours": "24-hour service; scheduled slots",
+      "schedule": "UTC minutes 15–20 and 45–50 each hour",
+      "notes": "",
+      "allocation": false
+    },
+    {
+      "id": "auckland-volmet",
+      "regions": [
+        "SP"
+      ],
+      "frequenciesKHz": [
+        6679,
+        8828,
+        13282
+      ],
+      "network": "Auckland VOLMET",
+      "station": "Auckland VOLMET",
+      "sourceID": "auckland",
+      "service": "VOLMET weather",
+      "hours": "24-hour service; scheduled slots",
+      "schedule": "UTC minutes 20–25 and 50–55 each hour",
+      "notes": "",
+      "allocation": false
+    },
+    {
+      "id": "mumbai-volmet-2965",
+      "regions": [
+        "INO",
+        "SEA"
+      ],
+      "frequenciesKHz": [
+        2965
+      ],
+      "network": "Mumbai VOLMET",
+      "station": "Mumbai Radio VOLMET",
+      "sourceID": "india",
+      "service": "VOLMET weather",
+      "hours": "1300–0300 UTC",
+      "schedule": "UTC minutes 25–30 and 55–00 each hour",
+      "notes": "",
+      "allocation": false
+    },
+    {
+      "id": "mumbai-volmet-6676",
+      "regions": [
+        "INO",
+        "SEA"
+      ],
+      "frequenciesKHz": [
+        6676
+      ],
+      "network": "Mumbai VOLMET",
+      "station": "Mumbai Radio VOLMET",
+      "sourceID": "india",
+      "service": "VOLMET weather",
+      "hours": "24-hour service; scheduled slots",
+      "schedule": "UTC minutes 25–30 and 55–00 each hour",
+      "notes": "",
+      "allocation": false
+    },
+    {
+      "id": "mumbai-volmet-11387",
+      "regions": [
+        "INO",
+        "SEA"
+      ],
+      "frequenciesKHz": [
+        11387
+      ],
+      "network": "Mumbai VOLMET",
+      "station": "Mumbai Radio VOLMET",
+      "sourceID": "india",
+      "service": "VOLMET weather",
+      "hours": "0300–1300 UTC",
+      "schedule": "UTC minutes 25–30 and 55–00 each hour",
+      "notes": "",
+      "allocation": false
+    }
+  ]
+}

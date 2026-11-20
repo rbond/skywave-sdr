@@ -19,6 +19,7 @@ import SwiftUI
 
 struct ReceiverSetupView: View {
     @ObservedObject var session: RadioSession
+    @ObservedObject private var externalTelemetry: ExternalReceiverTelemetry
     @StateObject private var kenwoodHardware: KenwoodSetupHardware
     @StateObject private var kenwoodSetup: KenwoodSetupModel
     @ObservedObject private var kenwoodUse = KenwoodUseMonitor.shared
@@ -29,6 +30,7 @@ struct ReceiverSetupView: View {
 
     init(session: RadioSession, kenwoodHardware: KenwoodSetupHardware? = nil, kenwoodSetup: KenwoodSetupModel? = nil) {
         self.session = session
+        self._externalTelemetry = ObservedObject(wrappedValue: session.externalReceiverTelemetry)
         _kenwoodHardware = StateObject(wrappedValue: kenwoodHardware ?? KenwoodSetupHardware())
         _kenwoodSetup = StateObject(wrappedValue: kenwoodSetup ?? KenwoodSetupModel())
     }

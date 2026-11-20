@@ -1,6 +1,7 @@
 import Foundation
 import AVFoundation
 import Darwin
+import Combine
 
 private final class DigitalSamples: @unchecked Sendable {
     let lock = NSLock()
@@ -42,7 +43,7 @@ private final class DigitalSamples: @unchecked Sendable {
         let rtl = RadioDevice(id: 0, name: "RTL-SDR", family: .rtlSDR)
         let rsp = RadioDevice(id: SDRplayReceiver.firstDeviceID, name: "RSP2pro", family: .sdrplay)
         var checked = 0
-        for owner in [KenwoodDigitalOwner.digitalModes, .wspr, .noaaWeather, .aviationWeather, .ais] {
+        for owner in [KenwoodDigitalOwner.digitalModes, .wspr, .noaaWeather, .aviationWeather, .hfAviation, .ais] {
             for deskDevice in [rtl, rsp] {
                 for usbFirst in [false, true] {
                     let desk = FakeRadio(), spare = FakeRadio()
@@ -55,8 +56,8 @@ private final class DigitalSamples: @unchecked Sendable {
                     let radio = TestKenwoodTransport(); radio.mode = 2
                     let audio = FakeDeskAudio(), samples = DigitalSamples()
                     let input = KenwoodDigitalInput(model: model(radio, audio))
-                    let frequency: UInt32 = owner == .ais ? 161_975_000 : owner == .aviationWeather ? 128_125_000 : owner == .noaaWeather ? 162_550_000 : owner == .wspr ? 14_095_600 : 14_074_000
-                    let mode = owner == .ais ? "AIS A" : owner == .aviationWeather ? "KRYY ATIS" : owner == .noaaWeather ? "WX1" : owner == .wspr ? "WSPR" : "FT8"
+                    let frequency: UInt32 = owner == .hfAviation ? 8_864_000 : owner == .ais ? 161_975_000 : owner == .aviationWeather ? 128_125_000 : owner == .noaaWeather ? 162_550_000 : owner == .wspr ? 14_095_600 : 14_074_000
+                    let mode = owner == .hfAviation ? "Gander Radio 8864 kHz" : owner == .ais ? "AIS A" : owner == .aviationWeather ? "KRYY ATIS" : owner == .noaaWeather ? "WX1" : owner == .wspr ? "WSPR" : "FT8"
                     let modulation: KenwoodReceiveMode = owner == .ais ? .fm : owner == .aviationWeather ? .am : owner == .noaaWeather ? .nfm : .usb
                     func startUSB() {
                         input.start(session: session, owner: owner, mode: mode, frequency: frequency,
@@ -76,15 +77,33 @@ private final class DigitalSamples: @unchecked Sendable {
                     try await wait { input.receiving && desk.running && spare.running }
                     let activity = session.kenwoodDigitalActivities.first!
                     precondition(activity.phase == "Receiving" && activity.frequency == frequency && activity.mode == mode && activity.portID == port.id)
-                    precondition(activity.owner.windowID == (owner == .ais ? "ais-map" : owner == .aviationWeather ? "aviation-wx" : owner == .noaaWeather ? "noaa-wx" : owner == .wspr ? "wspr" : "ft-activity"))
+                    precondition(activity.owner.windowID == (owner == .hfAviation ? "hf-aviation" : owner == .ais ? "ais-map" : owner == .aviationWeather ? "aviation-wx" : owner == .noaaWeather ? "noaa-wx" : owner == .wspr ? "wspr" : "ft-activity"))
                     precondition(activity.modulation == modulation && radio.modulations[1] == modulation.rawValue)
                     precondition(activity.output == (owner == .ais ? .detect : .af) && radio.ifOutput == (owner == .ais ? 2 : 0))
-                    precondition(KenwoodUseMonitor.shared.use(for: port.id)?.owner == (owner == .ais ? .ais : owner == .aviationWeather ? .aviationWeather : owner == .noaaWeather ? .noaaWeather : owner == .wspr ? .wspr : .digitalModes))
+                    precondition(KenwoodUseMonitor.shared.use(for: port.id)?.owner == (owner == .hfAviation ? .hfAviation : owner == .ais ? .ais : owner == .aviationWeather ? .aviationWeather : owner == .noaaWeather ? .noaaWeather : owner == .wspr ? .wspr : .digitalModes))
                     precondition(session.kenwoodDigitalSignal.activityID == activity.id && session.kenwoodDigitalSignal.audio.frames > 0 && !session.kenwoodDigitalSignal.audio.spectrum.isEmpty)
                     // A failed second run must not clear the successful run's shared display.
                     session.kenwoodDigitalSignal.clear(UUID())
                     precondition(session.kenwoodDigitalSignal.activityID == activity.id)
                     precondition(audio.deviceID == device.id && !samples.lock.withLock { samples.stereo.isEmpty })
+                    if checked == 0 {
+                        // New audio must update the live preview without republishing
+                        // unchanged connection state to the entire owning window.
+                        try await Task.sleep(for: .milliseconds(250))
+                        var connectionUpdates = 0, previewUpdates = 0
+                        let connectionObservation = input.objectWillChange.sink { connectionUpdates += 1 }
+                        let previewObservation = session.kenwoodDigitalSignal.objectWillChange.sink { previewUpdates += 1 }
+                        let framesBefore = session.kenwoodDigitalSignal.audio.frames
+                        for _ in 0..<6 {
+                            audio.emit([Float](repeating: 0.1, count: 2048))
+                            try await Task.sleep(for: .milliseconds(220))
+                        }
+                        precondition(connectionUpdates == 0, "Steady Kenwood reception needlessly invalidated its owning window")
+                        precondition(previewUpdates > 0 && session.kenwoodDigitalSignal.audio.frames > framesBefore,
+                                     "Deduplicating connection status froze the live audio preview")
+                        connectionObservation.cancel(); previewObservation.cancel()
+                        print("PASS: continuous Kenwood audio updates the shared spectrum without republishing unchanged connection state")
+                    }
                     precondition(session.receiverActivities.count == 2 && session.assignedReceiver(for: sdrBand) == rsp && session.assignedReceiver(for: .aircraft) == rtl)
                     let deskEpoch = desk.epoch, spareEpoch = spare.epoch
                     func checkSDRs() {
@@ -114,7 +133,7 @@ private final class DigitalSamples: @unchecked Sendable {
                 }
             }
         }
-        print("PASS: \(checked) Kenwood Digital Modes/WSPR/NOAA/Aviation WX/AIS Detect + SDRplay + RTL aircraft combinations, both desk/start/stop orders, verified status/frequency/window identity, cleanup and independent SDR release")
+        print("PASS: \(checked) Kenwood Digital Modes/WSPR/NOAA/Aviation WX/HF Aviation/AIS Detect + SDRplay + RTL aircraft combinations, both desk/start/stop orders, verified status/frequency/window identity, cleanup and independent SDR release")
     }
 
     static func checkWeatherAudio() async throws {

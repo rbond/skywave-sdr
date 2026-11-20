@@ -131,7 +131,7 @@ func kenwoodDeskActivityCheckMain() -> Int32 {
                 await wait { input.isConnected }
                 precondition(activity()?.phase == "Connected" && activity()?.connected == true && activity()?.packetActivity?.packetCount == 0)
                 let useBefore = KenwoodUseMonitor.shared.use(for: port.id)!.id
-                for owner in [KenwoodDigitalOwner.ais, .digitalModes, .wspr, .noaaWeather, .aviationWeather] {
+                for owner in [KenwoodDigitalOwner.ais, .digitalModes, .wspr, .noaaWeather, .aviationWeather, .hfAviation] {
                     let blocked = KenwoodDigitalInput(model: desk)
                     blocked.start(session: session, owner: owner, mode: "Blocked", frequency: 161_975_000,
                         portID: port.id, audioID: "qa", receiveMode: .fm, output: .detect) { _, _ in preconditionFailure("A busy Kenwood produced another capture") }

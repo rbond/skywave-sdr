@@ -20,7 +20,9 @@ final class SkywaveLog: @unchecked Sendable {
     }
 
     static let folder = URL.libraryDirectory.appendingPathComponent("Logs/Skywave SDR", isDirectory: true)
-    static let shared = SkywaveLog(folder: folder)
+    // Test processes can keep their simulated events out of the installed app log.
+    static let shared = SkywaveLog(folder: ProcessInfo.processInfo.environment["SKYWAVE_TEST_LOG_DIRECTORY"]
+        .flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0, isDirectory: true) : nil } ?? folder)
     private static let subsystem = "com.skywave.sdr"
 
     private let queue = DispatchQueue(label: "com.skywave.sdr.log", qos: .utility)
@@ -58,7 +60,7 @@ final class SkywaveLog: @unchecked Sendable {
         Logger(subsystem: Self.subsystem, category: area.rawValue)
             .log(level: level.systemLevel, "\(level.rawValue, privacy: .public) \(line, privacy: .public)")
         queue.async { [self] in
-            let data = Data("\(timestamp.string(from: date)) [\(level.rawValue)] [\(area.rawValue)] \(line)\n".utf8)
+            let data = Data("\(timestamp.string(from: date)) [pid=\(getpid())] [\(level.rawValue)] [\(area.rawValue)] \(line)\n".utf8)
             do {
                 try append(data)
                 reportedWriteFailure = false

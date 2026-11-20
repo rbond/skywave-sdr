@@ -6,6 +6,7 @@ struct ReceiverReadOnlySignalView: View {
     let centerFrequency: UInt32?
     let live: Bool
     var available = true
+    var audioSpectrum = false
     @State private var range = SpectrumLevelRange.automatic
     @State private var expanded = true
     @State private var smoothing = SpectrumSmoothing.raw
@@ -14,7 +15,7 @@ struct ReceiverReadOnlySignalView: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            SpectrumToolbar(title: live ? "Live Spectrum & Waterfall" : "Last Spectrum & Waterfall", expanded: $expanded,
+            SpectrumToolbar(title: audioSpectrum ? "USB AF · Spectrum & Waterfall" : live ? "Live Spectrum & Waterfall" : "Spectrum & Waterfall", expanded: $expanded,
                             spectrumRange: $range, spectrumSmoothing: $smoothing) { EmptyView() }
             if expanded {
                 if signal?.bins.isEmpty == false {
@@ -40,7 +41,9 @@ struct ReceiverReadOnlySignalView: View {
         HStack {
             ForEach(0..<5) { index in
                 if index > 0 { Spacer(minLength: 0) }
-                if let centerFrequency, let signal {
+                if audioSpectrum, let signal {
+                    Text(String(format: "%.0f kHz", Double(index) * Double(signal.sampleRate) / 8_000))
+                } else if let centerFrequency, let signal {
                     let frequency = Double(centerFrequency) + Double(index - 2) * Double(signal.sampleRate) / 4
                     Text(String(format: "%.3f MHz", max(0, frequency) / 1_000_000))
                 }
