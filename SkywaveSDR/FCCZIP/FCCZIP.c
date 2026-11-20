@@ -31,6 +31,18 @@ void sk_fcc_zip_close(SKFCCZip *zip) {
     }
 }
 
+void *sk_fcc_zip_extract(SKFCCZip *zip, const char *name, size_t maximum, size_t *length) {
+    if (!zip || !name || !length) return NULL;
+    *length = 0;
+    int index = mz_zip_reader_locate_file(&zip->archive, name, NULL, 0);
+    mz_zip_archive_file_stat stat;
+    if (index < 0 || !mz_zip_reader_file_stat(&zip->archive, (mz_uint)index, &stat) ||
+        stat.m_uncomp_size == 0 || stat.m_uncomp_size > maximum) return NULL;
+    return mz_zip_reader_extract_to_heap(&zip->archive, (mz_uint)index, length, 0);
+}
+
+void sk_fcc_zip_free(void *bytes) { mz_free(bytes); }
+
 static int send_line(RowReader *reader, const uint8_t *start, size_t length) {
     if (length && start[length - 1] == '\r') length--;
     SKFCCField fields[max_columns];

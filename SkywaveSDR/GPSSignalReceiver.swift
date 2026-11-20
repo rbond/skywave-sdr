@@ -118,6 +118,7 @@ final class GPSSignalReceiver: ObservableObject {
     @Published private(set) var spectrum: GPSSignalSpectrum?
     @Published private(set) var source: Source?
     @Published private(set) var constellation: GNSSConstellation = .gps
+    @Published private(set) var inputTelemetry: IQPipeTelemetry?
 
     private var parsed = GPSSignalData()
     private var process: Process?
@@ -126,6 +127,27 @@ final class GPSSignalReceiver: ObservableObject {
     private var stopping = false
     private var kenwoodTask: Task<Void, Error>?
     private var kenwoodRun: UUID?
+    private var externalRun: UUID?
+    private weak var externalSession: RadioSession?
+    private var receivedIQ = false
+    private var requestedSDRplayGain = ReceiverGainSettings()
+
+    func setSDRplayGain(_ gain: ReceiverGainSettings) {
+        guard source == .sdrplay, busy, !stopping else { return }
+        requestedSDRplayGain = gain
+        sampleFeed?.setGain(gain)
+    }
+
+    private func publishExternalActivity(_ state: ExternalReceiverActivity.State? = nil) {
+        guard externalRun != nil, let externalSession else { return }
+        let telemetry = sampleFeed?.telemetry
+        if inputTelemetry != telemetry { inputTelemetry = telemetry }
+        externalSession.updateExternalReceiverActivity(.init(state: state ?? (stopping ? .stopping : receivedIQ ? .receiving : .starting),
+            frequencies: [constellation.centerFrequency], detail: status,
+            sampleRate: GPSSignalPocketSDR.sampleRate(for: constellation, sdrplay: source == .sdrplay),
+            rfOverload: telemetry?.hardwareOverload, iqClipping: source == .sdrplay ? nil : telemetry?.iqClipping,
+            gainError: telemetry?.gainError), for: "GNSS Lab")
+    }
 
     static func supports(_ device: RadioDevice, in session: RadioSession, constellation: GNSSConstellation) -> Bool {
         if constellation == .glonass { return device.family == .sdrplay }
@@ -142,11 +164,16 @@ final class GPSSignalReceiver: ObservableObject {
                       discover: @escaping @Sendable () -> [SerialPacketPort] = { SerialPacketPort.discover() },
                       connect: @escaping @Sendable (SerialPacketPort, Int) throws -> any SerialPacketTransport = { try SerialPacketConnection(port: $0, baud: $1, allowWrites: true) }) {
         guard !busy else { return }
+        let token = UUID()
+        guard KenwoodUseMonitor.shared.begin(id: token, portID: portID, owner: .gnss,
+                                              stop: { [weak self] in self?.stop() }) else {
+            status = "Skywave is quitting; wait for radio restoration to finish."
+            return
+        }
         reset(source: .kenwood, constellation: .gps)
         busy = true; stopping = false
         status = "Opening Kenwood GPS; its TNC mode and GPS output will be restored when stopped…"
-        let token = UUID(); kenwoodRun = token
-        KenwoodUseMonitor.shared.begin(id: token, portID: portID, owner: .gnss)
+        kenwoodRun = token
         let worker = Task.detached(priority: .utility) { [weak self] in
             guard let port = discover().first(where: { $0.id == portID }), port.supportsKenwoodSetup else {
                 throw KenwoodControlError.message("Select a connected TH-D74 USB port.")
@@ -206,7 +233,8 @@ final class GPSSignalReceiver: ObservableObject {
 
     func start(executable: URL, session: RadioSession, input: URL? = nil,
                format: GPSSignalIQFormat = .cs8, rate: Double = 2.4, gain: Int = 30,
-               receiverID: UInt32? = nil, antenna: ReceiverAntenna = .a, biasT: Bool = false) {
+               receiverID: UInt32? = nil, antenna: ReceiverAntenna = .a, biasT: Bool = false,
+               sdrGain: ReceiverGainSettings = ReceiverGainSettings()) {
         guard !busy else { return }
         let constellation = self.constellation
         let signal = "\(constellation.rawValue) \(constellation.signalName)"
@@ -237,12 +265,15 @@ final class GPSSignalReceiver: ObservableObject {
         status = live ? "Opening \(device?.name ?? "the receiver") at \(constellation.centerLabel)…" : "Opening the recorded signal…"
         busy = true
         stopping = false
+        requestedSDRplayGain = sdrGain
+        let id = UUID()
         run = Task { [self, session] in
             var acquired = false
             let accessed = input?.startAccessingSecurityScopedResource() ?? false
             let root = FileManager.default.temporaryDirectory.appendingPathComponent("Skywave-GPS-\(UUID())", isDirectory: true)
             defer {
-                if acquired { session.restoreAfterExternalReceiver() }
+                externalRun = nil; externalSession = nil; receivedIQ = false; inputTelemetry = nil
+                if acquired { session.restoreAfterExternalReceiver("GNSS Lab") }
                 if accessed { input?.stopAccessingSecurityScopedResource() }
                 try? FileManager.default.removeItem(at: root)
                 process = nil
@@ -260,6 +291,8 @@ final class GPSSignalReceiver: ObservableObject {
                     else { showError("The USB receiver is busy. Stop the other receiver mode and try again.") }
                     return
                 }
+                externalRun = id; externalSession = session; receivedIQ = false
+                publishExternalActivity()
             }
             if stopping { status = "Satellite reception stopped."; return }
 
@@ -275,7 +308,8 @@ final class GPSSignalReceiver: ObservableObject {
                           fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
                         throw RadioError.message("Couldn’t open the GNSS sample pipe.")
                     }
-                    source = (pipe, IQPipeFeed(), radio, device.id)
+                    source = (pipe, IQPipeFeed(gain: sdrplay ? requestedSDRplayGain : nil,
+                        sampleFormat: sdrplay ? .signed16 : .unsigned8, monitorSamples: true), radio, device.id)
                     child.standardInput = pipe
                     child.arguments = GPSSignalPocketSDR.arguments(input: URL(fileURLWithPath: "/dev/stdin"),
                                                                    format: sdrplay ? .cs16 : .cs8,
@@ -312,6 +346,12 @@ final class GPSSignalReceiver: ObservableObject {
                             spectrumTap?.sample(buffer, count: count, signed16: sdrplay)
                             if sdrplay { return Data(bytesNoCopy: buffer, count: count, deallocator: .none) }
                             return Self.signedRTLSamples(buffer, count)
+                        }, onFirstSamples: { [weak self] in
+                            Task { @MainActor [weak self] in
+                                guard let self, self.externalRun == id, !self.stopping, self.process?.isRunning == true else { return }
+                                self.receivedIQ = true
+                                self.publishExternalActivity()
+                            }
                         }) {
                             try $0.configureGPS(constellation: constellation, biasT: biasT, gain: gain)
                         }
@@ -330,12 +370,14 @@ final class GPSSignalReceiver: ObservableObject {
                         else if !satellites.isEmpty { status = "Tracking satellites · waiting for a position fix." }
                         else { status = searching }
                     }
+                    publishExternalActivity()
                     if child.isRunning { try? await Task.sleep(for: .milliseconds(350)) }
                 } while child.isRunning
                 child.waitUntilExit()
                 SkywaveLog.decoderExit("GNSS decoder", status: child.terminationStatus,
                                        signaled: child.terminationReason == .uncaughtSignal,
                                        expected: stopping || (!live && child.terminationStatus == 0))
+                publishExternalActivity(stopping ? .stopping : .failed)
                 source?.feed.cancel()
                 await feedTask?.value
                 tracking.read(drain: true) { parsed.ingestTracking($0) }
@@ -354,9 +396,11 @@ final class GPSSignalReceiver: ObservableObject {
                 } else {
                     status = fix == nil ? "Recording complete · no position fix decoded." : "Recording complete · position fix decoded."
                 }
+                publishExternalActivity(problem ? .failed : .stopping)
             } catch {
                 SkywaveLog.failure(.decoder, "Could not run the GNSS decoder.", error)
                 showError("Couldn’t run the GNSS decoder. \(error.localizedDescription)")
+                publishExternalActivity(.failed)
             }
         }
     }
@@ -378,6 +422,7 @@ final class GPSSignalReceiver: ObservableObject {
             return
         }
         status = "Stopping satellite reception…"
+        publishExternalActivity(.stopping)
         sampleFeed?.cancel()
         guard let child = process, child.isRunning else { return }
         child.interrupt()

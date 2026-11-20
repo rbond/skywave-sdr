@@ -1,11 +1,14 @@
 import Foundation
+import AVFoundation
 import Darwin
 
 private final class DigitalSamples: @unchecked Sendable {
     let lock = NSLock()
     var stereo: [Float] = []
     var recordings: [WSPRRecording] = []
+    var weatherEvents: [SAMEDecoder.Event] = []
     func append(_ samples: [Float]) { lock.withLock { stereo += samples } }
+    func weather(_ events: [SAMEDecoder.Event]) { lock.withLock { weatherEvents += events } }
     func record(_ recording: WSPRRecording) { lock.withLock { recordings.append(recording) } }
 }
 
@@ -29,6 +32,7 @@ private final class DigitalSamples: @unchecked Sendable {
 
     static func run() async throws {
         checkAudio()
+        try await checkWeatherAudio()
         let folder = URL(fileURLWithPath: ".build/kenwood-digital-check-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -38,7 +42,7 @@ private final class DigitalSamples: @unchecked Sendable {
         let rtl = RadioDevice(id: 0, name: "RTL-SDR", family: .rtlSDR)
         let rsp = RadioDevice(id: SDRplayReceiver.firstDeviceID, name: "RSP2pro", family: .sdrplay)
         var checked = 0
-        for owner in [KenwoodDigitalOwner.digitalModes, .wspr] {
+        for owner in [KenwoodDigitalOwner.digitalModes, .wspr, .noaaWeather, .aviationWeather] {
             for deskDevice in [rtl, rsp] {
                 for usbFirst in [false, true] {
                     let desk = FakeRadio(), spare = FakeRadio()
@@ -51,11 +55,12 @@ private final class DigitalSamples: @unchecked Sendable {
                     let radio = TestKenwoodTransport(); radio.mode = 2
                     let audio = FakeDeskAudio(), samples = DigitalSamples()
                     let input = KenwoodDigitalInput(model: model(radio, audio))
-                    let frequency: UInt32 = owner == .wspr ? 14_095_600 : 14_074_000
-                    let mode = owner == .wspr ? "WSPR" : "FT8"
+                    let frequency: UInt32 = owner == .aviationWeather ? 128_125_000 : owner == .noaaWeather ? 162_550_000 : owner == .wspr ? 14_095_600 : 14_074_000
+                    let mode = owner == .aviationWeather ? "KRYY ATIS" : owner == .noaaWeather ? "WX1" : owner == .wspr ? "WSPR" : "FT8"
+                    let modulation: KenwoodReceiveMode = owner == .aviationWeather ? .am : owner == .noaaWeather ? .nfm : .usb
                     func startUSB() {
                         input.start(session: session, owner: owner, mode: mode, frequency: frequency,
-                                    portID: port.id, audioID: device.id) { values, _ in samples.append(values) }
+                                    portID: port.id, audioID: device.id, receiveMode: modulation) { values, _ in samples.append(values) }
                         precondition(session.kenwoodDigitalActivities.first?.phase == "Starting")
                         precondition(session.kenwoodDigitalActivities.first?.frequency == nil)
                     }
@@ -71,8 +76,9 @@ private final class DigitalSamples: @unchecked Sendable {
                     try await wait { input.receiving && desk.running && spare.running }
                     let activity = session.kenwoodDigitalActivities.first!
                     precondition(activity.phase == "Receiving" && activity.frequency == frequency && activity.mode == mode && activity.portID == port.id)
-                    precondition(activity.owner.windowID == (owner == .wspr ? "wspr" : "ft-activity"))
-                    precondition(KenwoodUseMonitor.shared.use(for: port.id)?.owner == (owner == .wspr ? .wspr : .digitalModes))
+                    precondition(activity.owner.windowID == (owner == .aviationWeather ? "aviation-wx" : owner == .noaaWeather ? "noaa-wx" : owner == .wspr ? "wspr" : "ft-activity"))
+                    precondition(activity.modulation == modulation && radio.modulations[1] == modulation.rawValue)
+                    precondition(KenwoodUseMonitor.shared.use(for: port.id)?.owner == (owner == .aviationWeather ? .aviationWeather : owner == .noaaWeather ? .noaaWeather : owner == .wspr ? .wspr : .digitalModes))
                     precondition(session.kenwoodDigitalSignal.activityID == activity.id && session.kenwoodDigitalSignal.audio.frames > 0 && !session.kenwoodDigitalSignal.audio.spectrum.isEmpty)
                     // A failed second run must not clear the successful run's shared display.
                     session.kenwoodDigitalSignal.clear(UUID())
@@ -107,7 +113,46 @@ private final class DigitalSamples: @unchecked Sendable {
                 }
             }
         }
-        print("PASS: \(checked) Kenwood Digital Modes/WSPR + SDRplay + RTL aircraft combinations, both desk/start/stop orders, verified status/frequency/window identity, cleanup and independent SDR release")
+        print("PASS: \(checked) Kenwood Digital Modes/WSPR/NOAA/Aviation WX + SDRplay + RTL aircraft combinations, both desk/start/stop orders, verified status/frequency/window identity, cleanup and independent SDR release")
+    }
+
+    static func checkWeatherAudio() async throws {
+        let folder = URL(fileURLWithPath: ".build/kenwood-weather-audio-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let capture = WeatherRadioCapture(), decoder = SAMEDecoder(), results = DigitalSamples()
+        try capture.start(channel: WeatherChannel.all[0], in: folder)
+        let bridge = KenwoodDigitalAudioBridge { stereo, _ in
+            capture.append(stereo)
+            results.weather(decoder.ingest(stereo))
+        }
+        let header = "ZCZC-WXR-RWT-013067+0015-3231200-KATL/NWS-"
+        precondition(SAMEHeader(header) != nil)
+        var mono: [Float] = [], phase = 0.0
+        for text in [header, header, header, "NNNN", "NNNN", "NNNN"] {
+            let bytes = Array(repeating: UInt8(0xAB), count: 16) + Array(text.utf8)
+            var bit = 0
+            for byte in bytes {
+                for index in 0..<8 {
+                    let count = Int((Double(bit + 1) * 2304 / 25).rounded()) - Int((Double(bit) * 2304 / 25).rounded())
+                    let tone = byte & (1 << index) != 0 ? 2083.333333333 : 1562.5
+                    for _ in 0..<count {
+                        mono.append(Float(sin(phase)) * 0.35)
+                        phase += 2 * .pi * tone / 48_000
+                    }
+                    bit += 1
+                }
+            }
+            mono += Array(repeating: 0, count: 48_000)
+        }
+        for start in stride(from: 0, to: mono.count, by: 2048) {
+            bridge.append(Array(mono[start..<min(mono.count, start + 2048)]), endingAt: .now)
+        }
+        bridge.stop()
+        let saved = try await capture.finish()
+        let wav = try AVAudioFile(forReading: saved.recording.url)
+        precondition(wav.length == mono.count && wav.fileFormat.sampleRate == 48_000 && wav.fileFormat.channelCount == 1)
+        precondition(results.lock.withLock { results.weatherEvents } == [.alert(SAMEHeader(header)!), .end])
+        print("PASS: Kenwood AF bridge preserves NOAA SAME alert/end bursts and complete 48 kHz mono WAV recordings")
     }
 
     static func checkFailures(_ session: RadioSession) async throws {

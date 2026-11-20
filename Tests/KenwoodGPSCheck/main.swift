@@ -122,7 +122,9 @@ import Foundation
         let radio = TestKenwoodTransport(); radio.mode = 2; radio.gpsSentence = TestKenwoodTransport.currentGPSReports
         radio.mode = initial
         let samples = StreamSamples()
-        let task = Task.detached { try await radio.session().monitorGPS { samples.update($0, $1) } }
+        // Four NMEA sentences arrive three bytes at a time with a 1 ms read delay.
+        // Allow a complete queued report before the command reply, including a lost first ID.
+        let task = Task.detached { try await radio.session(timeout: .milliseconds(250)).monitorGPS { samples.update($0, $1) } }
         for _ in 0..<500 {
             if samples.lock.withLock({ samples.hasFix && samples.hasSky }) { break }
             try await Task.sleep(for: .milliseconds(5))

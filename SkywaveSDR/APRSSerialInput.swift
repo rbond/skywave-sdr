@@ -64,7 +64,8 @@ final class APRSSerialInput: ObservableObject {
         }
         if receiver.supportsReadback, let run {
             monitoredUseID = run
-            KenwoodUseMonitor.shared.begin(id: run, portID: receiver.id, owner: receiver.source == .kiss ? .kiss : .aprs)
+            KenwoodUseMonitor.shared.begin(id: run, portID: receiver.id, owner: receiver.source == .kiss ? .kiss : .aprs,
+                                          stop: { [weak self] in self?.stop() })
             KenwoodUseMonitor.shared.update(run, phase: isConnected ? .connected : .starting)
         }
         activity = APRSSerialActivity(receiverName: receiver.name, source: receiver.source,
@@ -94,6 +95,10 @@ final class APRSSerialInput: ObservableObject {
                onDisconnect: @escaping @MainActor () -> Void = {},
                onPacket: @escaping @MainActor (APRSPacket) -> Void) {
         guard !isRunning, source != .sdr else { return }
+        guard !KenwoodUseMonitor.shared.isShuttingDown else {
+            status = "Skywave is quitting; wait for radio restoration to finish."
+            return
+        }
         guard let port = ports.first(where: { $0.id == portID }) else {
             status = "Select a connected USB serial port first."
             return
@@ -160,6 +165,10 @@ final class APRSSerialInput: ObservableObject {
 
     func stop() {
         guard isRunning else { return }
+        let worker = task
+        let useID = monitoredUseID
+        monitoredUseID = nil
+        KenwoodUseMonitor.shared.update(useID, phase: .stopping)
         run = nil
         task?.cancel()
         task = nil
@@ -172,6 +181,12 @@ final class APRSSerialInput: ObservableObject {
         status = "USB packet reception stopped."
         activityReceiver = nil
         publishActivity()
+        if let useID {
+            Task {
+                await worker?.value
+                KenwoodUseMonitor.shared.end(useID)
+            }
+        }
         SkywaveLog.event(.receiver, "APRS USB input stopped.")
     }
 

@@ -26,7 +26,9 @@ final class SDRplayReceiver: IQReceiverBackend, @unchecked Sendable {
         try Self.check(sky_rsp_discover(&devices, UInt32(devices.count), &count), action: "find receivers")
         lock.lock(); defer { lock.unlock() }
         return devices.prefix(Int(count)).compactMap { device in
-            guard device.available != 0 else { return nil }
+            // `available` describes whether the API can select it right now, not
+            // whether it is connected. A receiver already streaming in Skywave
+            // must remain in discovery; RadioSession tracks its current owner.
             let serial = withUnsafeBytes(of: device.serial) { bytes in
                 String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
             }

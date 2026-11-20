@@ -22,8 +22,9 @@ struct APRSMapView: View {
     @State private var receiverChoice = ServiceReceiverChoice()
     @State private var antenna = ReceiverAntenna.a
     @ObservedObject var session: RadioSession
-    @State private var stations: [String: Station] = [:]
-    @State private var recent: [APRSPacket] = []
+    @State private var history = APRSStationHistory()
+    private var stations: [String: APRSStationHistory.Station] { history.stations }
+    private var recent: [APRSPacket] { history.recent }
     @State private var selection: String?
     @State private var camera: MapCameraPosition = .automatic
     @State private var sample = false
@@ -40,12 +41,6 @@ struct APRSMapView: View {
 
     private var stationSettingsLocked: Bool {
         setupBusy || inbox.hasPending || (inputSource == .kiss && listening && allowKISSTransmit)
-    }
-
-    private struct Station {
-        var packet: APRSPacket
-        var position: APRSPosition?
-        var weather: APRSWeather?
     }
 
     private var listening: Bool {
@@ -76,7 +71,7 @@ struct APRSMapView: View {
         session.receiverForDigitalReception(.aprs, frequency: APRSDecoder.frequency, mode: .amateurFM,
                                             requestedID: receiverChoice.requestedID, antenna: antenna)
     }
-    private var mapped: [Station] {
+    private var mapped: [APRSStationHistory.Station] {
         stations.values.filter { $0.position != nil }.sorted { $0.packet.time > $1.packet.time }
     }
 
@@ -178,6 +173,11 @@ struct APRSMapView: View {
                     }
                         .disabled(setupBusy)
                 }
+            }
+            if inputSource == .sdr, let receiver = session.assignedReceiver(for: .aprs) ?? device {
+                ServiceReceiverGainControls(session: session, band: .aprs, receiver: receiver,
+                    tunerFrequency: APRSDecoder.frequency + ReceiverMode.amateurFM.tunerOffset, antenna: antenna,
+                    gain: Binding(get: { session.aprsGain(for: receiver) }, set: { session.setAPRSGain($0, for: receiver) }))
             }
             if inputSource != .sdr {
                 serialControls
@@ -441,7 +441,7 @@ struct APRSMapView: View {
         }
     }
 
-    private func details(_ station: Station) -> some View {
+    private func details(_ station: APRSStationHistory.Station) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(station.packet.station).font(.headline)
             Text(station.packet.time, style: .time).font(.caption).foregroundStyle(.secondary)
@@ -484,20 +484,12 @@ struct APRSMapView: View {
             inbox.receive(packet, localCallsign: stationCallsign, path: transmitPath,
                           acknowledge: acknowledgeMessages, send: packetSender)
         }
-        let prior = stations[packet.station]
-        if prior == nil, stations.count >= 500,
-           let oldest = stations.min(by: { $0.value.packet.time < $1.value.packet.time }) {
-            stations.removeValue(forKey: oldest.key)
-        }
-        stations[packet.station] = Station(packet: packet, position: packet.position ?? prior?.position,
-                                          weather: packet.weather ?? prior?.weather)
-        recent.insert(packet, at: 0)
-        if recent.count > 400 { recent.removeLast() }
+        history.receive(packet)
+        if packet.isObjectRemoval, selection == packet.station { selection = nil }
     }
 
     private func clear() {
-        stations = [:]
-        recent = []
+        history = APRSStationHistory()
         selection = nil
         camera = .automatic
     }

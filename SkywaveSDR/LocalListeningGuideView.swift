@@ -328,6 +328,9 @@ struct LocalListeningGuideView: View {
             }
             Text("These are channel presets. Local activity varies by frequency, antenna, and location.")
                 .font(.caption).foregroundStyle(.secondary)
+            if presetGroup == .weather {
+                Button("Find Airport Weather", systemImage: "airplane") { openWindow(id: "aviation-wx") }
+            }
             if stations.isEmpty {
                 emptyState("No matching channels", icon: "magnifyingglass", detail: "Try a different name or frequency.")
             } else {
@@ -391,7 +394,7 @@ private enum PresetGroup: String, CaseIterable {
         case .weather:
             return WeatherChannel.all.map {
                 PinnedStation(frequency: $0.frequency, mode: .weather, name: "NOAA \($0.name)")
-            } + [PinnedStation(frequency: 128_125_000, mode: .aviationAM, name: "Aviation Weather")]
+            }
         case .cb:
             return CBChannel.all.map {
                 PinnedStation(frequency: $0.frequency, mode: .cbAM, name: "CB CH \($0.id)")

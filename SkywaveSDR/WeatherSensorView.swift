@@ -141,7 +141,7 @@ struct WeatherSensorView: View {
                 }
                 .disabled(receiver.busy)
                 if receiver.busy {
-                    if session.externalReceiverName == WeatherSensorReceiver.receiverOwner {
+                    if session.externalReceiver(for: WeatherSensorReceiver.receiverOwner) != nil {
                         Button("Stop", systemImage: "stop.fill", action: receiver.stop)
                     } else {
                         ProgressView().controlSize(.small)
@@ -172,7 +172,7 @@ struct WeatherSensorView: View {
                         .disabled(receiver.busy)
                 }
             }
-            if let otherReceiver = session.externalReceiverName, otherReceiver != WeatherSensorReceiver.receiverOwner {
+            if device == nil, !receiver.busy, let otherReceiver = session.externalReceiverReservations.first(where: { $0.name != WeatherSensorReceiver.receiverOwner })?.name {
                 Label("\(otherReceiver) is using the USB receiver.", systemImage: "exclamationmark.circle")
                     .foregroundStyle(.orange)
             } else if !receiver.busy, !receiver.problem, session.scanning, device == nil {

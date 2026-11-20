@@ -19,6 +19,7 @@ struct APRSPacket: Identifiable, Sendable {
     let path: [String]
     let body: String
     let object: String?
+    let isObjectRemoval: Bool
     let position: APRSPosition?
     let weather: APRSWeather?
 
@@ -69,11 +70,12 @@ struct APRSPacket: Identifiable, Sendable {
         switch bytes.first {
         case 33, 61: offset = 1                        // ! or =
         case 47, 64: offset = 8                        // / or @ with timestamp
-        case 59 where bytes.count >= 18 && bytes[10] == 42: offset = 18  // live object
+        case 59 where bytes.count >= 18 && (bytes[10] == 42 || bytes[10] == 95): offset = 18 // live or killed object
         default: offset = nil
         }
         object = offset == 18 ? String(decoding: bytes[1..<10], as: UTF8.self)
             .trimmingCharacters(in: .whitespaces) : nil
+        isObjectRemoval = offset == 18 && bytes[10] == 95
         let coordinate = offset.flatMap { Self.parsePosition(Array(bytes.dropFirst($0))) }
         position = coordinate?.position
         if let coordinate, coordinate.symbol == 95, let offset {
@@ -124,6 +126,33 @@ struct APRSPacket: Identifiable, Sendable {
         let wind = text.count >= 7 && text.dropFirst(3).first == "/" ? Int(text.dropFirst(4).prefix(3)) : value("s", length: 3)
         return APRSWeather(temperatureF: value("t", length: 3) ?? value("t-", length: 2),
                            humidity: humidity, windMPH: wind)
+    }
+}
+
+/// Retains station positions across status/weather packets and honors object withdrawals.
+struct APRSStationHistory {
+    struct Station {
+        var packet: APRSPacket
+        var position: APRSPosition?
+        var weather: APRSWeather?
+    }
+    private(set) var stations: [String: Station] = [:]
+    private(set) var recent: [APRSPacket] = []
+
+    mutating func receive(_ packet: APRSPacket) {
+        if packet.isObjectRemoval {
+            stations.removeValue(forKey: packet.station)
+        } else {
+            let prior = stations[packet.station]
+            if prior == nil, stations.count >= 500,
+               let oldest = stations.min(by: { $0.value.packet.time < $1.value.packet.time }) {
+                stations.removeValue(forKey: oldest.key)
+            }
+            stations[packet.station] = Station(packet: packet, position: packet.position ?? prior?.position,
+                                              weather: packet.weather ?? prior?.weather)
+        }
+        recent.insert(packet, at: 0)
+        if recent.count > 400 { recent.removeLast() }
     }
 }
 

@@ -184,6 +184,21 @@ private final class QuietACARSConnection: IQReceiverConnection, @unchecked Senda
     var cancelled = false
     var closed = false
     var configuredFrequency: UInt32?
+    var signed16Samples = false
+    var clipSamples = false
+    var overload: Bool?
+    var failGain = false
+    var gains: [ReceiverGainSettings] = []
+    var hardwareOverload: Bool? { lock.withLock { overload } }
+    func configureGPS(constellation: GNSSConstellation, biasT: Bool, gain: Int) throws {
+        try configure(frequency: constellation.centerFrequency, sampleRate: 2_048_000)
+    }
+    func applyDeskGain(_ gain: ReceiverGainSettings) throws {
+        try lock.withLock {
+            gains.append(gain)
+            if failGain { throw RadioError.message("Simulated GNSS gain failure") }
+        }
+    }
     func configure(frequency: UInt32, sampleRate: UInt32) throws {
         try lock.withLock {
             if failConfiguration { throw RadioError.message("Simulated ACARS configuration failure") }
@@ -193,7 +208,11 @@ private final class QuietACARSConnection: IQReceiverConnection, @unchecked Senda
     func read(_ receive: @escaping (UnsafeMutablePointer<UInt8>, Int) -> Bool) throws {
         var bytes = [UInt8](repeating: 127, count: 4096)
         while !lock.withLock({ cancelled }) {
-            if lock.withLock({ emitSamples }), !bytes.withUnsafeMutableBufferPointer({ receive($0.baseAddress!, $0.count) }) { return }
+            let (emit, wide, clip) = lock.withLock { (emitSamples, signed16Samples, clipSamples) }
+            if emit {
+                for index in bytes.indices { bytes[index] = wide ? (clip ? (index.isMultiple(of: 2) ? 255 : 127) : 0) : (clip ? 0 : 127) }
+                if !bytes.withUnsafeMutableBufferPointer({ receive($0.baseAddress!, $0.count) }) { return }
+            }
             Thread.sleep(forTimeInterval: 0.01)
         }
     }
@@ -213,7 +232,226 @@ private struct QuietACARSBackend: IQReceiverBackend {
 }
 
 @main struct ScanChecks {
+    @MainActor static func checkGNSSActivityAndGain() async throws {
+        @MainActor func wait(_ condition: () -> Bool) async throws {
+            for _ in 0..<1000 { if condition() { return }; try await Task.sleep(for: .milliseconds(10)) }
+            preconditionFailure("Timed out waiting for GNSS activity/gain")
+        }
+        let quiet = [UInt8](repeating: 127, count: 1000), clipped = [UInt8](repeating: 0, count: 1000)
+        precondition(!Data().withUnsafeBytes { IQSampleClipping.detected(in: $0, format: .unsigned8) })
+        precondition(!quiet.withUnsafeBytes { IQSampleClipping.detected(in: $0, format: .unsigned8) })
+        precondition(clipped.withUnsafeBytes { IQSampleClipping.detected(in: $0, format: .unsigned8) })
+        precondition([Int16.max, .min].withUnsafeBytes { IQSampleClipping.detected(in: $0, format: .signed16) })
+        precondition(![Int16](repeating: 0, count: 100).withUnsafeBytes { IQSampleClipping.detected(in: $0, format: .signed16) })
+        for state in [ExternalReceiverActivity.State.starting, .stopping, .failed] { precondition(!state.isReceiving) }
+        precondition(ExternalReceiverActivity.State.receiving.isReceiving && ExternalReceiverActivity.State.listening.isReceiving)
+        let folder = URL(fileURLWithPath: ".build/gnss-status-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let helper = folder.appendingPathComponent("pocket_trk")
+        try "#!/usr/bin/env python3\nimport sys\nwhile sys.stdin.buffer.read(4096): pass\n".write(to: helper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
+        let rtl = RadioDevice(id: 0, name: "RTL-SDR", family: .rtlSDR)
+        let rsp = RadioDevice(id: SDRplayReceiver.firstDeviceID, name: "SDRplay", family: .sdrplay)
+        for target in [rtl, rsp] {
+            for desk in [rtl, rsp] {
+                let connection = QuietACARSConnection()
+                connection.signed16Samples = target.family == .sdrplay
+                connection.overload = target.family == .sdrplay ? false : nil
+                let radio = ReceiverRadio(backend: QuietACARSBackend(devices: [rtl, rsp], receiverID: target.id, connection: connection), monitorAudio: false)
+                radio.discover()
+                try await wait { radio.snapshot().devices.count == 2 }
+                let path = folder.appendingPathComponent(UUID().uuidString)
+                let session = RadioSession(radio: radio, preferences: ProfilePreferences(), pinDatabaseURL: path.appendingPathExtension("sqlite"), transmissionFolder: path.appendingPathExtension("clips"))
+                session.selectReceiver(desk.id)
+                let other = target == rtl ? rsp : rtl
+                let acquired = await session.releaseForExternalReceiver("Companion", receiverID: other.id, frequency: 131_550_000)
+                precondition(acquired)
+                let companion = ExternalReceiverActivity(state: .receiving, frequencies: [131_550_000], detail: "Other receiver")
+                session.updateExternalReceiverActivity(companion, for: "Companion")
+                let receiver = GPSSignalReceiver()
+                if target == rsp && desk == rtl { receiver.select(.glonass) }
+                let initial = ReceiverGainSettings(rspLNA: 1, rspAutomaticIF: false, rspIFReduction: 43)
+                receiver.start(executable: helper, session: session, receiverID: target.id, sdrGain: initial)
+                try await wait { connection.lock.withLock { connection.configuredFrequency != nil } }
+                try await Task.sleep(for: .milliseconds(400))
+                precondition(session.externalReservation(for: "GNSS Lab")?.activity?.state == .starting)
+                connection.lock.withLock { connection.emitSamples = true }
+                try await wait { session.externalReservation(for: "GNSS Lab")?.activity?.state == .receiving }
+                precondition(receiver.fix == nil && receiver.satellites.isEmpty, "The test unexpectedly decoded navigation data")
+                let activity = session.externalReservation(for: "GNSS Lab")!.activity!
+                precondition(activity.frequencies == [receiver.constellation.centerFrequency] && activity.iqClipping == (target == rsp ? nil : false))
+                precondition(activity.sampleRate == GPSSignalPocketSDR.sampleRate(for: receiver.constellation, sdrplay: target == rsp))
+                precondition(session.foregroundExternalReceiver?.name == (target == desk ? "GNSS Lab" : "Companion"))
+                if target == rsp {
+                    precondition(connection.lock.withLock { connection.gains.last } == initial)
+                    let changed = ReceiverGainSettings(rspLNA: 5, rspAutomaticIF: false, rspIFReduction: 59)
+                    receiver.setSDRplayGain(changed)
+                    try await wait { connection.lock.withLock { connection.gains.last == changed } }
+                    connection.lock.withLock { connection.failGain = true }
+                    receiver.setSDRplayGain(ReceiverGainSettings(rspLNA: 2))
+                    try await wait { receiver.inputTelemetry?.gainError != nil }
+                    precondition(receiver.busy && session.externalReservation(for: "GNSS Lab")?.activity?.state == .receiving)
+                    connection.lock.withLock { connection.failGain = false; connection.overload = true }
+                    receiver.setSDRplayGain(changed)
+                    try await wait { receiver.inputTelemetry?.gainError == nil && receiver.inputTelemetry?.hardwareOverload == true }
+                } else {
+                    receiver.setSDRplayGain(initial)
+                    precondition(connection.lock.withLock { connection.gains.isEmpty })
+                    precondition(receiver.inputTelemetry?.hardwareOverload == nil)
+                }
+                connection.lock.withLock { connection.clipSamples = true }
+                try await wait { receiver.inputTelemetry?.iqClipping == true }
+                connection.lock.withLock { connection.clipSamples = false; if target == rsp { connection.overload = false } }
+                try await wait { receiver.inputTelemetry?.iqClipping == false && receiver.inputTelemetry?.hardwareOverload != true }
+                precondition(session.externalReservation(for: "Companion")?.activity == companion && session.deskGain == ReceiverGainSettings())
+                receiver.stop()
+                precondition(session.externalReservation(for: "GNSS Lab")?.activity?.state == .stopping)
+                try await wait { !receiver.busy }
+                precondition(receiver.inputTelemetry == nil && session.externalReservation(for: "GNSS Lab") == nil && connection.lock.withLock { connection.closed })
+                precondition(session.externalReservation(for: "Companion")?.activity == companion)
+                session.restoreAfterExternalReceiver("Companion")
+            }
+        }
+        let bad = QuietACARSConnection(); bad.failConfiguration = true
+        let radio = ReceiverRadio(backend: QuietACARSBackend(devices: [rtl], receiverID: rtl.id, connection: bad), monitorAudio: false)
+        radio.discover(); try await wait { !radio.snapshot().devices.isEmpty }
+        let session = RadioSession(radio: radio, preferences: ProfilePreferences(), pinDatabaseURL: folder.appendingPathComponent("failed.sqlite"), transmissionFolder: folder.appendingPathComponent("failed-clips"))
+        var falselyReceiving = false
+        let observation = session.$externalReceiverReservations.sink { reservations in
+            if reservations.first(where: { $0.name == "GNSS Lab" })?.activity?.state == .receiving { falselyReceiving = true }
+        }
+        let receiver = GPSSignalReceiver(); receiver.start(executable: helper, session: session, receiverID: rtl.id)
+        try await wait { !receiver.busy }
+        precondition(receiver.problem && !falselyReceiving && session.externalReservation(for: "GNSS Lab") == nil)
+        observation.cancel()
+        print("PASS: GNSS sample-driven Starting/Receiving/Stopping with no fix, RTL/SDRplay and both desk roles, native-format clipping, hardware overload, live gain/error recovery and owner-isolated cleanup")
+    }
+
+    @MainActor static func checkAPRSGain() async throws {
+        let rtl = RadioDevice(id: 0, name: "RTL", family: .rtlSDR, identity: "aprs-rtl")
+        let rsp = RadioDevice(id: SDRplayReceiver.firstDeviceID, name: "RSP", family: .sdrplay, identity: "aprs-rsp")
+        for deskDevice in [rtl, rsp] {
+            for target in [rtl, rsp] {
+                for aprsFirst in [false, true] {
+                    let desk = FakeRadio(), spare = FakeRadio()
+                    desk.devices = [rtl, rsp]; spare.devices = desk.devices; desk.running = false; spare.running = false
+                    let root = URL(fileURLWithPath: ".build/aprs-gain-\(UUID())")
+                    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+                    defer { try? FileManager.default.removeItem(at: root) }
+                    let prefs = ProfilePreferences()
+                    let session = RadioSession(radio: desk, preferences: prefs, pinDatabaseURL: root.appendingPathComponent("pins.sqlite"), transmissionFolder: root.appendingPathComponent("clips"), backgroundRadio: spare)
+                    session.selectReceiver(deskDevice.id)
+                    let other = target == rtl ? rsp : rtl
+                    let aprsRadio = target == deskDevice ? desk : spare, peer = target == deskDevice ? spare : desk
+                    let initial = ReceiverGainSettings(rtlManualGain: 297, rspLNA: 3, rspAutomaticIF: false, rspIFReduction: 44)
+                    let peerGain = ReceiverGainSettings(rtlManualGain: 125, rspLNA: 1)
+                    session.setAPRSGain(initial, for: target); session.setFTGain(peerGain, for: other)
+                    func startAPRS() -> Bool { session.startAPRSListening(receiverID: target.id, antenna: .b) { _, _ in } }
+                    func startPeer() -> Bool { session.startFTListening(frequency: 14_074_000, receiverID: other.id, antenna: .a) { _, _ in } }
+                    precondition(aprsFirst ? startAPRS() && startPeer() : startPeer() && startAPRS())
+                    for _ in 0..<100 where aprsRadio.audioTapForEpochEpoch == nil || peer.audioTapForEpochEpoch == nil { try await Task.sleep(for: .milliseconds(10)) }
+                    precondition(aprsRadio.serviceGain == initial && peer.serviceGain == peerGain)
+                    let lower = ReceiverGainSettings(rtlManualGain: 125, rspLNA: 5, rspAutomaticIF: false, rspIFReduction: 59)
+                    session.setAPRSGain(lower, for: target)
+                    precondition(aprsRadio.serviceGain == lower && peer.serviceGain == peerGain && session.deskGain == ReceiverGainSettings())
+                    session.stopAPRSListening()
+                    for _ in 0..<100 where session.assignedReceiver(for: .aprs) != nil { try await Task.sleep(for: .milliseconds(10)) }
+                    precondition(aprsRadio.serviceGain == nil && peer.running)
+                    precondition(startAPRS())
+                    for _ in 0..<100 where aprsRadio.audioTapForEpochEpoch == nil { try await Task.sleep(for: .milliseconds(10)) }
+                    precondition(aprsRadio.serviceGain == lower)
+                    session.stopAPRSListening(); session.stopFTListening()
+                    for _ in 0..<100 where session.scanning { try await Task.sleep(for: .milliseconds(10)) }
+                    let restored = RadioSession(radio: desk, preferences: prefs, pinDatabaseURL: root.appendingPathComponent("pins.sqlite"), transmissionFolder: root.appendingPathComponent("clips"), backgroundRadio: spare)
+                    precondition(restored.aprsGain(for: target) == lower && restored.ftGain(for: other) == peerGain && restored.aprsGain(for: other) == ReceiverGainSettings())
+                }
+            }
+        }
+        print("PASS: APRS RTL/SDRplay gain startup/live changes/persistence/restart/cleanup, both desk/start roles, and isolation from the other SDR and Receiver Desk")
+    }
+
+    @MainActor static func checkExternalDecoderIndependence() async throws {
+        let devices = [RadioDevice(id: 0, name: "RTL test"),
+                       RadioDevice(id: SDRplayReceiver.firstDeviceID, name: "RSP test", family: .sdrplay)]
+        for desk in devices {
+            for releaseForegroundFirst in [false, true] {
+                let radio = FakeRadio(), spare = FakeRadio()
+                radio.devices = devices; spare.devices = devices; radio.running = false; spare.running = false
+                let root = URL(fileURLWithPath: ".build/external-review-\(UUID().uuidString)")
+                try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+                defer { try? FileManager.default.removeItem(at: root) }
+                let prefs = UserDefaults(suiteName: "ExternalReview-\(UUID().uuidString)")!
+                let session = RadioSession(radio: radio, preferences: prefs, pinDatabaseURL: root.appendingPathComponent("pins.sqlite"),
+                                           transmissionFolder: root.appendingPathComponent("clips"), backgroundRadio: spare)
+                session.updateReceiverSelection(devices); session.selectReceiver(desk.id)
+                radio.frequency = 101_100_000; radio.mode = .broadcastFM; radio.running = true
+                let other = devices.first { $0.id != desk.id }!
+                let acquiredFirst = await session.releaseForExternalReceiver("ACARS Inbox", receiverID: desk.id, frequency: 131_325_000)
+                let acquiredSecond = await session.releaseForExternalReceiver("Backyard Sensors", receiverID: other.id, frequency: 433_920_000)
+                precondition(acquiredFirst && acquiredSecond && session.externalReceiverReservations.count == 2)
+                precondition(session.receiverForExternalReception("Third", requestedID: nil) == nil)
+                precondition(session.receiverForExternalReception("ACARS Inbox", requestedID: other.id) == nil)
+                session.updateExternalReceiverActivity(.init(state: .receiving, frequencies: [433_920_000], detail: "Sensors"), for: "Backyard Sensors")
+                session.updateExternalReceiverActivity(.init(state: .listening, frequencies: [131_325_000], detail: "ACARS"), for: "ACARS Inbox")
+                session.updateExternalReceiverFrequency(915_000_000, for: "Backyard Sensors")
+                precondition(session.externalReservation(for: "Backyard Sensors")?.frequency == 915_000_000)
+                precondition(session.externalReservation(for: "ACARS Inbox")?.activity?.detail == "ACARS")
+                precondition(session.externalReceiverDevice == desk && session.externalReceiverFrequency == 131_325_000)
+                session.restoreAfterExternalReceiver("Unknown")
+                precondition(session.externalReceiverReservations.count == 2)
+                let first = releaseForegroundFirst ? "ACARS Inbox" : "Backyard Sensors"
+                let second = releaseForegroundFirst ? "Backyard Sensors" : "ACARS Inbox"
+                session.restoreAfterExternalReceiver(first)
+                session.restoreAfterExternalReceiver(first)
+                precondition(session.externalReceiverReservations.count == 1 && session.externalReceiver(for: second) != nil)
+                precondition(radio.running == releaseForegroundFirst)
+                session.restoreAfterExternalReceiver(second)
+                precondition(!session.scanning && !session.listeningBusy && radio.running && radio.frequency == 101_100_000)
+                precondition(!spare.running)
+                // Closing the desk must suppress restoration when the final reservation ends.
+                let closing = await session.releaseForExternalReceiver("Close test", receiverID: desk.id)
+                precondition(closing)
+                session.receiverDeskClosed()
+                session.restoreAfterExternalReceiver("Close test")
+                precondition(!radio.running)
+            }
+        }
+        print("PASS: two external decoders use separate SDRs in either desk arrangement; updates, release order, duplicate cleanup and desk-close restoration stay isolated")
+    }
+
+    @MainActor static func checkSampleReceptionStatus() async throws {
+        let device = RadioDevice(id: 0, name: "Quiet RTL test")
+        let connection = QuietACARSConnection()
+        let radio = ReceiverRadio(backend: QuietACARSBackend(devices: [device], receiverID: device.id, connection: connection), monitorAudio: false)
+        radio.tune(1_090_000_000, mode: .adsb)
+        radio.start(device: device.id, frequency: 1_090_000_000)
+        for _ in 0..<200 where radio.snapshot().tunedFrequency == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        precondition(radio.snapshot().running && !radio.snapshot().receiving)
+        precondition(radio.snapshot().status.hasPrefix("Starting") && radio.snapshot().spectrum.isEmpty)
+        connection.lock.withLock { connection.emitSamples = true }
+        for _ in 0..<200 where !radio.snapshot().receiving { try await Task.sleep(for: .milliseconds(5)) }
+        precondition(radio.snapshot().receiving && radio.snapshot().status.hasPrefix("Receiving"))
+        radio.stop(); await radio.waitUntilStopped()
+        precondition(!radio.snapshot().receiving)
+        print("PASS: SDR status stays Starting without samples, becomes Receiving on valid samples, and clears on Stop")
+    }
+
     @MainActor static func main() async throws {
+        if CommandLine.arguments.contains("--review-regressions") {
+            try await checkExternalDecoderIndependence()
+            try await checkSampleReceptionStatus()
+            return
+        }
+        if CommandLine.arguments.contains("--gnss-aprs-gains") {
+            try await checkGNSSActivityAndGain()
+            try await checkAPRSGain()
+            return
+        }
+        try await checkExternalDecoderIndependence()
+        try await checkSampleReceptionStatus()
+        try await checkGNSSActivityAndGain()
+        try await checkAPRSGain()
         if CommandLine.arguments.contains("--kenwood-audio-fixtures") {
             try await KenwoodDigitalChecks.checkHelperFixtures()
             return
@@ -224,6 +462,10 @@ private struct QuietACARSBackend: IQReceiverBackend {
         }
         if CommandLine.arguments.contains("--usb-activity") {
             await checkUSBPacketReceiverIndependence()
+            return
+        }
+        if CommandLine.arguments.contains("--kenwood-receiver") {
+            await checkKenwoodSetupIndependence()
             return
         }
         if CommandLine.arguments.contains("--acars-banner") {
@@ -881,9 +1123,14 @@ private struct QuietACARSBackend: IQReceiverBackend {
                 connect: { _, _ in radio }, audioInput: { usbAudio }, permission: { true }, monitorAudio: false)
             session.receiverDeskClosed()
             checkSDRs()
-            await deskModel.start(portID: port.id, audioID: audioDevice.id)
+            await deskModel.start(portID: port.id, audioID: audioDevice.id,
+                                  initialFrequency: 128_125_000, initialMode: .am)
             for _ in 0..<1500 where !deskModel.listening { try? await Task.sleep(for: .milliseconds(5)) }
             precondition(deskModel.listening && !deskModel.problem)
+            precondition(deskModel.receiverState?.frequency == 128_125_000 &&
+                         deskModel.receiverState?.mode == KenwoodReceiveMode.am.rawValue &&
+                         deskModel.receiverState?.memoryMode == 0 && usbAudio.deviceID == audioDevice.id)
+            checkSDRs()
             deskModel.tune(frequency: "146.520", mode: .nfm)
             for _ in 0..<1000 where deskModel.receiverState?.frequency != 146_520_000 { try? await Task.sleep(for: .milliseconds(5)) }
             precondition(deskModel.receiverState?.frequency == 146_520_000)
@@ -917,6 +1164,7 @@ private struct QuietACARSBackend: IQReceiverBackend {
             Reception(band: .navtex, frequency: NAVTEXDecoder.dialFrequency, mode: .amateurUSB),
             Reception(band: .rtty, frequency: 14_083_000, mode: .amateurUSB),
             Reception(band: .weatherFax, frequency: 6_338_600, mode: .amateurUSB),
+            Reception(band: .aviationWeather, frequency: 128_125_000, mode: .aviationAM),
             Reception(band: .meshtastic, frequency: 906_875_000, mode: .amateurFM),
             Reception(band: .channel("Independent check"), frequency: 462_562_500, mode: .gmrsFM),
             Reception(band: nil, frequency: 433_920_000, mode: .amateurFM)
@@ -960,6 +1208,7 @@ private struct QuietACARSBackend: IQReceiverBackend {
                                 case .aircraft: session.startAircraftTracking(receiverID: id, antenna: .b)
                                 case .wspr: return session.startWSPRListening(frequency: reception.frequency, receiverID: id, antenna: .b) { _, _ in }
                                 case .noaaWeather: return session.startNOAAWeather(wx, receiverID: id, antenna: .b) { _, _ in }
+                                case .aviationWeather: return session.startAviationWeather(frequency: reception.frequency, station: "KRYY ATIS", receiverID: id, antenna: .b)
                                 case .aprs: return session.startAPRSListening(receiverID: id, antenna: .b) { _, _ in }
                                 case .ais: session.startAISTracking(receiverID: id, antenna: .b)
                                 case .navtex: return session.startNAVTEXListening(receiverID: id, antenna: .b) { _, _ in }
@@ -979,6 +1228,7 @@ private struct QuietACARSBackend: IQReceiverBackend {
                                 case .aircraft: session.stopAircraftTracking()
                                 case .wspr: session.stopWSPRListening()
                                 case .noaaWeather: session.stopNOAAWeather(channelID: wx.id)
+                                case .aviationWeather: session.stopAviationWeather()
                                 case .aprs: session.stopAPRSListening()
                                 case .ais: session.stopAISTracking()
                                 case .navtex: session.stopNAVTEXListening()
@@ -1163,8 +1413,8 @@ private struct QuietACARSBackend: IQReceiverBackend {
                     session.selectReceiver(desk.id)
                     let receiver = AviationDataReceiver()
                     var receivingUpdates = 0, messages = 0
-                    let observation = session.$externalReceiverActivity.sink {
-                        if $0?.state == .receiving { receivingUpdates += 1 }
+                    let observation = session.$externalReceiverReservations.sink { reservations in
+                        if reservations.first(where: { $0.name == AviationDataMode.acars.name })?.activity?.state == .receiving { receivingUpdates += 1 }
                     }
                     receiver.start(.acars, folder: folder.path, session: session, receiverID: target.id, acarsChannel: channel) { messages += $0.count }
                     for _ in 0..<200 where session.externalReceiverActivity == nil { try await Task.sleep(for: .milliseconds(10)) }
@@ -1194,8 +1444,8 @@ private struct QuietACARSBackend: IQReceiverBackend {
         let failedSession = RadioSession(radio: failedRadio, preferences: ProfilePreferences(), pinDatabaseURL: folder.appendingPathComponent("failed.sqlite"), transmissionFolder: folder.appendingPathComponent("failed-clips"))
         let failedReceiver = AviationDataReceiver()
         var announcedFailureAsReceiving = false
-        let failureObservation = failedSession.$externalReceiverActivity.sink {
-            if $0?.state == .receiving { announcedFailureAsReceiving = true }
+        let failureObservation = failedSession.$externalReceiverReservations.sink { reservations in
+            if reservations.first(where: { $0.name == AviationDataMode.acars.name })?.activity?.state == .receiving { announcedFailureAsReceiving = true }
         }
         failedReceiver.start(.acars, folder: folder.path, session: failedSession, receiverID: rtl.id) { _ in }
         for _ in 0..<500 where failedReceiver.active { try await Task.sleep(for: .milliseconds(10)) }

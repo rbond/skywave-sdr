@@ -99,18 +99,18 @@ private struct RadioSoftwareGroup: Identifiable {
         var groups = [
             Self(name: "Receiver access", entries: [
                 .init("rtl-sdr / librtlsdr", "Receiver Desk · Digital Modes Activity Map · WSPR Propagation Map · Local APRS Map and inbox · RTL-SDR features",
-                      "Opens, tunes, adjusts tuner gain, and streams I/Q from RTL-SDR devices, including Digital Modes, WSPR and the native APRS map/message decoder. The rtl_sdr and rtl_fm tools also feed aviation and balloon decoders.",
+                      "Opens, tunes, adjusts tuner gain, and streams I/Q from RTL-SDR devices, including Digital Modes, WSPR, Aviation WX AM voice reception and the native APRS map/message decoder. Local APRS Map keeps its own live tuner-gain settings. GNSS Lab pipes native I/Q to Pocket SDR and reports sample-driven receiver status. The rtl_sdr and rtl_fm tools also feed aviation and balloon decoders.",
                       "https://github.com/osmocom/rtl-sdr"),
                 .init("libusb", "RTL-SDR USB access",
                       "Provides the USB transfers used by librtlsdr.", "https://libusb.info/"),
-                .init("SDRplay Hardware API", "RSP2pro reception · Digital Modes Activity Map · WSPR Propagation Map · Local APRS Map and inbox · Live Aircraft Map · Backyard Sensors · GMRS Radio · NOAA Weather Radio",
-                      "SDRplay’s separately installed API supplies I/Q samples and controls tuning, gain, and antenna inputs. Digital Modes and WSPR use its LNA and IF gain controls. It also feeds the native APRS map/message decoder. Live Aircraft Map uses its ADS-B sampling and filtering settings.",
+                .init("SDRplay Hardware API", "RSP2pro reception · Digital Modes Activity Map · WSPR Propagation Map · Local APRS Map and inbox · GNSS Lab · Aviation WX · Live Aircraft Map · Backyard Sensors · GMRS Radio · NOAA Weather Radio",
+                      "SDRplay’s separately installed API supplies I/Q samples and controls tuning, gain, and antenna inputs. Digital Modes, WSPR, Local APRS Map and GNSS Lab use its LNA and IF gain controls. GNSS Lab reads the active stream’s hardware overload flag. It also feeds Aviation WX AM voice reception and the native APRS map/message decoder. Live Aircraft Map uses its ADS-B sampling and filtering settings.",
                       "https://sdrplay.com/hardware-api/"),
                 .init("SoapySDR and SoapyRTLSDR", "GNSS Lab · SDR reception",
-                      "Provide the RTL-SDR backend used by Pocket SDR for live satellite reception.",
+                      "Provide the SoapySDR adapters included with the Pocket SDR runtime. Skywave’s current live RTL-SDR and SDRplay streams use native receiver adapters and are piped into the decoder.",
                       "https://github.com/pothosware/SoapySDR"),
-                .init("TH-D74 PC command reference", "Receiver Setup Kenwood detection and configuration · Receiver Desk Kenwood USB · Digital Modes and WSPR Kenwood audio · Local APRS Map · Kenwood Setup · Beacon Radio GPS · GNSS Lab Kenwood source",
-                      "Documents commands used by Skywave’s native TH-D74 receiver, setup and GPS adapters. Receiver Setup reuses verified settings reads and manual configuration; device detection uses native macOS metadata without opening the radio. Receiver Desk controls Band B VFO tuning, mode, AF output and squelch, then restores temporary settings. Digital Modes and WSPR use the same adapter for verified USB dial tuning and native Core Audio AF capture. GPS readers likewise restore output/sentences. USB audio uses native macOS Core Audio; no external control runtime is bundled.",
+                .init("TH-D74 PC command reference", "Receiver Setup Kenwood detection and configuration · Receiver Desk Kenwood USB · Aviation WX Kenwood AM audio · Digital Modes and WSPR Kenwood audio · NOAA Weather Radio Kenwood audio · Local APRS Map · Kenwood Setup · Beacon Radio GPS · GNSS Lab Kenwood source",
+                      "Documents commands used by Skywave’s native TH-D74 receiver, setup and GPS adapters. Receiver Setup reuses verified settings reads and manual configuration; device detection uses native macOS metadata without opening the radio. Receiver Desk controls Band B VFO tuning, mode, AF output and squelch, then restores temporary settings. Digital Modes and WSPR use the same adapter for verified USB dial tuning and native Core Audio AF capture. NOAA Weather Radio uses the same native USB AF path in narrow FM for playback, recordings, SAME alerts and transcription. GPS readers likewise restore output/sentences. USB audio uses native macOS Core Audio; no external control runtime is bundled.",
                       "https://github.com/LA3QMA/TH-D74-Kenwood")
             ]),
             Self(name: "Broadcast and amateur digital", entries: [
@@ -184,6 +184,9 @@ private struct RadioSoftwareGroup: Identifiable {
         ]))
         #endif
         groups.append(Self(name: "External equipment and data", entries: [
+            .init("FAA NASR airport and frequency data", "Aviation WX · Nearby airports",
+                  "Supplies airport locations, identifiers and ATIS/AWOS/ASOS channels for offline area searches. A bundled snapshot is included; Refresh downloads the current 28-day FAA APT and FRQ tables. Location searches run locally.",
+                  "https://www.faa.gov/air_traffic/flight_info/aeronav/Aero_Data/NASR_Subscription/"),
             .init("Pi-Star / MMDVMHost", "Digital Voice Hotspot",
                   "Runs on the hotspot. Skywave reads its dashboard and activity status over the local network.",
                   "https://www.pistar.uk/"),
@@ -191,8 +194,8 @@ private struct RadioSoftwareGroup: Identifiable {
         groups.append(Self(name: "Supporting libraries", entries: [
             .init("VOLK", "GOES Satellite Weather",
                   "Provides optimized numeric operations in the SatDump decoder runtime.", "https://www.libvolk.org/"),
-            .init("miniz", "FCC Radio Listings · Nearby",
-                  "Extracts the FCC’s license tables from the downloaded ZIP for local indexing.",
+            .init("miniz", "FCC Radio Listings · Nearby · Aviation WX",
+                  "Extracts FCC license tables for local indexing and bounded FAA airport/frequency CSV members for the Aviation WX directory.",
                   "https://github.com/richgel999/miniz"),
             .init("SQLite", "Radio directories and saved stations",
                   "The macOS SQLite library powers offline FCC, FAA, and repeater lookups and stores pinned stations by profile.",

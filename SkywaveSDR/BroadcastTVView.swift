@@ -284,7 +284,7 @@ struct BroadcastTVView: View {
                     throw RadioError.message("The selected TV receiver is unavailable. Stop the other service and try again.")
                 }
                 defer {
-                    session.restoreAfterExternalReceiver()
+                    session.restoreAfterExternalReceiver(owner)
                     session.radio.discover()
                 }
                 for (index, number) in BroadcastTV.channels.enumerated() {
@@ -357,7 +357,7 @@ struct BroadcastTVView: View {
                                                                compatible: BroadcastTV.compatible) else {
                     throw RadioError.message("The selected TV receiver is unavailable. Stop the other service and try again.")
                 }
-                defer { session.restoreAfterExternalReceiver() }
+                defer { session.restoreAfterExternalReceiver(owner) }
                 let label = "RF \(selectedChannel)" + (program.map { " · Program \($0)" } ?? "")
                 status = "Looking for a TV signal · \(label)"
                 try work.checkCancellation()
@@ -444,7 +444,7 @@ struct BroadcastTVView: View {
                                                        compatible: BroadcastTV.compatible) else {
             throw RadioError.message("The selected TV receiver is unavailable. Stop the other service and try again.")
         }
-        defer { session.restoreAfterExternalReceiver() }
+        defer { session.restoreAfterExternalReceiver(owner) }
         status = "Capturing RF channel \(channel) on \(antenna.label)…"
         try await job.capture(radio: radio, device: receiverID, antenna: antenna, frequency: frequency, to: iq)
     }

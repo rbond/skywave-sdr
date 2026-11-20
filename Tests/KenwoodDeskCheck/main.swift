@@ -19,6 +19,8 @@ final class DeskSamples: @unchecked Sendable {
   try await checkDigitalTuning()
   try await checkFailure()
   try await checkModel()
+  try await checkModeSelection()
+  try await checkShutdown()
   if CommandLine.arguments.contains("--live-read") {
    do { try await liveRead() } catch { print("LIVE RECEIVER FAILED:", error.localizedDescription); exit(1) }
   }
@@ -138,6 +140,7 @@ final class DeskSamples: @unchecked Sendable {
   await model.start(portID: port.id, audioID: device.id)
   for _ in 0..<1500 where !model.listening { try await Task.sleep(for: .milliseconds(5)) }
   precondition(model.listening && model.busy && input.deviceID == device.id)
+  precondition(model.receiverState?.frequency == 433_000_000, "Unedited Start retuned the radio")
   precondition(KenwoodBatteryMonitor.shared.readings[port.id]?.level == .full)
   model.refreshAudio(); precondition(model.audioState.frames > 0)
   precondition(KenwoodUseMonitor.shared.use(for: port.id)?.owner == .receiverDesk && KenwoodUseMonitor.shared.use(for: port.id)?.phase == .receiving)
@@ -158,6 +161,86 @@ final class DeskSamples: @unchecked Sendable {
   for _ in 0..<1500 where broken.busy { try await Task.sleep(for: .milliseconds(5)) }
   precondition(broken.problem && !broken.busy && brokenRadio.mode == 2 && brokenRadio.closed && KenwoodUseMonitor.shared.use(for: port.id) == nil)
   print("PASS: receiver/audio lifecycle, exact input selection, no-speaker tests, permission refusal, and radio restoration after audio failure")
+ }
+ @MainActor static func checkModeSelection() async throws {
+  @MainActor func waitForMode(_ condition: () -> Bool) async throws {
+   for _ in 0..<1500 { if condition() { return }; try await Task.sleep(for: .milliseconds(5)) }
+   preconditionFailure("Timed out waiting for mode selection")
+  }
+  let port = SerialPacketPort(id: "mode-test", name: "TH-D74", path: "/dev/test", isKenwood: true)
+  let device = KenwoodAudioDevice(id: "mode-audio", name: "ADC stream IN", sampleRate: 48000)
+  let radio = TestKenwoodTransport(); radio.mode = 2; radio.memories[1] = 1
+  let input = FakeDeskAudio()
+  let model = KenwoodDeskModel(discover: { [port] }, audioDevices: { [device] }, connect: { _, _ in radio },
+                             audioInput: { input }, permission: { true }, monitorAudio: false)
+  await model.start(portID: port.id, audioID: device.id, frequency: "128.125", mode: .am)
+  try await waitForMode { model.listening }
+  precondition(model.receiverState?.frequency == 128_125_000 && model.receiverState?.mode == 2 && model.receiverState?.memoryMode == 0)
+  for mode in [KenwoodReceiveMode.fm, .nfm, .am] {
+   model.changeMode(mode)
+   try await waitForMode { model.receiverState?.mode == mode.rawValue }
+   precondition(model.receiverState?.frequency == 128_125_000, "Mode selection changed the tuned frequency")
+  }
+  await model.stopAndWait()
+  precondition(radio.lock.withLock { radio.mode == 2 && radio.memories[1] == 1 && radio.frequencies[1] == 433_000_000 && radio.modulations[1] == 0 && radio.frequencies[0] == 144_390_000 && radio.closed })
+  for source in 0...3 {
+   let memoryRadio = TestKenwoodTransport(); memoryRadio.mode = 2; memoryRadio.memories[1] = source
+   let memoryModel = KenwoodDeskModel(discover: { [port] }, audioDevices: { [device] }, connect: { _, _ in memoryRadio },
+                                    audioInput: { FakeDeskAudio() }, permission: { true }, monitorAudio: false)
+   await memoryModel.start(portID: port.id, audioID: device.id)
+   try await waitForMode { memoryModel.listening }
+   precondition(memoryModel.receiverState?.memoryMode == source && memoryModel.receiverState?.frequency == 433_000_000)
+   for mode in [KenwoodReceiveMode.am, .fm] {
+    memoryModel.changeMode(mode)
+    try await waitForMode { memoryModel.receiverState?.mode == mode.rawValue }
+    precondition(memoryModel.receiverState?.memoryMode == 0 && memoryModel.receiverState?.frequency == 433_000_000)
+   }
+   await memoryModel.stopAndWait()
+   precondition(memoryRadio.lock.withLock { memoryRadio.mode == 2 && memoryRadio.memories[1] == source &&
+       memoryRadio.frequencies[1] == 433_000_000 && memoryRadio.modulations[1] == 0 &&
+       (source == 0 || (memoryRadio.vfoFrequencies[1] == 146_520_000 && memoryRadio.vfoModulations[1] == 0)) && memoryRadio.closed })
+  }
+  let rejectedRadio = TestKenwoodTransport(); rejectedRadio.memories[1] = 1; rejectedRadio.ignoreNextSet = "VM"
+  let rejected = KenwoodDeskModel(discover: { [port] }, audioDevices: { [device] }, connect: { _, _ in rejectedRadio },
+                                 audioInput: { FakeDeskAudio() }, permission: { true }, monitorAudio: false)
+  await rejected.start(portID: port.id, audioID: device.id)
+  try await waitForMode { rejected.listening }
+  rejected.changeMode(.am)
+  try await waitForMode { !rejected.busy }
+  precondition(rejected.problem && rejectedRadio.memories[1] == 1 && rejectedRadio.frequencies[1] == 433_000_000 &&
+               !rejectedRadio.commands.contains("MD 1,2") && rejectedRadio.closed)
+  let invalid = KenwoodDeskModel(discover: { [port] }, audioDevices: { [device] },
+      connect: { _, _ in preconditionFailure("Invalid frequency opened the radio") },
+      permission: { preconditionFailure("Invalid frequency requested audio permission") }, monitorAudio: false)
+  await invalid.start(portID: port.id, audioID: device.id, frequency: "invalid", mode: .am)
+  precondition(invalid.problem && !invalid.busy && KenwoodUseMonitor.shared.use(for: port.id) == nil)
+  print("PASS: pre-Start AM selection, live FM/NFM/AM changes from VFO/memory/call sources preserve frequency and saved channels, rejected VFO changes prevent mode writes, invalid drafts never open USB, and Stop restores original source and KISS")
+ }
+ @MainActor static func checkShutdown() async throws {
+  let port = SerialPacketPort(id: "shutdown-test", name: "TH-D74", path: "/dev/test", isKenwood: true)
+  let device = KenwoodAudioDevice(id: "shutdown-audio", name: "ADC stream IN", sampleRate: 48000)
+  let radio = TestKenwoodTransport(); radio.mode = 2
+  let model = KenwoodDeskModel(discover: { [port] }, audioDevices: { [device] }, connect: { _, _ in radio },
+                             audioInput: { FakeDeskAudio() }, permission: { true }, monitorAudio: false)
+  await model.start(portID: port.id, audioID: device.id, initialFrequency: 162_550_000, initialMode: .nfm, useOwner: .noaaWeather)
+  for _ in 0..<1500 where !model.listening { try await Task.sleep(for: .milliseconds(5)) }
+  precondition(model.listening)
+  precondition(radio.lock.withLock { radio.mode == 0 && radio.frequencies[1] == 162_550_000 && radio.modulations[1] == 6 })
+  let monitor = KenwoodUseMonitor.shared
+  let restored = await monitor.prepareForTermination(timeout: .seconds(5))
+  precondition(restored)
+  precondition(radio.lock.withLock { radio.mode == 2 && radio.closed && radio.frequencies[1] == 433_000_000 })
+  precondition(!model.busy && monitor.uses.isEmpty)
+  precondition(!monitor.begin(id: UUID(), portID: "late", owner: .setup), "Quit must block new radio sessions")
+  monitor.cancelTermination()
+  let blocked = KenwoodUseMonitor(), id = UUID()
+  var stopped = false
+  blocked.begin(id: id, portID: "blocked", owner: .setup, stop: { stopped = true })
+  let completed = await blocked.prepareForTermination(timeout: .milliseconds(50))
+  precondition(!completed)
+  precondition(stopped && !blocked.isShuttingDown && blocked.uses.count == 1)
+  blocked.end(id)
+  print("PASS: quit awaits Kenwood NFM tuning and KISS restoration, blocks late sessions, and cancels quit on bounded timeout")
  }
  static func liveRead() async throws {
   guard let port = SerialPacketPort.discover().first(where: \.supportsKenwoodSetup) else { throw SerialPacketError.unavailable }

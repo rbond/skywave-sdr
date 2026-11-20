@@ -268,15 +268,15 @@ final class WeatherSensorReceiver: ObservableObject {
             return
         }
         if stopRequested || Task.isCancelled {
-            session.restoreAfterExternalReceiver()
+            session.restoreAfterExternalReceiver(Self.receiverOwner)
             finish("Listening stopped.")
             return
         }
 
         let child = Process()
         let output = Pipe()
-        guard let device = session.externalReceiverDevice else {
-            session.restoreAfterExternalReceiver()
+        guard let device = session.externalReceiver(for: Self.receiverOwner) else {
+            session.restoreAfterExternalReceiver(Self.receiverOwner)
             finish("The USB receiver is unavailable.", error: true)
             return
         }
@@ -285,7 +285,7 @@ final class WeatherSensorReceiver: ObservableObject {
             let pipe = Pipe()
             guard let radio = session.radio as? ReceiverRadio,
                   fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
-                session.restoreAfterExternalReceiver()
+                session.restoreAfterExternalReceiver(Self.receiverOwner)
                 finish("Couldn’t open the RSP2pro sample pipe.", error: true)
                 return
             }
@@ -305,7 +305,7 @@ final class WeatherSensorReceiver: ObservableObject {
             try child.run()
         } catch {
             SkywaveLog.failure(.decoder, "Could not start the backyard sensor decoder.", error)
-            session.restoreAfterExternalReceiver()
+            session.restoreAfterExternalReceiver(Self.receiverOwner)
             finish("Couldn’t open rtl_433. \(error.localizedDescription)", error: true)
             return
         }
@@ -357,7 +357,7 @@ final class WeatherSensorReceiver: ObservableObject {
             DispatchQueue.main.async {
                 SkywaveLog.decoderExit("Backyard sensor decoder", status: child.terminationStatus,
                                        signaled: child.terminationReason == .uncaughtSignal, expected: self.stopRequested)
-                session.restoreAfterExternalReceiver()
+                session.restoreAfterExternalReceiver(Self.receiverOwner)
                 if self.stopRequested {
                     self.finish("Listening stopped.")
                 } else if let error = input?.feed.error {

@@ -17,6 +17,29 @@ enum IQSampleFormat {
     case unsigned8, signed16
 }
 
+enum IQSampleClipping {
+    static func detected(in bytes: UnsafeRawBufferPointer, format: IQSampleFormat) -> Bool {
+        let count = min(bytes.count / (format == .signed16 ? 2 : 1), 8192)
+        guard count > 0 else { return false }
+        var clipped = 0
+        for index in 0..<count {
+            switch format {
+            case .unsigned8: if bytes[index] == 0 || bytes[index] == 255 { clipped += 1 }
+            case .signed16:
+                let sample = Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: index * 2, as: Int16.self))
+                if sample == .min || sample == .max { clipped += 1 }
+            }
+        }
+        return clipped * 100 >= count
+    }
+}
+
+struct IQPipeTelemetry: Equatable, Sendable {
+    let hardwareOverload: Bool?
+    let iqClipping: Bool
+    let gainError: String?
+}
+
 protocol IQReceiverConnection: Sendable {
     func configure(frequency: UInt32, sampleRate: UInt32) throws
     func configureAircraft(frequency: UInt32, sampleRate: UInt32) throws -> IQSampleFormat
@@ -67,7 +90,18 @@ final class IQPipeFeed: @unchecked Sendable {
     private var connection: (any IQReceiverConnection)?
     private var cancelled = false
     private var failure: String?
+    private var requestedGain: ReceiverGainSettings?
+    private var latestTelemetry: IQPipeTelemetry?
+    private let sampleFormat: IQSampleFormat
+    private let monitorSamples: Bool
     var error: String? { lock.withLock { failure } }
+    var telemetry: IQPipeTelemetry? { lock.withLock { latestTelemetry } }
+
+    init(gain: ReceiverGainSettings? = nil, sampleFormat: IQSampleFormat = .unsigned8, monitorSamples: Bool = false) {
+        requestedGain = gain; self.sampleFormat = sampleFormat; self.monitorSamples = monitorSamples
+    }
+
+    func setGain(_ gain: ReceiverGainSettings) { lock.withLock { requestedGain = gain } }
 
     func stream(radio: ReceiverRadio, device: UInt32, antenna: ReceiverAntenna, to writer: FileHandle,
                 transform: ((UnsafeMutablePointer<UInt8>, Int) -> Data)? = nil,
@@ -85,11 +119,31 @@ final class IQPipeFeed: @unchecked Sendable {
                 guard !cancelled else { throw CancellationError() }
                 self.connection = connection
             }
+            var appliedGain: ReceiverGainSettings?
+            var gainError: String?
+            func applyGain() {
+                guard let gain = lock.withLock({ requestedGain }), gain != appliedGain else { return }
+                appliedGain = gain
+                do { try connection.applyDeskGain(gain); gainError = nil }
+                catch { gainError = error.localizedDescription }
+            }
+            if !connection.gainUpdatesDuringRead { applyGain() }
+            var nextTelemetry = ContinuousClock.now
             var announcedSamples = false
-            try connection.read { buffer, count in
+            try connection.read { [self] buffer, count in
                 do {
+                    if connection.gainUpdatesDuringRead { applyGain() }
+                    let updateTelemetry = monitorSamples && count > 0 && ContinuousClock.now >= nextTelemetry
+                    // Inspect the native bytes before a transform can change their format in place.
+                    let telemetry = updateTelemetry ? IQPipeTelemetry(hardwareOverload: connection.hardwareOverload,
+                        iqClipping: IQSampleClipping.detected(in: UnsafeRawBufferPointer(start: buffer, count: count), format: sampleFormat),
+                        gainError: gainError) : nil
                     let samples = transform?(buffer, count) ?? Data(bytesNoCopy: buffer, count: count, deallocator: .none)
                     try writer.write(contentsOf: samples)
+                    if let telemetry, !samples.isEmpty {
+                        lock.withLock { latestTelemetry = telemetry }
+                        nextTelemetry = .now.advanced(by: .milliseconds(200))
+                    }
                     if !samples.isEmpty, !announcedSamples {
                         announcedSamples = true
                         onFirstSamples?()

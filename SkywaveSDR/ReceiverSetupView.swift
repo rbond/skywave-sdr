@@ -25,6 +25,7 @@ struct ReceiverSetupView: View {
     @AppStorage("ReceiverSetupSource") private var source = ReceiverDeskSource.sdr
     @AppStorage("ReceiverSetupKenwoodPort") private var kenwoodPortID = ""
     @State private var setupPort: SerialPacketPort?
+    @State private var inspectedSDRID: UInt32?
 
     init(session: RadioSession, kenwoodHardware: KenwoodSetupHardware? = nil, kenwoodSetup: KenwoodSetupModel? = nil) {
         self.session = session
@@ -32,6 +33,17 @@ struct ReceiverSetupView: View {
         _kenwoodSetup = StateObject(wrappedValue: kenwoodSetup ?? KenwoodSetupModel())
     }
     private var usesKenwood: Bool { source == .kenwood }
+    private var inspectedSDR: RadioDevice? {
+        receiver.devices.first { $0.id == inspectedSDRID } ?? receiver.devices.first { $0.id == session.selectedDevice } ?? receiver.devices.first
+    }
+    private var inspectedStream: RadioSnapshot? { inspectedSDR.flatMap { session.snapshot(forReceiver: $0.id) } }
+    private var inspectedExternal: ExternalReceiverReservation? {
+        inspectedSDR.flatMap { device in session.externalReceiverReservations.first { $0.device.id == device.id } }
+    }
+    private var canUseInspectedReceiver: Bool {
+        guard let device = inspectedSDR, !session.scanning, !session.listeningBusy else { return false }
+        return device.id == session.selectedDevice || !receiver.running
+    }
     private var kenwoodPort: SerialPacketPort? { kenwoodHardware.ports.first { $0.id == kenwoodPortID } }
     private var currentKenwoodUse: KenwoodPortUse? { kenwoodUse.use(for: kenwoodPortID) }
     private var canConfigureKenwood: Bool { kenwoodPort != nil && currentKenwoodUse == nil && !kenwoodSetup.isBusy }
@@ -41,7 +53,7 @@ struct ReceiverSetupView: View {
     @State private var showDemo = false
     @Environment(\.openWindow) private var openWindow
 
-    private var sweeping: Bool { session.activeBand == .fullFM }
+    private var sweeping: Bool { session.activeBand == .fullFM && session.assignedReceiver(for: .fullFM)?.id == inspectedSDR?.id }
     private var candidates: [SetupFMCandidate] {
         guard let sweep = session.fullFMSpectrum else { return [] }
         return SetupFMCandidate.from(sweep)
@@ -64,6 +76,8 @@ struct ReceiverSetupView: View {
         .frame(minWidth: 690, minHeight: 590)
         .task {
             receiver = session.radio.snapshot()
+            receiver.devices = session.receiverDevices
+            inspectedSDRID = session.selectedDevice
             refreshKenwood()
             if receiver.devices.isEmpty && !kenwoodHardware.ports.isEmpty { source = .kenwood }
             if !receiver.running && receiver.devices.isEmpty { checkHardware() }
@@ -78,6 +92,7 @@ struct ReceiverSetupView: View {
         .onDisappear { kenwoodSetup.cancel() }
         .onReceive(Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()) { _ in
             receiver = session.radio.snapshot()
+            receiver.devices = session.receiverDevices
             session.updateReceiverSelection(receiver.devices)
             if Date().timeIntervalSince(lastDiscovery) >= 3 {
                 refreshKenwood()
@@ -97,6 +112,8 @@ struct ReceiverSetupView: View {
                         .disabled(checking || kenwoodSetup.isBusy)
                 }
                 receiverPicker
+                Text("Select any receiver to inspect its status. Active sessions keep their tuner assignments.")
+                    .font(.caption).foregroundStyle(.secondary)
                 if receiver.devices.count + kenwoodHardware.ports.count > 1 {
                     ForEach(receiver.devices) { device in
                         HStack { Text(device.name); Spacer(); Text(receiverRole(device)).foregroundStyle(.secondary) }
@@ -118,16 +135,32 @@ struct ReceiverSetupView: View {
                     Text("Plug in an RTL-SDR or SDRplay RSP2pro, then check again.")
                         .foregroundStyle(.secondary).font(.callout)
                 } else {
-                    if session.listeningReceiver?.family == .sdrplay {
-                        Picker("Antenna input", selection: Binding(get: { session.selectedAntenna }, set: session.selectAntenna)) {
+                    if inspectedSDR?.family == .sdrplay && canUseInspectedReceiver {
+                        Picker("Antenna input", selection: Binding(get: { session.selectedAntenna }, set: { input in
+                            if prepareInspectedReceiver() { session.selectAntenna(input) }
+                        })) {
                             ForEach(ReceiverAntenna.allCases, id: \.self) { Text($0.label).tag($0) }
                         }
                         .disabled(receiver.running || session.scanning)
                     }
-                    Text(receiver.running && !receiver.spectrum.isEmpty ? "Samples are arriving from the receiver." : "Receiver detected. Run Find FM Stations to verify reception.")
-                        .foregroundStyle(.secondary).font(.callout)
+                    if let activity = inspectedExternal?.activity {
+                        Label(activity.state.label, systemImage: "circle.fill")
+                            .foregroundStyle(activity.state.isReceiving ? Color.green : activity.state == .failed ? .red : .orange)
+                        Text(activity.detail).font(.callout).foregroundStyle(.secondary)
+                        if let frequency = activity.frequencies.first, activity.frequencies.count == 1 {
+                            Text(String(format: "%.3f MHz", Double(frequency) / 1_000_000)).font(.callout.monospacedDigit())
+                        }
+                    } else if let stream = inspectedStream, stream.running {
+                        Label(stream.receiving ? "Receiving" : "Starting", systemImage: "circle.fill")
+                            .foregroundStyle(stream.receiving ? Color.green : .orange)
+                        Text(String(format: "%.3f MHz · %@", Double(stream.tunedFrequency) / 1_000_000, stream.mode.rawValue))
+                            .font(.callout.monospacedDigit())
+                    } else {
+                        Text(inspectedSDR.map { "\($0.name) · \(receiverRole($0))" } ?? "Receiver detected.")
+                            .foregroundStyle(.secondary).font(.callout)
+                    }
                 }
-                if !usesKenwood { Text(receiver.status).font(.caption).foregroundStyle(.secondary) }
+                if !usesKenwood, let stream = inspectedStream { Text(stream.status).font(.caption).foregroundStyle(.secondary) }
             }
             .padding(5)
         }
@@ -135,20 +168,19 @@ struct ReceiverSetupView: View {
 
     private var receiverPicker: some View {
         Picker("USB receiver", selection: Binding(
-            get: { usesKenwood ? "kenwood:\(kenwoodPortID)" : "sdr:\(session.selectedDevice)" },
+            get: { usesKenwood ? "kenwood:\(kenwoodPortID)" : "sdr:\(inspectedSDR?.id ?? session.selectedDevice)" },
             set: { value in
                 if value.hasPrefix("kenwood:") {
                     kenwoodPortID = String(value.dropFirst(8)); source = .kenwood
-                } else if let id = UInt32(value.dropFirst(4)),
-                          id == session.selectedDevice || (!receiver.running && !session.scanning && !session.listeningBusy) {
-                    if id != session.selectedDevice { session.selectReceiver(id) }
+                } else if value.hasPrefix("sdr:"), let id = UInt32(value.dropFirst(4)),
+                          receiver.devices.contains(where: { $0.id == id }) {
+                    inspectedSDRID = id
                     source = .sdr
                 }
             })) {
                 if receiver.devices.isEmpty { Text("SDR receiver · not detected").tag("sdr:\(session.selectedDevice)") }
                 ForEach(receiver.devices) { device in
                     Text(device.name).tag("sdr:\(device.id)")
-                        .disabled(device.id != session.selectedDevice && (receiver.running || session.scanning || session.listeningBusy))
                 }
                 if kenwoodHardware.ports.isEmpty { Text("Kenwood TH-D74 · not detected").tag("kenwood:\(kenwoodPortID)") }
                 else if kenwoodPort == nil { Text("Select Kenwood TH-D74").tag("kenwood:") }
@@ -235,7 +267,7 @@ struct ReceiverSetupView: View {
     }
 
     private func receiverRole(_ device: RadioDevice) -> String {
-        if session.externalReceiverDevice?.id == device.id { return session.externalReceiverName ?? "In use" }
+        if let use = session.externalReceiverReservations.first(where: { $0.device.id == device.id }) { return use.name }
         if let band = session.receiverActivities.first(where: { session.assignedReceiver(for: $0)?.id == device.id }) {
             switch band {
             case .aircraft: return "Aircraft tracking"
@@ -259,15 +291,19 @@ struct ReceiverSetupView: View {
                     if sweeping {
                         Button("Stop Sweep", action: session.cancelScan)
                     } else {
-                        Button("Find FM Stations", action: session.refreshFullFMSpectrum)
+                        Button("Find FM Stations") { if prepareInspectedReceiver() { session.refreshFullFMSpectrum() } }
                             .buttonStyle(.borderedProminent)
-                            .disabled(receiver.devices.isEmpty || session.scanning ||
-                                      (session.listeningReceiver?.family == .sdrplay && session.selectedAntenna == .highZ))
+                            .disabled(!canUseInspectedReceiver ||
+                                      (inspectedSDR?.family == .sdrplay && session.selectedAntenna == .highZ))
                     }
                 }
                 Text("Skywave measures the FM band once. Listening pauses during the sweep.")
                     .foregroundStyle(.secondary).font(.callout)
-                if session.listeningReceiver?.family == .sdrplay && session.selectedAntenna == .highZ {
+                if !canUseInspectedReceiver && !sweeping {
+                    Text("Stop the active SDR sessions before using Receiver Setup to sweep or retune. Selecting a receiver above only changes this inspection view.")
+                        .foregroundStyle(.secondary).font(.callout)
+                }
+                if inspectedSDR?.family == .sdrplay && session.selectedAntenna == .highZ && canUseInspectedReceiver {
                     Text("Choose Antenna A or B to scan broadcast FM.").font(.callout).foregroundStyle(.secondary)
                 }
                 if sweeping {
@@ -286,10 +322,11 @@ struct ReceiverSetupView: View {
                                 .font(.caption).foregroundStyle(.secondary)
                             Spacer()
                             Button("Listen") {
+                                guard prepareInspectedReceiver() else { return }
                                 session.listen(candidate.id)
                                 openWindow(id: "receiver")
                             }
-                            .disabled(session.scanning || receiver.devices.isEmpty)
+                            .disabled(!canUseInspectedReceiver)
                         }
                         .padding(.vertical, 3)
                     }
@@ -314,6 +351,12 @@ struct ReceiverSetupView: View {
             try? await Task.sleep(for: .milliseconds(600))
             checking = false
         }
+    }
+
+    private func prepareInspectedReceiver() -> Bool {
+        guard canUseInspectedReceiver, let device = inspectedSDR else { return false }
+        if device.id != session.selectedDevice { session.selectReceiver(device.id) }
+        return session.selectedDevice == device.id
     }
 }
 

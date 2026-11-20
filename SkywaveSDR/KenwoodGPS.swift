@@ -123,7 +123,11 @@ final class KenwoodGPSModel: ObservableObject {
     func read(portID: String, baud: Int) async -> KenwoodGPSRead? {
         guard !isBusy else { return nil }
         let useID = UUID()
-        KenwoodUseMonitor.shared.begin(id: useID, portID: portID, owner: .beaconGPS)
+        guard KenwoodUseMonitor.shared.begin(id: useID, portID: portID, owner: .beaconGPS,
+                                              stop: { [weak self] in self?.cancel() }) else {
+            status = "Skywave is quitting; wait for radio restoration to finish."
+            return nil
+        }
         isBusy = true; status = "Reading radio GPS; Kenwood packet reception pauses briefly…"
         let discover = discover, connect = connect, timeout = timeout
         let task = Task.detached(priority: .utility) {

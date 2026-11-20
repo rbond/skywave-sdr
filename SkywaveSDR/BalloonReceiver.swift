@@ -138,13 +138,13 @@ final class BalloonReceiver: ObservableObject {
             guard await session.releaseForExternalReceiver("Weather Balloon Tracker", receiverID: receiverID,
                                                             frequency: frequency,
                                                             compatible: { $0.family == .sdrplay || tools.tuner != nil }),
-                  let device = session.externalReceiverDevice else {
+                  let device = session.externalReceiver(for: "Weather Balloon Tracker") else {
                 finish(Task.isCancelled ? "Reception stopped." : "Stop the current receiver activity and try again.",
                        failed: !Task.isCancelled)
                 return
             }
             guard !stopRequested && !Task.isCancelled else {
-                session.restoreAfterExternalReceiver()
+                session.restoreAfterExternalReceiver("Weather Balloon Tracker")
                 finish("Reception stopped.")
                 return
             }
@@ -248,7 +248,7 @@ final class BalloonReceiver: ObservableObject {
                     SkywaveLog.decoderExit("Weather balloon decoder stage", status: child.terminationStatus,
                                            signaled: child.terminationReason == .uncaughtSignal, expected: self.stopRequested)
                 }
-                session.restoreAfterExternalReceiver()
+                session.restoreAfterExternalReceiver("Weather Balloon Tracker")
                 if self.stopRequested { self.finish("Reception stopped.") }
                 else if self.failed { self.finish(self.status, failed: true) }
                 else if let error = feed?.error { self.finish(error, failed: true) }

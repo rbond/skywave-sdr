@@ -4,6 +4,7 @@ struct KenwoodDigitalControls: View {
     @ObservedObject var input: KenwoodDigitalInput
     @Binding var portID: String
     @Binding var audioID: String
+    var receiveMode: KenwoodReceiveMode = .usb
     @State private var ports: [SerialPacketPort] = []
     @State private var devices: [KenwoodAudioDevice] = []
 
@@ -22,7 +23,7 @@ struct KenwoodDigitalControls: View {
                 KenwoodBatteryIndicator(portID: input.active ? input.portID : portID, current: input.receiving)
             }
             .disabled(input.active)
-            Text("Uses Band B USB audio. Stop other Kenwood sessions first. Menu 980 must be COM + AF/IF Output. Stop restores the temporary tuning, VFO, mode, squelch and TNC settings. Both SDRs remain available.")
+            Text("Uses Band B \(receiveMode.label) with USB audio. Stop other Kenwood sessions first. Menu 980 must be COM + AF/IF Output. Stop restores the temporary tuning, VFO, mode, squelch and TNC settings. Both SDRs remain available.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .onAppear(perform: refresh)

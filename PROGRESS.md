@@ -1,5 +1,15 @@
 # Checkpoint — November 6, 2026
 
+## Bookmarked for later — November 19, 2026
+
+D-STAR is deferred, not part of the current GNSS/APRS work. Explore TH-D74 DV/DR receive controls and listening to the radio's decoded USB audio first, with a live compatibility check. SDR D-STAR reception would require a separate RF decoder and speech-codec integration. The TH-D74's USB audio is output-only, so desktop voice transmission would need an additional microphone/PTT interface. D-STAR text/data over USB or Bluetooth is a separate possible feature from APRS KISS. Discuss any Windows compatibility runtime explicitly before adding one. References: [Kenwood operating tips](https://www.kenwood.com/i/products/info/amateur/pdf/TH-D74AE_IDM.pdf), [TH-D74 manual](https://www.kenwood.com/usa/Support/pdf/TH-D74A_D74E.pdf).
+
+## Earlier checkpoints
+
+November 19 release checkpoint (0.5.6, build 16): added location-based Aviation WX with an offline FAA airport/frequency directory and Kenwood AM reception, plus Kenwood NOAA reception. Receiver Setup can inspect all connected radios without changing active tuner assignments. Busy SDRplay discovery and independent decoder reservations no longer block the free SDR. Receiver Desk mirrors Kenwood APRS/KISS connection state and packet counts, protects the owning session's port selection, and restores Kenwood settings on normal Quit. GNSS Lab reports sample-driven receive status and exposes SDRplay LNA/IF gain controls; Local APRS Map has independent receiver gain settings. Additional fixes cover pre-start Kenwood mode selection and withdrawn APRS objects.
+
+Validation: full simulated receiver checks passed, including 624 SDR combinations and 16 Kenwood audio/two-SDR combinations. Targeted native desk checks cover APRS/KISS ownership, unknown/last-read frequency displays, packet counts, metadata discovery and offscreen layouts with GNSS/ACARS reservations unchanged. The user confirmed three-radio startup, Receiver Setup switching and Kenwood desk status fixes. Installer packaging targets Apple Silicon and macOS 27.2, with ATSC and non-ATSC editions carrying their source commit. Future D-STAR work remains deferred above.
+
 November 9 FCC refresh: the Nearby Public Safety Radio window can fetch the FCC ULS weekly private land-mobile archive and build its own SQLite index. It uses a native ZIP reader and preserves the original service, location, frequency, and emission filters. Skywave ships the offline starting snapshot and writes successful refreshes to its Application Support folder. Nearby Radio and Local Listening Guide both use the latest valid local snapshot.
 
 The in-app builder reproduced all 486,341 candidate records from the original archive. The November 8 FCC archive yielded 486,373 candidates, including a verified Atlanta lookup. The final app build passed, and controlled download tests verified byte progress, a successful staged swap, and preservation of the previous index after a corrupt archive or an unchanged response.

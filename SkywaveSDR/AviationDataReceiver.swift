@@ -239,7 +239,7 @@ final class AviationDataReceiver: ObservableObject {
     }
 
     private func run(_ child: Process, id: UUID, session: RadioSession) throws {
-        let name = session.externalReceiverName ?? "Aviation data decoder"
+        let name = ownerName
         child.terminationHandler = { [weak self] process in
             let exitCode = process.terminationStatus
             let signaled = process.terminationReason == .uncaughtSignal
@@ -280,7 +280,7 @@ final class AviationDataReceiver: ObservableObject {
         feedTask = nil
         if lease {
             lease = false
-            session.restoreAfterExternalReceiver()
+            session.restoreAfterExternalReceiver(ownerName)
         }
         activity = nil
         activeSession = nil

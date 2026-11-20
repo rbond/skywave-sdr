@@ -13,6 +13,7 @@ struct GPSSignalLabView: View {
     @State private var receiverSetup = false
     @State private var constellationInfoExpanded = false
     @State private var gain = 30.0
+    @AppStorage("gnssSDRplayGains") private var savedSDRplayGains = Data()
     @State private var fileSampleRate = 2.4
     @State private var fileFormat: GPSSignalIQFormat = .cs8
     @State private var selected: Int?
@@ -43,6 +44,18 @@ struct GPSSignalLabView: View {
         selectedReceiver?.family == .rtlSDR && selectedReceiver?.name == RTLReceiver.gpsBiasTProductName
     }
     private var canPowerAntenna: Bool { usesRTLWithBiasT || (usesSDRplay && antenna == .b) }
+    private var sdrGain: Binding<ReceiverGainSettings> {
+        Binding(get: {
+            guard let receiver = selectedReceiver else { return ReceiverGainSettings() }
+            return (try? JSONDecoder().decode([String: ReceiverGainSettings].self, from: savedSDRplayGains))?[receiver.identity] ?? ReceiverGainSettings()
+        }, set: { gain in
+            guard let device = selectedReceiver else { return }
+            var gains = (try? JSONDecoder().decode([String: ReceiverGainSettings].self, from: savedSDRplayGains)) ?? [:]
+            gains[device.identity] = gain
+            if let data = try? JSONEncoder().encode(gains) { savedSDRplayGains = data }
+            receiver.setSDRplayGain(gain)
+        })
+    }
 
     var body: some View {
         ScrollView {
@@ -76,6 +89,7 @@ struct GPSSignalLabView: View {
                 }
                 if usesKenwood { kenwoodControls }
                 status
+                if !usesKenwood, usesSDRplay { sdrplayGainControls }
                 if !usesKenwood { setup }
                 DisclosureGroup(isExpanded: $constellationInfoExpanded) {
                     GNSSConstellationInfoView(constellation: constellation)
@@ -159,10 +173,11 @@ struct GPSSignalLabView: View {
                 else if let executable, let device {
                     let input = antenna
                     let powerAntenna = canPowerAntenna && biasT
+                    let settings = sdrGain.wrappedValue
                     receiverChoice.run(on: device, session: session) { id in
                         selected = nil
                         receiver.start(executable: executable, session: session, gain: Int(gain), receiverID: id,
-                                       antenna: input, biasT: powerAntenna)
+                                       antenna: input, biasT: powerAntenna, sdrGain: settings)
                     }
                 }
             }
@@ -190,6 +205,26 @@ struct GPSSignalLabView: View {
     private func refreshKenwoodPorts() {
         kenwoodPorts = SerialPacketPort.discover().filter(\.supportsKenwoodSetup)
         if !kenwoodPorts.contains(where: { $0.id == kenwoodPortID }) { kenwoodPortID = kenwoodPorts.first?.id ?? "" }
+    }
+
+    private var sdrplayGainControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("SDRplay Gain").font(.headline)
+            SDRplayGainControls(tunerFrequency: constellation.centerFrequency, antenna: antenna, gain: sdrGain)
+                .disabled(receiver.busy && receiver.source != .sdrplay)
+            if receiver.busy, receiver.source == .sdrplay,
+               session.externalReservation(for: "GNSS Lab")?.activity?.state == .receiving, let telemetry = receiver.inputTelemetry {
+                HStack(spacing: 16) {
+                    Label(telemetry.hardwareOverload.map { "RF overload: \($0 ? "Yes" : "No")" } ?? "RF overload: Unknown",
+                          systemImage: telemetry.hardwareOverload == true ? "exclamationmark.triangle.fill" : "antenna.radiowaves.left.and.right")
+                        .foregroundStyle(telemetry.hardwareOverload == true ? Color.orange : .secondary)
+                }.font(.caption)
+                if let error = telemetry.gainError { Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.caption) }
+            }
+            Text("Changes apply to this GNSS receiver while listening. Higher LNA states and larger IF gain reduction reduce gain. GNSS settings are saved separately from Receiver Desk and digital modes.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(10).background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 9))
     }
 
     private var status: some View {
@@ -287,9 +322,7 @@ struct GPSSignalLabView: View {
                         Link("Pocket SDR", destination: url)
                     }
                     Spacer()
-                    if usesSDRplay {
-                        Text("Automatic RF gain").foregroundStyle(.secondary)
-                    } else {
+                    if !usesSDRplay {
                         Slider(value: $gain, in: 10...49, step: 1) { Text("RF Gain") }
                             .frame(width: 180).disabled(receiver.busy)
                         Text("\(Int(gain)) dB").monospacedDigit()

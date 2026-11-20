@@ -342,7 +342,7 @@ private final class GOESWeatherReceiver: ObservableObject {
                 return
             }
             guard !stopRequested else {
-                session.restoreAfterExternalReceiver()
+                session.restoreAfterExternalReceiver("GOES Satellite Weather")
                 active = false
                 status = "Reception stopped."
                 return
@@ -403,7 +403,7 @@ private final class GOESWeatherReceiver: ObservableObject {
                 decoder = nil
                 pipe.fileHandleForReading.readabilityHandler = nil
                 process.terminationHandler = nil
-                session.restoreAfterExternalReceiver()
+                session.restoreAfterExternalReceiver("GOES Satellite Weather")
                 active = false
                 showError("Could not start SatDump. \(error.localizedDescription)")
             }
@@ -443,7 +443,7 @@ private final class GOESWeatherReceiver: ObservableObject {
         feedTask = nil
         self.decoder = nil
         active = false
-        session.restoreAfterExternalReceiver()
+        session.restoreAfterExternalReceiver("GOES Satellite Weather")
         if !stopRequested, let sampleError {
             showError(sampleError)
         } else if stopRequested || code == 0 {

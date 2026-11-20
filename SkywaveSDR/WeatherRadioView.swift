@@ -22,6 +22,11 @@ struct WeatherRadioView: View {
     @State private var alertRecordingLimit: Task<Void, Never>?
     @State private var receiverChoice = ServiceReceiverChoice()
     @State private var antenna = ReceiverAntenna.a
+    @AppStorage("WeatherRadioInputSource") private var inputSource = DigitalReceiverSource.sdr
+    @AppStorage("KenwoodDeskPort") private var kenwoodPortID = ""
+    @AppStorage("KenwoodDeskAudio") private var kenwoodAudioID = ""
+    @StateObject private var kenwoodInput = KenwoodDigitalInput(monitorAudio: true)
+    @State private var retuneKenwood = false
     @State private var capture = WeatherRadioCapture()
     @State private var recordingChannel: WeatherChannel?
     @State private var saving = false
@@ -45,7 +50,11 @@ struct WeatherRadioView: View {
     @State private var livePartial = ""
     @State private var error: String?
 
-    private var listening: Bool { session.noaaWeatherChannelID == channel.id }
+    private var usesKenwood: Bool { inputSource == .kenwood }
+    private var listening: Bool { usesKenwood ? kenwoodInput.active : session.noaaWeatherChannelID == channel.id }
+    private var canStart: Bool {
+        usesKenwood ? !kenwoodPortID.isEmpty && !kenwoodAudioID.isEmpty : receiver != nil
+    }
     private var assignedReceiver: RadioDevice? {
         session.noaaWeatherChannelID.flatMap { session.assignedReceiver(for: .noaaWeather($0)) }
     }
@@ -98,6 +107,7 @@ struct WeatherRadioView: View {
         }
         .onChange(of: channel.id) { _, _ in channelChanged() }
         .onChange(of: session.noaaWeatherChannelID) { previous, current in
+            guard !usesKenwood else { return }
             if previous != nil, current == nil {
                 alertReceptionID = nil
                 if let receiver = retuneReceiver {
@@ -113,6 +123,21 @@ struct WeatherRadioView: View {
                 stopLiveTranscript()
             }
         }
+        .onChange(of: kenwoodInput.active) { previous, active in
+            guard previous, !active, usesKenwood else { return }
+            alertReceptionID = nil
+            if retuneKenwood {
+                retuneKenwood = false
+                awaitingReceiver = false
+                startReception()
+            } else if awaitingReceiver {
+                awaitingReceiver = false
+                receiverStatus = kenwoodInput.status
+                finishRecording()
+                stopLiveTranscript()
+            }
+        }
+        .onChange(of: inputSource) { _, _ in receiverStatus = nil; error = nil }
         .onDisappear {
             stopReception()
             stopPlayback()
@@ -133,7 +158,7 @@ struct WeatherRadioView: View {
                     else { startReception() }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!listening && receiver == nil)
+                .disabled(!listening && !canStart)
             }
             HStack(spacing: 7) {
                 ForEach(WeatherChannel.all) { option in
@@ -152,20 +177,29 @@ struct WeatherRadioView: View {
     private var receiverControls: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
-                let assigned = assignedReceiver
-                ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned) { device in
-                    session.receptionIssue(channel.frequency, mode: .weather, receiver: device, antenna: antenna) == nil
+                Picker("Source", selection: $inputSource) {
+                    ForEach(DigitalReceiverSource.allCases) { Text($0.rawValue).tag($0) }
                 }
-                if (assigned ?? receiver)?.family == .sdrplay {
-                    SDRplayAntennaPicker(antenna: $antenna)
-                        .pickerStyle(.menu)
-                        .disabled(listening)
-                }
+                .fixedSize().disabled(listening || awaitingReceiver)
                 Spacer()
-                Toggle("Mute", isOn: backgroundAudio ? $session.channelMuted : $session.muted)
+                Toggle("Mute", isOn: usesKenwood ? $kenwoodInput.muted : backgroundAudio ? $session.channelMuted : $session.muted)
                     .toggleStyle(.button).disabled(!listening)
-                Slider(value: backgroundAudio ? $session.channelVolume : $session.volume, in: 0...1) { Text("Volume") }
+                Slider(value: usesKenwood ? $kenwoodInput.volume : backgroundAudio ? $session.channelVolume : $session.volume, in: 0...1) { Text("Volume") }
                     .frame(width: 95).disabled(!listening)
+            }
+            if !usesKenwood {
+                HStack {
+                    let assigned = assignedReceiver
+                    ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned) { device in
+                        session.receptionIssue(channel.frequency, mode: .weather, receiver: device, antenna: antenna) == nil
+                    }
+                    if (assigned ?? receiver)?.family == .sdrplay {
+                        SDRplayAntennaPicker(antenna: $antenna).pickerStyle(.menu).disabled(listening)
+                    }
+                    Spacer()
+                }
+            } else {
+                KenwoodDigitalControls(input: kenwoodInput, portID: $kenwoodPortID, audioID: $kenwoodAudioID, receiveMode: .nfm)
             }
             HStack {
                 Text(statusLine).font(.callout).foregroundStyle(recording ? Color.red : Color.secondary)
@@ -196,7 +230,11 @@ struct WeatherRadioView: View {
     private var statusLine: String {
         if let recordingChannel { return "Recording \(recordingChannel.name) to WAV" }
         if saving { return "Saving recording…" }
-        if retuneReceiver != nil { return "Switching to \(channel.name)…" }
+        if retuneReceiver != nil || retuneKenwood { return "Switching to \(channel.name)…" }
+        if usesKenwood {
+            if listening { return kenwoodInput.status }
+            return receiverStatus ?? (canStart ? "Ready to listen on \(channel.frequencyLabel) MHz." : "Select the Kenwood USB radio and audio input.")
+        }
         if listening { return session.noaaWeatherStatus }
         if let other = session.noaaWeatherChannelID { return "Stopping WX\(other)…" }
         if session.scanning && receiver == nil { return "Choose a free receiver to listen to \(channel.name)." }
@@ -333,6 +371,11 @@ struct WeatherRadioView: View {
         finishRecording()
         reloadRecordings()
 
+        if usesKenwood, kenwoodInput.active {
+            retuneKenwood = true
+            kenwoodInput.stop()
+            return
+        }
         if awaitingReceiver, let activeChannel = session.noaaWeatherChannelID,
            activeChannel != channel.id, let assigned = assignedReceiver {
             retuneReceiver = assigned
@@ -342,6 +385,11 @@ struct WeatherRadioView: View {
 
     private func startReception(continuingOn priorReceiver: RadioDevice? = nil) {
         let selected = channel
+        if usesKenwood {
+            guard !kenwoodInput.active, canStart else { return }
+            beginReception(selected, receiverID: nil, continuing: false)
+            return
+        }
         let receiver = session.receiverForDigitalReception(.noaaWeather(selected.id), frequency: selected.frequency,
                                                            mode: .weather, requestedID: priorReceiver?.id ?? receiverChoice.requestedID,
                                                            antenna: antenna)
@@ -349,41 +397,56 @@ struct WeatherRadioView: View {
             receiverStatus = "Choose a compatible receiver to listen to \(selected.name)."
             return
         }
-        let input = antenna
         receiverChoice.run(on: receiver, session: session, continuing: priorReceiver != nil) { id in
             guard channel.id == selected.id else { return }
-            stopPlayback()
-            receiverStatus = nil
-            if priorReceiver == nil { error = nil }
-            let capture = capture
-            let liveAudio = liveAudio
-            let decoder = SAMEDecoder()
-            let receptionID = UUID()
-            alertReceptionID = receptionID
-            awaitingReceiver = session.startNOAAWeather(selected, receiverID: id, antenna: input) { samples, receivedAt in
-                capture.append(samples)
-                liveAudio.append(samples)
-                let events = decoder.ingest(samples)
-                guard !events.isEmpty else { return }
-                Task { @MainActor in
-                    guard alertReceptionID == receptionID else { return }
-                    for event in events { handleAlert(event, source: selected, receivedAt: receivedAt) }
-                }
+            beginReception(selected, receiverID: id, continuing: priorReceiver != nil)
+        }
+    }
+
+    private func beginReception(_ selected: WeatherChannel, receiverID: UInt32?, continuing: Bool) {
+        stopPlayback()
+        receiverStatus = nil
+        if !continuing { error = nil }
+        let capture = capture
+        let liveAudio = liveAudio
+        let decoder = SAMEDecoder()
+        let receptionID = UUID()
+        alertReceptionID = receptionID
+        let receiveAudio: @Sendable ([Float], Date) -> Void = { samples, receivedAt in
+            capture.append(samples)
+            liveAudio.append(samples)
+            let events = decoder.ingest(samples)
+            guard !events.isEmpty else { return }
+            Task { @MainActor in
+                guard alertReceptionID == receptionID else { return }
+                for event in events { handleAlert(event, source: selected, receivedAt: receivedAt) }
             }
-            if !awaitingReceiver {
-                alertReceptionID = nil
-                receiverStatus = session.noaaWeatherStatus
-            }
+        }
+        if usesKenwood {
+            kenwoodInput.start(session: session, owner: .noaaWeather, mode: selected.name,
+                               frequency: selected.frequency, portID: kenwoodPortID, audioID: kenwoodAudioID,
+                               receiveMode: .nfm, receive: receiveAudio)
+            awaitingReceiver = kenwoodInput.active
+        } else {
+            awaitingReceiver = session.startNOAAWeather(selected, receiverID: receiverID, antenna: antenna, onAudio: receiveAudio)
+        }
+        if !awaitingReceiver {
+            alertReceptionID = nil
+            receiverStatus = usesKenwood ? kenwoodInput.status : session.noaaWeatherStatus
         }
     }
 
     private func stopReception() {
         alertReceptionID = nil
         retuneReceiver = nil
+        retuneKenwood = false
         awaitingReceiver = false
         finishRecording()
         stopLiveTranscript()
-        if let activeChannel = session.noaaWeatherChannelID {
+        if usesKenwood {
+            kenwoodInput.stop()
+            receiverStatus = "Reception stopped."
+        } else if let activeChannel = session.noaaWeatherChannelID {
             receiverStatus = "Reception stopped."
             session.stopNOAAWeather(channelID: activeChannel)
         }

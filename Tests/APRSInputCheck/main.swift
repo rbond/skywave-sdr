@@ -155,12 +155,34 @@ private final class Environment: @unchecked Sendable {
 @main struct APRSInputChecks {
     @MainActor static func main() async throws {
         checkFraming()
+        checkObjectRemoval()
         try checkMessageFormats()
         try checkTransport()
         try await checkLifecycle()
         try await checkTransmitLifecycle()
         try await checkInbox()
         if CommandLine.arguments.contains("--live") { try await checkLive() }
+    }
+
+    static func checkObjectRemoval() {
+        func object(_ source: String, alive: Bool) -> APRSPacket {
+            APRSPacket(tnc2: "\(source)>APRS:;TESTOBJ  \(alive ? "*" : "_")191200z3400.00N/08400.00WrTest")!
+        }
+        var history = APRSStationHistory()
+        let first = object("N0ONE", alive: true), second = object("N0TWO", alive: true)
+        let station = APRSPacket(tnc2: "N0ONE>APRS:!3300.00N/08400.00W>Station")!
+        history.receive(first); history.receive(second); history.receive(station)
+        let removed = object("N0ONE", alive: false)
+        precondition(removed.isObjectRemoval && removed.object == first.object && removed.station == first.station)
+        history.receive(removed)
+        precondition(history.stations[first.station] == nil && history.stations[second.station] != nil)
+        precondition(history.stations[station.station]?.position == station.position)
+        precondition(history.recent.first?.isObjectRemoval == true && history.recent.count == 4)
+        history.receive(removed)
+        precondition(history.stations.count == 2, "An unknown deletion must not create a station")
+        history.receive(first)
+        precondition(history.stations[first.station]?.position == first.position, "An object can be announced again")
+        print("PASS: APRS object removal, source isolation, preserved station position, raw deletion history and reappearance")
     }
 
     @MainActor static func until(_ condition: () -> Bool) async throws {

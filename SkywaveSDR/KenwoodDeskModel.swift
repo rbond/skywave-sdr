@@ -40,14 +40,20 @@ final class KenwoodDeskModel: ObservableObject {
         self.audioInput = audioInput; self.permission = permission; self.monitorAudio = monitorAudio
     }
 
-    func start(portID: String, audioID: String, initialFrequency: UInt32? = nil, useOwner: KenwoodUseOwner = .receiverDesk,
+    func start(portID: String, audioID: String, initialFrequency: UInt32? = nil,
+               initialMode: KenwoodReceiveMode = .usb, useOwner: KenwoodUseOwner = .receiverDesk,
                receiveAudio: (@Sendable ([Float], Date) -> Void)? = nil) async {
         guard !busy else { return }
         guard let device = audioDevices().first(where: { $0.id == audioID }), device.sampleRate == 48_000 else {
             fail("Select the connected Kenwood 48 kHz USB audio input."); return
         }
         let useID = UUID(); self.useID = useID
-        KenwoodUseMonitor.shared.begin(id: useID, portID: portID, owner: useOwner)
+        guard KenwoodUseMonitor.shared.begin(id: useID, portID: portID, owner: useOwner,
+                                              stop: { [weak self] in self?.stop() }) else {
+            self.useID = nil
+            fail("Skywave is quitting; wait for radio restoration to finish.")
+            return
+        }
         busy = true; stopping = false; problem = false; audioFailure = nil
         receiverState = nil; audioState = KenwoodDeskAudioState(); pendingFrequency = nil; commands.clear()
         authorizing = true
@@ -67,7 +73,7 @@ final class KenwoodDeskModel: ObservableObject {
             guard let port = discover().first(where: { $0.id == portID }), port.supportsKenwoodSetup else {
                 throw KenwoodControlError.message("The selected TH-D74 USB serial port is not connected.")
             }
-            try await KenwoodControlSession(transport: connect(port, 9_600)).receiverDesk(commands: commands, initialFrequency: initialFrequency) { [weak self] state in
+            try await KenwoodControlSession(transport: connect(port, 9_600)).receiverDesk(commands: commands, initialFrequency: initialFrequency, initialMode: initialMode) { [weak self] state in
                 Task { @MainActor [weak self] in
                     guard let self, self.token == run, !self.stopping else { return }
                     if self.receiverState != state { self.receiverState = state }
@@ -126,6 +132,15 @@ final class KenwoodDeskModel: ObservableObject {
         }
     }
 
+    func start(portID: String, audioID: String, frequency: String, mode: KenwoodReceiveMode) async {
+        guard !busy else { return }
+        var draft = KenwoodSetupDraft(); draft.frequencyMHz = frequency
+        do {
+            let value = try draft.frequency()
+            await start(portID: portID, audioID: audioID, initialFrequency: value, initialMode: mode)
+        } catch { fail(error.localizedDescription) }
+    }
+
     func stop() {
         guard busy else { return }
         KenwoodUseMonitor.shared.update(useID, phase: .stopping)
@@ -155,6 +170,12 @@ final class KenwoodDeskModel: ObservableObject {
         var draft = KenwoodSetupDraft(); draft.frequencyMHz = frequency
         do { let value = try draft.frequency(); problem = false; pendingFrequency = value; status = "Tuning and verifying the radio…"; commands.send(.tune(value, mode)) }
         catch { fail(error.localizedDescription) }
+    }
+    func changeMode(_ mode: KenwoodReceiveMode) {
+        guard listening, let state = receiverState else { return }
+        problem = false; pendingFrequency = state.frequency
+        status = "Changing and verifying the radio mode…"
+        commands.send(.mode(mode))
     }
     func squelch(_ value: Int) { if listening && (0...5).contains(value) { commands.send(.squelch(value)) } }
     private func fail(_ message: String) { problem = true; status = message }

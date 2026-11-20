@@ -72,7 +72,11 @@ final class KenwoodSetupModel: ObservableObject {
             return nil
         }
         let useID = UUID()
-        KenwoodUseMonitor.shared.begin(id: useID, portID: portID, owner: .setup)
+        guard KenwoodUseMonitor.shared.begin(id: useID, portID: portID, owner: .setup,
+                                              stop: { [weak self] in self?.cancel() }) else {
+            status = "Skywave is quitting; wait for radio restoration to finish."
+            return nil
+        }
         isBusy = true; failed = false
         if !apply { guidedMode = nil }
         status = apply ? "Applying settings and checking the radio’s read-back…" : "Reading radio settings; KISS may pause briefly…"

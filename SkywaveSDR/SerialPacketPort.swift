@@ -3,15 +3,17 @@ import Darwin
 import Foundation
 import IOKit
 
-/// Display-only ownership. Discovery and setup must never take over a live USB session.
+/// Ownership and shutdown coordination. Discovery never takes over a live USB session.
 enum KenwoodUseOwner: String {
-    case receiverDesk = "Receiver Desk", digitalModes = "Digital Modes", wspr = "WSPR",
+    case receiverDesk = "Receiver Desk", digitalModes = "Digital Modes", wspr = "WSPR", noaaWeather = "NOAA Weather Radio", aviationWeather = "Aviation WX",
          aprs = "APRS output", kiss = "KISS APRS", gnss = "GNSS Lab", beaconGPS = "Beacon GPS", setup = "Radio settings"
     var windowID: String {
         switch self {
         case .receiverDesk: "receiver"
         case .digitalModes: "ft-activity"
         case .wspr: "wspr"
+        case .noaaWeather: "noaa-wx"
+        case .aviationWeather: "aviation-wx"
         case .aprs, .kiss, .beaconGPS: "aprs-map"
         case .gnss: "gps-lab"
         case .setup: "receiver-setup"
@@ -30,16 +32,42 @@ struct KenwoodPortUse: Identifiable, Equatable {
 @MainActor final class KenwoodUseMonitor: ObservableObject {
     static let shared = KenwoodUseMonitor()
     @Published private(set) var uses: [KenwoodPortUse] = []
-    func begin(id: UUID, portID: String, owner: KenwoodUseOwner) {
-        guard !uses.contains(where: { $0.id == id }) else { return }
+    private(set) var isShuttingDown = false
+    private var stopActions: [UUID: @MainActor () -> Void] = [:]
+
+    @discardableResult
+    func begin(id: UUID, portID: String, owner: KenwoodUseOwner,
+               stop: (@MainActor () -> Void)? = nil) -> Bool {
+        guard !uses.contains(where: { $0.id == id }) else { return true }
+        guard !isShuttingDown else { return false }
+        stopActions[id] = stop
         uses.append(.init(id: id, portID: portID, owner: owner, phase: .starting))
+        return true
     }
     func update(_ id: UUID?, phase: KenwoodPortUse.Phase) {
         guard let id, let index = uses.firstIndex(where: { $0.id == id }), uses[index].phase != phase else { return }
         uses[index].phase = phase
     }
-    func end(_ id: UUID?) { if let id { uses.removeAll { $0.id == id } } }
+    func end(_ id: UUID?) {
+        if let id { stopActions[id] = nil; uses.removeAll { $0.id == id } }
+    }
     func use(for portID: String) -> KenwoodPortUse? { uses.first { $0.portID == portID } }
+
+    /// Owners end their use only after serial cleanup and radio restoration finish.
+    func prepareForTermination(timeout: Duration = .seconds(20)) async -> Bool {
+        isShuttingDown = true
+        let actions = Array(stopActions.values)
+        for stop in actions { stop() }
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        while !uses.isEmpty, ContinuousClock.now < deadline {
+            do { try await Task.sleep(for: .milliseconds(25)) }
+            catch { cancelTermination(); return false }
+        }
+        guard uses.isEmpty else { cancelTermination(); return false }
+        return true
+    }
+
+    func cancelTermination() { isShuttingDown = false }
 }
 
 struct SerialPacketPort: Identifiable, Equatable, Sendable {

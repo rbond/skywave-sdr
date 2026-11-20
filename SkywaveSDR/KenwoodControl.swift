@@ -141,8 +141,8 @@ struct KenwoodDeskState: Equatable, Sendable {
 }
 
 enum KenwoodDeskCommand: Sendable {
-    case tune(UInt32, KenwoodReceiveMode), vfo, squelch(Int)
-    var key: Int { switch self { case .vfo: 0; case .tune: 1; case .squelch: 2 } }
+    case tune(UInt32, KenwoodReceiveMode), mode(KenwoodReceiveMode), vfo, squelch(Int)
+    var key: Int { switch self { case .vfo: 0; case .tune: 1; case .squelch: 2; case .mode: 3 } }
 }
 
 final class KenwoodDeskCommands: @unchecked Sendable {
@@ -266,6 +266,7 @@ final class KenwoodControlSession: @unchecked Sendable {
 
     /// Receiver Desk owns Band B in single-band AF mode. Only explicit commands tune it.
     func receiverDesk(commands: KenwoodDeskCommands, batteryInterval: Duration = .seconds(30), initialFrequency: UInt32? = nil,
+                      initialMode: KenwoodReceiveMode = .usb,
                       update: @Sendable (KenwoodDeskState) -> Void) async throws {
         try await transaction(allowKISSExit: true) { snapshot in
             guard let io = Self.scalar(try query("IO"), prefix: "IO"), (0...2).contains(io),
@@ -280,7 +281,7 @@ final class KenwoodControlSession: @unchecked Sendable {
             if dual != 1 { oldDualBand = dual; try setAndVerify("DL 1", query: "DL", expected: "DL 1") }
             if let initialFrequency {
                 try deskCommand(.vfo)
-                try deskCommand(.tune(initialFrequency, .usb))
+                try deskCommand(.tune(initialFrequency, initialMode))
                 try deskCommand(.squelch(0))
             }
             var battery = snapshot.battery
@@ -307,6 +308,12 @@ final class KenwoodControlSession: @unchecked Sendable {
 
     private func deskCommand(_ command: KenwoodDeskCommand) throws {
         switch command {
+        case .mode(let mode):
+            guard let frequency = Self.bandValue(try query("FQ 1"), prefix: "FQ", band: .b).flatMap(UInt32.init) else {
+                throw KenwoodControlError.message("The radio did not report its current frequency before changing mode.")
+            }
+            try deskCommand(.vfo)
+            try deskCommand(.tune(frequency, mode))
         case .vfo:
             guard let memory = Self.bandValue(try query("VM 1"), prefix: "VM", band: .b).flatMap(Int.init), (0...3).contains(memory) else {
                 throw KenwoodControlError.message("The radio did not report its frequency source.")

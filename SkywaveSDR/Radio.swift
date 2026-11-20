@@ -43,6 +43,7 @@ struct RadioSnapshot: Sendable {
     var status = "Ready to discover receivers"
     var running = false
     var spectrum: [Float] = []
+    var receiving: Bool { running && tunedFrequency > 0 && !spectrum.isEmpty }
     var activitySpectrum: [Float] = []
     var frame = 0
     var audioDiagnostics = ""
@@ -383,7 +384,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                         $0.spectrum = []; $0.activitySpectrum = []; $0.rfReading = nil
                         $0.replaySeconds = 0; $0.replaying = false
                         $0.gainError = nil; $0.rfOverload = false
-                        $0.status = "Receiving · \(currentMode.rawValue)"
+                        $0.status = "Starting · waiting for \(currentMode.rawValue) samples"
                     }
                     if !connection.gainUpdatesDuringRead {
                         let gain = lock.withLock { requestedGain }
@@ -437,6 +438,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                                     ? stride(from: 1, to: length, by: 2).map { buffer[$0] ^ 0x80 }
                                     : bytes)
                                 update {
+                                    $0.status = "Receiving · \(currentMode.rawValue)"
                                     $0.aircraft = tracks
                                     $0.aircraftMessages = count
                                     $0.aisVessels = vessels
@@ -496,6 +498,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                                 $0.replaySeconds = audioStats.historySeconds
                                 $0.replaying = audioStats.replaying
                                 $0.squelchOpen=squelch.open
+                                $0.status = "Receiving · \(currentMode.rawValue)"
                                 $0.carrierMargin = amMargin
                                 $0.spectrum = bins; $0.activitySpectrum = activitySpectrum; $0.frame += 1
                                 $0.rds = decoder.rdsInfo; $0.stereoLocked = decoder.stereoLocked
@@ -537,10 +540,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
         }
     }
     private static func adcClipping(_ bytes: [UInt8]) -> Bool {
-        let sampleCount = min(bytes.count, 8_192)
-        var clipped = 0
-        for sample in bytes.prefix(sampleCount) where sample == 0 || sample == 255 { clipped += 1 }
-        return clipped * 100 >= sampleCount
+        bytes.withUnsafeBytes { IQSampleClipping.detected(in: $0, format: .unsigned8) }
     }
 
     // Windowed complex FFT. Values are relative dBFS, not calibrated RF power.

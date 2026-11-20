@@ -147,8 +147,8 @@ final class TestKenwoodTransport: SerialPacketTransport, @unchecked Sendable {
         }
     }
     func close() { lock.withLock { closed = true } }
-    func session() -> KenwoodControlSession {
-        KenwoodControlSession(transport: self, timeout: .milliseconds(80), kissCheck: .milliseconds(20),
+    func session(timeout: Duration = .milliseconds(80)) -> KenwoodControlSession {
+        KenwoodControlSession(transport: self, timeout: timeout, kissCheck: .milliseconds(20),
                               transitionWait: .milliseconds(20), retryWait: .milliseconds(5))
     }
 }

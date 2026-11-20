@@ -209,6 +209,23 @@ struct ServiceReceiverGainControls: View {
     }
 
     private var rspControls: some View {
+        SDRplayGainControls(tunerFrequency: tunerFrequency, antenna: antenna, gain: $gain)
+    }
+
+    private func refresh() {
+        snapshot = running ? session.snapshot(for: band) : session.radio.snapshot()
+        if snapshot.deskGainDevice == receiver.id, !snapshot.rtlTunerGains.isEmpty {
+            tunerGainSteps[receiver.identity] = snapshot.rtlTunerGains
+        }
+    }
+}
+
+struct SDRplayGainControls: View {
+    let tunerFrequency: UInt32
+    let antenna: ReceiverAntenna
+    @Binding var gain: ReceiverGainSettings
+
+    var body: some View {
         let maximum = ReceiverGainSettings.rspMaximumLNA(at: tunerFrequency, antenna: antenna)
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 12) {
@@ -239,12 +256,6 @@ struct ServiceReceiverGainControls: View {
         }
     }
 
-    private func refresh() {
-        snapshot = running ? session.snapshot(for: band) : session.radio.snapshot()
-        if snapshot.deskGainDevice == receiver.id, !snapshot.rtlTunerGains.isEmpty {
-            tunerGainSteps[receiver.identity] = snapshot.rtlTunerGains
-        }
-    }
 }
 
 struct RTLTunerGainPicker: View {
