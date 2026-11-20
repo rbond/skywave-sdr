@@ -103,6 +103,10 @@ final class APRSSerialInput: ObservableObject {
             status = "Select a connected USB serial port first."
             return
         }
+        if port.supportsKenwoodSetup, let blocker = KenwoodUseMonitor.shared.startBlocker(for: portID) {
+            status = blocker
+            return
+        }
         let token = UUID()
         run = token
         self.onDisconnect = onDisconnect
@@ -192,8 +196,10 @@ final class APRSSerialInput: ObservableObject {
 
     func stopAndWait() async {
         let worker = task
+        let useID = monitoredUseID
         stop()
         await worker?.value
+        KenwoodUseMonitor.shared.end(useID)
     }
 
     private func connected(token: UUID) {

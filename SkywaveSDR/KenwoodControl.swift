@@ -1,5 +1,10 @@
 import Foundation
 
+enum KenwoodAudioOutput: Int, Sendable {
+    case af = 0, detect = 2
+    var label: String { self == .af ? "AF" : "Detect" }
+}
+
 enum KenwoodBatteryLevel: Int, CaseIterable, Sendable {
     case empty, low, green, full, charging
     var label: String {
@@ -267,6 +272,7 @@ final class KenwoodControlSession: @unchecked Sendable {
     /// Receiver Desk owns Band B in single-band AF mode. Only explicit commands tune it.
     func receiverDesk(commands: KenwoodDeskCommands, batteryInterval: Duration = .seconds(30), initialFrequency: UInt32? = nil,
                       initialMode: KenwoodReceiveMode = .usb,
+                      output: KenwoodAudioOutput = .af,
                       update: @Sendable (KenwoodDeskState) -> Void) async throws {
         try await transaction(allowKISSExit: true) { snapshot in
             guard let io = Self.scalar(try query("IO"), prefix: "IO"), (0...2).contains(io),
@@ -284,11 +290,18 @@ final class KenwoodControlSession: @unchecked Sendable {
                 try deskCommand(.tune(initialFrequency, initialMode))
                 try deskCommand(.squelch(0))
             }
+            if output != .af {
+                if oldIFOutput == nil { oldIFOutput = io }
+                try setAndVerify("IO \(output.rawValue)", query: "IO", expected: "IO \(output.rawValue)")
+            }
             var battery = snapshot.battery
             var nextBatteryRead = ContinuousClock.now.advanced(by: batteryInterval)
             while true {
                 try Task<Never, Never>.checkCancellation()
                 if let command = commands.next() { try deskCommand(command) }
+                guard Self.scalar(try query("IO"), prefix: "IO") == output.rawValue else {
+                    throw KenwoodControlError.message("The Kenwood USB output mode changed. Reception stopped to avoid decoding the wrong signal.")
+                }
                 guard let frequency = Self.bandValue(try query("FQ 1"), prefix: "FQ", band: .b).flatMap(UInt32.init),
                       let mode = Self.bandValue(try query("MD 1"), prefix: "MD", band: .b).flatMap(Int.init),
                       let memory = Self.bandValue(try query("VM 1"), prefix: "VM", band: .b).flatMap(Int.init) else {

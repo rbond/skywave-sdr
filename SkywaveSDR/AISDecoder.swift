@@ -81,6 +81,12 @@ struct AISSignalDecoder {
         }.sorted { $0.id < $1.id }
     }
 
+    fileprivate mutating func acceptDetected(_ payload: [UInt8], channel: Int, now: Date) {
+        guard (0...1).contains(channel) else { return }
+        channelCounts[channel] += 1
+        accept(payload, channel: channel == 0 ? "A" : "B", now: now)
+    }
+
     private mutating func accept(_ payload: [UInt8], channel: String, now: Date) {
         let fields = AISFields(bytes: payload)
         guard let type = fields.number(0, 6), let id = fields.number(8, 30),
@@ -149,6 +155,49 @@ struct AISSignalDecoder {
             if vessel.trail.count > 48 { vessel.trail.removeFirst(vessel.trail.count - 48) }
         }
         vessel.position = point
+    }
+}
+
+/// 48 kHz discriminator/Detect input: five timing phases for 9600-baud AIS.
+/// The existing CRC-checked HDLC and vessel parser are shared with the SDR path.
+final class AISDetectedAudioDecoder: @unchecked Sendable {
+    private let lock = NSLock()
+    private let channel: Int
+    private var decoder = AISSignalDecoder()
+    private var frames = Array(repeating: HDLCFrameDecoder(requireTraining: true), count: 15)
+    private var sample = 0
+    private var previous: Float = 0
+    private var mean: Float = 0
+    private var amplitude: Float = 0.1
+    private var lastPayload: [UInt8] = []
+    private var lastFrame = -1_000
+
+    init(channel: Int) { precondition((0...1).contains(channel)); self.channel = channel }
+
+    func append(_ samples: [Float], at date: Date) {
+        lock.lock(); defer { lock.unlock() }
+        for raw in samples {
+            let value = raw.isFinite ? max(-1, min(1, raw)) : 0
+            let filtered = (value + previous) * 0.5
+            previous = value
+            mean += (filtered - mean) * 0.002
+            amplitude += (abs(filtered - mean) - amplitude) * 0.002
+            let offset = (sample % 5) * 3
+            for index in 0..<3 {
+                let threshold = mean + Float(index - 1) * amplitude * 0.15
+                if let payload = frames[offset + index].push(mark: filtered > threshold),
+                   sample - lastFrame > 24 || payload != lastPayload {
+                    decoder.acceptDetected(payload, channel: channel, now: date)
+                    lastPayload = payload; lastFrame = sample
+                }
+            }
+            sample += 1
+        }
+    }
+
+    func snapshot(at date: Date) -> (vessels: [AISVessel], counts: [Int]) {
+        lock.lock(); defer { lock.unlock() }
+        return (decoder.tracks(now: date), decoder.channelCounts)
     }
 }
 

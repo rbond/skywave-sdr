@@ -1,10 +1,18 @@
 # Checkpoint — November 6, 2026
 
+## Known limitations — November 20, 2026
+
+**Kenwood APRS/KISS has no spectrum or waterfall.** These connections supply decoded packets over USB serial, not RF I/Q or audio samples. Receiver Desk therefore keeps the packet status panel, connection state and packet count for this source. Kenwood AF/Detect sessions and SDR streams that share their existing samples can show live plots. Never substitute a stale spectrum from another session or receiver. An independent audio/IF capture would be a separate feature requiring compatibility and ownership testing; it is not supplied by the APRS/KISS packet connection.
+
 ## Bookmarked for later — November 19, 2026
 
 D-STAR is deferred, not part of the current GNSS/APRS work. Explore TH-D74 DV/DR receive controls and listening to the radio's decoded USB audio first, with a live compatibility check. SDR D-STAR reception would require a separate RF decoder and speech-codec integration. The TH-D74's USB audio is output-only, so desktop voice transmission would need an additional microphone/PTT interface. D-STAR text/data over USB or Bluetooth is a separate possible feature from APRS KISS. Discuss any Windows compatibility runtime explicitly before adding one. References: [Kenwood operating tips](https://www.kenwood.com/i/products/info/amateur/pdf/TH-D74AE_IDM.pdf), [TH-D74 manual](https://www.kenwood.com/usa/Support/pdf/TH-D74A_D74E.pdf).
 
 ## Earlier checkpoints
+
+November 20 release checkpoint (0.5.6, build 47): Receiver Desk can inspect either SDR or the Kenwood without changing busy receiver assignments. Active SDR views show read-only frequency, reported gain/antenna/sample rate and available live spectrum/waterfall samples, including shared native GNSS and aviation I/Q streams. Kenwood APRS/KISS retains its packet panel as documented above. Existing SDR engine-assignment restrictions still apply when moving a free SDR into desk tuning during another SDR session.
+
+Live Ship Map now offers experimental single-channel TH-D74 USB Detect reception on AIS A or B, using Skywave's native 48 kHz mono decoder and restoring temporary radio settings on Stop. The shared Kenwood ownership monitor rejects overlapping owners and retains the port through restoration and close. No new third-party package or Windows runtime was added. Synthetic AIS checks passed, as did the full receiver suite (624 independent SDR combinations), 20 Kenwood audio/two-SDR combinations and native Receiver Desk ownership/layout checks. On-air Kenwood AIS compatibility remains unverified; the user tested the updated receiver displays successfully.
 
 November 19 release checkpoint (0.5.6, build 16): added location-based Aviation WX with an offline FAA airport/frequency directory and Kenwood AM reception, plus Kenwood NOAA reception. Receiver Setup can inspect all connected radios without changing active tuner assignments. Busy SDRplay discovery and independent decoder reservations no longer block the free SDR. Receiver Desk mirrors Kenwood APRS/KISS connection state and packet counts, protects the owning session's port selection, and restores Kenwood settings on normal Quit. GNSS Lab reports sample-driven receive status and exposes SDRplay LNA/IF gain controls; Local APRS Map has independent receiver gain settings. Additional fixes cover pre-start Kenwood mode selection and withdrawn APRS objects.
 

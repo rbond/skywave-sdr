@@ -7,18 +7,18 @@ enum DigitalReceiverSource: String, CaseIterable, Identifiable {
 }
 
 enum KenwoodDigitalOwner: String {
-    case digitalModes, wspr, noaaWeather, aviationWeather
+    case digitalModes, wspr, noaaWeather, aviationWeather, ais
     var title: String {
-        switch self { case .digitalModes: "Digital Modes"; case .wspr: "WSPR reception"; case .noaaWeather: "NOAA Weather Radio"; case .aviationWeather: "Aviation WX" }
+        switch self { case .digitalModes: "Digital Modes"; case .wspr: "WSPR reception"; case .noaaWeather: "NOAA Weather Radio"; case .aviationWeather: "Aviation WX"; case .ais: "Live Ship Map" }
     }
     var windowID: String {
-        switch self { case .digitalModes: "ft-activity"; case .wspr: "wspr"; case .noaaWeather: "noaa-wx"; case .aviationWeather: "aviation-wx" }
+        switch self { case .digitalModes: "ft-activity"; case .wspr: "wspr"; case .noaaWeather: "noaa-wx"; case .aviationWeather: "aviation-wx"; case .ais: "ais-map" }
     }
     var openLabel: String {
-        switch self { case .digitalModes: "Open Digital Modes"; case .wspr: "Open WSPR Map"; case .noaaWeather: "Open NOAA Weather"; case .aviationWeather: "Open Aviation WX" }
+        switch self { case .digitalModes: "Open Digital Modes"; case .wspr: "Open WSPR Map"; case .noaaWeather: "Open NOAA Weather"; case .aviationWeather: "Open Aviation WX"; case .ais: "Open Ship Map" }
     }
     var useOwner: KenwoodUseOwner {
-        switch self { case .digitalModes: .digitalModes; case .wspr: .wspr; case .noaaWeather: .noaaWeather; case .aviationWeather: .aviationWeather }
+        switch self { case .digitalModes: .digitalModes; case .wspr: .wspr; case .noaaWeather: .noaaWeather; case .aviationWeather: .aviationWeather; case .ais: .ais }
     }
 }
 
@@ -32,6 +32,7 @@ struct KenwoodDigitalActivity: Identifiable, Equatable {
     let frequency: UInt32?
     let status: String
     var modulation: KenwoodReceiveMode = .usb
+    var output: KenwoodAudioOutput = .af
     var phase: String { stopping ? "Stopping" : receiving ? "Receiving" : "Starting" }
     var title: String { "\(owner.title) · TH-D74 · \(mode)" }
 }
@@ -103,10 +104,12 @@ final class KenwoodDigitalAudioBridge: @unchecked Sendable {
     // Sixth-order Butterworth keeps audio above the 12 kHz decoder Nyquist limit out of the downsample.
     private var filters = [LowPass(q: 0.5176381), LowPass(q: 0.7071068), LowPass(q: 1.9318517)]
     private let receive: @Sendable ([Float], Date) -> Void
-    init(receive: @escaping @Sendable ([Float], Date) -> Void) { self.receive = receive }
+    private let rawMono: Bool
+    init(rawMono: Bool = false, receive: @escaping @Sendable ([Float], Date) -> Void) { self.receive = receive; self.rawMono = rawMono }
     func append(_ mono: [Float], endingAt time: Date) {
         lock.lock(); defer { lock.unlock() }
         guard enabled, !mono.isEmpty else { return }
+        if rawMono { receive(mono.map { $0.isFinite ? max(-1, min(1, $0)) : 0 }, time); return }
         var stereo: [Float] = []; stereo.reserveCapacity(mono.count * 2)
         for sample in mono {
             var value = sample.isFinite ? max(-1, min(1, Double(sample))) : 0
@@ -150,23 +153,29 @@ final class KenwoodDigitalInput: ObservableObject {
     private var bridge: KenwoodDigitalAudioBridge?
     private var stopping = false
     private var failure: String?
+    private var ownershipObservation: AnyCancellable?
+    func startBlocker(portID: String) -> String? { KenwoodUseMonitor.shared.startBlocker(for: portID) }
     init(model: KenwoodDeskModel? = nil, monitorAudio: Bool = false) {
         self.model = model ?? KenwoodDeskModel(monitorAudio: monitorAudio)
+        ownershipObservation = KenwoodUseMonitor.shared.objectWillChange.sink { [weak self] in
+            Task { @MainActor [weak self] in self?.objectWillChange.send() }
+        }
     }
     static func supports(_ frequency: UInt32) -> Bool { (100_000...524_000_000).contains(frequency) }
 
     func start(session: RadioSession, owner: KenwoodDigitalOwner, mode: String, frequency requested: UInt32,
-               portID: String, audioID: String, receiveMode: KenwoodReceiveMode = .usb,
+               portID: String, audioID: String, receiveMode: KenwoodReceiveMode = .usb, output: KenwoodAudioOutput = .af,
                receive: @escaping @Sendable ([Float], Date) -> Void) {
         guard !active else { return }
+        if let blocker = startBlocker(portID: portID) { status = blocker; return }
         guard Self.supports(requested) else { status = "The TH-D74 can receive between 0.100 and 524 MHz. Choose a supported dial frequency."; return }
         let id = UUID()
         self.portID = portID; self.audioID = audioID
         active = true; receiving = false; stopping = false; failure = nil; frequency = nil
         status = "Starting Kenwood Band B \(receiveMode.label) for \(mode)…"
-        let bridge = KenwoodDigitalAudioBridge(receive: receive); self.bridge = bridge
+        let bridge = KenwoodDigitalAudioBridge(rawMono: output == .detect, receive: receive); self.bridge = bridge
         session.updateKenwoodDigitalActivity(.init(id: id, owner: owner, mode: mode, portID: portID,
-                                                  receiving: false, stopping: false, frequency: nil, status: status, modulation: receiveMode))
+                                                  receiving: false, stopping: false, frequency: nil, status: status, modulation: receiveMode, output: output))
         job = Task { [self] in
             defer {
                 bridge.stop(); self.bridge = nil
@@ -177,7 +186,7 @@ final class KenwoodDigitalInput: ObservableObject {
             let attemptedStart = !stopping
             if attemptedStart {
                 await model.start(portID: portID, audioID: audioID, initialFrequency: requested,
-                                  initialMode: receiveMode, useOwner: owner.useOwner) { samples, time in
+                                  initialMode: receiveMode, output: output, useOwner: owner.useOwner) { samples, time in
                     bridge.append(samples, endingAt: time)
                 }
             }
@@ -208,9 +217,9 @@ final class KenwoodDigitalInput: ObservableObject {
                 }
                 receiving = !stopping && frequency != nil && lastAudio != nil
                 status = failure ?? (stopping ? "Stopping Kenwood audio and restoring the radio…"
-                    : receiving ? "Receiving \(mode) · Band B \(receiveMode.label) · 48 kHz Kenwood audio" : model.status)
+                    : receiving ? "Receiving \(mode) · Band B \(receiveMode.label) · 48 kHz Kenwood \(output.label)" : model.status)
                 session.updateKenwoodDigitalActivity(.init(id: id, owner: owner, mode: mode, portID: portID,
-                                                          receiving: receiving, stopping: stopping, frequency: frequency, status: status, modulation: receiveMode))
+                                                          receiving: receiving, stopping: stopping, frequency: frequency, status: status, modulation: receiveMode, output: output))
                 try? await Task.sleep(for: .milliseconds(200))
             }
             if let failure {

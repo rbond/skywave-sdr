@@ -3,6 +3,19 @@ import MapKit
 import SwiftUI
 
 struct AISMapView: View {
+    @AppStorage("aisReceiverSource") private var inputSource = DigitalReceiverSource.sdr
+    @AppStorage("KenwoodDeskPort") private var kenwoodPortID = ""
+    @AppStorage("KenwoodDeskAudio") private var kenwoodAudioID = ""
+    @StateObject private var kenwoodInput = KenwoodDigitalInput()
+    @State private var kenwoodChannel = 0
+    @State private var kenwoodDecoder: AISDetectedAudioDecoder?
+    private var usesKenwood: Bool { inputSource == .kenwood }
+    private var kenwoodFrequency: UInt32 { kenwoodChannel == 0 ? 161_975_000 : 162_025_000 }
+    private var canStart: Bool {
+        usesKenwood ? !kenwoodPortID.isEmpty && !kenwoodAudioID.isEmpty && kenwoodInput.startBlocker(portID: kenwoodPortID) == nil : device != nil
+    }
+    private var status: String { usesKenwood ? kenwoodInput.status : session.aisStatus }
+
     @State private var receiverChoice = ServiceReceiverChoice()
     @State private var antenna = ReceiverAntenna.a
     @ObservedObject var session: RadioSession
@@ -13,7 +26,7 @@ struct AISMapView: View {
     @State private var fitted = false
     private let refresh = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
 
-    private var running: Bool { session.receiverActivities.contains(.ais) }
+    private var running: Bool { usesKenwood ? kenwoodInput.active : session.receiverActivities.contains(.ais) }
     private var device: RadioDevice? {
         session.receiverForDigitalReception(.ais, frequency: AISSignalDecoder.frequency, mode: .ais,
                                   requestedID: receiverChoice.requestedID, antenna: antenna)
@@ -25,7 +38,7 @@ struct AISMapView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Label("Live Ship Map", systemImage: "ferry").font(.title2.bold())
-                    Text("AIS A · 161.975 MHz   |   AIS B · 162.025 MHz").font(.callout.monospacedDigit())
+                    Text(usesKenwood ? "AIS \(kenwoodChannel == 0 ? "A · 161.975" : "B · 162.025") MHz · single channel" : "AIS A · 161.975 MHz   |   AIS B · 162.025 MHz").font(.callout.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -36,31 +49,51 @@ struct AISMapView: View {
                 Button(running ? "Stop Tracking" : "Start Tracking",
                        systemImage: running ? "stop.fill" : "dot.radiowaves.left.and.right") {
                     if running {
-                        session.stopAISTracking()
+                        if usesKenwood { kenwoodInput.stop() } else { session.stopAISTracking() }
+                    } else if usesKenwood {
+                        let decoder = AISDetectedAudioDecoder(channel: kenwoodChannel)
+                        kenwoodDecoder = decoder
+                        kenwoodInput.start(session: session, owner: .ais, mode: "AIS \(kenwoodChannel == 0 ? "A" : "B") · Detect",
+                            frequency: kenwoodFrequency, portID: kenwoodPortID, audioID: kenwoodAudioID,
+                            receiveMode: .fm, output: .detect) { samples, time in decoder.append(samples, at: time) }
+                        if kenwoodInput.active { clearTracks() }
                     } else {
                         let input = antenna
                         receiverChoice.run(on: device, session: session) { id in
                             session.startAISTracking(receiverID: id, antenna: input)
                             if running {
-                                vessels = []
-                                counts = [0, 0]
-                                selected = nil
-                                fitted = false
+                                clearTracks()
                             }
                         }
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!running && device == nil)
+                .disabled(!running && !canStart)
             }
             HStack(spacing: 14) {
-                let assigned = session.assignedReceiver(for: .ais)
-                ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned)
-                if (assigned ?? device)?.family == .sdrplay {
-                    SDRplayAntennaPicker(antenna: $antenna).disabled(running)
+                Picker("Source", selection: $inputSource) {
+                    Text("SDR receiver").tag(DigitalReceiverSource.sdr)
+                    Text("Kenwood TH-D74 · USB Detect").tag(DigitalReceiverSource.kenwood)
+                }.fixedSize().disabled(running)
+                if usesKenwood {
+                    Picker("Channel", selection: $kenwoodChannel) {
+                        Text("AIS A · 161.975 MHz").tag(0)
+                        Text("AIS B · 162.025 MHz").tag(1)
+                    }.fixedSize().disabled(running)
+                } else {
+                    let assigned = session.assignedReceiver(for: .ais)
+                    ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned)
+                    if (assigned ?? device)?.family == .sdrplay {
+                        SDRplayAntennaPicker(antenna: $antenna).disabled(running)
+                    }
                 }
             }
-            Text(session.aisStatus).font(.callout).foregroundStyle(.secondary)
+            if usesKenwood {
+                KenwoodDigitalControls(input: kenwoodInput, portID: $kenwoodPortID, audioID: $kenwoodAudioID, receiveMode: .fm, output: .detect)
+                Text("Single-channel AIS using Band B Detect output. Both SDRs remain available. Live radio compatibility still needs on-air verification. Detect signals may be audible from the handheld speaker; lower its volume if needed.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Text(status).font(.callout).foregroundStyle(.secondary)
             antennaGuide
             HStack(spacing: 14) {
                 map
@@ -86,7 +119,8 @@ struct AISMapView: View {
                 focus(point)
             }
         }
-        .onDisappear { session.stopAISTracking() }
+        .onDisappear { kenwoodInput.stop(); session.stopAISTracking() }
+        .onChange(of: kenwoodInput.active) { _, active in if !active { kenwoodDecoder = nil } }
     }
 
     private var antennaGuide: some View {
@@ -188,12 +222,18 @@ struct AISMapView: View {
         }.font(.caption)
     }
 
+    private func clearTracks() { vessels = []; counts = [0, 0]; selected = nil; fitted = false }
+
     private func refreshTracks() {
         guard running else { return }
-        let snapshot = session.snapshot(for: .ais)
-        guard snapshot.mode == .ais, snapshot.running else { return }
-        vessels = snapshot.aisVessels
-        counts = snapshot.aisChannelCounts
+        if usesKenwood {
+            guard let snapshot = kenwoodDecoder?.snapshot(at: .now) else { return }
+            vessels = snapshot.vessels; counts = snapshot.counts
+        } else {
+            let snapshot = session.snapshot(for: .ais)
+            guard snapshot.mode == .ais, snapshot.running else { return }
+            vessels = snapshot.aisVessels; counts = snapshot.aisChannelCounts
+        }
         if let selected, !vessels.contains(where: { $0.id == selected }) { self.selected = nil }
         if !fitted, let point = positioned.first?.position {
             fitted = true

@@ -6,7 +6,7 @@ import IOKit
 /// Ownership and shutdown coordination. Discovery never takes over a live USB session.
 enum KenwoodUseOwner: String {
     case receiverDesk = "Receiver Desk", digitalModes = "Digital Modes", wspr = "WSPR", noaaWeather = "NOAA Weather Radio", aviationWeather = "Aviation WX",
-         aprs = "APRS output", kiss = "KISS APRS", gnss = "GNSS Lab", beaconGPS = "Beacon GPS", setup = "Radio settings"
+         ais = "Live Ship Map", aprs = "APRS output", kiss = "KISS APRS", gnss = "GNSS Lab", beaconGPS = "Beacon GPS", setup = "Radio settings"
     var windowID: String {
         switch self {
         case .receiverDesk: "receiver"
@@ -14,6 +14,7 @@ enum KenwoodUseOwner: String {
         case .wspr: "wspr"
         case .noaaWeather: "noaa-wx"
         case .aviationWeather: "aviation-wx"
+        case .ais: "ais-map"
         case .aprs, .kiss, .beaconGPS: "aprs-map"
         case .gnss: "gps-lab"
         case .setup: "receiver-setup"
@@ -40,6 +41,7 @@ struct KenwoodPortUse: Identifiable, Equatable {
                stop: (@MainActor () -> Void)? = nil) -> Bool {
         guard !uses.contains(where: { $0.id == id }) else { return true }
         guard !isShuttingDown else { return false }
+        guard !uses.contains(where: { $0.portID == portID }) else { return false }
         stopActions[id] = stop
         uses.append(.init(id: id, portID: portID, owner: owner, phase: .starting))
         return true
@@ -52,6 +54,11 @@ struct KenwoodPortUse: Identifiable, Equatable {
         if let id { stopActions[id] = nil; uses.removeAll { $0.id == id } }
     }
     func use(for portID: String) -> KenwoodPortUse? { uses.first { $0.portID == portID } }
+    func startBlocker(for portID: String) -> String? {
+        if isShuttingDown { return "Skywave is quitting; wait for radio restoration to finish." }
+        if let use = use(for: portID) { return "Kenwood is in use by \(use.owner.rawValue) · \(use.phase.rawValue). Stop that session in its window first." }
+        return nil
+    }
 
     /// Owners end their use only after serial cleanup and radio restoration finish.
     func prepareForTermination(timeout: Duration = .seconds(20)) async -> Bool {

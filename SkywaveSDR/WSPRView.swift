@@ -39,7 +39,7 @@ struct WSPRView: View {
     private static let utcDate = WSPRSpot.utcFormatter("MMM d, HH:mm 'UTC'")
     private var usesKenwood: Bool { inputSource == .kenwood }
     private var running: Bool { usesKenwood ? kenwoodInput.active : session.receiverActivities.contains(.wspr) }
-    private var canStart: Bool { usesKenwood ? !kenwoodPortID.isEmpty && !kenwoodAudioID.isEmpty && KenwoodDigitalInput.supports(band.rawValue) : receiver != nil }
+    private var canStart: Bool { usesKenwood ? !kenwoodPortID.isEmpty && !kenwoodAudioID.isEmpty && kenwoodInput.startBlocker(portID: kenwoodPortID) == nil && KenwoodDigitalInput.supports(band.rawValue) : receiver != nil }
     private var receiver: RadioDevice? {
         guard !usesKenwood else { return nil }
         return session.receiverForDigitalReception(.wspr, frequency: band.rawValue, mode: .amateurUSB,

@@ -41,7 +41,7 @@ final class KenwoodDeskModel: ObservableObject {
     }
 
     func start(portID: String, audioID: String, initialFrequency: UInt32? = nil,
-               initialMode: KenwoodReceiveMode = .usb, useOwner: KenwoodUseOwner = .receiverDesk,
+               initialMode: KenwoodReceiveMode = .usb, output: KenwoodAudioOutput = .af, useOwner: KenwoodUseOwner = .receiverDesk,
                receiveAudio: (@Sendable ([Float], Date) -> Void)? = nil) async {
         guard !busy else { return }
         guard let device = audioDevices().first(where: { $0.id == audioID }), device.sampleRate == 48_000 else {
@@ -51,7 +51,7 @@ final class KenwoodDeskModel: ObservableObject {
         guard KenwoodUseMonitor.shared.begin(id: useID, portID: portID, owner: useOwner,
                                               stop: { [weak self] in self?.stop() }) else {
             self.useID = nil
-            fail("Skywave is quitting; wait for radio restoration to finish.")
+            fail(KenwoodUseMonitor.shared.startBlocker(for: portID) ?? "The Kenwood is unavailable.")
             return
         }
         busy = true; stopping = false; problem = false; audioFailure = nil
@@ -73,14 +73,14 @@ final class KenwoodDeskModel: ObservableObject {
             guard let port = discover().first(where: { $0.id == portID }), port.supportsKenwoodSetup else {
                 throw KenwoodControlError.message("The selected TH-D74 USB serial port is not connected.")
             }
-            try await KenwoodControlSession(transport: connect(port, 9_600)).receiverDesk(commands: commands, initialFrequency: initialFrequency, initialMode: initialMode) { [weak self] state in
+            try await KenwoodControlSession(transport: connect(port, 9_600)).receiverDesk(commands: commands, initialFrequency: initialFrequency, initialMode: initialMode, output: output) { [weak self] state in
                 Task { @MainActor [weak self] in
                     guard let self, self.token == run, !self.stopping else { return }
                     if self.receiverState != state { self.receiverState = state }
                     KenwoodBatteryMonitor.shared.record(state.battery, for: portID)
                     if self.pendingFrequency == state.frequency {
                         self.pendingFrequency = nil
-                        self.status = "Receiving Band B · Kenwood USB AF audio · 48 kHz mono"
+                        self.status = "Receiving Band B · Kenwood USB \(output.label) · 48 kHz mono"
                     }
                     if self.input == nil && self.audioFailure == nil {
                         do {
@@ -95,7 +95,7 @@ final class KenwoodDeskModel: ObservableObject {
                             }
                             self.input = input; self.listening = true
                             KenwoodUseMonitor.shared.update(self.useID, phase: .connected)
-                            self.status = "Receiving Band B · Kenwood USB AF audio · 48 kHz mono"
+                            self.status = "Receiving Band B · Kenwood USB \(output.label) · 48 kHz mono"
                             SkywaveLog.event(.receiver, "Kenwood Receiver Desk USB audio started (48 kHz mono).")
                         } catch {
                             self.audioFailure = error.localizedDescription

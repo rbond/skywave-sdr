@@ -74,7 +74,7 @@ final class KenwoodSetupModel: ObservableObject {
         let useID = UUID()
         guard KenwoodUseMonitor.shared.begin(id: useID, portID: portID, owner: .setup,
                                               stop: { [weak self] in self?.cancel() }) else {
-            status = "Skywave is quitting; wait for radio restoration to finish."
+            status = KenwoodUseMonitor.shared.startBlocker(for: portID) ?? "The Kenwood is unavailable."
             return nil
         }
         isBusy = true; failed = false

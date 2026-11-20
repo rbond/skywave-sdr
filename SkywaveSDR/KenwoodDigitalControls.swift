@@ -5,6 +5,8 @@ struct KenwoodDigitalControls: View {
     @Binding var portID: String
     @Binding var audioID: String
     var receiveMode: KenwoodReceiveMode = .usb
+    var output: KenwoodAudioOutput = .af
+    @ObservedObject private var usage = KenwoodUseMonitor.shared
     @State private var ports: [SerialPacketPort] = []
     @State private var devices: [KenwoodAudioDevice] = []
 
@@ -13,17 +15,18 @@ struct KenwoodDigitalControls: View {
             HStack {
                 Picker("USB radio", selection: Binding(get: { input.active ? input.portID : portID }, set: { portID = $0 })) {
                     Text("Select TH-D74").tag("")
-                    ForEach(ports) { Text($0.name).tag($0.id) }
+                    ForEach(ports) { Text($0.name + (usage.use(for: $0.id).map { " · Busy: \($0.owner.rawValue)" } ?? "")).tag($0.id) }
                 }
                 Picker("USB audio", selection: Binding(get: { input.active ? input.audioID : audioID }, set: { audioID = $0 })) {
                     Text("Select Kenwood audio").tag("")
-                    ForEach(devices) { Text($0.name).tag($0.id) }
+                    ForEach(devices) { Text($0.name + (usage.use(for: $0.id).map { " · Busy: \($0.owner.rawValue)" } ?? "")).tag($0.id) }
                 }
                 Button("Refresh", action: refresh)
                 KenwoodBatteryIndicator(portID: input.active ? input.portID : portID, current: input.receiving)
             }
             .disabled(input.active)
-            Text("Uses Band B \(receiveMode.label) with USB audio. Stop other Kenwood sessions first. Menu 980 must be COM + AF/IF Output. Stop restores the temporary tuning, VFO, mode, squelch and TNC settings. Both SDRs remain available.")
+            if !input.active, let blocker = usage.startBlocker(for: portID) { Text(blocker).font(.callout).foregroundStyle(.orange) }
+            Text("Uses Band B \(receiveMode.label) with USB \(output.label) output. Stop other Kenwood sessions first. Menu 980 must be COM + AF/IF Output. Stop restores the temporary tuning, VFO, mode, squelch and TNC settings. Both SDRs remain available.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .onAppear(perform: refresh)
@@ -32,6 +35,7 @@ struct KenwoodDigitalControls: View {
     private func refresh() {
         ports = SerialPacketPort.discover().filter(\.supportsKenwoodSetup)
         devices = KenwoodAudioDevice.discover()
+        guard !input.active, usage.use(for: portID) == nil else { return }
         if !ports.contains(where: { $0.id == portID }), ports.count == 1 { portID = ports[0].id }
         if !devices.contains(where: { $0.id == audioID }), devices.count == 1 { audioID = devices[0].id }
     }

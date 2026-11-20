@@ -131,6 +131,8 @@ final class GPSSignalReceiver: ObservableObject {
     private weak var externalSession: RadioSession?
     private var receivedIQ = false
     private var requestedSDRplayGain = ReceiverGainSettings()
+    private var externalAntenna: ReceiverAntenna?
+    private var externalBiasT = false
 
     func setSDRplayGain(_ gain: ReceiverGainSettings) {
         guard source == .sdrplay, busy, !stopping else { return }
@@ -146,7 +148,8 @@ final class GPSSignalReceiver: ObservableObject {
             frequencies: [constellation.centerFrequency], detail: status,
             sampleRate: GPSSignalPocketSDR.sampleRate(for: constellation, sdrplay: source == .sdrplay),
             rfOverload: telemetry?.hardwareOverload, iqClipping: source == .sdrplay ? nil : telemetry?.iqClipping,
-            gainError: telemetry?.gainError), for: "GNSS Lab")
+            gainError: telemetry?.gainError, signal: sampleFeed?.signal, sharesSignal: true, gain: telemetry?.gain,
+            antenna: externalAntenna, biasT: externalBiasT), for: "GNSS Lab")
     }
 
     static func supports(_ device: RadioDevice, in session: RadioSession, constellation: GNSSConstellation) -> Bool {
@@ -167,7 +170,7 @@ final class GPSSignalReceiver: ObservableObject {
         let token = UUID()
         guard KenwoodUseMonitor.shared.begin(id: token, portID: portID, owner: .gnss,
                                               stop: { [weak self] in self?.stop() }) else {
-            status = "Skywave is quitting; wait for radio restoration to finish."
+            status = KenwoodUseMonitor.shared.startBlocker(for: portID) ?? "The Kenwood is unavailable."
             return
         }
         reset(source: .kenwood, constellation: .gps)
@@ -266,6 +269,8 @@ final class GPSSignalReceiver: ObservableObject {
         busy = true
         stopping = false
         requestedSDRplayGain = sdrGain
+        externalAntenna = device?.family == .sdrplay ? antenna : nil
+        externalBiasT = biasT
         let id = UUID()
         run = Task { [self, session] in
             var acquired = false
@@ -308,8 +313,9 @@ final class GPSSignalReceiver: ObservableObject {
                           fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
                         throw RadioError.message("Couldn’t open the GNSS sample pipe.")
                     }
-                    source = (pipe, IQPipeFeed(gain: sdrplay ? requestedSDRplayGain : nil,
-                        sampleFormat: sdrplay ? .signed16 : .unsigned8, monitorSamples: true), radio, device.id)
+                    source = (pipe, IQPipeFeed(gain: sdrplay ? requestedSDRplayGain : ReceiverGainSettings(rtlManualGain: gain * 10),
+                        sampleFormat: sdrplay ? .signed16 : .unsigned8, monitorSamples: true,
+                        previewRate: GPSSignalPocketSDR.sampleRate(for: constellation, sdrplay: sdrplay)), radio, device.id)
                     child.standardInput = pipe
                     child.arguments = GPSSignalPocketSDR.arguments(input: URL(fileURLWithPath: "/dev/stdin"),
                                                                    format: sdrplay ? .cs16 : .cs8,

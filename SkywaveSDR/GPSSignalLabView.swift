@@ -8,6 +8,7 @@ struct GPSSignalLabView: View {
     @State private var antenna = ReceiverAntenna.a
     @State private var biasT = false
     @ObservedObject var session: RadioSession
+    @ObservedObject private var kenwoodUse = KenwoodUseMonitor.shared
     @StateObject private var receiver = GPSSignalReceiver()
     @AppStorage("GPSSignalPocketSDRPath") private var decoderPath = ""
     @State private var receiverSetup = false
@@ -87,7 +88,10 @@ struct GPSSignalLabView: View {
                         }
                     }
                 }
-                if usesKenwood { kenwoodControls }
+                if usesKenwood {
+                    kenwoodControls
+                    if !receiver.busy, let blocker = kenwoodUse.startBlocker(for: kenwoodPortID) { Text(blocker).font(.callout).foregroundStyle(.orange) }
+                }
                 status
                 if !usesKenwood, usesSDRplay { sdrplayGainControls }
                 if !usesKenwood { setup }
@@ -182,7 +186,7 @@ struct GPSSignalLabView: View {
                 }
             }
             .buttonStyle(.borderedProminent)
-            .disabled(!receiver.busy && (usesKenwood ? !kenwoodPorts.contains(where: { $0.id == kenwoodPortID }) : executable == nil || device == nil))
+            .disabled(!receiver.busy && (usesKenwood ? (!kenwoodPorts.contains(where: { $0.id == kenwoodPortID }) || kenwoodUse.startBlocker(for: kenwoodPortID) != nil) : executable == nil || device == nil))
         }
     }
 

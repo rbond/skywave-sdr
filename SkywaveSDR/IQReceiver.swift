@@ -38,12 +38,14 @@ struct IQPipeTelemetry: Equatable, Sendable {
     let hardwareOverload: Bool?
     let iqClipping: Bool
     let gainError: String?
+    var gain: ReceiverGainSettings? = nil
 }
 
 protocol IQReceiverConnection: Sendable {
     func configure(frequency: UInt32, sampleRate: UInt32) throws
     func configureAircraft(frequency: UInt32, sampleRate: UInt32) throws -> IQSampleFormat
     func applyDeskGain(_ settings: ReceiverGainSettings) throws
+    func normalizedGain(_ settings: ReceiverGainSettings) -> ReceiverGainSettings
     var gainUpdatesDuringRead: Bool { get }
     var rtlTunerGains: [Int] { get }
     var hardwareOverload: Bool? { get }
@@ -59,6 +61,7 @@ protocol IQReceiverConnection: Sendable {
 
 extension IQReceiverConnection {
     func applyDeskGain(_ settings: ReceiverGainSettings) throws {}
+    func normalizedGain(_ settings: ReceiverGainSettings) -> ReceiverGainSettings { settings }
     var gainUpdatesDuringRead: Bool { true }
     var rtlTunerGains: [Int] { [] }
     var hardwareOverload: Bool? { nil }
@@ -94,11 +97,15 @@ final class IQPipeFeed: @unchecked Sendable {
     private var latestTelemetry: IQPipeTelemetry?
     private let sampleFormat: IQSampleFormat
     private let monitorSamples: Bool
+    private let previewRate: UInt32?
+    private var latestSignal: ReceiverSignalPreview?
+    var signal: ReceiverSignalPreview? { lock.withLock { latestSignal } }
     var error: String? { lock.withLock { failure } }
     var telemetry: IQPipeTelemetry? { lock.withLock { latestTelemetry } }
 
-    init(gain: ReceiverGainSettings? = nil, sampleFormat: IQSampleFormat = .unsigned8, monitorSamples: Bool = false) {
+    init(gain: ReceiverGainSettings? = nil, sampleFormat: IQSampleFormat = .unsigned8, monitorSamples: Bool = false, previewRate: UInt32? = nil) {
         requestedGain = gain; self.sampleFormat = sampleFormat; self.monitorSamples = monitorSamples
+        self.previewRate = previewRate
     }
 
     func setGain(_ gain: ReceiverGainSettings) { lock.withLock { requestedGain = gain } }
@@ -121,27 +128,39 @@ final class IQPipeFeed: @unchecked Sendable {
             }
             var appliedGain: ReceiverGainSettings?
             var gainError: String?
+            var confirmedGain: ReceiverGainSettings?
             func applyGain() {
                 guard let gain = lock.withLock({ requestedGain }), gain != appliedGain else { return }
                 appliedGain = gain
-                do { try connection.applyDeskGain(gain); gainError = nil }
-                catch { gainError = error.localizedDescription }
+                do {
+                    let effective = connection.normalizedGain(gain)
+                    try connection.applyDeskGain(effective); gainError = nil; confirmedGain = effective
+                } catch { gainError = error.localizedDescription; confirmedGain = nil }
             }
             if !connection.gainUpdatesDuringRead { applyGain() }
             var nextTelemetry = ContinuousClock.now
             var announcedSamples = false
+            var previewFrame = 0
             try connection.read { [self] buffer, count in
                 do {
                     if connection.gainUpdatesDuringRead { applyGain() }
-                    let updateTelemetry = monitorSamples && count > 0 && ContinuousClock.now >= nextTelemetry
+                    let updateTelemetry = (monitorSamples || previewRate != nil) && count > 0 && ContinuousClock.now >= nextTelemetry
                     // Inspect the native bytes before a transform can change their format in place.
                     let telemetry = updateTelemetry ? IQPipeTelemetry(hardwareOverload: connection.hardwareOverload,
                         iqClipping: IQSampleClipping.detected(in: UnsafeRawBufferPointer(start: buffer, count: count), format: sampleFormat),
-                        gainError: gainError) : nil
+                        gainError: gainError, gain: confirmedGain) : nil
+                    var preview: ReceiverSignalPreview?
+                    if updateTelemetry, let previewRate, count >= (sampleFormat == .signed16 ? 4096 : 2048) {
+                        let bins = sampleFormat == .signed16
+                            ? ReceiverRadio.spectrum(signed16: UnsafeRawBufferPointer(start: buffer, count: count), fftSize: 1024, binCount: 512)
+                            : ReceiverRadio.spectrum(Array(UnsafeBufferPointer(start: buffer, count: 2048)), fftSize: 1024, binCount: 512)
+                        previewFrame += 1
+                        preview = ReceiverSignalPreview(bins: bins, frame: previewFrame, sampleRate: previewRate)
+                    }
                     let samples = transform?(buffer, count) ?? Data(bytesNoCopy: buffer, count: count, deallocator: .none)
                     try writer.write(contentsOf: samples)
                     if let telemetry, !samples.isEmpty {
-                        lock.withLock { latestTelemetry = telemetry }
+                        lock.withLock { latestTelemetry = telemetry; if let preview { latestSignal = preview } }
                         nextTelemetry = .now.advanced(by: .milliseconds(200))
                     }
                     if !samples.isEmpty, !announcedSamples {

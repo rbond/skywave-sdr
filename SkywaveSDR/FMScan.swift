@@ -33,6 +33,17 @@ struct ExternalReceiverActivity: Equatable, Sendable {
     var rfOverload: Bool? = nil
     var iqClipping: Bool? = nil
     var gainError: String? = nil
+    var signal: ReceiverSignalPreview? = nil
+    var sharesSignal = false
+    var gain: ReceiverGainSettings? = nil
+    var antenna: ReceiverAntenna? = nil
+    var biasT: Bool? = nil
+}
+
+struct ReceiverSignalPreview: Equatable, Sendable {
+    let bins: [Float]
+    let frame: Int
+    let sampleRate: UInt32
 }
 
 struct FMScanResult: Identifiable {

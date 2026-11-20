@@ -67,10 +67,14 @@ func kenwoodDeskActivityCheckMain() -> Int32 {
                                        transmissionFolder: folder.appendingPathComponent("clips"), backgroundRadio: spare)
             session.updateReceiverSelection(radio.devices); session.selectReceiver(rsp.id)
             let gnss = await session.releaseForExternalReceiver("GNSS Lab", receiverID: rsp.id, frequency: 1_575_420_000)
-            let acars = await session.releaseForExternalReceiver("ACARS Inbox", receiverID: rtl.id, frequency: 131_550_000)
+            let acars = await session.releaseForExternalReceiver(AviationDataMode.datalink.name, receiverID: rtl.id, frequency: 136_975_000)
             precondition(gnss && acars)
-            session.updateExternalReceiverActivity(.init(state: .receiving, frequencies: [1_575_420_000], detail: "GNSS receiving"), for: "GNSS Lab")
-            session.updateExternalReceiverActivity(.init(state: .receiving, frequencies: [131_550_000], detail: "ACARS receiving"), for: "ACARS Inbox")
+            session.updateExternalReceiverActivity(.init(state: .receiving, frequencies: [1_575_420_000], detail: "GNSS receiving", sampleRate: 2_048_000,
+                signal: ReceiverSignalPreview(bins: (0..<512).map { -90 + 15 * sin(Float($0) * 0.07) }, frame: 1, sampleRate: 2_048_000), sharesSignal: true,
+                gain: ReceiverGainSettings(rspLNA: 3, rspAutomaticIF: false, rspIFReduction: 45), antenna: .b, biasT: true), for: "GNSS Lab")
+            session.updateExternalReceiverActivity(.init(state: .receiving, frequencies: [136_975_000], detail: "Aircraft data receiving", sampleRate: 2_000_000,
+                signal: ReceiverSignalPreview(bins: (0..<512).map { -80 + 20 * sin(Float($0) * 0.1) }, frame: 1, sampleRate: 2_000_000), sharesSignal: true,
+                gain: ReceiverGainSettings(rtlManualGain: 395)), for: AviationDataMode.datalink.name)
             let reservations = session.externalReceiverReservations
             @MainActor func unchangedSDRs() -> Bool {
                 session.externalReceiverReservations.count == reservations.count &&
@@ -92,9 +96,10 @@ func kenwoodDeskActivityCheckMain() -> Int32 {
                 for _ in 0..<200 { if condition() { return }; try? await Task.sleep(for: .milliseconds(10)) }
                 preconditionFailure("Timed out waiting for packet status")
             }
-            @MainActor func render(_ name: String) async {
+            @MainActor func render(_ name: String, inspectedReceiverID: UInt32? = nil) async {
                 let view = ReceiverView(session: session, spaceWeatherAlerts: SpaceWeatherAlerts(), kenwood: desk,
-                                        usesKenwood: true, receiverSelector: AnyView(Text("Kenwood TH-D74")))
+                                        usesKenwood: inspectedReceiverID == nil, receiverSelector: AnyView(Text(inspectedReceiverID == rtl.id ? rtl.name : inspectedReceiverID == rsp.id ? rsp.name : "Kenwood TH-D74")),
+                                        inspectedReceiverID: inspectedReceiverID)
                 let host = NSHostingView(rootView: view)
                 let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1320, height: 940), styleMask: [.titled], backing: .buffered, defer: false)
                 window.isReleasedWhenClosed = false; window.contentView = host
@@ -125,12 +130,50 @@ func kenwoodDeskActivityCheckMain() -> Int32 {
                 input.start(portID: port.id, source: source, baud: 9_600) { _ in }
                 await wait { input.isConnected }
                 precondition(activity()?.phase == "Connected" && activity()?.connected == true && activity()?.packetActivity?.packetCount == 0)
+                let useBefore = KenwoodUseMonitor.shared.use(for: port.id)!.id
+                for owner in [KenwoodDigitalOwner.ais, .digitalModes, .wspr, .noaaWeather, .aviationWeather] {
+                    let blocked = KenwoodDigitalInput(model: desk)
+                    blocked.start(session: session, owner: owner, mode: "Blocked", frequency: 161_975_000,
+                        portID: port.id, audioID: "qa", receiveMode: .fm, output: .detect) { _, _ in preconditionFailure("A busy Kenwood produced another capture") }
+                    precondition(!blocked.active && blocked.status.contains("in use"))
+                }
+                let audioDevice = KenwoodAudioDevice(id: "blocked-audio", name: "QA", sampleRate: 48_000)
+                let blockedDesk = KenwoodDeskModel(discover: { [port] }, audioDevices: { [audioDevice] },
+                    connect: { _, _ in preconditionFailure("Busy desk opened USB") }, permission: { preconditionFailure("Busy desk requested audio capture") })
+                await blockedDesk.start(portID: port.id, audioID: audioDevice.id)
+                precondition(!blockedDesk.busy && blockedDesk.status.contains("in use"))
+                let blockedBeaconGPS = KenwoodGPSModel()
+                let beaconFix = await blockedBeaconGPS.read(portID: port.id, baud: 9_600)
+                precondition(beaconFix == nil && blockedBeaconGPS.status.contains("in use"))
+                let blockedGPS = GPSSignalReceiver()
+                blockedGPS.startKenwood(portID: port.id, discover: { [port] }, connect: { _, _ in preconditionFailure("Busy Kenwood GPS opened USB") })
+                precondition(!blockedGPS.busy && blockedGPS.status.contains("in use"))
+                let blockedSetup = KenwoodSetupModel(discover: { [port] }, connect: { _, _ in preconditionFailure("Busy settings opened USB") })
+                let blockedSettings = await blockedSetup.execute(portID: port.id, baud: 9_600, apply: false)
+                precondition(blockedSettings == nil && !blockedSetup.isBusy)
+                let otherInput = APRSSerialInput(discover: { [port] }, connect: { _, _, _ in preconditionFailure("Busy APRS opened USB twice") })
+                otherInput.refreshPorts(); otherInput.start(portID: port.id, source: .kiss, baud: 9_600) { _ in }
+                precondition(!otherInput.isRunning && otherInput.status.contains("in use"))
+                precondition(KenwoodUseMonitor.shared.use(for: port.id)?.id == useBefore && unchangedSDRs())
+
                 precondition(activity()?.audioActivity == nil && activity()?.windowID == "aprs-map" && activity()?.openLabel == "Open APRS Map")
                 let beacon = try! APRSOutboundPacket.beacon(from: "N0TEST", path: "", latitude: 33.9526, longitude: -84.5499, symbol: "-", comment: "QA")
                 transport.emit(source == .kiss ? KISSFrame.data(beacon.ax25) : Array("N0TEST>APRS:!3357.16N/08432.99W>QA\r\n".utf8))
                 await wait { input.packetCount == 1 }
                 precondition(activity()?.packetActivity?.packetCount == 1 && activity()?.packetActivity?.lastReadFrequency == nil)
                 await render("\(source.rawValue)-unknown-frequency")
+                var selection = ReceiverDeskSelection()
+                for receiver in [rsp, rtl, rsp, rtl] {
+                    precondition(selection.select(receiver.id, in: session))
+                    precondition(selection.device(in: session) == receiver && session.selectedDevice == rsp.id)
+                    precondition(unchangedSDRs() && input.isConnected && input.packetCount == 1)
+                }
+                precondition(!selection.select(UInt32.max, in: session) && selection.device(in: session) == rtl)
+                session.selectReceiver(rtl.id)
+                precondition(session.selectedDevice == rsp.id, "Viewing another SDR removed the allocation safety guard")
+                await render("\(source.rawValue)-rtl-aircraft-data", inspectedReceiverID: rtl.id)
+                await render("\(source.rawValue)-sdrplay-gnss", inspectedReceiverID: rsp.id)
+
                 let readback = APRSRadioFrequency(hertz: 144_390_000, bandLabel: "Band B", readAt: Date(timeIntervalSince1970: 1_700_000_000))
                 input.rememberFrequency(readback, for: port.id)
                 precondition(activity()?.packetActivity?.lastReadFrequency == readback && activity()?.audioActivity == nil)
@@ -156,8 +199,29 @@ func kenwoodDeskActivityCheckMain() -> Int32 {
             precondition(activity()?.phase == "Stopping" && activity()?.connected == false)
             KenwoodUseMonitor.shared.end(useID)
             precondition(activity() == nil && !desk.busy && unchangedSDRs())
-            session.restoreAfterExternalReceiver("GNSS Lab"); session.restoreAfterExternalReceiver("ACARS Inbox")
-            print("PASS: Kenwood Aviation-to-APRS/KISS desk activity, live packet counts, quiet/reconnecting/stop states, historical/unknown frequency, GNSS ownership, unrelated TNC isolation and four complete desk renders; SDR GNSS/ACARS untouched")
+            session.restoreAfterExternalReceiver("GNSS Lab"); session.restoreAfterExternalReceiver(AviationDataMode.datalink.name)
+            var idleSelection = ReceiverDeskSelection()
+            precondition(idleSelection.select(rtl.id, in: session) && session.selectedDevice == rtl.id)
+            precondition(idleSelection.select(rsp.id, in: session) && session.selectedDevice == rsp.id)
+            // Native decoder sessions also keep their main/spare assignments during inspection.
+            for main in [rtl, rsp] {
+                session.selectReceiver(main.id)
+                precondition(session.startAPRSListening(receiverID: rtl.id) { _, _ in })
+                precondition(session.startFTListening(frequency: 14_074_000, receiverID: rsp.id, antenna: .a) { _, _ in })
+                for _ in 0..<200 where radio.audioEpoch == nil || spare.audioEpoch == nil { try? await Task.sleep(for: .milliseconds(10)) }
+                let epochs = [radio.epoch, spare.epoch]
+                var nativeSelection = ReceiverDeskSelection()
+                for target in [rsp, rtl, rsp, rtl] {
+                    precondition(nativeSelection.select(target.id, in: session) && nativeSelection.device(in: session) == target)
+                    precondition(session.selectedDevice == main.id && [radio.epoch, spare.epoch] == epochs)
+                    precondition(session.assignedReceiver(for: .aprs) == rtl && session.assignedReceiver(for: .ftDigital) == rsp)
+                    precondition(session.snapshot(forReceiver: target.id)?.tunedFrequency == (target == rtl ? 144_390_000 : 14_074_000))
+                }
+                session.stopAPRSListening(); session.stopFTListening()
+                for _ in 0..<200 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
+                precondition(!session.scanning)
+            }
+            print("PASS: Kenwood Aviation-to-APRS/KISS desk activity, live packet counts, quiet/reconnecting/stop states, historical/unknown frequency, GNSS ownership, unrelated TNC isolation and eight complete desk renders; RTL/SDRplay desk inspection keeps external and native assignments unchanged, with idle tuning selection restored")
             finished = true
         }
         while !finished { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }

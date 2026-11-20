@@ -56,7 +56,7 @@ struct FTActivityView: View {
     }
     private var usesKenwood: Bool { inputSource == .kenwood }
     private var canStart: Bool {
-        usesKenwood ? frequency.map(KenwoodDigitalInput.supports) == true && !kenwoodPortID.isEmpty && !kenwoodAudioID.isEmpty : device != nil
+        usesKenwood ? frequency.map(KenwoodDigitalInput.supports) == true && !kenwoodPortID.isEmpty && !kenwoodAudioID.isEmpty && kenwoodInput.startBlocker(portID: kenwoodPortID) == nil : device != nil
     }
     private var listening: Bool { usesKenwood ? kenwoodInput.active : session.receiverActivities.contains(.ftDigital) }
     private var assignedReceiver: RadioDevice? { session.assignedReceiver(for: .ftDigital) }

@@ -22,6 +22,7 @@ struct APRSMapView: View {
     @State private var receiverChoice = ServiceReceiverChoice()
     @State private var antenna = ReceiverAntenna.a
     @ObservedObject var session: RadioSession
+    @ObservedObject private var kenwoodUse = KenwoodUseMonitor.shared
     @State private var history = APRSStationHistory()
     private var stations: [String: APRSStationHistory.Station] { history.stations }
     private var recent: [APRSPacket] { history.recent }
@@ -54,6 +55,7 @@ struct APRSMapView: View {
         guard serialInput.ports.contains(where: { $0.id == serialPortID }) else {
             return "Select a connected USB radio, or use Refresh Ports to find it."
         }
+        if selectedSerialPort?.supportsKenwoodSetup == true, let blocker = kenwoodUse.startBlocker(for: serialPortID) { return blocker }
         if inputSource.supportsTransmission && allowKISSTransmit {
             return APRSOutboundPacket.stationProblem(callsign: stationCallsign, path: transmitPath)
         }

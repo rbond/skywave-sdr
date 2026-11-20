@@ -297,7 +297,7 @@ private struct QuietACARSBackend: IQReceiverBackend {
                     try await wait { receiver.inputTelemetry?.gainError == nil && receiver.inputTelemetry?.hardwareOverload == true }
                 } else {
                     receiver.setSDRplayGain(initial)
-                    precondition(connection.lock.withLock { connection.gains.isEmpty })
+                    precondition(connection.lock.withLock { connection.gains == [ReceiverGainSettings(rtlManualGain: 300)] })
                     precondition(receiver.inputTelemetry?.hardwareOverload == nil)
                 }
                 connection.lock.withLock { connection.clipSamples = true }
@@ -1008,6 +1008,9 @@ private struct QuietACARSBackend: IQReceiverBackend {
                         if stopUSBFirst {
                             input.stop()
                             precondition(session.usbAPRSActivity == nil)
+                            precondition(!KenwoodUseMonitor.shared.begin(id: UUID(), portID: port.id, owner: .ais), "A closing port accepted another owner")
+                            for _ in 0..<200 where KenwoodUseMonitor.shared.use(for: port.id) != nil { try? await Task.sleep(for: .milliseconds(10)) }
+                            precondition(KenwoodUseMonitor.shared.use(for: port.id) == nil)
                             checkSDRs()
                             startUSB()
                             for _ in 0..<100 where !input.isConnected { try? await Task.sleep(for: .milliseconds(10)) }
@@ -1028,8 +1031,8 @@ private struct QuietACARSBackend: IQReceiverBackend {
                         if !stopUSBFirst {
                             precondition(input.isRunning && input.isConnected && session.usbAPRSActivity?.isConnected == true)
                         }
-                        input.stop()
-                        precondition(session.usbAPRSActivity == nil)
+                        await input.stopAndWait()
+                        precondition(session.usbAPRSActivity == nil && KenwoodUseMonitor.shared.use(for: port.id) == nil)
                         checked += 1
                     }
                 }
@@ -1413,8 +1416,11 @@ private struct QuietACARSBackend: IQReceiverBackend {
                     session.selectReceiver(desk.id)
                     let receiver = AviationDataReceiver()
                     var receivingUpdates = 0, messages = 0
+                    var lastState: ExternalReceiverActivity.State?
                     let observation = session.$externalReceiverReservations.sink { reservations in
-                        if reservations.first(where: { $0.name == AviationDataMode.acars.name })?.activity?.state == .receiving { receivingUpdates += 1 }
+                        let state = reservations.first(where: { $0.name == AviationDataMode.acars.name })?.activity?.state
+                        if state == .receiving && lastState != .receiving { receivingUpdates += 1 }
+                        lastState = state
                     }
                     receiver.start(.acars, folder: folder.path, session: session, receiverID: target.id, acarsChannel: channel) { messages += $0.count }
                     for _ in 0..<200 where session.externalReceiverActivity == nil { try await Task.sleep(for: .milliseconds(10)) }
@@ -1424,6 +1430,9 @@ private struct QuietACARSBackend: IQReceiverBackend {
                     connection.lock.withLock { connection.emitSamples = true }
                     for _ in 0..<200 where receivingUpdates == 0 { try await Task.sleep(for: .milliseconds(10)) }
                     try await Task.sleep(for: .milliseconds(60))
+                    for _ in 0..<200 where session.externalReceiverActivity?.signal == nil { try await Task.sleep(for: .milliseconds(10)) }
+                    precondition(session.externalReceiverActivity?.signal?.bins.count == 512 && session.externalReceiverActivity?.signal?.sampleRate == AviationDataMode.acars.sampleRate)
+                    if target == rtl { precondition(session.externalReceiverActivity?.gain?.rtlManualGain == 395) }
                     precondition(receivingUpdates == 1 && messages == 0, "Receiving depended on decoded output or was announced repeatedly")
                     precondition(connection.lock.withLock { connection.configuredFrequency } == (channel.map { $0 + 100_000 } ?? AviationDataMode.acars.frequency))
                     session.updateExternalReceiverActivity(.init(state: .failed, frequencies: [], detail: "Wrong owner"), for: "Another decoder")

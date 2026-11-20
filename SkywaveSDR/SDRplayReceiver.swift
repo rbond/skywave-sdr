@@ -127,6 +127,14 @@ private final class SDRplayConnection: IQReceiverConnection, @unchecked Sendable
                                   action: "adjust gain")
     }
 
+    func normalizedGain(_ settings: ReceiverGainSettings) -> ReceiverGainSettings {
+        var result = settings
+        let maximum = ReceiverGainSettings.rspMaximumLNA(at: frequency, antenna: antenna)
+        result.rspLNA = settings.rspLNA.map { max(0, min(maximum, $0)) }
+        result.rspIFReduction = max(20, min(59, settings.rspIFReduction))
+        return result
+    }
+
     func configureWeatherSensors(frequency: UInt32) throws {
         try configure(frequency: frequency, sampleRate: 2_000_000)
         capture = .sensors

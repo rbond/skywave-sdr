@@ -205,6 +205,15 @@ private final class RTLConnection: IQReceiverConnection, @unchecked Sendable {
         }
     }
 
+    func normalizedGain(_ settings: ReceiverGainSettings) -> ReceiverGainSettings {
+        var result = settings
+        if let requested = settings.rtlManualGain,
+           let step = rtlTunerGains.min(by: { abs($0 - requested) < abs($1 - requested) }) {
+            result.rtlManualGain = step
+        }
+        return result
+    }
+
     func read(_ receive: @escaping (UnsafeMutablePointer<UInt8>, Int) -> Bool) throws {
         let stream = Stream { [self] pointer, count in
             if !receive(pointer, count) { _ = cancelAsync(handle) }

@@ -67,6 +67,8 @@ struct RadioSnapshot: Sendable {
     var tunerOffset: UInt32 = 0
     var deskGainDevice: UInt32?
     var rtlTunerGains: [Int] = []
+    var receiverGain: ReceiverGainSettings?
+    var receiverAntenna: ReceiverAntenna?
     var gainError: String?
     var rfOverload = false
 }
@@ -288,6 +290,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
         state.status = "Starting reception"
         state.tunedFrequency = 0
         state.gainError = nil
+        state.receiverGain = nil
         state.rfOverload = false
         activeDeviceID = device
         let selectedAntenna = antenna
@@ -298,7 +301,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
             do {
                 let connection = try backend.open(device: device, antenna: selectedAntenna)
                 let tunerGains = connection.rtlTunerGains
-                update { $0.deskGainDevice = device; $0.rtlTunerGains = tunerGains }
+                update { $0.deskGainDevice = device; $0.rtlTunerGains = tunerGains; $0.receiverAntenna = device >= SDRplayReceiver.firstDeviceID ? selectedAntenna : nil }
                 SkywaveLog.event(.receiver, "\(family) device opened.")
                 lock.lock(); activeConnection = connection; lock.unlock()
                 defer {
@@ -366,11 +369,12 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                     func applyGain(_ gain: ReceiverGainSettings) {
                         appliedGain = gain
                         do {
-                            try connection.applyDeskGain(gain)
-                            update { $0.gainError = nil }
+                            let effective = connection.normalizedGain(gain)
+                            try connection.applyDeskGain(effective)
+                            update { $0.gainError = nil; $0.receiverGain = effective }
                         } catch {
                             SkywaveLog.failure(.receiver, "\(family) gain adjustment failed.", error)
-                            update { $0.gainError = error.localizedDescription }
+                            update { $0.gainError = error.localizedDescription; $0.receiverGain = nil }
                         }
                     }
                     update {

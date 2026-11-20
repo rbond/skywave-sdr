@@ -195,9 +195,12 @@ struct ReceiverView: View {
     let usesKenwood: Bool
     let receiverSelector: AnyView
     var compactReceiverSelector: AnyView = AnyView(EmptyView())
+    var inspectedReceiverID: UInt32? = nil
     @Environment(\.openWindow) private var openWindow
     private var radio: any ScanRadio { session.radio }
     @State private var state = RadioSnapshot()
+    @State private var inspectedState: RadioSnapshot?
+    @State private var inspectedStateReceiverID: UInt32?
     @State private var frequency = "100.000"
     @State private var rows: [[Float]] = []
     @State private var frozenWaterfall: FrozenWaterfall?
@@ -284,8 +287,8 @@ struct ReceiverView: View {
             switch banner {
             case .kenwood: usesKenwood
             case .aprs(let activity): usesKenwood && activity.kenwoodPortID != nil
-            case .sdr(let band): !usesKenwood && session.assignedReceiver(for: band)?.id == session.selectedDevice
-            case .external(let name): !usesKenwood && session.externalReceiver(for: name)?.id == session.selectedDevice
+            case .sdr(let band): !usesKenwood && session.assignedReceiver(for: band)?.id == viewedReceiverID
+            case .external(let name): !usesKenwood && session.externalReceiver(for: name)?.id == viewedReceiverID
             }
         }
         return banners.sorted { isSelected($0) && !isSelected($1) }
@@ -294,6 +297,21 @@ struct ReceiverView: View {
     private var kenwoodDeskActivity: KenwoodDeskActivity? {
         KenwoodDeskActivity.current(portID: kenwoodPortID, digital: session.kenwoodDigitalActivities,
                                     aprs: session.usbAPRSActivity, uses: kenwoodUse.uses)
+    }
+
+    private var viewedReceiverID: UInt32 { inspectedReceiverID ?? session.selectedDevice }
+    private var viewedReceiver: RadioDevice? { session.receiverDevices.first { $0.id == viewedReceiverID } }
+    private var viewedExternal: ExternalReceiverReservation? {
+        session.externalReceiverReservations.first { $0.device.id == viewedReceiverID }
+    }
+    private var viewedSnapshot: RadioSnapshot {
+        if viewedReceiverID == session.selectedDevice && viewedExternal == nil { return state }
+        if inspectedStateReceiverID == viewedReceiverID, let inspectedState { return inspectedState }
+        return RadioSnapshot(status: viewedReceiver == nil ? "Receiver unavailable" : "No active session on this receiver.")
+    }
+    private var inspectingSDR: Bool {
+        !usesKenwood && (viewedReceiverID != session.selectedDevice || viewedExternal != nil ||
+            session.receiverActivities.contains { $0.supportsIndependentReception && session.assignedReceiver(for: $0)?.id == viewedReceiverID })
     }
 
     var body: some View {
@@ -321,6 +339,8 @@ struct ReceiverView: View {
                     pinnedSection
                     if usesKenwood {
                         KenwoodDeskView(model: kenwood, session: session, sharedSignal: session.kenwoodDigitalSignal, signalControlsExpanded: $signalControlsExpanded, externalActivity: kenwoodDeskActivity, receiverSelector: compactReceiverSelector)
+                    } else if inspectingSDR {
+                        sdrActivityPanel
                     } else {
                         tuningControls
                         if !session.listeningBusy { stationDetails }
@@ -368,6 +388,7 @@ struct ReceiverView: View {
             rows.removeAll()
             spectrumTrace = ReceiverSpectrumTrace()
         }
+        .onChange(of: inspectedReceiverID) { _, _ in refreshInspectedState() }
         .onChange(of: session.activeProfileID) { _, _ in pinRemovalError = nil }
         .onChange(of: spectrumSmoothing) { _, smoothing in
             spectrumTrace = ReceiverSpectrumTrace()
@@ -383,6 +404,7 @@ struct ReceiverView: View {
         .onReceive(timer) { _ in
             let next = radio.snapshot()
             session.updateReceiverSelection(next.devices)
+            refreshInspectedState()
             if next.tuneEpoch != state.tuneEpoch || next.tunedFrequency != state.tunedFrequency
                 || next.mode != state.mode || (state.running && !next.running) {
                 rows.removeAll()
@@ -397,6 +419,12 @@ struct ReceiverView: View {
             state = next
             cpuMeter.update()
         }
+    }
+
+    private func refreshInspectedState() {
+        inspectedState = !usesKenwood && viewedReceiverID != session.selectedDevice
+            ? session.snapshot(forReceiver: viewedReceiverID) : nil
+        inspectedStateReceiverID = viewedReceiverID
     }
 
     private var sidebar: some View {
@@ -629,6 +657,94 @@ struct ReceiverView: View {
     private var foregroundActivityFrequency: UInt32? {
         if session.externalReceiverUsesListeningReceiver { return session.externalReceiverFrequency }
         return state.running && state.tunedFrequency > 0 ? state.tunedFrequency : nil
+    }
+
+    private var sdrActivityPanel: some View {
+        let snapshot = viewedSnapshot
+        let external = viewedExternal
+        let activity = receiverBarActivity
+        let owner = external?.name ?? activity.map { scanPresentation($0.band).title }
+        let receiving = external != nil ? external?.activity?.state.isReceiving == true : snapshot.receiving
+        let phase = external?.activity?.state.label ?? (external != nil ? "Starting" : receiving ? "Receiving" : snapshot.running ? "Starting" : "Stopped")
+        return ScrollView {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Label(viewedReceiver?.name ?? "Receiver unavailable", systemImage: "cable.connector").font(.title2)
+                Spacer()
+                compactReceiverSelector
+            }
+            HStack(alignment: .top, spacing: 18) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Label(phase, systemImage: "circle.fill").foregroundStyle(receiving ? Color.green : Color.secondary)
+                    if let frequency = external?.frequency ?? (snapshot.running ? snapshot.tunedFrequency : nil) {
+                        Text("\(frequencyText(frequency)) MHz").font(.system(size: 30, weight: .medium, design: .monospaced))
+                            .accessibilityLabel("Receiver frequency, read only")
+                        Text(external == nil ? "Dial frequency · read only" : "RF capture center · read only").font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let owner {
+                        Text(owner).font(.headline)
+                        Text(external?.activity?.detail ?? activity.map { scanPresentation($0.band).status } ?? "Opening receiver…")
+                            .foregroundStyle(.secondary)
+                        Text("Manage reception and receiver controls in the owning window. Switching receivers here keeps all running sessions in place.")
+                            .font(.callout).foregroundStyle(.secondary)
+                        if let external { externalReceiverOpenButton(external.name) }
+                    } else {
+                        Text(snapshot.running ? "Receiving in Receiver Desk" : "No active session on this receiver.")
+                        Button("Use in Receiver Desk") { session.selectReceiver(viewedReceiverID) }
+                            .disabled(session.scanning || radio.snapshot().running)
+                        if session.scanning || radio.snapshot().running {
+                            Text("Stop the active SDR sessions before changing the desk's tuning receiver.")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                GroupBox("Receiver") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        LabeledContent("Status", value: phase)
+                        if let owner { LabeledContent("Activity", value: owner) }
+                        let frequencies = external?.activity?.frequencies ?? external?.frequency.map { [$0] }
+                            ?? (snapshot.running ? [snapshot.tunedFrequency] : [])
+                        ForEach(frequencies, id: \.self) { frequency in
+                            Text("\(frequencyText(frequency)) MHz").monospacedDigit()
+                        }
+                        if let rate = external?.activity?.sampleRate ?? (snapshot.running ? snapshot.inputRate : nil) {
+                            Text(String(format: "%.3f MS/s", Double(rate) / 1_000_000)).monospacedDigit()
+                        }
+                        if snapshot.running { Text(snapshot.mode.rawValue) }
+                        ReceiverUSBPowerIndicator()
+                        if let antenna = external?.activity?.antenna ?? snapshot.receiverAntenna {
+                            LabeledContent("Antenna", value: antenna.label)
+                        }
+                        if let biasT = external?.activity?.biasT { LabeledContent("Bias-T", value: biasT ? "On" : "Off") }
+                        if let gain = external?.activity?.gain ?? snapshot.receiverGain {
+                            if viewedReceiver?.family == .sdrplay {
+                                LabeledContent("LNA", value: gain.rspLNA.map(String.init) ?? "Default")
+                                LabeledContent("IF gain", value: gain.rspAutomaticIF ? "Automatic" : "Manual")
+                                if !gain.rspAutomaticIF { LabeledContent("IF reduction", value: "\(gain.rspIFReduction) dB") }
+                            } else {
+                                LabeledContent("Tuner gain", value: gain.rtlManualGain.map { String(format: "%.1f dB", Double($0) / 10) } ?? "Automatic")
+                            }
+                        } else { Text("Gain settings not reported").font(.caption).foregroundStyle(.secondary) }
+                        if external?.activity?.rfOverload == true { Label("RF overload", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+                        if external?.activity?.iqClipping == true {
+                            Label("I/Q samples clipping", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        }
+                        if external == nil && snapshot.rfOverload {
+                            Label(viewedReceiver?.family == .sdrplay ? "Receiver overload" : "I/Q samples clipping", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        }
+                        if let error = external?.activity?.gainError ?? snapshot.gainError { Text(error).foregroundStyle(.orange) }
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
+                }.frame(width: 255)
+            }
+            let signal = external?.activity?.signal ?? (external == nil && snapshot.receiving
+                ? ReceiverSignalPreview(bins: snapshot.spectrum, frame: snapshot.frame, sampleRate: snapshot.inputRate) : nil)
+            ReceiverReadOnlySignalView(signal: signal,
+                centerFrequency: external?.frequency ?? (snapshot.running ? snapshot.tunedFrequency + snapshot.tunerOffset : nil), live: receiving, available: external == nil || external?.activity?.sharesSignal == true)
+                .frame(height: 320)
+                .id("\(viewedReceiverID):\(external?.id.uuidString ?? String(snapshot.tuneEpoch))")
+
+        }.frame(maxWidth: .infinity, alignment: .topLeading)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var tuningControls: some View {
@@ -968,26 +1084,30 @@ struct ReceiverView: View {
             } else if let frequency = reservation?.frequency {
                 Text("\(frequencyText(frequency)) MHz").monospacedDigit().fixedSize()
             }
-            if name == AviationDataMode.acars.name {
-                Button("Open ACARS Inbox") { openWindow(id: "acars-inbox") }
-            } else if name == AviationDataMode.datalink.name {
-                Button("Open Aircraft Data Inbox") { openWindow(id: "vdl-inbox") }
-            } else if name == AviationDataMode.weather.name {
-                Button("Open Cockpit Weather") { openWindow(id: "uat-weather") }
-            } else if name == WeatherSensorReceiver.receiverOwner {
-                Button("Open Backyard Sensors") { openWindow(id: "weather-sensors") }
-            } else if name == "GNSS Lab" {
-                Button("Open GNSS Lab") { openWindow(id: "gps-lab") }
-            } else if name == "Weather Balloon Tracker" {
-                Button("Open Balloon Tracker") { openWindow(id: "balloon-tracker") }
-            } else if name == "GOES Satellite Weather" {
-                Button("Open GOES Weather") { openWindow(id: "goes-weather") }
-            } else if name == "Broadcast TV" {
-                Button("Open Broadcast TV") { openWindow(id: "broadcast-tv") }
-            }
+            externalReceiverOpenButton(name)
         }
         .padding(9)
         .background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    @ViewBuilder private func externalReceiverOpenButton(_ name: String) -> some View {
+        if name == AviationDataMode.acars.name {
+            Button("Open ACARS Inbox") { openWindow(id: "acars-inbox") }
+        } else if name == AviationDataMode.datalink.name {
+            Button("Open Aircraft Data Inbox") { openWindow(id: "vdl-inbox") }
+        } else if name == AviationDataMode.weather.name {
+            Button("Open Cockpit Weather") { openWindow(id: "uat-weather") }
+        } else if name == WeatherSensorReceiver.receiverOwner {
+            Button("Open Backyard Sensors") { openWindow(id: "weather-sensors") }
+        } else if name == "GNSS Lab" {
+            Button("Open GNSS Lab") { openWindow(id: "gps-lab") }
+        } else if name == "Weather Balloon Tracker" {
+            Button("Open Balloon Tracker") { openWindow(id: "balloon-tracker") }
+        } else if name == "GOES Satellite Weather" {
+            Button("Open GOES Weather") { openWindow(id: "goes-weather") }
+        } else if name == "Broadcast TV" {
+            Button("Open Broadcast TV") { openWindow(id: "broadcast-tv") }
+        }
     }
 
     private var spectrumPanel: some View {
@@ -1301,22 +1421,19 @@ struct ReceiverView: View {
     }
 
     private var receiverBarActivity: ReceiverBarActivity? {
-        let bands = session.receiverActivities
-        let deskBand = bands.first { !session.usesSpareReceiver(for: $0) }
-        guard let band = deskBand ?? (!state.running ? bands.first : nil) else { return nil }
-        return ReceiverBarActivity(band: band, receiver: session.assignedReceiver(for: band),
-                                   snapshot: session.usesSpareReceiver(for: band) ? session.snapshot(for: band) : state)
+        guard let band = session.receiverActivities.first(where: { session.assignedReceiver(for: $0)?.id == viewedReceiverID }) else { return nil }
+        return ReceiverBarActivity(band: band, receiver: session.assignedReceiver(for: band), snapshot: session.snapshot(for: band))
     }
 
     private func receiverStatusBar(activity: ReceiverBarActivity?) -> some View {
-        let reservation = session.foregroundExternalReceiver
+        let reservation = viewedExternal
         let external = reservation != nil
         let externalActivity = reservation?.activity
-        let snapshot = activity?.snapshot ?? state
+        let snapshot = activity?.snapshot ?? viewedSnapshot
         let receiving = external ? externalActivity?.state.isReceiving == true : (activity?.receiving ?? snapshot.receiving)
-        let tuned = external ? session.externalReceiverFrequency : receiving ? snapshot.tunedFrequency : nil
-        let receiver = reservation?.device ?? activity?.receiver ?? session.listeningReceiver
-        let issue = inputError ?? session.receiverRequestError
+        let tuned = external ? reservation?.frequency : receiving ? snapshot.tunedFrequency : nil
+        let receiver = reservation?.device ?? activity?.receiver ?? viewedReceiver
+        let issue = inspectingSDR ? nil : inputError ?? session.receiverRequestError
 
         let receptionStatus: String
         let statusColor: Color
@@ -1325,13 +1442,13 @@ struct ReceiverView: View {
             statusColor = receiving ? .green : externalActivity?.state == .failed ? .red : .orange
         } else if let activity, activity.band.isWeatherVoiceReception {
             (receptionStatus, statusColor) = receiving ? ("Live", .green) : ("Starting", .orange)
-        } else if activity != nil {
-            (receptionStatus, statusColor) = ("Monitoring", .orange)
-        } else if session.listeningBusy {
+        } else if let activity {
+            (receptionStatus, statusColor) = receiving && activity.band.supportsIndependentReception ? ("Receiving", .green) : ("Monitoring", .orange)
+        } else if !inspectingSDR && session.listeningBusy {
             (receptionStatus, statusColor) = ("Monitoring", .orange)
         } else if receiving {
             (receptionStatus, statusColor) = ("Live", .green)
-        } else if state.running {
+        } else if snapshot.running {
             (receptionStatus, statusColor) = ("Starting", .orange)
         } else {
             (receptionStatus, statusColor) = ("Stopped", .secondary)
@@ -1367,7 +1484,7 @@ struct ReceiverView: View {
                 if externalActivity?.iqClipping == true { Label("I/Q clipping", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
             }
             let activityTitle = activity.map { scanPresentation($0.band).title }
-            if let detail = external ? session.externalReceiverName : activityTitle ?? issue ?? (receiving ? nil : state.status) {
+            if let detail = external ? reservation?.name : activityTitle ?? issue ?? (receiving ? nil : snapshot.status) {
                 Text(detail)
                     .foregroundStyle(activity == nil && issue != nil ? Color.orange : Color.secondary)
                     .lineLimit(1)
@@ -1381,8 +1498,8 @@ struct ReceiverView: View {
     }
 
     private func receiverPickerBar(activity: ReceiverBarActivity?) -> some View {
-        let issue = inputError ?? session.receiverRequestError
-        let external = usesKenwood ? nil : session.externalReceiverReservations.first { $0.device.id == session.selectedDevice }
+        let issue = inspectingSDR ? nil : inputError ?? session.receiverRequestError
+        let external = usesKenwood ? nil : viewedExternal
         let detail: String
         if usesKenwood { detail = kenwoodDeskActivity.map { "\($0.title) · \($0.status)" } ?? kenwood.status }
         else if let external { detail = "\(external.name) · \(external.activity?.detail ?? "Opening receiver…")" }
@@ -1391,10 +1508,10 @@ struct ReceiverView: View {
             let receiverName = activity.receiver.map { " · \($0.name)" } ?? ""
             detail = "\(title)\(receiverName) · \(status)"
         } else {
-            detail = issue ?? state.status
+            detail = issue ?? viewedSnapshot.status
         }
         let receiving = usesKenwood ? (kenwoodDeskActivity?.connected ?? kenwood.listening)
-            : external != nil ? external?.activity?.state.isReceiving == true : activity?.receiving ?? state.receiving
+            : external != nil ? external?.activity?.state.isReceiving == true : activity?.receiving ?? viewedSnapshot.receiving
         let receptionStatus: String
         if usesKenwood {
             receptionStatus = kenwoodDeskActivity?.phase ?? (kenwood.listening ? "Receiving" : kenwood.busy ? "Starting / stopping" : "Stopped")
@@ -1403,7 +1520,7 @@ struct ReceiverView: View {
         } else if let activity {
             receptionStatus = activity.receiving ? (activity.band.supportsIndependentReception ? "Receiving" : "Scanning") : "Starting"
         } else {
-            receptionStatus = session.externalReceiverUsesListeningReceiver ? "In use" : activity != nil || session.listeningBusy ? "Scanning" : state.running ? (state.receiving ? "Receiving" : "Starting") : "Stopped"
+            receptionStatus = !inspectingSDR && session.listeningBusy ? "Scanning" : viewedSnapshot.running ? (viewedSnapshot.receiving ? "Receiving" : "Starting") : "Stopped"
         }
 
         return HStack(spacing: 10) {
@@ -1461,7 +1578,7 @@ struct ReceiverView: View {
             }
             return
         }
-        guard !session.listeningBusy else { return }
+        guard !inspectingSDR, !session.listeningBusy else { return }
         radio.selectHDProgram(0)
         session.listen(value, mode: presetMode)
     }
@@ -1474,7 +1591,7 @@ struct ReceiverView: View {
             if kenwood.busy { return kenwood.listening && kenwood.receiverState?.memoryMode == 0 }
             return !kenwoodPortID.isEmpty && !kenwoodAudioID.isEmpty && kenwoodUse.use(for: kenwoodPortID) == nil
         }
-        return !session.listeningBusy && !state.devices.isEmpty
+        return !inspectingSDR && !session.listeningBusy && !state.devices.isEmpty
     }
 
     private func presetIsSelected(_ value: UInt32, mode: ReceiverMode) -> Bool {
@@ -1511,7 +1628,7 @@ struct ReceiverView: View {
     }
 
     private func tune() {
-        guard !session.listeningBusy else { return }
+        guard !inspectingSDR, !session.listeningBusy else { return }
         guard let hz else { showFrequencyError(); return }
         if let issue = session.receptionIssue(hz, mode: mode) { inputError = issue; return }
         inputError = nil

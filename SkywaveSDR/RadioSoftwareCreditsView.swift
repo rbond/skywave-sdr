@@ -99,18 +99,18 @@ private struct RadioSoftwareGroup: Identifiable {
         var groups = [
             Self(name: "Receiver access", entries: [
                 .init("rtl-sdr / librtlsdr", "Receiver Desk · Digital Modes Activity Map · WSPR Propagation Map · Local APRS Map and inbox · RTL-SDR features",
-                      "Opens, tunes, adjusts tuner gain, and streams I/Q from RTL-SDR devices, including Digital Modes, WSPR, Aviation WX AM voice reception and the native APRS map/message decoder. Local APRS Map keeps its own live tuner-gain settings. GNSS Lab pipes native I/Q to Pocket SDR and reports sample-driven receiver status. The rtl_sdr and rtl_fm tools also feed aviation and balloon decoders.",
+                      "Opens, tunes, adjusts tuner gain, and streams I/Q from RTL-SDR devices, including Digital Modes, WSPR, Aviation WX AM voice reception and the native APRS map/message decoder. Local APRS Map keeps its own live tuner-gain settings. GNSS Lab pipes native I/Q to Pocket SDR and reports sample-driven receiver status. Aviation data decoders also use Skywave-owned I/Q pipes, letting Receiver Desk share the existing stream’s spectrum and gain telemetry. The rtl_sdr and rtl_fm tools also feed aviation and balloon decoders.",
                       "https://github.com/osmocom/rtl-sdr"),
                 .init("libusb", "RTL-SDR USB access",
                       "Provides the USB transfers used by librtlsdr.", "https://libusb.info/"),
                 .init("SDRplay Hardware API", "RSP2pro reception · Digital Modes Activity Map · WSPR Propagation Map · Local APRS Map and inbox · GNSS Lab · Aviation WX · Live Aircraft Map · Backyard Sensors · GMRS Radio · NOAA Weather Radio",
-                      "SDRplay’s separately installed API supplies I/Q samples and controls tuning, gain, and antenna inputs. Digital Modes, WSPR, Local APRS Map and GNSS Lab use its LNA and IF gain controls. GNSS Lab reads the active stream’s hardware overload flag. It also feeds Aviation WX AM voice reception and the native APRS map/message decoder. Live Aircraft Map uses its ADS-B sampling and filtering settings.",
+                      "SDRplay’s separately installed API supplies I/Q samples and controls tuning, gain, and antenna inputs. Digital Modes, WSPR, Local APRS Map and GNSS Lab use its LNA and IF gain controls. GNSS Lab reads the active stream’s hardware overload flag. GNSS and aviation I/Q streams share their live spectrum and receiver settings with Receiver Desk without another USB connection. It also feeds Aviation WX AM voice reception and the native APRS map/message decoder. Live Aircraft Map uses its ADS-B sampling and filtering settings.",
                       "https://sdrplay.com/hardware-api/"),
                 .init("SoapySDR and SoapyRTLSDR", "GNSS Lab · SDR reception",
                       "Provide the SoapySDR adapters included with the Pocket SDR runtime. Skywave’s current live RTL-SDR and SDRplay streams use native receiver adapters and are piped into the decoder.",
                       "https://github.com/pothosware/SoapySDR"),
-                .init("TH-D74 PC command reference", "Receiver Setup Kenwood detection and configuration · Receiver Desk Kenwood USB · Aviation WX Kenwood AM audio · Digital Modes and WSPR Kenwood audio · NOAA Weather Radio Kenwood audio · Local APRS Map · Kenwood Setup · Beacon Radio GPS · GNSS Lab Kenwood source",
-                      "Documents commands used by Skywave’s native TH-D74 receiver, setup and GPS adapters. Receiver Setup reuses verified settings reads and manual configuration; device detection uses native macOS metadata without opening the radio. Receiver Desk controls Band B VFO tuning, mode, AF output and squelch, then restores temporary settings. Digital Modes and WSPR use the same adapter for verified USB dial tuning and native Core Audio AF capture. NOAA Weather Radio uses the same native USB AF path in narrow FM for playback, recordings, SAME alerts and transcription. GPS readers likewise restore output/sentences. USB audio uses native macOS Core Audio; no external control runtime is bundled.",
+                .init("TH-D74 PC command reference", "Receiver Setup Kenwood detection and configuration · Receiver Desk Kenwood USB · Aviation WX Kenwood AM audio · Live Ship Map Kenwood AIS Detect · Digital Modes and WSPR Kenwood audio · NOAA Weather Radio Kenwood audio · Local APRS Map · Kenwood Setup · Beacon Radio GPS · GNSS Lab Kenwood source",
+                      "Documents commands used by Skywave’s native TH-D74 receiver, setup and GPS adapters. Receiver Setup reuses verified settings reads and manual configuration; device detection uses native macOS metadata without opening the radio. Receiver Desk controls Band B VFO tuning, mode, AF output and squelch, then restores temporary settings. Digital Modes and WSPR use the same adapter for verified USB dial tuning and native Core Audio AF capture. NOAA Weather Radio uses the same native USB AF path in narrow FM for playback, recordings, SAME alerts and transcription. Live Ship Map uses Band B FM Detect output for one AIS channel, native 48 kHz USB capture and Skywave’s AIS decoder, then restores the original output and tuning. GPS readers likewise restore output/sentences. USB audio uses native macOS Core Audio; no external control runtime is bundled.",
                       "https://github.com/LA3QMA/TH-D74-Kenwood")
             ]),
             Self(name: "Broadcast and amateur digital", entries: [
@@ -153,7 +153,7 @@ private struct RadioSoftwareGroup: Identifiable {
                       "Decodes 978 MHz UAT ground uplinks for airport text reports and FIS-B weather radar.",
                       "https://github.com/mutability/dump978"),
                 .init("vdlm2dec", "Aircraft Data Inbox",
-                      "Decodes VDL Mode 2 traffic. Skywave also builds an I/Q-input variant for SDRplay receivers.",
+                      "Decodes VDL Mode 2 traffic. Skywave builds an I/Q-input variant for both RTL-SDR and SDRplay, so the native receiver stream can share spectrum and gain telemetry with Receiver Desk.",
                       "https://github.com/f00b4r0/vdlm2dec"),
                 .init("libacars", "Aircraft Data Inbox",
                       "Interprets supported aviation message payloads from the VDL Mode 2 decoder.",

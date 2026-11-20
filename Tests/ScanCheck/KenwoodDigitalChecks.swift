@@ -42,7 +42,7 @@ private final class DigitalSamples: @unchecked Sendable {
         let rtl = RadioDevice(id: 0, name: "RTL-SDR", family: .rtlSDR)
         let rsp = RadioDevice(id: SDRplayReceiver.firstDeviceID, name: "RSP2pro", family: .sdrplay)
         var checked = 0
-        for owner in [KenwoodDigitalOwner.digitalModes, .wspr, .noaaWeather, .aviationWeather] {
+        for owner in [KenwoodDigitalOwner.digitalModes, .wspr, .noaaWeather, .aviationWeather, .ais] {
             for deskDevice in [rtl, rsp] {
                 for usbFirst in [false, true] {
                     let desk = FakeRadio(), spare = FakeRadio()
@@ -55,12 +55,12 @@ private final class DigitalSamples: @unchecked Sendable {
                     let radio = TestKenwoodTransport(); radio.mode = 2
                     let audio = FakeDeskAudio(), samples = DigitalSamples()
                     let input = KenwoodDigitalInput(model: model(radio, audio))
-                    let frequency: UInt32 = owner == .aviationWeather ? 128_125_000 : owner == .noaaWeather ? 162_550_000 : owner == .wspr ? 14_095_600 : 14_074_000
-                    let mode = owner == .aviationWeather ? "KRYY ATIS" : owner == .noaaWeather ? "WX1" : owner == .wspr ? "WSPR" : "FT8"
-                    let modulation: KenwoodReceiveMode = owner == .aviationWeather ? .am : owner == .noaaWeather ? .nfm : .usb
+                    let frequency: UInt32 = owner == .ais ? 161_975_000 : owner == .aviationWeather ? 128_125_000 : owner == .noaaWeather ? 162_550_000 : owner == .wspr ? 14_095_600 : 14_074_000
+                    let mode = owner == .ais ? "AIS A" : owner == .aviationWeather ? "KRYY ATIS" : owner == .noaaWeather ? "WX1" : owner == .wspr ? "WSPR" : "FT8"
+                    let modulation: KenwoodReceiveMode = owner == .ais ? .fm : owner == .aviationWeather ? .am : owner == .noaaWeather ? .nfm : .usb
                     func startUSB() {
                         input.start(session: session, owner: owner, mode: mode, frequency: frequency,
-                                    portID: port.id, audioID: device.id, receiveMode: modulation) { values, _ in samples.append(values) }
+                                    portID: port.id, audioID: device.id, receiveMode: modulation, output: owner == .ais ? .detect : .af) { values, _ in samples.append(values) }
                         precondition(session.kenwoodDigitalActivities.first?.phase == "Starting")
                         precondition(session.kenwoodDigitalActivities.first?.frequency == nil)
                     }
@@ -76,9 +76,10 @@ private final class DigitalSamples: @unchecked Sendable {
                     try await wait { input.receiving && desk.running && spare.running }
                     let activity = session.kenwoodDigitalActivities.first!
                     precondition(activity.phase == "Receiving" && activity.frequency == frequency && activity.mode == mode && activity.portID == port.id)
-                    precondition(activity.owner.windowID == (owner == .aviationWeather ? "aviation-wx" : owner == .noaaWeather ? "noaa-wx" : owner == .wspr ? "wspr" : "ft-activity"))
+                    precondition(activity.owner.windowID == (owner == .ais ? "ais-map" : owner == .aviationWeather ? "aviation-wx" : owner == .noaaWeather ? "noaa-wx" : owner == .wspr ? "wspr" : "ft-activity"))
                     precondition(activity.modulation == modulation && radio.modulations[1] == modulation.rawValue)
-                    precondition(KenwoodUseMonitor.shared.use(for: port.id)?.owner == (owner == .aviationWeather ? .aviationWeather : owner == .noaaWeather ? .noaaWeather : owner == .wspr ? .wspr : .digitalModes))
+                    precondition(activity.output == (owner == .ais ? .detect : .af) && radio.ifOutput == (owner == .ais ? 2 : 0))
+                    precondition(KenwoodUseMonitor.shared.use(for: port.id)?.owner == (owner == .ais ? .ais : owner == .aviationWeather ? .aviationWeather : owner == .noaaWeather ? .noaaWeather : owner == .wspr ? .wspr : .digitalModes))
                     precondition(session.kenwoodDigitalSignal.activityID == activity.id && session.kenwoodDigitalSignal.audio.frames > 0 && !session.kenwoodDigitalSignal.audio.spectrum.isEmpty)
                     // A failed second run must not clear the successful run's shared display.
                     session.kenwoodDigitalSignal.clear(UUID())
@@ -113,7 +114,7 @@ private final class DigitalSamples: @unchecked Sendable {
                 }
             }
         }
-        print("PASS: \(checked) Kenwood Digital Modes/WSPR/NOAA/Aviation WX + SDRplay + RTL aircraft combinations, both desk/start/stop orders, verified status/frequency/window identity, cleanup and independent SDR release")
+        print("PASS: \(checked) Kenwood Digital Modes/WSPR/NOAA/Aviation WX/AIS Detect + SDRplay + RTL aircraft combinations, both desk/start/stop orders, verified status/frequency/window identity, cleanup and independent SDR release")
     }
 
     static func checkWeatherAudio() async throws {
@@ -291,6 +292,12 @@ private final class DigitalSamples: @unchecked Sendable {
             precondition(recordings.recordings.count == 1 && recordings.recordings[0].samples.count == Int(captureSeconds * 12_000))
             precondition(recordings.recordings[0].start.timeIntervalSince1970 == period, "Partial UTC slot was decoded")
         }
+        let raw = DigitalSamples(), unfiltered = KenwoodDigitalAudioBridge(rawMono: true) { samples, _ in raw.append(samples) }
+        let rawSamples: [Float] = [0.2, -0.5, 0.8, -0.4, 0.7]
+        unfiltered.append(rawSamples, endingAt: .now)
+        precondition(raw.stereo == rawSamples, "Detect data was voice-filtered or expanded to stereo")
+        unfiltered.stop(); unfiltered.append(rawSamples, endingAt: .now)
+        precondition(raw.stereo == rawSamples)
         let finite = DigitalSamples(), bridge = KenwoodDigitalAudioBridge { samples, _ in finite.append(samples) }
         bridge.append([.nan, .infinity, -.infinity, 2, -2], endingAt: .now)
         precondition(finite.stereo.count == 10 && finite.stereo.allSatisfy { $0.isFinite && abs($0) <= 1 })

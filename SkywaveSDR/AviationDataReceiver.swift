@@ -59,6 +59,7 @@ final class AviationDataReceiver: ObservableObject {
     private var finishing = false
     private var sampleFeed: IQPipeFeed?
     private var feedTask: Task<Void, Never>?
+    private var signalTask: Task<Void, Never>?
     private var problem: String?
     private var runID = UUID()
     private weak var activeSession: RadioSession?
@@ -68,6 +69,12 @@ final class AviationDataReceiver: ObservableObject {
     private func publishActivity(_ state: ExternalReceiverActivity.State) {
         guard lease, var activity else { return }
         activity.state = state
+        activity.signal = sampleFeed?.signal
+        activity.sampleRate = activity.signal?.sampleRate ?? activity.sampleRate
+        activity.gain = sampleFeed?.telemetry?.gain
+        activity.rfOverload = sampleFeed?.telemetry?.hardwareOverload
+        activity.iqClipping = sampleFeed?.telemetry?.iqClipping
+        activity.gainError = sampleFeed?.telemetry?.gainError
         self.activity = activity
         activeSession?.updateExternalReceiverActivity(activity, for: ownerName)
     }
@@ -100,7 +107,7 @@ final class AviationDataReceiver: ObservableObject {
             status = "Choose an available receiver to start listening."
             return
         }
-        let piped = mode == .acars || device.family == .sdrplay
+        let piped = true // Skywave owns I/Q on both SDR families so the desk can share the live signal.
         let acarsChannels = acarsChannel.map { [$0] } ?? AviationDataMode.acarsChannels
         // Offset a single channel from the tuner DC spike.
         let frequency = mode == .acars ? acarsChannel.map { $0 + 100_000 } ?? mode.frequency : mode.frequency
@@ -133,7 +140,7 @@ final class AviationDataReceiver: ObservableObject {
             let channels = mode == .acars ? acarsChannels : mode == .datalink
                 ? [136_650_000, 136_700_000, 136_800_000, 136_975_000] : [mode.frequency]
             activity = ExternalReceiverActivity(state: .starting, frequencies: channels,
-                                                detail: "Starting receiver and decoder…")
+                                                detail: "Starting receiver and decoder…", sampleRate: mode.sampleRate, sharesSignal: true, antenna: assigned.family == .sdrplay ? antenna : nil)
             publishActivity(.starting)
             guard !stopping, !Task.isCancelled else { await finish(session); return }
 
@@ -173,8 +180,15 @@ final class AviationDataReceiver: ObservableObject {
                     streams.append(iq)
                     child.standardInput = iq
                     try run(child, id: id, session: session)
-                    let feed = IQPipeFeed()
+                    let feed = IQPipeFeed(gain: assigned.family == .rtlSDR ? ReceiverGainSettings(rtlManualGain: 395) : nil, monitorSamples: true, previewRate: mode.sampleRate)
                     sampleFeed = feed
+                    signalTask = Task { [weak self] in
+                        while !Task.isCancelled {
+                            guard let self, self.runID == id, self.lease, !self.stopping else { return }
+                            self.publishActivity(self.activity?.state ?? .starting)
+                            try? await Task.sleep(for: .milliseconds(200))
+                        }
+                    }
                     let samplesStarted: @Sendable () -> Void = { [weak self] in
                         Task { @MainActor [weak self] in self?.receivedSamples(id: id) }
                     }
@@ -227,6 +241,7 @@ final class AviationDataReceiver: ObservableObject {
         status = "Stopping reception…"
         publishActivity(.stopping)
         launch?.cancel()
+        signalTask?.cancel(); signalTask = nil
         sampleFeed?.cancel()
         terminate()
     }
@@ -234,6 +249,7 @@ final class AviationDataReceiver: ObservableObject {
     func stopForQuit() {
         stopping = true
         launch?.cancel()
+        signalTask?.cancel(); signalTask = nil
         sampleFeed?.cancel()
         for child in processes where child.isRunning { kill(child.processIdentifier, SIGKILL) }
     }
@@ -273,6 +289,7 @@ final class AviationDataReceiver: ObservableObject {
     private func finish(_ session: RadioSession) async {
         guard active, !finishing else { return }
         finishing = true
+        signalTask?.cancel(); signalTask = nil
         sampleFeed?.cancel()
         await feedTask?.value
         if !stopping, let error = sampleFeed?.error { problem = error }

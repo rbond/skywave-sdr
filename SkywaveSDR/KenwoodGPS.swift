@@ -125,7 +125,7 @@ final class KenwoodGPSModel: ObservableObject {
         let useID = UUID()
         guard KenwoodUseMonitor.shared.begin(id: useID, portID: portID, owner: .beaconGPS,
                                               stop: { [weak self] in self?.cancel() }) else {
-            status = "Skywave is quitting; wait for radio restoration to finish."
+            status = KenwoodUseMonitor.shared.startBlocker(for: portID) ?? "The Kenwood is unavailable."
             return nil
         }
         isBusy = true; status = "Reading radio GPS; Kenwood packet reception pauses briefly…"

@@ -55,6 +55,29 @@ import Foundation
 
         let corrupt = waveform(position, offset: 25_000, corruptCRC: true)
         precondition(decode(combine([], corrupt)).messageCount == 0, "Corrupt CRC accepted")
+        for channel in 0...1 {
+            for phase in 0..<5 {
+                let detected = AISDetectedAudioDecoder(channel: channel)
+                let rf = waveform(position, offset: 0)
+                var discriminator: [Float] = [], prior = SIMD2<Double>(1, 0)
+                for value in rf {
+                    discriminator.append(Float(atan2(value.y * prior.x - value.x * prior.y, value.x * prior.x + value.y * prior.y) * 4))
+                    prior = value
+                }
+                var mono = [Float](repeating: 0.11, count: phase)
+                for index in 0..<Int(Double(discriminator.count - 2) * 5 / 24) {
+                    let at = Double(index) * 24 / 5, low = Int(at), fraction = Float(at - Double(low))
+                    mono.append((discriminator[low] * (1 - fraction) + discriminator[low + 1] * fraction) * (phase.isMultiple(of: 2) ? 1 : -1) + 0.11)
+                }
+                for index in stride(from: 0, to: mono.count, by: 197) {
+                    detected.append(Array(mono[index..<min(index + 197, mono.count)]), at: now)
+                }
+                let result = detected.snapshot(at: now)
+                precondition(result.counts[channel] == 1 && result.counts[1 - channel] == 0, "Detect phase \(phase): \(result.counts)")
+                precondition(result.vessels.count == 1 && result.vessels[0].id == classA && result.vessels[0].channel == (channel == 0 ? "A" : "B"))
+            }
+        }
+        print("PASS AIS Detect: 48 kHz mono, both channel labels, five sample phases, DC offset, inverted polarity and callback boundaries")
         print("PASS AIS: simultaneous GMSK channels, burst continuity, CRC rejection, MMSI, static and motion fields, aging")
     }
 

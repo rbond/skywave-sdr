@@ -53,7 +53,7 @@ struct WeatherRadioView: View {
     private var usesKenwood: Bool { inputSource == .kenwood }
     private var listening: Bool { usesKenwood ? kenwoodInput.active : session.noaaWeatherChannelID == channel.id }
     private var canStart: Bool {
-        usesKenwood ? !kenwoodPortID.isEmpty && !kenwoodAudioID.isEmpty : receiver != nil
+        usesKenwood ? !kenwoodPortID.isEmpty && !kenwoodAudioID.isEmpty && kenwoodInput.startBlocker(portID: kenwoodPortID) == nil : receiver != nil
     }
     private var assignedReceiver: RadioDevice? {
         session.noaaWeatherChannelID.flatMap { session.assignedReceiver(for: .noaaWeather($0)) }
