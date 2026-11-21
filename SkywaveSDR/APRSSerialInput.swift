@@ -34,6 +34,18 @@ final class APRSSerialInput: ObservableObject {
     @Published private(set) var transmittedPackets = 0
     @Published private(set) var activity: APRSSerialActivity?
     var canTransmit: Bool { isRunning && isConnected && transmitEnabled }
+    // A sender captured by a schedule/message belongs to exactly this USB connection.
+    private var transmissionSession = UUID()
+    func packetSender() -> APRSPacketSender? {
+        guard canTransmit else { return nil }
+        let token = transmissionSession
+        return { [weak self] frame in
+            guard let self, self.canTransmit, self.transmissionSession == token else {
+                throw APRSOperationError.invalid("The KISS connection changed. Start the beacon or message again on the current connection.")
+            }
+            try await self.sendAX25(frame)
+        }
+    }
     private var task: Task<Void, Never>?
     private var run: UUID?
     private let discover: @Sendable () -> [SerialPacketPort]
@@ -204,6 +216,7 @@ final class APRSSerialInput: ObservableObject {
 
     private func connected(token: UUID) {
         guard run == token else { return }
+        transmissionSession = UUID()
         isConnected = true
         status = "USB radio connected · waiting for APRS packets."
         publishActivity()

@@ -57,6 +57,17 @@ struct KenwoodSetupView: View {
                                 TextField("144.390000", text: $model.draft.frequencyMHz).textFieldStyle(.roundedBorder)
                             }
                             .disabled(current.bands[model.draft.band]?.frequency == nil || current.bands[model.draft.band]?.memoryMode != 0)
+                            Picker("\(model.draft.band.label) squelch", selection: $model.draft.squelch) {
+                                if current.bands[model.draft.band]?.squelch == nil {
+                                    Text("Not reported").tag(nil as Int?)
+                                }
+                                ForEach(0...5, id: \.self) { level in
+                                    Text(level == 0 ? "0 — Open" : "\(level)").tag(Optional(level))
+                                }
+                            }
+                            .disabled(current.bands[model.draft.band]?.squelch == nil)
+                            Text("Raise squelch just enough to silence background noise if a KISS beacon waits in STA. Higher levels can exclude weak packets. Applies to the selected data band after Apply to Radio.")
+                                .font(.caption).foregroundStyle(.secondary)
                         }
                         if current.bands[model.draft.band]?.memoryMode != 0 {
                             Text("Select VFO on the handheld to allow frequency changes. Memory channels are left intact.")

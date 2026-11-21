@@ -160,6 +160,8 @@ private final class Environment: @unchecked Sendable {
         try checkTransport()
         try await checkLifecycle()
         try await checkTransmitLifecycle()
+        try await checkAutomaticBeacons()
+        try await checkAutomaticBeaconDisconnect()
         try await checkInbox()
         if CommandLine.arguments.contains("--live") { try await checkLive() }
     }
@@ -185,12 +187,12 @@ private final class Environment: @unchecked Sendable {
         print("PASS: APRS object removal, source isolation, preserved station position, raw deletion history and reappearance")
     }
 
-    @MainActor static func until(_ condition: () -> Bool) async throws {
+    @MainActor static func until(file: StaticString = #fileID, line: UInt = #line, _ condition: () -> Bool) async throws {
         for _ in 0..<300 {
             if condition() { return }
             try await Task.sleep(for: .milliseconds(10))
         }
-        preconditionFailure("Timed out waiting for serial input state")
+        preconditionFailure("Timed out waiting for serial input state", file: file, line: line)
     }
 
     @MainActor static func checkLifecycle() async throws {
@@ -318,7 +320,8 @@ private final class Environment: @unchecked Sendable {
         input.start(portID: "kenwood", source: .kiss, baud: 9_600, allowTransmit: true,
                     onDisconnect: { outbox.cancelPending() }) { _ in }
         try await until { input.canTransmit }
-        try await input.sendAX25(packet.ax25)
+        let oldSender = input.packetSender()!
+        try await oldSender(packet.ax25)
         precondition(writable.lock.withLock { writable.writes } == [KISSFrame.data(packet.ax25)])
         let count = writable.lock.withLock { writable.writes.count }
         let cancelled = Task { try await input.sendAX25(packet.ax25) }
@@ -334,7 +337,11 @@ private final class Environment: @unchecked Sendable {
                      "Disconnect did not cancel retries without a SwiftUI render")
         try await Task.sleep(for: .milliseconds(40))
         precondition(replacement.lock.withLock { replacement.writes.isEmpty }, "An old frame was replayed after reconnect")
-        input.stop()
+        do { try await oldSender(packet.ax25); preconditionFailure("A sender from the old USB connection transmitted after reconnect") } catch {}
+        precondition(replacement.lock.withLock { replacement.writes.isEmpty })
+        try await input.packetSender()!(packet.ax25)
+        precondition(replacement.lock.withLock { replacement.writes.count } == 1)
+        await input.stopAndWait()
         let stalled = ScriptedConnection()
         stalled.readDelay = 0.08
         let expiring = APRSSerialInput(discover: { environment.discover() }, connect: { _, _, _ in stalled },
@@ -432,6 +439,119 @@ private final class Environment: @unchecked Sendable {
         for index in 0..<510 { bounded.receive(incoming(text: "Message \(index)"), localCallsign: "N0ME", path: "", acknowledge: false, send: nil) }
         precondition(bounded.records.count == 500)
         print("PASS: shared inbox, ACK mode/address gating, duplicate suppression/re-ACK spacing, endpoint correlation, retries, rejection, cancellation, failures, bounded history and no resend on relaunch")
+    }
+
+    @MainActor static func checkAutomaticBeacons() async throws {
+        final class Sent {
+            var frames: [[UInt8]] = []
+            var times: [ContinuousClock.Instant] = []
+            var inflight = 0
+            var maximumInflight = 0
+        }
+        let packet = try APRSOutboundPacket.beacon(from: "N0TEST-1", path: "WIDE2-1", latitude: 34, longitude: -84, symbol: "-", comment: "Test")
+        let sent = Sent()
+        let sender: APRSPacketSender = { frame in sent.frames.append(frame); sent.times.append(.now) }
+        let beacon = APRSBeaconTransmitter(minuteDuration: .milliseconds(80))
+        precondition(!beacon.isAutomatic && !beacon.isSending && beacon.nextBeaconAt == nil)
+        for interval in [0, -1, 1_441, Int.max] {
+            do { try beacon.start(packet, every: interval, send: sender); preconditionFailure("Invalid interval accepted") } catch {}
+        }
+        precondition(sent.frames.isEmpty)
+        try beacon.start(packet, every: 1, send: sender)
+        do { try beacon.start(packet, every: 1, send: sender); preconditionFailure("Duplicate schedule accepted") } catch {}
+        beacon.sendOnce(packet, send: sender)
+        try await until { beacon.sentCount == 3 }
+        precondition(sent.frames == Array(repeating: packet.ax25, count: 3))
+        precondition(sent.times[0].duration(to: sent.times[1]) >= .milliseconds(80))
+        precondition(sent.times[1].duration(to: sent.times[2]) >= .milliseconds(80))
+        precondition(beacon.nextBeaconAt != nil && beacon.intervalMinutes == 1)
+        beacon.stop()
+        let count = sent.frames.count
+        try await Task.sleep(for: .milliseconds(120))
+        precondition(!beacon.isAutomatic && beacon.nextBeaconAt == nil && sent.frames.count == count)
+        beacon.sendOnce(packet, send: sender)
+        try await until { sent.frames.count == count + 1 && !beacon.isSending }
+
+        let slow = APRSBeaconTransmitter(minuteDuration: .milliseconds(20))
+        let slowSender: APRSPacketSender = { _ in
+            sent.inflight += 1; sent.maximumInflight = max(sent.maximumInflight, sent.inflight)
+            defer { sent.inflight -= 1 }
+            try await Task.sleep(for: .milliseconds(65))
+        }
+        try slow.start(packet, every: 1, send: slowSender)
+        try await until { slow.sentCount >= 2 }
+        slow.stop()
+        try await until { sent.inflight == 0 }
+        precondition(sent.maximumInflight == 1, "Automatic beacons overlapped")
+
+        let failure = APRSBeaconTransmitter(minuteDuration: .milliseconds(20))
+        var attempts = 0
+        try failure.start(packet, every: 1, send: { _ in attempts += 1; throw SerialPacketError.unavailable })
+        try await until { !failure.isAutomatic }
+        try await Task.sleep(for: .milliseconds(60))
+        precondition(attempts == 1 && failure.status.contains("not completed") && failure.nextBeaconAt == nil)
+
+        var owner: APRSBeaconTransmitter? = APRSBeaconTransmitter(minuteDuration: .milliseconds(40))
+        weak let weakOwner = owner
+        try owner!.start(packet, every: 1, send: sender)
+        try await until { owner?.nextBeaconAt != nil }
+        let ownerCount = sent.frames.count
+        owner = nil
+        precondition(weakOwner == nil, "Sleeping schedule retained its owner")
+        try await Task.sleep(for: .milliseconds(80))
+        precondition(sent.frames.count == ownerCount)
+
+        let late = APRSBeaconTransmitter(minuteDuration: .milliseconds(50), latenessTolerance: .milliseconds(10))
+        try late.start(packet, every: 1, send: sender)
+        try await until { late.nextBeaconAt != nil }
+        let firstDue = late.nextBeaconAt, firstCount = sent.frames.count
+        blockMainThread(0.12)
+        try await until { late.nextBeaconAt != firstDue }
+        precondition(sent.frames.count == firstCount, "An overdue beacon was sent immediately after a stall")
+        try await until { sent.frames.count == firstCount + 1 }
+        late.stop()
+
+        let cancelled = APRSBeaconTransmitter(minuteDuration: .milliseconds(20))
+        var completion: CheckedContinuation<Void, Never>?
+        try cancelled.start(packet, every: 1, send: { _ in await withCheckedContinuation { completion = $0 } })
+        try await until { completion != nil }
+        cancelled.stop(reason: "Stopped for setup")
+        cancelled.sendOnce(packet, send: sender)
+        completion?.resume()
+        try await until { !cancelled.isSending }
+        precondition(!cancelled.isAutomatic && cancelled.sentCount == 1, "A cancelled send corrupted a later operation")
+        print("PASS: explicit automatic-beacon opt-in, immediate/interval sends, fixed packet, interval bounds, no duplicate/overlapping sends, manual send, stop/error/deinit cleanup, late-beacon skipping and cancelled-generation isolation")
+    }
+
+    private static func blockMainThread(_ seconds: Double) { Thread.sleep(forTimeInterval: seconds) }
+
+    @MainActor static func checkAutomaticBeaconDisconnect() async throws {
+        let environment = Environment()
+        let first = ScriptedConnection(), replacement = ScriptedConnection()
+        environment.connections = [first, replacement]
+        let input = APRSSerialInput(discover: { environment.discover() }, connect: { port, baud, _ in try environment.open(port, baud: baud) },
+                                    retryDelay: .milliseconds(10), maximumReconnects: 2)
+        let beacon = APRSBeaconTransmitter(minuteDuration: .milliseconds(40))
+        input.refreshPorts()
+        input.start(portID: "kenwood", source: .kiss, baud: 9_600, allowTransmit: true,
+                    onDisconnect: { beacon.stop(reason: "USB disconnected") }) { _ in }
+        try await until { input.canTransmit }
+        let packet = try APRSOutboundPacket.beacon(from: "N0TEST", path: "", latitude: 34, longitude: -84, symbol: "-", comment: "Test")
+        try beacon.start(packet, every: 1, send: input.packetSender()!)
+        try await until { first.lock.withLock { first.writes.count } >= 2 }
+        first.lock.withLock { first.failWrite = true }
+        try await until { input.isConnected && environment.lock.withLock { environment.openedPaths.count } == 2 }
+        precondition(!beacon.isAutomatic && !beacon.isSending && beacon.nextBeaconAt == nil)
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(replacement.lock.withLock { replacement.writes.isEmpty }, "A beacon schedule silently resumed after USB reconnect")
+        try beacon.start(packet, every: 1, send: input.packetSender()!)
+        try await until { replacement.lock.withLock { replacement.writes.count } == 1 }
+        await input.stopAndWait()
+        precondition(!beacon.isAutomatic)
+        let stoppedCount = replacement.lock.withLock { replacement.writes.count }
+        try await Task.sleep(for: .milliseconds(80))
+        precondition(replacement.lock.withLock { replacement.writes.count } == stoppedCount)
+        print("PASS: USB failure immediately cancels beaconing before any SwiftUI render; reconnect never rearms it, explicit restart works, and receiver stop cancels the schedule")
     }
 
     @MainActor static func checkLive() async throws {

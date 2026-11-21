@@ -1,3 +1,4 @@
+import AppKit
 import MapKit
 import SwiftUI
 
@@ -10,6 +11,7 @@ struct APRSMapView: View {
     @AppStorage("aprsTransmitPath") private var transmitPath = ""
     @StateObject private var serialInput = APRSSerialInput()
     @StateObject private var inbox = APRSMessageInbox()
+    @StateObject private var beacon = APRSBeaconTransmitter()
     @StateObject private var kenwoodSetup = KenwoodSetupModel()
     @StateObject private var kenwoodGPS = KenwoodGPSModel()
     @State private var showKenwoodSetup = false
@@ -36,12 +38,11 @@ struct APRSMapView: View {
 
     private var packetSender: APRSPacketSender? {
         guard inputSource.supportsTransmission, serialInput.canTransmit else { return nil }
-        let input = serialInput
-        return { try await input.sendAX25($0) }
+        return serialInput.packetSender()
     }
 
     private var stationSettingsLocked: Bool {
-        setupBusy || inbox.hasPending || (inputSource == .kiss && listening && allowKISSTransmit)
+        setupBusy || inbox.hasPending || beacon.isAutomatic || (inputSource == .kiss && listening && allowKISSTransmit)
     }
 
     private var listening: Bool {
@@ -98,15 +99,34 @@ struct APRSMapView: View {
         }
         .onReceive(serialInput.$activity) { session.updateUSBAPRSActivity($0) }
         .onChange(of: inputSource) { _, _ in
+            beacon.stop(reason: "Beaconing stopped because the APRS source changed.")
             inbox.cancelPending()
             allowKISSTransmit = false
             configurationError = nil
             panel = selectedPanel
         }
-        .onChange(of: stationCallsign) { _, _ in configurationError = nil }
-        .onChange(of: transmitPath) { _, _ in configurationError = nil }
-        .onChange(of: allowKISSTransmit) { _, _ in configurationError = nil }
-        .onChange(of: serialPortID) { _, _ in configurationError = nil; kenwoodSetup.reset(); kenwoodGPS.reset() }
+        .onChange(of: stationCallsign) { _, _ in
+            beacon.stop(reason: "Beaconing stopped because the station callsign changed.")
+            configurationError = nil
+        }
+        .onChange(of: transmitPath) { _, _ in
+            beacon.stop(reason: "Beaconing stopped because the digipeater path changed.")
+            configurationError = nil
+        }
+        .onChange(of: allowKISSTransmit) { _, enabled in
+            if !enabled { beacon.stop(reason: "Beaconing stopped because KISS transmit was disabled.") }
+            configurationError = nil
+        }
+        .onChange(of: serialPortID) { _, _ in
+            beacon.stop(reason: "Beaconing stopped because the USB radio changed.")
+            configurationError = nil; kenwoodSetup.reset(); kenwoodGPS.reset()
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
+            beacon.stop(reason: "Automatic beaconing stopped because the Mac is going to sleep. Start it again when ready.")
+        }
+        .onChange(of: showKenwoodSetup) { _, shown in
+            if shown { beacon.stop(reason: "Beaconing stopped for radio setup. Start it again when ready.") }
+        }
         .onChange(of: selection) { _, station in
             if let station, let location = stations[station]?.position {
                 camera = .region(MKCoordinateRegion(center: coordinate(location),
@@ -202,13 +222,21 @@ struct APRSMapView: View {
                     }
                     .pickerStyle(.segmented)
                     .disabled(setupBusy)
+                    if beacon.isAutomatic {
+                        HStack {
+                            Label("Auto beacon · every \(beacon.intervalMinutes ?? 0) min", systemImage: "repeat")
+                            Spacer()
+                            Button("Stop", action: { beacon.stop() })
+                        }
+                        .font(.caption)
+                    }
                     switch selectedPanel {
                     case .messages:
                         APRSMessageView(inbox: inbox, callsign: $stationCallsign, path: $transmitPath,
                                         source: inputSource, settingsLocked: stationSettingsLocked,
                                         transmitBlocker: transmitBlocker, send: packetSender)
                     case .beacon:
-                        APRSBeaconView(callsign: $stationCallsign, path: $transmitPath,
+                        APRSBeaconView(beacon: beacon, callsign: $stationCallsign, path: $transmitPath,
                                        settingsLocked: stationSettingsLocked, transmitBlocker: transmitBlocker, send: packetSender,
                                        readRadioGPS: selectedSerialPort?.supportsKenwoodSetup == true ? { await readBeaconGPS() } : nil,
                                        radioGPSStatus: kenwoodGPS.status)
@@ -297,7 +325,7 @@ struct APRSMapView: View {
                 }
                 .font(.callout).disabled(listening || setupBusy)
                 if allowKISSTransmit {
-                    Text("Configure your callsign and path in Messages or Beacon before starting. Enables RF messages, acknowledgements and manual beacons.")
+                    Text("Configure your callsign and path in Messages or Beacon before starting. Enables RF messages, acknowledgements and beacons. Automatic beaconing requires its own Start button on Beacon.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -312,7 +340,7 @@ struct APRSMapView: View {
         case .kenwood:
             "TH-D74: use Configure radio for APRS to read the radio and review the mode, 1200 bps and 144.390 MHz settings before applying them. Kenwood Setup remains available for manual adjustments. Select VFO on the handheld first if a frequency change is needed. Set Menu 980 to COM + AF/IF Output, Menu 982 (PC Output APRS) to USB, and Menu 580 (PC Output) to Raw Packets on the handheld. For the TH-D74 USB connection, leave Baud at 9600."
         case .kiss:
-            "TH-D74: use Configure radio for KISS to read and preview settings for local North American APRS, then Apply to Radio. Kenwood Setup remains available for manual adjustments. Select VFO first if the data-band frequency needs changing. Set Menu 980 to COM + AF/IF Output and Menu 983 (KISS TNC) to USB on the handheld. KISS is receive-only unless Enable KISS transmit is selected before starting. Messages, acknowledgements and manual beacons use KISS; the inbox also works with Kenwood APRS output and SDR reception. Normal GPS/APRS PC output is suspended in KISS mode. Other USB KISS TNCs must already be in KISS mode; choose their configured serial baud rate."
+            "TH-D74: use Configure radio for KISS to read and preview settings for local North American APRS, then Apply to Radio. Kenwood Setup remains available for manual adjustments. Select VFO first if the data-band frequency needs changing. Set Menu 980 to COM + AF/IF Output and Menu 983 (KISS TNC) to USB on the handheld. KISS is receive-only unless Enable KISS transmit is selected before starting. Messages, acknowledgements and beacons use KISS; start automatic beaconing separately on the Beacon tab. The inbox also works with Kenwood APRS output and SDR reception. Normal GPS/APRS PC output is suspended in KISS mode. Other USB KISS TNCs must already be in KISS mode; choose their configured serial baud rate."
         }
     }
 
@@ -338,8 +366,12 @@ struct APRSMapView: View {
         let token = UUID()
         run = token
         let messages = inbox
+        let beacon = beacon
         serialInput.start(portID: serialPortID, source: inputSource, baud: serialBaud, allowTransmit: allowKISSTransmit,
-                          onDisconnect: { messages.cancelPending(reason: "USB disconnected; further transmissions cancelled.") }) { packet in
+                          onDisconnect: {
+                              messages.cancelPending(reason: "USB disconnected; further transmissions cancelled.")
+                              beacon.stop(reason: "Beaconing stopped because the USB connection closed. Start it again after reconnecting.")
+                          }) { packet in
             if run == token { receive(packet) }
         }
         if serialInput.isRunning {
@@ -354,6 +386,7 @@ struct APRSMapView: View {
         guard !setupBusy, selectedSerialPort?.supportsKenwoodSetup == true else { return }
         setupBusy = true
         defer { setupBusy = false }
+        beacon.stop(reason: "Beaconing stopped for radio setup. Start it again when ready.")
         let resumeReception = serialInput.isRunning
         run = nil
         allowKISSTransmit = false
@@ -387,6 +420,7 @@ struct APRSMapView: View {
         guard !setupBusy, selectedSerialPort?.supportsKenwoodSetup == true else { return nil }
         setupBusy = true
         defer { setupBusy = false }
+        beacon.stop(reason: "Beaconing stopped while reading radio GPS. Review the new position before starting it again.")
         let resumeReception = serialInput.isRunning
         let source = inputSource
         run = nil
@@ -414,6 +448,7 @@ struct APRSMapView: View {
     }
 
     private func stop() {
+        beacon.stop(reason: "Beaconing stopped with APRS reception.")
         inbox.cancelPending()
         run = nil
         if inputSource == .sdr { session.stopAPRSListening() }

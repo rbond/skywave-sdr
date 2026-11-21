@@ -8,6 +8,7 @@ import Foundation
         try await checkQueries()
         try await checkKISSTransitions()
         try await checkApply()
+        try await checkSquelch()
         try await checkFailures()
         try await checkCancellation()
         try await checkModel()
@@ -106,6 +107,53 @@ import Foundation
         print("PASS: repeated KISS reads tolerate delayed mode changes, a lost first query and truncated old frames; busy replies retry without changing mode; silence is reported separately from an unsupported model")
     }
 
+    static func checkSquelch() async throws {
+        for band in KenwoodBand.allCases {
+            for mode in [KenwoodTNCMode.aprs, .kiss] {
+                let radio = TestKenwoodTransport(); radio.mode = mode.rawValue; radio.band = band.rawValue
+                radio.memories[band.rawValue] = 1
+                let snapshot = try await radio.session().run()
+                precondition(snapshot.bands[.a]?.squelch == 2 && snapshot.bands[.b]?.squelch == 3)
+                precondition(!radio.commands.contains { $0.hasPrefix("SQ 0,") || $0.hasPrefix("SQ 1,") })
+                var draft = snapshot.draft(); draft.squelch = band == .a ? 0 : 5
+                let result = try await radio.session().run(apply: draft, expected: snapshot)
+                precondition(result.bands[band]?.squelch == draft.squelch && result.mode == mode)
+                precondition(radio.squelches[band.rawValue] == draft.squelch && radio.mode == mode.rawValue && radio.closed)
+                let other = band == .a ? KenwoodBand.b : .a
+                precondition(radio.squelches[other.rawValue] == snapshot.bands[other]?.squelch)
+                precondition(!radio.commands.contains { $0.hasPrefix("FQ \(band.rawValue),") || $0.hasPrefix("VM \(band.rawValue),") || $0.hasPrefix("SQ \(other.rawValue),") })
+                let write = radio.commands.firstIndex(of: "SQ \(band.rawValue),\(draft.squelch!)")!
+                precondition(radio.commands[..<write].contains("TN 0,\(band.rawValue)"))
+                precondition(radio.commands[(write + 1)...].contains("SQ \(band.rawValue)"))
+            }
+        }
+        let stale = TestKenwoodTransport(); stale.mode = 2
+        let expected = try await stale.session().run()
+        var draft = expected.draft(); draft.squelch = 5
+        stale.squelches[0] = 4
+        do { _ = try await stale.session().run(apply: draft, expected: expected); preconditionFailure("A front-panel squelch change was overwritten") }
+        catch { precondition(error.localizedDescription.contains("changed since")) }
+        precondition(stale.squelches[0] == 4 && stale.mode == 2 && !stale.commands.contains("SQ 0,5"))
+
+        for ignoreSquelch in [true, false] {
+            let radio = TestKenwoodTransport(); radio.mode = 1
+            let snapshot = try await radio.session().run()
+            var draft = snapshot.draft(); draft.squelch = 5; draft.mode = .kiss
+            if ignoreSquelch { radio.ignoreNextSet = "SQ" } else { radio.kissUSB = false }
+            do { _ = try await radio.session().run(apply: draft, expected: snapshot); preconditionFailure("An unverified setup was accepted") } catch {}
+            precondition(radio.squelches == [0: 2, 1: 3] && radio.mode == 1 && radio.closed,
+                         "Failed squelch write or later mode transition did not restore the original squelch")
+        }
+        let unsupported = TestKenwoodTransport(); unsupported.unsupported = ["SQ 1"]; unsupported.squelches[0] = 9
+        let partial = try await unsupported.session().run()
+        precondition(partial.bands[.a]?.squelch == nil && partial.bands[.b]?.squelch == nil)
+        for value in [-1, 6, 0] {
+            var draft = partial.draft(); draft.squelch = value
+            do { _ = try draft.changes(from: partial); preconditionFailure("Unknown or invalid squelch was accepted") } catch {}
+        }
+        print("PASS: per-band APRS/KISS squelch reads, verified 0/5 writes in memory mode, other-band preservation, stale-setting rejection, failure rollback and unsupported/invalid levels")
+    }
+
     static func checkFailures() async throws {
         let radio = TestKenwoodTransport(); radio.mode = 2; radio.ignoreNextSet = "FQ"
         var draft = KenwoodSetupDraft(); draft.speed = .baud9600; draft.frequencyMHz = "145.01"
@@ -143,7 +191,10 @@ import Foundation
         let read = await model.execute(portID: port.id, baud: 9_600, apply: false)
         precondition(read?.model == "TH-D74" && model.settings != nil && !model.isBusy && !model.failed)
         model.selectBand(.b)
-        precondition(model.draft.frequencyMHz == "433.000000")
+        precondition(model.draft.frequencyMHz == "433.000000" && model.draft.squelch == 3)
+        model.selectBand(.a)
+        precondition(model.draft.squelch == 2)
+        model.selectBand(.b)
         model.draft.mode = .kiss; model.draft.speed = .baud9600
         let result = await model.execute(portID: port.id, baud: 9_600, apply: true)
         precondition(result?.mode == .kiss && result?.band == .b && result?.speed == .baud9600 && !model.failed)
@@ -179,6 +230,7 @@ import Foundation
             model.prepare(for: mode)
             precondition(model.guidedMode == mode && model.draft.mode == mode && model.draft.band == .b)
             precondition(model.draft.frequencyMHz == "144.390000" && model.draft.speed == .baud1200 && model.problem == nil)
+            precondition(model.draft.squelch == 3, "Guided configuration changed the existing squelch")
             precondition(radio.commands == before && radio.mode == 0 && radio.speed == 1 && radio.frequencies[1] == 433_000_000,
                          "Preparing a guided preview changed the radio")
             let applied = await model.execute(portID: port.id, baud: 9_600, apply: true)
@@ -187,9 +239,11 @@ import Foundation
             precondition(radio.beacon == (mode == .aprs ? 0 : 2))
             model.useManualSetup()
             model.draft.frequencyMHz = "145.010000"; model.draft.speed = .baud9600
+            model.draft.squelch = 4
             let adjusted = await model.execute(portID: port.id, baud: 9_600, apply: true)
             precondition(model.guidedMode == nil && adjusted?.speed == .baud9600 && adjusted?.bands[.b]?.frequency == 145_010_000,
                          "Guided configuration overwrote a later manual adjustment")
+            precondition(adjusted?.bands[.b]?.squelch == 4 && radio.squelches[1] == 4)
         }
         let memory = TestKenwoodTransport(); memory.band = 1; memory.memories[1] = 1
         let model = KenwoodSetupModel(discover: { [port] }, connect: { _, _ in memory })

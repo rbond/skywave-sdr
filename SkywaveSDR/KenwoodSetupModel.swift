@@ -29,6 +29,7 @@ final class KenwoodSetupModel: ObservableObject {
     func selectBand(_ band: KenwoodBand) {
         draft.band = band
         draft.frequencyMHz = settings?.bands[band]?.frequency.map(KenwoodSetupDraft.mhz) ?? ""
+        draft.squelch = settings?.bands[band]?.squelch
     }
 
     func prepare(for mode: KenwoodTNCMode) {

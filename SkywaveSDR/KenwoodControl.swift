@@ -47,6 +47,7 @@ struct KenwoodBandSettings: Equatable, Sendable {
     var frequency: UInt32?
     var memoryMode: Int?
     var modulation: Int?
+    var squelch: Int? = nil
 }
 
 struct KenwoodSettings: Equatable, Sendable {
@@ -69,7 +70,8 @@ struct KenwoodSettings: Equatable, Sendable {
 
     func draft() -> KenwoodSetupDraft {
         KenwoodSetupDraft(mode: mode, band: band, speed: speed ?? .baud1200,
-                          frequencyMHz: bands[band]?.frequency.map(KenwoodSetupDraft.mhz) ?? "")
+                          frequencyMHz: bands[band]?.frequency.map(KenwoodSetupDraft.mhz) ?? "",
+                          squelch: bands[band]?.squelch)
     }
 }
 
@@ -78,6 +80,7 @@ struct KenwoodSetupDraft: Equatable, Sendable {
     var band = KenwoodBand.a
     var speed = KenwoodPacketSpeed.baud1200
     var frequencyMHz = "144.390000"
+    var squelch: Int? = nil
 
     static func mhz(_ value: UInt32) -> String { String(format: "%u.%06u", value / 1_000_000, value % 1_000_000) }
     func frequency() throws -> UInt32 {
@@ -99,6 +102,15 @@ struct KenwoodSetupDraft: Equatable, Sendable {
         if mode != current.mode { result.append("TNC: \(current.mode.label) → \(mode.label)") }
         if band != current.band { result.append("Data band: \(current.band.label) → \(band.label)") }
         if let old = current.speed, speed != old { result.append("Packet speed: \(old.label) → \(speed.label)") }
+        if let squelch {
+            guard (0...5).contains(squelch) else {
+                throw APRSOperationError.invalid("Select a squelch level from 0 (open) to 5.")
+            }
+            guard let old = current.bands[band]?.squelch else {
+                throw APRSOperationError.invalid("The radio did not report squelch for \(band.label). Read Current Settings again before changing it.")
+            }
+            if squelch != old { result.append("\(band.label) squelch: \(old) → \(squelch)") }
+        }
         if let old = current.bands[band]?.frequency {
             let value = try frequency()
             if value != old {
@@ -214,7 +226,7 @@ final class KenwoodControlSession: @unchecked Sendable {
     private var captureGPSLines = false
     private var pendingGPSLines: [String] = []
     private var oldMemoryModes: [KenwoodBand: Int] = [:]
-    private var oldSquelch: Int?
+    private var oldSquelches: [KenwoodBand: Int] = [:]
     private var oldIFOutput: Int?
     private var oldControlBand: Int?
     private var oldDualBand: Int?
@@ -380,7 +392,7 @@ final class KenwoodControlSession: @unchecked Sendable {
             guard (0...5).contains(value), let previous = Self.bandValue(try query("SQ 1"), prefix: "SQ", band: .b).flatMap(Int.init), (0...5).contains(previous) else {
                 throw KenwoodControlError.message("The requested squelch setting is unavailable.")
             }
-            if oldSquelch == nil { oldSquelch = previous }
+            if oldSquelches[.b] == nil { oldSquelches[.b] = previous }
             try setAndVerify("SQ 1,\(value)", query: "SQ 1", expected: "SQ 1,\(value)")
         }
     }
@@ -438,7 +450,9 @@ final class KenwoodControlSession: @unchecked Sendable {
             result.bands[band] = KenwoodBandSettings(
                 frequency: Self.bandValue(try query("FQ \(band.rawValue)"), prefix: "FQ", band: band).flatMap(UInt32.init),
                 memoryMode: Self.bandValue(try query("VM \(band.rawValue)"), prefix: "VM", band: band).flatMap(Int.init),
-                modulation: Self.bandValue(try query("MD \(band.rawValue)"), prefix: "MD", band: band).flatMap(Int.init))
+                modulation: Self.bandValue(try query("MD \(band.rawValue)"), prefix: "MD", band: band).flatMap(Int.init),
+                squelch: Self.bandValue(try query("SQ \(band.rawValue)"), prefix: "SQ", band: band)
+                    .flatMap(Int.init).flatMap { (0...5).contains($0) ? $0 : nil })
         }
         result.battery = readBattery()
         original = result
@@ -484,6 +498,12 @@ final class KenwoodControlSession: @unchecked Sendable {
             try setAndVerify("PT 0", query: "PT", expected: "PT 0")
             result.beaconControl = 0
         }
+        if let squelch = draft.squelch, let old = snapshot.bands[draft.band]?.squelch, squelch != old {
+            oldSquelches[draft.band] = old
+            try setAndVerify("SQ \(draft.band.rawValue),\(squelch)", query: "SQ \(draft.band.rawValue)",
+                             expected: "SQ \(draft.band.rawValue),\(squelch)")
+            result.bands[draft.band]?.squelch = squelch
+        }
         try selectMode(draft.mode, band: draft.band, verifyUSB: draft.mode == .kiss)
         result.mode = draft.mode; result.band = draft.band; result.kissOnUSB = draft.mode == .kiss
         return result
@@ -514,7 +534,9 @@ final class KenwoodControlSession: @unchecked Sendable {
             }
             for (band, value) in oldModulations { try setAndVerify("MD \(band.rawValue),\(value)", query: "MD \(band.rawValue)", expected: "MD \(band.rawValue),\(value)") }
             for (band, value) in memoryModes { try setAndVerify("VM \(band.rawValue),\(value)", query: "VM \(band.rawValue)", expected: "VM \(band.rawValue),\(value)") }
-            if let value = oldSquelch { try setAndVerify("SQ 1,\(value)", query: "SQ 1", expected: "SQ 1,\(value)") }
+            for (band, value) in oldSquelches {
+                try setAndVerify("SQ \(band.rawValue),\(value)", query: "SQ \(band.rawValue)", expected: "SQ \(band.rawValue),\(value)")
+            }
             if let value = oldIFOutput { try setAndVerify("IO \(value)", query: "IO", expected: "IO \(value)") }
             if let value = oldControlBand { try setAndVerify("BC \(value)", query: "BC", expected: "BC \(value)") }
             if let value = oldDualBand { try setAndVerify("DL \(value)", query: "DL", expected: "DL \(value)") }

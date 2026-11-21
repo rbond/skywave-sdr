@@ -147,6 +147,7 @@ struct APRSStationFields: View {
 
 @MainActor
 struct APRSBeaconView: View {
+    @ObservedObject var beacon: APRSBeaconTransmitter
     @Binding var callsign: String
     @Binding var path: String
     let settingsLocked: Bool
@@ -158,11 +159,11 @@ struct APRSBeaconView: View {
     @AppStorage("aprsBeaconLongitude") private var longitude = ""
     @AppStorage("aprsBeaconSymbol") private var symbol = "-"
     @AppStorage("aprsBeaconComment") private var comment = ""
-    @State private var status = ""
-    @State private var sending = false
+    @AppStorage("aprsBeaconIntervalMinutes") private var intervalMinutes = 10
+    @State private var startError: String?
     @State private var readingGPS = false
     @State private var copiedGPS: KenwoodGPSFix?
-    @State private var transmission: Task<Void, Never>?
+    @State private var gpsRead: Task<Void, Never>?
 
     private var packet: APRSOutboundPacket? { try? makePacket() }
     private var sendBlocker: String? {
@@ -180,12 +181,12 @@ struct APRSBeaconView: View {
         VStack(alignment: .leading, spacing: 10) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Manual Position Beacon").font(.headline)
+                    Text("Position Beacon").font(.headline)
                     Text("Requires KISS TNC with transmit enabled.").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     APRSStationFields(callsign: $callsign, path: $path, locked: settingsLocked)
                     if let readRadioGPS {
                         Button(readingGPS ? "Reading Radio GPS…" : "Use Radio GPS") {
-                            transmission = Task {
+                            gpsRead = Task {
                                 readingGPS = true
                                 defer { readingGPS = false }
                                 if let fix = await readRadioGPS() {
@@ -194,7 +195,7 @@ struct APRSBeaconView: View {
                                 }
                             }
                         }
-                        .disabled(readingGPS || sending)
+                        .disabled(readingGPS || beacon.isSending || beacon.isAutomatic)
                         Text("Reads a position once, briefly pausing Kenwood packet reception. It does not send a beacon or continuously track your location.")
                             .font(.caption).foregroundStyle(.secondary)
                         if !radioGPSStatus.isEmpty { Text(radioGPSStatus).font(.caption).foregroundStyle(.secondary) }
@@ -223,26 +224,56 @@ struct APRSBeaconView: View {
                     } else {
                         Text(validation).font(.caption).foregroundStyle(.secondary)
                     }
-                    Text("Each click sends one position report. There is no automatic beacon schedule. Enter coordinates manually or copy a current fix with Use Radio GPS on a connected TH-D74.")
+                    Text("Send one report, or start automatic beaconing below. Automatic reports repeat this reviewed position and do not refresh GPS. Stop the schedule to edit it.")
                         .font(.caption).foregroundStyle(.secondary)
                     if send == nil {
                         Text("Select KISS TNC, enable KISS transmit, then start listening to send.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    if !status.isEmpty { Text(status).font(.callout).foregroundStyle(.secondary) }
                 }
                 .textFieldStyle(.roundedBorder)
                 .padding(.trailing, 3)
+                .disabled(beacon.isAutomatic || beacon.isSending)
             }
-            Button(sending ? "Sending…" : "Send Beacon Once", action: sendBeacon)
-                .buttonStyle(.borderedProminent).disabled(sendBlocker != nil || sending || readingGPS)
+            GroupBox("Automatic Beacon") {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack {
+                        Text("Every")
+                        TextField("Minutes", value: $intervalMinutes, format: .number)
+                            .textFieldStyle(.roundedBorder).frame(width: 64)
+                            .accessibilityLabel("Automatic beacon interval in minutes")
+                        Text("min")
+                        Stepper("Interval", value: $intervalMinutes, in: 1...1_440).labelsHidden()
+                        Spacer(minLength: 0)
+                    }
+                    .disabled(beacon.isAutomatic || beacon.isSending)
+                    Button(beacon.isAutomatic ? "Stop Auto Beacon" : "Start Auto Beacon", action: toggleAutomatic)
+                        .disabled(!beacon.isAutomatic && (sendBlocker != nil || beacon.isSending || readingGPS || intervalProblem != nil))
+                        .help(beacon.isAutomatic ? "Stop future automatic beacons." : intervalProblem ?? sendBlocker ?? "Send now, then repeat at this interval.")
+                    if beacon.isAutomatic {
+                        if let next = beacon.nextBeaconAt {
+                            Text("Next: \(next.formatted(date: .omitted, time: .standard)) · \(beacon.sentCount) to TNC")
+                                .font(.caption).monospacedDigit()
+                        } else {
+                            Text("Handing beacon to TNC…").font(.caption)
+                        }
+                    } else {
+                        Text(intervalProblem ?? "Sends now, then every \(intervalMinutes) min while Skywave and this KISS connection remain running.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Button(beacon.isSending ? "Sending…" : "Send Beacon Once", action: sendBeacon)
+                .buttonStyle(.borderedProminent).disabled(sendBlocker != nil || beacon.isSending || beacon.isAutomatic || readingGPS)
                 .help(sendBlocker ?? "Send this position report once.")
+            if let startError { Text(startError).font(.caption).foregroundStyle(.orange) }
+            if !beacon.status.isEmpty { Text(beacon.status).font(.caption).foregroundStyle(.secondary) }
             if let sendBlocker {
                 Text(sendBlocker).font(.caption).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .onDisappear { transmission?.cancel() }
+        .onDisappear { gpsRead?.cancel() }
     }
 
     private var validation: String {
@@ -250,14 +281,21 @@ struct APRSBeaconView: View {
     }
 
     private func sendBeacon() {
-        guard !sending, let send, let packet else { return }
-        sending = true
-        transmission = Task {
-            defer { sending = false; transmission = nil }
-            do {
-                try await send(packet.ax25)
-                status = "Beacon handed to the TNC at \(Date.now.formatted(date: .omitted, time: .standard))."
-            } catch { status = "Beacon not completed: \(error.localizedDescription)" }
-        }
+        guard sendBlocker == nil, let send, let packet else { return }
+        startError = nil
+        beacon.sendOnce(packet, send: send)
+    }
+
+    private var intervalProblem: String? {
+        (1...1_440).contains(intervalMinutes) ? nil : "Choose an interval from 1 to 1440 whole minutes."
+    }
+
+    private func toggleAutomatic() {
+        if beacon.isAutomatic { beacon.stop(); return }
+        guard sendBlocker == nil, let send, let packet else { return }
+        do {
+            try beacon.start(packet, every: intervalMinutes, send: send)
+            startError = nil
+        } catch { startError = error.localizedDescription }
     }
 }

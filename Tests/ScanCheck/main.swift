@@ -1069,10 +1069,18 @@ private struct QuietACARSBackend: IQReceiverBackend {
             }
             let packets = TestPacketConnection(source: .kiss)
             let input = APRSSerialInput(discover: { [port] }, connect: { _, _, _ in packets })
+            let beacon = APRSBeaconTransmitter(minuteDuration: .milliseconds(30))
             input.refreshPorts()
-            input.start(portID: port.id, source: .kiss, baud: 9_600, allowTransmit: true) { _ in }
+            input.start(portID: port.id, source: .kiss, baud: 9_600, allowTransmit: true,
+                        onDisconnect: { beacon.stop() }) { _ in }
             for _ in 0..<100 where !input.isConnected { try? await Task.sleep(for: .milliseconds(10)) }
+            let position = try! APRSOutboundPacket.beacon(from: "N0TEST", path: "", latitude: 34, longitude: -84, symbol: "-", comment: "Test")
+            try! beacon.start(position, every: 1, send: input.packetSender()!)
+            for _ in 0..<100 where beacon.sentCount < 2 { try? await Task.sleep(for: .milliseconds(10)) }
+            precondition(beacon.sentCount >= 2)
+            checkSDRs()
             await input.stopAndWait()
+            precondition(!beacon.isAutomatic && !beacon.isSending)
             precondition(packets.isClosed && !input.isRunning && !input.transmitEnabled)
             let radio = TestKenwoodTransport(); radio.mode = 2
             let setup = KenwoodSetupModel(discover: { [port] }, connect: { _, _ in
@@ -1094,8 +1102,10 @@ private struct QuietACARSBackend: IQReceiverBackend {
                 checkSDRs()
                 setup.useManualSetup()
                 setup.draft.speed = .baud9600
+                setup.draft.squelch = mode == .aprs ? 4 : 5
                 let manual = await setup.execute(portID: port.id, baud: 9_600, apply: true)
                 precondition(manual?.mode == mode && manual?.speed == .baud9600)
+                precondition(manual?.bands[setup.draft.band]?.squelch == setup.draft.squelch && radio.squelches[0] == setup.draft.squelch)
                 checkSDRs()
             }
             let gps = try! await radio.session().readGPS(timeout: .milliseconds(30))
@@ -1147,7 +1157,7 @@ private struct QuietACARSBackend: IQReceiverBackend {
             for _ in 0..<100 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
             precondition(!session.scanning)
         }
-        print("PASS: Kenwood setup, GPS, GNSS and Receiver Desk audio/tuning/source handoff/cleanup leave both SDRs tuned and streaming, for either Receiver Desk assignment")
+        print("PASS: Kenwood automatic beaconing, setup, GPS, GNSS and Receiver Desk audio/tuning/source handoff/cleanup leave both SDRs tuned and streaming, for either Receiver Desk assignment")
     }
 
     @MainActor private static func checkIndependentReceptionPairs() async {
