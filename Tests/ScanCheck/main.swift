@@ -145,6 +145,15 @@ private final class TestSweepConnection: IQReceiverConnection, @unchecked Sendab
     func close() {}
 }
 
+private final class PhoneInventoryBackend: IQReceiverBackend, @unchecked Sendable {
+    private let lock = NSLock()
+    private var devices: [RadioDevice]
+    init(_ devices: [RadioDevice]) { self.devices = devices }
+    func discover() throws -> [RadioDevice] { lock.withLock { devices } }
+    func remove(_ id: UInt32) { lock.withLock { devices.removeAll { $0.id == id } } }
+    func open(device: UInt32, antenna: ReceiverAntenna) throws -> any IQReceiverConnection { TestSweepConnection() }
+}
+
 private final class TestPacketConnection: SerialPacketTransport, @unchecked Sendable {
     private let lock = NSLock()
     private var delivered = false
@@ -234,6 +243,48 @@ private struct QuietACARSBackend: IQReceiverBackend {
 }
 
 @main struct ScanChecks {
+    private final class RemoteTapCounts: @unchecked Sendable {
+        let lock = NSLock()
+        var remote = 0
+        var decoder = 0
+    }
+
+    @MainActor static func checkIPhoneAudioTap() async throws {
+        let device = RadioDevice(id: 0, name: "Simulated RTL-SDR")
+        let connection = QuietACARSConnection(); connection.emitSamples = true
+        let radio = ReceiverRadio(backend: QuietACARSBackend(devices: [device], receiverID: device.id, connection: connection), monitorAudio: false)
+        let counts = RemoteTapCounts()
+        radio.setAudioTap(epoch: 0) { samples, _ in
+            precondition(!samples.isEmpty)
+            counts.lock.withLock { counts.decoder += 1 }
+        }
+        radio.setRemoteAudioTap { samples, rate in
+            precondition(!samples.isEmpty && samples.count.isMultiple(of: 2) && rate == 48_000)
+            counts.lock.withLock { counts.remote += 1 }
+        }
+        radio.setAudio(volume: 0, muted: true)
+        radio.tune(162_550_000, mode: .weather)
+        radio.start(device: device.id, frequency: 162_550_000)
+        defer { radio.stop() }
+        try await SDRplayRecoveryChecks.wait { counts.lock.withLock { counts.remote > 4 && counts.decoder > 4 } }
+        radio.setScanMuted(true)
+        try await Task.sleep(for: .milliseconds(100))
+        let (remoteBefore, decoderBefore) = counts.lock.withLock { (counts.remote, counts.decoder) }
+        try await SDRplayRecoveryChecks.wait { counts.lock.withLock { counts.decoder > decoderBefore + 4 } }
+        precondition(counts.lock.withLock { counts.remote == remoteBefore }, "Scan audio leaked to the remote")
+        radio.setScanMuted(false)
+        try await SDRplayRecoveryChecks.wait { counts.lock.withLock { counts.remote > remoteBefore + 4 } }
+        radio.setRemoteAudioTap(nil)
+        try await Task.sleep(for: .milliseconds(100))
+        let (remoteAfter, decoderAfter) = counts.lock.withLock { (counts.remote, counts.decoder) }
+        try await SDRplayRecoveryChecks.wait { counts.lock.withLock { counts.decoder > decoderAfter + 4 } }
+        precondition(counts.lock.withLock { counts.remote == remoteAfter }, "Remote tap did not detach")
+        radio.stop()
+        await radio.waitUntilStopped()
+        precondition(connection.lock.withLock { connection.closed })
+        print("PASS: iPhone audio and decoder taps coexist, Mac mute is independent, scan audio is suppressed, remote detaches without affecting capture, and the receiver closes")
+    }
+
     @MainActor static func checkGNSSActivityAndGain() async throws {
         @MainActor func wait(_ condition: () -> Bool) async throws {
             for _ in 0..<1000 { if condition() { return }; try await Task.sleep(for: .milliseconds(10)) }
@@ -441,6 +492,18 @@ private struct QuietACARSBackend: IQReceiverBackend {
     }
 
     @MainActor static func main() async throws {
+        if CommandLine.arguments.contains("--iphone-receivers") {
+            try await checkIPhoneReceivers()
+            return
+        }
+        if CommandLine.arguments.contains("--iphone-aprs") {
+            try await checkIPhoneAPRS()
+            return
+        }
+        if CommandLine.arguments.contains("--iphone-audio") {
+            try await checkIPhoneAudioTap()
+            return
+        }
         if CommandLine.arguments.contains("--sdrplay-recovery") {
             try await SDRplayRecoveryChecks.run()
             try await checkSDRplayStreamFailure()
@@ -786,6 +849,287 @@ private struct QuietACARSBackend: IQReceiverBackend {
         print("PASS: shared volume/mute/squelch and CB channel routing")
         print("PASS: AM band plan, carrier detection with DC/adjacent interference, scan ownership, metadata isolation, restoration and result tuning")
         print("PASS: US band plan, signal/DC screening, RDS results, cancellation/settings restoration, stopped receiver restoration, failure cleanup")
+    }
+
+    @MainActor private static func checkIPhoneAPRS() async throws {
+        let keys = ["aprsStationCallsign", "aprsTransmitPath"]
+        let original = keys.map { UserDefaults.standard.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, original) { UserDefaults.standard.set(value, forKey: key) } }
+        UserDefaults.standard.set("N0TEST-7", forKey: keys[0])
+        UserDefaults.standard.set("WIDE1-1", forKey: keys[1])
+        let port = SerialPacketPort(id: "remote-aprs-test", name: "TH-D74", path: "/dev/test", isKenwood: true)
+        let connection = TestPacketConnection(source: .kiss)
+        let input = APRSSerialInput(discover: { [port] }, connect: { _, _, _ in connection }, maximumReconnects: 0)
+        let beacon = APRSBeaconTransmitter()
+        let inboxURL = URL(fileURLWithPath: ".build/iphone-aprs-inbox-\(UUID()).json")
+        defer { try? FileManager.default.removeItem(at: inboxURL) }
+        let bridge = KenwoodRemoteAPRS(serial: input, beacon: beacon, inbox: APRSMessageInbox(historyURL: inboxURL))
+        input.refreshPorts()
+        let owner = UUID(), other = UUID()
+        let draft = RemoteBeaconDraft(id: UUID(), latitude: 34, longitude: -84, symbol: "[", comment: "Phone test", positionDescription: "Manual test position")
+        precondition((try? bridge.prepare(draft, owner: owner)) == nil)
+        input.start(portID: port.id, source: .kiss, baud: 9_600, allowTransmit: false) { bridge.receive($0, from: input) }
+        for _ in 0..<100 where input.packetCount == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(input.isConnected && bridge.snapshot().connected && bridge.snapshot().stations.count == 1)
+        precondition(bridge.snapshot().valid && (try? bridge.prepare(draft, owner: owner)) == nil)
+        await input.stopAndWait()
+        input.start(portID: port.id, source: .kiss, baud: 9_600, allowTransmit: true) { bridge.receive($0, from: input) }
+        for _ in 0..<100 where !input.isConnected { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(input.canTransmit)
+        let position = APRSPacket(tnc2: "N1TEST>APRS:!3400.00N/08400.00W>Position")!
+        bridge.receive(position, from: input)
+        let preview = try bridge.prepare(draft, owner: owner)
+        precondition(preview.tnc2 == "N0TEST-7>APRS,WIDE1-1:=3400.00N/08400.00W[Phone test")
+        // Receiving normal traffic must not invalidate a reviewed beacon.
+        bridge.receive(APRSPacket(tnc2: "N1TEST>APRS::N0TEST-7 :Hello from RF{01")!, from: input)
+        let state = bridge.snapshot()
+        precondition(state.valid && state.packets.first?.message?.contains("Hello from RF") == true)
+        precondition(state.stations.first(where: { $0.id == "N1TEST" })?.latitude == 34)
+        _ = await bridge.send(token: preview.token, owner: other)
+        precondition(connection.writes == 0)
+        let sent = await bridge.send(token: preview.token, owner: owner)
+        precondition(sent.id == draft.id && sent.message.contains("handed") && connection.writes == 1)
+        _ = await bridge.send(token: preview.token, owner: owner)
+        precondition(connection.writes == 1)
+        let repeated = try bridge.prepare(draft, owner: owner)
+        let limited = await bridge.send(token: repeated.token, owner: owner)
+        precondition(limited.message.contains("10 seconds") && connection.writes == 1)
+        let setup = try bridge.prepare(draft, owner: owner)
+        bridge.setPaused(true)
+        _ = await bridge.send(token: setup.token, owner: owner)
+        precondition(connection.writes == 1 && (try? bridge.prepare(draft, owner: owner)) == nil)
+        bridge.setPaused(false)
+        let changed = try bridge.prepare(draft, owner: owner)
+        UserDefaults.standard.set("N0TEST-8", forKey: keys[0])
+        _ = await bridge.send(token: changed.token, owner: owner)
+        precondition(connection.writes == 1)
+        let stopped = try bridge.prepare(draft, owner: owner)
+        await input.stopAndWait()
+        _ = await bridge.send(token: stopped.token, owner: owner)
+        precondition(connection.writes == 1 && !bridge.snapshot().connected && bridge.snapshot().beaconBlocker != nil)
+        let retained = bridge.snapshot().stations.count
+        bridge.receive(position, from: input)
+        precondition(bridge.snapshot().stations.count == retained)
+        bridge.stop()
+        precondition((try? bridge.prepare(draft, owner: owner)) == nil)
+        let genericPort = SerialPacketPort(id: "generic-test", name: "Other TNC", path: "/dev/test", isKenwood: false)
+        let genericConnection = TestPacketConnection(source: .kiss)
+        let generic = APRSSerialInput(discover: { [genericPort] }, connect: { _, _, _ in genericConnection }, maximumReconnects: 0)
+        let genericBridge = KenwoodRemoteAPRS(serial: generic, inbox: APRSMessageInbox(historyURL: inboxURL))
+        generic.refreshPorts()
+        generic.start(portID: genericPort.id, source: .kiss, baud: 9_600, allowTransmit: true) { genericBridge.receive($0, from: generic) }
+        for _ in 0..<100 where !generic.isConnected { try await Task.sleep(for: .milliseconds(10)) }
+        let before = genericBridge.snapshot().packets.count
+        genericBridge.receive(position, from: generic)
+        precondition(!genericBridge.snapshot().connected && genericBridge.snapshot().packets.count == before)
+        precondition((try? genericBridge.prepare(draft, owner: owner)) == nil && genericConnection.writes == 0)
+        _ = try genericBridge.setRemoteRunning(false, allowTransmit: false)
+        precondition(generic.isRunning, "Phone stopped a generic TNC")
+        await generic.stopAndWait()
+        try await checkIPhoneAPRSService()
+        print("PASS: actual Kenwood APRS bridge with fake USB: receive-only TX gate, KISS packet preview, retained positions/messages, traffic during review, one write, cross-peer/replay/settings/stop rejection")
+    }
+
+    @MainActor private static func checkIPhoneReceivers() async throws {
+        let rtl = RadioDevice(id: 0, name: "RTL-SDR", identity: "phone-rtl")
+        let rsp = RadioDevice(id: SDRplayReceiver.firstDeviceID, name: "SDRplay RSP2pro", family: .sdrplay, identity: "phone-rsp")
+        // Production engines start with empty state. FakeRadio fixtures with an
+        // already populated list used to hide this desk-adoption regression.
+        let backend = PhoneInventoryBackend([rtl, rsp])
+        let primary = ReceiverRadio(backend: backend, monitorAudio: false)
+        primary.discover()
+        try await SDRplayRecoveryChecks.wait { primary.snapshot().devices.count == 2 }
+        let dbInventory = URL(fileURLWithPath: ".build/phone-inventory-\(UUID()).sqlite")
+        defer { try? FileManager.default.removeItem(at: dbInventory) }
+        let inventorySession = RadioSession(radio: primary, preferences: UserDefaults(suiteName: "PhoneInventory-\(UUID())")!, pinDatabaseURL: dbInventory)
+        inventorySession.updateReceiverSelection(primary.snapshot().devices)
+        inventorySession.selectReceiver(rsp.id)
+        let inventoryOwner = UUID()
+        let stream = try inventorySession.acquirePhoneReceiver(rtl, owner: inventoryOwner)
+        precondition(stream.radio.snapshot().devices == [rtl, rsp], "New phone engine lost the shared receiver inventory")
+        stream.radio.tune(94_900_000, mode: .broadcastFM)
+        stream.radio.start(device: rtl.id, frequency: 94_900_000)
+        try await SDRplayRecoveryChecks.wait { stream.radio.snapshot().receiving }
+        inventorySession.selectReceiver(rtl.id)
+        inventorySession.updateReceiverSelection(inventorySession.radio.snapshot().devices)
+        precondition(inventorySession.receiverDevices.contains(rsp) && inventorySession.availableReceivers.contains(rsp))
+        let inventoryRouter = IPhoneReceiverRouter(session: inventorySession, findPorts: { [] }, findAudio: { [] })
+        precondition(inventoryRouter.choices().contains { $0.id == IPhoneReceiverRouter.key(rsp) })
+        precondition(inventorySession.snapshot(forReceiver: rtl.id)?.tunedFrequency == 94_900_000)
+        var deskSelection = ReceiverDeskSelection()
+        precondition(deskSelection.select(rsp.id, in: inventorySession))
+        inventorySession.updateReceiverSelection(inventorySession.radio.snapshot().devices)
+        precondition(inventorySession.selectedDevice == rsp.id && inventorySession.availableReceivers.contains(rsp))
+        precondition(stream.radio.snapshot().receiving && stream.radio.settings().frequency == 94_900_000)
+        // A genuine refreshed unplug still removes the idle device.
+        backend.remove(rsp.id)
+        primary.discover()
+        try await SDRplayRecoveryChecks.wait { primary.snapshot().devices == [rtl] }
+        precondition(primary.independentReceiver().snapshot().devices == [rtl])
+        inventorySession.receiverDeskClosed()
+        inventorySession.releasePhoneReceiver(owner: inventoryOwner)
+        try await SDRplayRecoveryChecks.wait { inventorySession.phoneReceiverSessions.isEmpty }
+        print("PASS: production phone-engine adoption and desk handoff retain SDRplay in Mac/phone choices; refreshed unplug still removes idle devices")
+        for phoneFirst in [true, false] {
+            let desk = FakeRadio(), spare = FakeRadio()
+            desk.running = false; spare.running = false
+            desk.devices = [rtl, rsp]; spare.devices = [rtl, rsp]
+            var created: [FakeRadio] = []
+            let db = URL(fileURLWithPath: ".build/phone-receivers-\(UUID()).sqlite")
+            let clips = db.deletingPathExtension().appendingPathExtension("clips")
+            defer { try? FileManager.default.removeItem(at: db); try? FileManager.default.removeItem(at: clips) }
+            let session = RadioSession(radio: desk, pinDatabaseURL: db, transmissionFolder: clips, backgroundRadio: spare,
+                independentRadioFactory: { _ in
+                    let engine = FakeRadio(); engine.running = false; engine.devices = [rtl, rsp]; created.append(engine); return engine
+                })
+            session.updateReceiverSelection([rtl, rsp])
+            session.selectReceiver(phoneFirst ? rtl.id : rsp.id)
+            if !phoneFirst { session.listen(162_550_000, mode: .weather) }
+            let phone = UUID(), secondPhone = UUID()
+            let route = try session.acquirePhoneReceiver(rtl, owner: phone)
+            route.radio.tune(100_000_000, mode: .broadcastFM); route.radio.start(device: rtl.id, frequency: 100_000_000)
+            let unchangedPhone = route.radio.settings()
+            if phoneFirst {
+                var selection = ReceiverDeskSelection()
+                precondition(selection.select(rsp.id, in: session) && session.selectedDevice == rsp.id)
+                session.listen(162_550_000, mode: .weather)
+            }
+            precondition(session.listeningReceiver == rsp && session.radio.snapshot().running)
+            precondition(route.radio.settings().frequency == unchangedPhone.frequency && route.radio.settings().running)
+            precondition(!route.isUsing(session.radio), "Phone and Mac retuning still share an engine")
+            session.phoneReceiverAudiences = ["sdr:\(rtl.identity)": [.init(id: phone, name: "Bob's iPhone", streaming: true)]]
+            session.updateUSBAPRSActivity(.init(receiverName: "TH-D74", source: .kiss, isConnected: true, status: "Receiving", packetCount: 3))
+            let phoneActivities = session.phoneReceiverActivities
+            precondition(session.selectedDevice == rsp.id && phoneActivities.count == 1)
+            precondition(phoneActivities[0].device == rtl && phoneActivities[0].audience == "Streaming to Bob's iPhone")
+            precondition(phoneActivities[0].frequency == 100_000_000 && phoneActivities[0].mode == ReceiverMode.broadcastFM.rawValue)
+            precondition(session.usbAPRSActivity?.packetCount == 3, "Phone status replaced Kenwood APRS status")
+            session.phoneReceiverAudiences["sdr:\(rtl.identity)"] = [.init(id: phone, name: "Bob's iPhone", streaming: false)]
+            precondition(session.phoneReceiverActivities.isEmpty, "Idle phone produced a streaming banner")
+            session.phoneReceiverAudiences["sdr:\(rtl.identity)"] = [.init(id: phone, name: "Bob's iPhone", streaming: true)]
+            session.listen(146_520_000, mode: .amateurFM)
+            precondition(route.radio.settings().frequency == 100_000_000 && session.radio.settings().frequency == 146_520_000)
+            route.radio.tune(101_100_000, mode: .broadcastFM)
+            precondition(session.radio.settings().frequency == 146_520_000)
+            precondition(session.snapshot(forReceiver: rtl.id)?.tunedFrequency == 101_100_000)
+            precondition(session.snapshot(forReceiver: rsp.id)?.tunedFrequency == 146_520_000)
+            precondition(session.receiverForService(rtl.id) == nil && session.phoneReceiverIssue(rtl) == nil)
+            let shared = try session.acquirePhoneReceiver(rtl, owner: secondPhone)
+            precondition(shared === route && route.owners.count == 2)
+            session.releasePhoneReceiver(owner: secondPhone)
+            precondition(route.radio.settings().running && route.owners == [phone])
+            session.receiverDeskClosed()
+            precondition(!session.radio.snapshot().running && route.radio.snapshot().running)
+            // Re-adopting the phone's engine preserves the USB stream and shared control.
+            session.selectReceiver(rtl.id)
+            precondition(session.selectedDevice == rtl.id && route.isUsing(session.radio) && session.radio.snapshot().running)
+            session.listen(99_500_000, mode: .broadcastFM)
+            precondition(route.radio.settings().frequency == 99_500_000)
+            session.receiverDeskOpened()
+            session.releasePhoneReceiver(owner: phone)
+            precondition(session.phoneReceiverSessions.isEmpty && session.radio.snapshot().running, "A phone disconnect stopped an open desk")
+            _ = try session.acquirePhoneReceiver(rtl, owner: phone)
+            session.receiverDeskClosed()
+            precondition(route.radio.snapshot().running, "Closing the desk stopped an attached phone")
+            session.releasePhoneReceiver(owner: phone)
+            for _ in 0..<100 where !session.phoneReceiverSessions.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+            precondition(session.phoneReceiverSessions.isEmpty && !session.radio.snapshot().running)
+            precondition(session.phoneReceiverActivities.isEmpty)
+            session.radio.stop()
+            // Decoder ownership is symmetric: a phone cannot steal a receiver.
+            precondition(session.startAPRSListening(receiverID: rsp.id) { _, _ in })
+            precondition(session.phoneReceiverIssue(rsp) != nil)
+            precondition((try? session.acquirePhoneReceiver(rsp, owner: UUID())) == nil)
+            session.stopAPRSListening()
+            for _ in 0..<100 where session.scanning { try await Task.sleep(for: .milliseconds(10)) }
+            _ = created
+        }
+        print("PASS: phone RTL + Mac SDRplay in both start orders, stream-preserving desk handoff/adoption, independent tuning, shared phones, disconnect cleanup, desk-close continuity and decoder ownership")
+        let a = UUID(), b = UUID()
+        precondition(PhoneReceiverAudience.label([]) == nil)
+        precondition(PhoneReceiverAudience.label([.init(id: a, name: "Bob's iPhone", streaming: true)]) == "Streaming to Bob's iPhone")
+        precondition(PhoneReceiverAudience.label([.init(id: a, name: "Bob's iPhone", streaming: false)]) == "Selected on Bob's iPhone")
+        precondition(PhoneReceiverAudience.label([.init(id: a, name: "Phone A", streaming: true), .init(id: b, name: "Phone B", streaming: true)]) == "Streaming to Phone A, Phone B")
+        let db = URL(fileURLWithPath: ".build/phone-kenwood-\(UUID()).sqlite")
+        defer { try? FileManager.default.removeItem(at: db) }
+        let desk = FakeRadio(); desk.running = false; desk.devices = [rtl, rsp]
+        let session = RadioSession(radio: desk, pinDatabaseURL: db)
+        session.updateReceiverSelection([rtl, rsp])
+        let transport = TestKenwoodTransport(), audio = FakeDeskAudio()
+        let model = KenwoodDigitalChecks.model(transport, audio)
+        let port = KenwoodDigitalChecks.port, input = KenwoodDigitalChecks.device
+        let router = IPhoneReceiverRouter(session: session, findPorts: { [port] }, findAudio: { [input] }, makeKenwood: { model })
+        let key = "kenwood:\(port.id)", owner = UUID(), aprs = UUID()
+        precondition(router.choices().count == 3 && router.choices().first { $0.id == key }?.available == true)
+        precondition(KenwoodUseMonitor.shared.begin(id: aprs, portID: port.id, owner: .kiss))
+        precondition(router.issue(key)?.contains("KISS APRS") == true)
+        do { try await router.tune(key, owner: owner, frequency: 144_390_000, mode: "FM"); preconditionFailure("Phone interrupted Kenwood APRS") }
+        catch { precondition(!model.busy && !audio.started) }
+        KenwoodUseMonitor.shared.end(aprs)
+        try await router.tune(key, owner: owner, frequency: 144_390_000, mode: "FM")
+        try await KenwoodDigitalChecks.wait { model.listening }
+        precondition(KenwoodUseMonitor.shared.use(for: port.id)?.owner == .iPhoneRemote)
+        precondition(router.snapshot(key).receiving && router.settings(key).frequency == 144_390_000)
+        router.release(owner)
+        try await KenwoodDigitalChecks.wait { !model.busy && KenwoodUseMonitor.shared.use(for: port.id) == nil }
+        precondition(audio.stopped && !desk.running)
+        print("PASS: all three receiver choices, APRS-busy Kenwood exclusion, native phone Kenwood audio/tuning, ownership, restoration and phone-name labels")
+    }
+
+    @MainActor private static func checkIPhoneAPRSService() async throws {
+        let suite = "Skywave-Remote-APRS-\(UUID())"
+        let prefs = UserDefaults(suiteName: suite)!
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let port = SerialPacketPort(id: "phone-start-test", name: "TH-D74", path: "/dev/test", isKenwood: true)
+        let connection = TestPacketConnection(source: .kiss)
+        let input = APRSSerialInput(discover: { [port] }, connect: { _, _, _ in connection }, maximumReconnects: 0)
+        let inboxURL = URL(fileURLWithPath: ".build/iphone-start-inbox-\(UUID()).json")
+        defer { try? FileManager.default.removeItem(at: inboxURL) }
+        let service = KenwoodRemoteAPRS(serial: input, inbox: APRSMessageInbox(historyURL: inboxURL), preferences: prefs)
+        var banner: APRSSerialActivity?
+        service.onActivity = { banner = $0 }
+        precondition((try? service.setRemoteRunning(true, allowTransmit: false)) == nil, "Missing KISS setup was accepted")
+        prefs.set("kiss", forKey: "aprsInputSource")
+        prefs.set(port.id, forKey: "aprsSerialPortID")
+        prefs.set("N0TEST-7", forKey: "aprsStationCallsign")
+        prefs.set("WIDE1-1", forKey: "aprsTransmitPath")
+        let occupied = UUID()
+        precondition(KenwoodUseMonitor.shared.begin(id: occupied, portID: port.id, owner: .receiverDesk))
+        precondition((try? service.setRemoteRunning(true, allowTransmit: false)) == nil && !input.isRunning)
+        KenwoodUseMonitor.shared.end(occupied)
+        service.setPaused(true)
+        precondition((try? service.setRemoteRunning(true, allowTransmit: false)) == nil)
+        service.setPaused(false)
+        _ = try service.setRemoteRunning(true, allowTransmit: false)
+        for _ in 0..<100 where input.packetCount == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(input.isRunning && input.isConnected && banner?.isConnected == true)
+        precondition(!input.canTransmit && service.snapshot().stations.count == 1 && service.snapshot().service?.canStop == true)
+        let identity = input.transmissionIdentity
+        _ = try service.setRemoteRunning(true, allowTransmit: true)
+        precondition(identity == input.transmissionIdentity && !input.canTransmit, "Repeated Start reopened USB or enabled TX")
+        // There is no APRS window/subscriber: the session owns reception and the inbox.
+        service.receive(APRSPacket(tnc2: "N1TEST>APRS::N0TEST-7 :Window closed{01")!, from: input)
+        precondition(service.inbox.records.count == 1 && service.usbHistory.recent.count == 2)
+        precondition(connection.writes == 0, "Starting or receiving silently transmitted")
+        _ = try service.setRemoteRunning(false, allowTransmit: false)
+        await input.stopAndWait()
+        for _ in 0..<100 where KenwoodUseMonitor.shared.use(for: port.id) != nil { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(!input.isRunning && banner == nil)
+        prefs.set("bad callsign", forKey: "aprsStationCallsign")
+        precondition((try? service.setRemoteRunning(true, allowTransmit: true)) == nil && !input.isRunning)
+        prefs.set("N0TEST-7", forKey: "aprsStationCallsign")
+        _ = try service.setRemoteRunning(true, allowTransmit: true)
+        for _ in 0..<100 where !input.isConnected { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(input.canTransmit && service.snapshot().service?.transmitEnabled == true)
+        service.receive(APRSPacket(tnc2: "N1TEST>APRS::N0TEST-7 :No auto ack{02")!, from: input)
+        try await Task.sleep(for: .milliseconds(40))
+        precondition(connection.writes == 0, "Remote start enabled automatic acknowledgements")
+        service.stop(); await input.stopAndWait()
+        for _ in 0..<100 where KenwoodUseMonitor.shared.use(for: port.id) != nil { try await Task.sleep(for: .milliseconds(10)) }
+        prefs.set("missing-port", forKey: "aprsSerialPortID")
+        precondition((try? service.setRemoteRunning(true, allowTransmit: false)) == nil && !input.isRunning)
+        precondition(service.snapshot().valid)
+        print("PASS: phone-started APRS without a window, busy/setup/missing-port gates, idempotent Start, receive-only default, explicit TX, no automatic ACK, shared inbox/banner and clean Stop")
     }
 
     @MainActor static func checkSDRplayStreamFailure() async throws {

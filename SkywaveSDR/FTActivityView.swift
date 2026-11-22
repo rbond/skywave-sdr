@@ -6,6 +6,7 @@ import SwiftUI
 @MainActor
 struct FTActivityView: View {
     @ObservedObject var session: RadioSession
+    @ObservedObject private var digital: DigitalReceptionService
     @AppStorage("FTDecoderPath") private var decoderPath = ""
     @AppStorage("WSPRDecoderPath") private var wsprDecoderPath = ""
     @AppStorage("WSPRReceiverGrid") private var receiverGrid = ""
@@ -29,9 +30,9 @@ struct FTActivityView: View {
     @State private var executable: URL?
     @State private var wsprExecutable: URL?
     @State private var liveRun: UUID?
-    @State private var decoding = false
-    @State private var status: String?
-    @State private var messages: [FTDecode] = []
+    @State private var localDecoding = false
+    @State private var localStatus: String?
+    @State private var localMessages: [FTDecode] = []
     @State private var camera = MapCameraPosition.automatic
     @State private var selection: String?
     @State private var wideGraphExpanded = true
@@ -43,8 +44,22 @@ struct FTActivityView: View {
 
     init(session: RadioSession, initialDecodes: [FTDecode] = [], graph: FTActivityGraphModel? = nil) {
         self.session = session
-        self._messages = State(initialValue: initialDecodes)
+        self._digital = ObservedObject(wrappedValue: session.digitalReception)
+        self._localMessages = State(initialValue: initialDecodes)
         self._graph = State(initialValue: graph ?? FTActivityGraphModel())
+    }
+
+    private var messages: [FTDecode] {
+        get { usesKenwood || (!digital.running && digital.messages.isEmpty) ? localMessages : digital.messages }
+        nonmutating set { localMessages = newValue }
+    }
+    private var status: String? {
+        get { usesKenwood ? localStatus : localStatus ?? digital.status }
+        nonmutating set { localStatus = newValue }
+    }
+    private var decoding: Bool {
+        get { usesKenwood ? localDecoding : digital.decoding }
+        nonmutating set { localDecoding = newValue }
     }
 
     private var frequency: UInt32? {
@@ -61,7 +76,7 @@ struct FTActivityView: View {
     private var canStart: Bool {
         usesKenwood ? frequency.map(KenwoodDigitalInput.supports) == true && !kenwoodPortID.isEmpty && !kenwoodAudioID.isEmpty && kenwoodInput.startBlocker(portID: kenwoodPortID) == nil : device != nil
     }
-    private var listening: Bool { usesKenwood ? kenwoodInput.active : session.receiverActivities.contains(.ftDigital) }
+    private var listening: Bool { usesKenwood ? kenwoodInput.active : digital.running }
     private var assignedReceiver: RadioDevice? { session.assignedReceiver(for: .ftDigital) }
     private var device: RadioDevice? {
         guard !usesKenwood, let frequency else { return nil }
@@ -102,11 +117,13 @@ struct FTActivityView: View {
             if !decoderPath.isEmpty { executable = FTDecoder.executable(at: URL(fileURLWithPath: decoderPath)) }
             if executable == nil { executable = FTDecoder.findInstalled() }
             updateWSPRExecutable()
+            syncDigitalSession()
         }
         .onChange(of: wsprDecoderPath) { _, _ in updateWSPRExecutable() }
         .onChange(of: monitorAudio) { _, _ in updateAudioMonitor() }
         .onChange(of: monitorVolume) { _, value in audioMonitor?.setVolume(Float(value)) }
         .onChange(of: mode) { oldMode, mode in
+            if !usesKenwood && digital.running { return }
             let oldBand = oldMode.presets.first { $0.frequency == preset }?.band
             preset = mode.presets.first { $0.band == oldBand }?.frequency ?? mode.defaultFrequency
             period = mode.defaultPeriod
@@ -131,7 +148,11 @@ struct FTActivityView: View {
                 stopAudioMonitoring()
             }
         }
-        .onDisappear { stop() }
+        .onChange(of: digital.runID) { _, _ in syncDigitalSession() }
+        .onDisappear {
+            if usesKenwood { stop() }
+            else { digital.setAudioMonitor(nil); stopAudioMonitoring(); graph.input = nil }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in stop() }
     }
 
@@ -361,8 +382,33 @@ struct FTActivityView: View {
         receiverChoice.run(on: device, session: session) { id in start(receiverID: id, antenna: input) }
     }
 
+    private func syncDigitalSession() {
+        guard digital.running else { return }
+        localStatus = nil
+        inputSource = .sdr
+        mode = digital.settings.mode
+        preset = digital.settings.mode.presets.contains { $0.frequency == digital.frequency } ? digital.frequency : 0
+        customFrequency = String(format: "%.6f", Double(digital.frequency) / 1_000_000)
+        period = digital.settings.period
+        graph.input = digital.spectrum
+        graph.paused = session.ftReceptionPhase != .receiving
+        let monitor = audioMonitor ?? FTAudioMonitor()
+        audioMonitor = monitor
+        digital.setAudioMonitor({ [monitor] samples in monitor.append(samples) }, reset: { [monitor] in monitor.reset() })
+        updateAudioMonitor()
+    }
+
     private func start(receiverID: UInt32?, antenna: ReceiverAntenna) {
         guard let executable = currentExecutable, let frequency else { return }
+        if !usesKenwood {
+            do {
+                try digital.start(settings: FTDecodeSettings(mode: mode, period: period, submode: submode,
+                    audioCenter: audioCenter, tolerance: tolerance), frequency: frequency, receiverID: receiverID,
+                    antenna: antenna, executable: executable)
+                syncDigitalSession()
+            } catch { status = error.localizedDescription }
+            return
+        }
         let run = UUID()
         let settings = FTDecodeSettings(mode: mode, period: period, submode: submode, audioCenter: audioCenter,
                                         tolerance: tolerance)
@@ -448,7 +494,7 @@ struct FTActivityView: View {
         liveRun = nil
         graph.input = nil
         stopAudioMonitoring()
-        if usesKenwood { kenwoodInput.stop() } else { session.stopFTListening() }
+        if usesKenwood { kenwoodInput.stop() } else { digital.stop() }
     }
 
     private func updateAudioMonitor() {

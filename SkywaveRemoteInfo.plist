@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>Use your iPhone’s position for an APRS beacon you review and send through the Kenwood radio connected to your Mac.</string>
+    <key>ITSAppUsesNonExemptEncryption</key>
+    <false/>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Skywave Remote discovers your Mac and connects to Skywave for radio controls and live receiver audio.</string>
+    <key>NSBonjourServices</key>
+    <array><string>_skywave._tcp</string></array>
+</dict>
+</plist>

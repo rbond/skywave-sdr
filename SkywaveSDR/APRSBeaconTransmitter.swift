@@ -1,7 +1,7 @@
 import Combine
 import Foundation
 
-/// Owned by the APRS window, so changing activity tabs does not end an explicit schedule.
+/// Owned by the shared APRS session; window lifecycle explicitly ends Mac schedules.
 @MainActor
 final class APRSBeaconTransmitter: ObservableObject {
     @Published private(set) var isAutomatic = false

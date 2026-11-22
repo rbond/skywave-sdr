@@ -48,10 +48,16 @@ struct SkywaveApp: App {
     @NSApplicationDelegateAdaptor(SkywaveAppDelegate.self) private var appDelegate
     // Windows observe the session themselves. Observing it at App level also
     // rebuilds the entire scene/window graph for each receiver status update.
-    @State private var session = RadioSession()
+    @State private var session: RadioSession
+    @StateObject private var iPhoneRemote: IPhoneRemoteServer
     @StateObject private var fccRefresh = FCCIndexRefreshController()
     @StateObject private var repeaterDirectory = AmateurRepeaterDirectory()
     @State private var noaaChannel = WeatherChannel.all[0]
+    init() {
+        let session = RadioSession()
+        _session = State(initialValue: session)
+        _iPhoneRemote = StateObject(wrappedValue: IPhoneRemoteServer(session: session))
+    }
     var body: some Scene {
         Window("Skywave SDR", id:"receiver") {
             ReceiverDeskHostView(session: session, spaceWeatherAlerts: appDelegate.spaceWeatherAlerts)
@@ -68,6 +74,8 @@ struct SkywaveApp: App {
             }
         Window("Receiver Setup", id: "receiver-setup") { ReceiverSetupView(session: session) }
             .defaultSize(width: 760, height: 660)
+        Window("iPhone Remote", id: "iphone-remote") { IPhoneRemoteView(remote: iPhoneRemote) }
+            .defaultSize(width: 560, height: 580)
         Window("Local Listening Guide", id: "listening-guide") { LocalListeningGuideView(session: session, refresh: fccRefresh) }
             .defaultSize(width: 1050, height: 740)
         Window("Transmission Inbox", id: "transmission-inbox") { TransmissionInboxView(inbox: session.transmissionInbox) }
@@ -217,6 +225,9 @@ struct ReceiverView: View {
     @State private var inspectedState: RadioSnapshot?
     @State private var inspectedStateReceiverID: UInt32?
     @State private var frequency = "100.000"
+    @FocusState private var frequencyFocused: Bool
+    @State private var tuningEngine: ObjectIdentifier?
+    @State private var displayedTuning: ReceiverTuneReadout?
     @State private var rows: [[Float]] = []
     @State private var frozenWaterfall: FrozenWaterfall?
     @State private var waterfallPin: PinnedStation?
@@ -282,13 +293,15 @@ struct ReceiverView: View {
     }
 
     private enum ActivityBanner: Identifiable {
-        case sdr(ScanBand), aprs(APRSSerialActivity), kenwood(KenwoodDigitalActivity), external(String)
+        case sdr(ScanBand), aprs(APRSSerialActivity), kenwood(KenwoodDigitalActivity), external(String), phone(PhoneReceiverActivity), desk(DeskReceiverActivity)
         var id: String {
             switch self {
             case .sdr(let band): "sdr:\(band)"
             case .aprs: "usb-aprs"
             case .kenwood(let activity): activity.id.uuidString
             case .external(let name): "external:\(name)"
+            case .phone(let activity): "phone:\(activity.id)"
+            case .desk(let activity): "desk:\(activity.id)"
             }
         }
     }
@@ -297,12 +310,16 @@ struct ReceiverView: View {
         if let activity = session.usbAPRSActivity { banners.append(.aprs(activity)) }
         banners += session.kenwoodDigitalActivities.map(ActivityBanner.kenwood)
         banners += session.externalReceiverReservations.map { .external($0.name) }
+        banners += session.phoneReceiverActivities.map(ActivityBanner.phone)
+        if let activity = session.deskReceiverActivity { banners.append(.desk(activity)) }
         func isSelected(_ banner: ActivityBanner) -> Bool {
             switch banner {
             case .kenwood: usesKenwood
             case .aprs(let activity): usesKenwood && activity.kenwoodPortID != nil
             case .sdr(let band): !usesKenwood && session.assignedReceiver(for: band)?.id == viewedReceiverID
             case .external(let name): !usesKenwood && session.externalReceiver(for: name)?.id == viewedReceiverID
+            case .phone(let activity): !usesKenwood && activity.device.id == viewedReceiverID
+            case .desk(let activity): !usesKenwood && activity.device.id == viewedReceiverID
             }
         }
         return banners.sorted { isSelected($0) && !isSelected($1) }
@@ -345,6 +362,8 @@ struct ReceiverView: View {
                                 case .aprs(let activity): usbAPRSBanner(activity)
                                 case .kenwood(let activity): kenwoodDigitalBanner(activity)
                                 case .external(let name): externalReceiverBanner(name)
+                                case .phone(let activity): phoneReceiverBanner(activity)
+                                case .desk(let activity): deskReceiverBanner(activity)
                                 }
                             }
                         }.fixedSize(horizontal: false, vertical: true)
@@ -392,6 +411,7 @@ struct ReceiverView: View {
             else { session.receiverDeskOpened() }
             spaceWeatherAlerts.setOpenDashboard { [openWindow] in openWindow(id: "space-weather") }
             radio.discover()
+            refreshTuningReadout()
             if !hasOpenedReceiverSetup {
                 hasOpenedReceiverSetup = true
                 openWindow(id: "receiver-setup")
@@ -419,6 +439,7 @@ struct ReceiverView: View {
             let next = radio.snapshot()
             session.updateReceiverSelection(next.devices)
             refreshInspectedState()
+            refreshTuningReadout()
             if next.tuneEpoch != state.tuneEpoch || next.tunedFrequency != state.tunedFrequency
                 || next.mode != state.mode || (state.running && !next.running) {
                 rows.removeAll()
@@ -439,6 +460,28 @@ struct ReceiverView: View {
         inspectedState = !usesKenwood && viewedReceiverID != session.selectedDevice
             ? session.snapshot(forReceiver: viewedReceiverID) : nil
         inspectedStateReceiverID = viewedReceiverID
+    }
+
+    private func refreshTuningReadout() {
+        let engine = ObjectIdentifier(radio as AnyObject)
+        let settings = radio.settings()
+        let next = ReceiverTuneReadout(frequency: settings.frequency, mode: settings.mode, program: settings.program)
+        let changedEngine = tuningEngine != engine
+        guard changedEngine || !frequencyFocused else { return }
+        guard changedEngine || displayedTuning != next else { return }
+        if changedEngine { frequencyFocused = false }
+        tuningEngine = engine
+        displayedTuning = next
+        frequency = frequencyText(next.frequency)
+        mode = next.mode
+        hdProgram = next.program
+        inputError = nil
+    }
+
+    private struct ReceiverTuneReadout: Equatable {
+        let frequency: UInt32
+        let mode: ReceiverMode
+        let program: UInt32
     }
 
     private var sidebar: some View { ReceiverSidebar().equatable() }
@@ -563,8 +606,8 @@ struct ReceiverView: View {
                     } else {
                         Text(snapshot.running ? "Receiving in Receiver Desk" : "No active session on this receiver.")
                         Button("Use in Receiver Desk") { session.selectReceiver(viewedReceiverID) }
-                            .disabled(session.scanning || radio.snapshot().running)
-                        if session.scanning || radio.snapshot().running {
+                            .disabled(session.scanning || (radio.snapshot().running && !session.phoneSharesDesk))
+                        if session.scanning || (radio.snapshot().running && !session.phoneSharesDesk) {
                             Text("Stop the active SDR sessions before changing the desk's tuning receiver.")
                                 .font(.callout).foregroundStyle(.secondary)
                         }
@@ -634,6 +677,7 @@ struct ReceiverView: View {
                                 .padding(.leading, 5)
                         } else {
                             TextField("Frequency in MHz", text: $frequency)
+                                .focused($frequencyFocused)
                                 .labelsHidden()
                                 .accessibilityLabel("Frequency in MHz")
                                 .textFieldStyle(.roundedBorder)
@@ -891,6 +935,47 @@ struct ReceiverView: View {
         }
         .padding(9)
         .background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func deskReceiverBanner(_ activity: DeskReceiverActivity) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Label("Mac Audio · \(activity.device.name)", systemImage: activity.muted ? "speaker.slash" : "speaker.wave.2")
+                    .font(.headline)
+                Text(activity.muted ? "Muted on this Mac" : "Playing on this Mac").font(.caption)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .trailing, spacing: 3) {
+                Text("\(frequencyText(activity.frequency)) MHz").monospacedDigit()
+                Text(activity.mode.rawValue).font(.caption).foregroundStyle(.secondary)
+            }.fixedSize()
+            Label(activity.receiving ? "Receiving" : "Starting", systemImage: "circle.fill")
+                .font(.caption).foregroundStyle(activity.receiving ? Color.green : Color.orange).fixedSize()
+        }
+        .padding(9)
+        .background(.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func phoneReceiverBanner(_ activity: PhoneReceiverActivity) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Label("iPhone Remote · \(activity.device.name)", systemImage: "iphone").font(.headline)
+                Text(activity.audience).font(.caption).lineLimit(1).help(activity.audience)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .trailing, spacing: 3) {
+                Label(RemoteThroughput.label(activity.bytesPerSecond), systemImage: "arrow.up")
+                    .monospacedDigit()
+                Text("To iPhone").font(.caption).foregroundStyle(.secondary)
+            }.fixedSize().help(activity.throughputHelp)
+            VStack(alignment: .trailing, spacing: 3) {
+                Text("\(frequencyText(activity.frequency)) MHz").monospacedDigit()
+                Text(activity.mode).font(.caption).foregroundStyle(.secondary)
+            }.fixedSize()
+            Label(activity.receiving ? "Receiving" : "Starting", systemImage: "circle.fill")
+                .font(.caption).foregroundStyle(activity.receiving ? Color.green : Color.orange).fixedSize()
+        }
+        .padding(9)
+        .background(.cyan.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
     }
 
     private func usbAPRSBanner(_ activity: APRSSerialActivity) -> some View {
@@ -1379,6 +1464,8 @@ struct ReceiverView: View {
     }
 
     private func receiverPickerBar(activity: ReceiverBarActivity?) -> some View {
+        let phoneKey = usesKenwood ? "kenwood:\(kenwoodDeskActivity?.portID ?? kenwoodPortID)" : viewedReceiver.map { "sdr:\($0.identity)" }
+        let phoneLabel = phoneKey.flatMap { PhoneReceiverAudience.label(session.phoneReceiverAudiences[$0] ?? []) }
         let issue = inspectingSDR ? nil : inputError ?? session.receiverRequestError
         let external = usesKenwood ? nil : viewedExternal
         let detail: String
@@ -1411,6 +1498,10 @@ struct ReceiverView: View {
         return HStack(spacing: 10) {
             receiverSelector
             Spacer()
+            if let phoneLabel {
+                Label(phoneLabel, systemImage: "iphone")
+                    .foregroundStyle(.cyan).lineLimit(1).help(phoneLabel)
+            }
             Text(detail)
                 .foregroundStyle((usesKenwood ? kenwoodDeskActivity == nil && kenwood.problem : activity == nil && issue != nil) ? Color.orange : Color.secondary)
                 .lineLimit(1)
@@ -1432,6 +1523,8 @@ struct ReceiverView: View {
                 Text("\(frequencyText(activity.snapshot.tunedFrequency)) MHz")
                     .monospacedDigit()
                     .fixedSize()
+            } else if viewedSnapshot.running, viewedSnapshot.tunedFrequency > 0 {
+                Text("\(frequencyText(viewedSnapshot.tunedFrequency)) MHz").monospacedDigit().fixedSize()
             }
             Circle().fill(receiving ? .green : .gray).frame(width: 7, height: 7)
                 .accessibilityHidden(true)

@@ -126,13 +126,74 @@ At the bottom of Receiver Desk, **FCC and Radio News** opens two independent new
 
 ## Build
 
+The existing Xcode project now has two shared schemes: **SkywaveSDR** for the Mac and **SkywaveRemote** for iPhone/iPad (iOS 17 or later). The iOS target shares the remote protocol and native audio buffer/player with the Mac; receiver drivers and decoder runtimes stay in the Mac target.
+
 ```
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -project SkywaveSDR.xcodeproj -scheme SkywaveSDR -configuration Debug -derivedDataPath .build/Xcode build CODE_SIGNING_ALLOWED=NO
 ```
 
 Build output stays in `.build/Xcode`. The existing Package.swift builds the earlier command-line hardware probe only.
 
-Build both Apple Silicon installer editions with `Tools/package_skywave.sh --both 0.5.6 52`. This uses the staged decoder runtimes described in the script and writes the with-ATSC and without-ATSC DMGs to `.build/releases`. The packaged app and installation notes record the source commit, version, and build number. Packages target macOS 27.2 and use a local ad-hoc signature.
+Build both Apple Silicon installer editions with `Tools/package_skywave.sh --both 0.6.0 53`. This uses the staged decoder runtimes described in the script and writes the with-ATSC and without-ATSC DMGs to `.build/releases`. The packaged app and installation notes record the source commit, version, and build number. Packages target macOS 27.2 and use a local ad-hoc signature. Both editions include the iPhone remote service and bundled FT8/FT4/WSPR helpers; package checks verify the digital helper paths and run the bundled `jt9` without development library-path overrides. Installation notes include the receiving Mac's pairing, network and Kenwood setup.
+
+## iPhone companion
+
+1. Build and run the **SkywaveSDR** scheme on the Mac. In Receiver Desk’s **Workspace** sidebar, open **iPhone Remote** and enable **Enable iPhone Remote**. Remote access starts off each time Skywave launches.
+2. Select **SkywaveRemote** in the same Xcode project. In **Signing & Capabilities**, choose your Apple development team. Select your connected iPhone as the run destination and run the app. Device signing is intentionally left for your own Apple account.
+3. Keep both devices on the same local network. Allow Local Network access on each device and incoming connections on the Mac if prompted. Use the iPhone’s **top-right connection button** to select the Mac (older builds use the Connect tab). On the Mac choose **Show pairing key**, then enter or paste that key on the phone. The phone remembers it in Keychain; leave the key field blank on subsequent connections.
+4. Use **Radio → Receiver** to choose an available RTL-SDR, SDRplay or Kenwood USB receiver, tune frequency/mode, and start reception. See [IPHONE_RECEIVERS.md](IPHONE_RECEIVERS.md) for independent phone/Mac listening and phone-name status labels. Enable **Live Audio** to listen through the iPhone speaker or AirPods. The iPhone’s volume is independent of Mac volume/mute. **Stop Selected Receiver** stops that receiver; turning off Live Audio or disconnecting the phone leaves Mac reception running.
+
+Receiver selection uses the Mac’s tuning validation and receiver ownership checks. The phone and Receiver Desk can listen to different SDRs simultaneously, or share one physical stream and its tuning. The picker also supports the native Kenwood Band B USB AF path when that radio is free; APRS and other Kenwood owners remain protected. It cannot take over a listening SDR owned by a scan or another decoder. Select the SDR and antenna on the Mac; a separate spare receiver’s activity continues. HD tuning selects the main program. Live audio is mono PCM at 48 kHz, or 44.1 kHz for HD Radio. Keep Receiver Desk open and the Mac awake. Audio pauses when the iPhone app goes into the background; returning to the foreground reconnects to the same discovered Mac using its saved key. Choose Live Audio again to resume listening after a background transition or audio interruption.
+
+Bonjour discovery and TLS-PSK over TCP use Apple’s Network and Security frameworks ([PSK API](https://developer.apple.com/documentation/security/sec_protocol_options_add_pre_shared_key(_:_:_:))). Each Mac has a random 128-bit pairing key saved in Keychain. Sharing it authorizes a phone; **Reset Pairing Key** disconnects all phones and invalidates their saved keys. Keys never travel in discovery or application messages. Frames, queued audio, connection counts and handshake times are bounded. No account or cloud service is involved. Bluetooth and background audio are not included. The APRS tab shares the Mac’s existing Kenwood USB APRS/KISS session and supports reviewed single beacons; Kenwood setup stays on the Mac; the Radio tab can tune and listen to native Band B USB audio when the Kenwood is free.
+
+Build the iOS simulator app without signing:
+
+```
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -project SkywaveSDR.xcodeproj -scheme SkywaveRemote -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath .build/iPhone build CODE_SIGNING_ALLOWED=NO
+```
+
+Run local transport checks without an SDR, playing audio, or storing pairing keys:
+
+```
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swiftc -parse-as-library -module-cache-path .build/module-cache Shared/*.swift SkywaveSDR/AudioBuffer.swift Tests/RemoteCheck/main.swift -o .build/remote-check
+.build/remote-check
+```
+
+The checks cover actual encrypted loopback connections, correct/wrong pairing keys, tuning/stop/audio messages, fragmented TCP frames, invalid/oversized frames, PCM conversion and disconnect cleanup. ScanCheck’s `--iphone-audio` uses a simulated SDR to verify independent remote/decoder taps, remote playback while the Mac is muted, suppression during scans, detaching the remote without stopping decoder capture, and receiver cleanup. Pairing and live listening have also been confirmed on a physical iPhone; AirPods route changes still require a device check.
+
+The **Spectrum** tab shows the phone’s selected SDR’s RF spectrum and a 32-second waterfall. Tap either display to tune in the current mode. Frequency axes include the receiver’s tuner offset; levels are relative dBFS, not calibrated power. The Mac reuses its existing FFT and sends at most 512 quantized bins, up to five times per second, only while this tab is visible. Decoder ownership, stop, retuning and a stale connection clear the display. Older Mac/phone versions can still pair and listen; the spectrum feature is negotiated at connection time, and an older Mac is identified in the phone’s Spectrum tab.
+
+Remote audio encoding and encrypted transport now run on dedicated worker queues. A bounded FIFO preserves blocks across brief UI stalls instead of discarding a block while the UI is busy. Phone playback receives audio independently of SwiftUI and uses a 350 ms startup/jitter buffer with a two-second capacity; this adds about 200 ms of buffering compared with the original 48 kHz player. The Radio tab shows buffer depth, gap and overrun counters while listening. Tests include a deliberate 350 ms main-thread stall over real TLS and 60 seconds of repeated 200 ms delivery jitter at both 48 and 44.1 kHz. After updating both apps to the build 3 changes, the owner confirmed smooth playback on the physical iPhone.
+
+### iPhone Kenwood APRS and beacons
+
+See [IPHONE_APRS.md](IPHONE_APRS.md) for setup and the beacon workflow. The APRS tab shows a station map, last-heard positions/weather, the latest 60 packets and a received-message filter. It shares Local APRS Map’s existing TH-D74 USB connection, including normal Kenwood APRS output or KISS reception, without opening a second serial port or assigning an SDR. The session owns the USB connection, inbox and beacon controller, so the Mac APRS window can be closed while USB reception continues. Each USB connection starts a fresh phone history; stopped reception is labeled and the last history stays visible. Mac sample packets, SDR APRS and generic KISS TNC sessions are excluded.
+
+After one-time Mac KISS/port setup, the phone can **Start Kenwood APRS** and **Stop Kenwood APRS**. Startup defaults to receive-only; **Enable reviewed beacons** explicitly opts that connection into TX without sending a packet or enabling automatic acknowledgements. Repeated Start does not reopen the port or upgrade transmit access. Port ownership, setup/GPS and shutdown are checked. Stop ends the shared APRS USB session, pending messages and schedules without touching SDRs. Beacons require a transmit-enabled KISS connection and valid Mac callsign/path. The phone accepts a manually entered position or one foreground iPhone location fix. Review the exact packet returned by the Mac, then choose **Transmit Beacon Once** within 60 seconds. The reviewed packet and USB sender are fixed; settings/source/connection changes, setup, sleep, disconnect, replay and cross-phone confirmations invalidate the approval. The Mac enforces a 10-second interval between phone attempts and never retries a beacon automatically. A successful result means the frame reached the TNC, not that another station heard RF. Automatic beaconing and outgoing messages remain on the Mac. Phone GPS describes the phone’s position; review whether it is appropriate for the transmitting station.
+
+Separate APRS view and service-control capabilities preserve pairing/audio and APRS views with older app versions. Bounded snapshots are sent at most twice a second while the APRS tab is visible, with a three-second refresh to recover from transport backpressure. The existing Mac decoder/history and audio worker queues are reused. Tests cover snapshot framing, bounded data, coordinates, approval expiry/replacement/peer ownership/replay, plus the actual Mac relay with a fake USB connection (receive-only gate, exact KISS preview, messages/retained positions, traffic during review, one write, changed settings and stopped USB rejection). No physical RF transmission is performed by the checks.
+
+### iPhone Digital Modes
+
+See [IPHONE_DIGITAL.md](IPHONE_DIGITAL.md) for build 7's FT8, FT4 and WSPR reception. Connection settings move to the top-right button on every tab, freeing the bottom tab for **Digital**. Choose a free compatible SDR, mode and band, then browse its audio spectrum, waterfall, heard stations and grid map on one scrolling screen. Decoding runs in the shared Mac service and continues across tab/window changes. Phone-owned reception stops on disconnect/background; occupied Radio/Mac/decoder receivers are protected. Existing Radio audio and Kenwood APRS keep their independent allocations. An active Digital session can be observed by other phones and the Mac window.
+
+### TestFlight internal distribution
+
+See [TESTFLIGHT_SETUP.md](TESTFLIGHT_SETUP.md) for the brief walkthrough from the initial companion app to working private TestFlight distribution.
+
+The iPhone companion can also be installed through Apple’s TestFlight app using the paid Developer Program team. This installation does not require Developer Mode. The App Store Connect record is **Skywave Remote**, bundle ID `com.skywave.sdr.remote`, [Apple ID 6838005560](https://appstoreconnect.apple.com/apps/6838005560). The **Personal Testing** internal group is for the owner’s account. It automatically receives new eligible builds. Each TestFlight build is available for 90 days; upload a newer build before the current one expires.
+
+Use the **SkywaveRemote** scheme and **Product → Archive** in Xcode. In Organizer choose **Distribute App → TestFlight Internal Only**. This distribution restriction prevents that uploaded build from being used for external testing or App Store release. Creating the App Store Connect record also creates an unused App Store version page; it does not submit the app for review.
+
+For command-line uploads, increment the iOS target’s `CURRENT_PROJECT_VERSION` for each upload. The first TestFlight package is version 0.1.0, build 2. Archive with the paid team selected and then upload with the checked-in internal-only options:
+
+```
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -project SkywaveSDR.xcodeproj -scheme SkywaveRemote -configuration Release -destination 'generic/platform=iOS' -archivePath .build/TestFlight/SkywaveRemote.xcarchive archive
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -exportArchive -archivePath .build/TestFlight/SkywaveRemote.xcarchive -exportPath .build/TestFlight/Upload -exportOptionsPlist Tools/TestFlight/ExportOptions.plist -allowProvisioningUpdates
+```
+
+`Tools/TestFlight/ExportOptions.plist` pins `testFlightInternalTestingOnly` to true. It uses automatic distribution signing, includes symbols, and keeps the project’s explicit build number. The iOS icon uses the original opaque square Skywave master, which is required for Apple distribution. The iOS encryption declaration covers only the system-provided TLS and Keychain APIs; no cryptographic runtime is bundled.
 
 ## Kenwood receiver in Receiver Desk
 
@@ -375,6 +436,6 @@ HD Weather opens a window for over-the-air HERE weather images carried by some F
 
 Receiver Desk's active-radio status view includes a read-only RF capture/dial frequency, spectrum and waterfall, plus the owning stream's reported gain, antenna, sample rate and overload information. GNSS Lab and aviation data windows share native I/Q previews with the desk; aviation uses Skywave-owned sample pipes on both receiver families. Plots never open a second USB connection, and missing telemetry is labeled unavailable. Gain displays use the owning session's confirmed settings rather than another desk receiver's preferences. Kenwood APRS/KISS remains a packet view because its serial stream has no spectrum samples; AF/Detect sessions share their existing audio FFT instead.
 
-Normal tuning controls remain available for the free SDR assigned to Receiver Desk and for an unowned Kenwood. One existing SDR routing limitation remains: while another SDR session is active, viewing a free SDR that is not assigned to the desk can still require stopping the active SDR sessions before **Use in Receiver Desk** can change the assignment. Viewing a receiver never moves or interrupts an active session.
+Normal tuning controls remain available for the free SDR assigned to Receiver Desk and for an unowned Kenwood. Phone listening can now keep its SDR stream while Receiver Desk switches to a free SDR. Existing decoder/scan engine assignments still require their ownership guards; inspecting a decoder-owned receiver does not reassign it. Viewing a receiver never moves or interrupts an active session.
 
 The Kenwood ownership monitor rejects a second owner on the same USB port before control or capture starts, and keeps that port busy until restoration/close finishes. Ship tracking, Receiver Desk, Digital Modes, WSPR, NOAA, Aviation WX, APRS/KISS, GNSS, settings and GPS reads use the same ownership rules. Receiver pickers may still select a busy radio for read-only inspection.

@@ -1,0 +1,381 @@
+import Combine
+import Foundation
+import Network
+
+@MainActor
+final class IPhoneRemoteServer: ObservableObject {
+    @Published private(set) var enabled = false
+    @Published private(set) var status = "Remote access is off"
+    @Published private(set) var pairingKey = ""
+    @Published private(set) var connectedPhones: [String] = []
+    private let session: RadioSession
+    private var listener: NWListener?
+    private var timer: Task<Void, Never>?
+    private var spectrumTimer: Task<Void, Never>?
+    private var peers: [UUID: Peer] = [:]
+    private let receivers: IPhoneReceiverRouter
+    private let keyAccount = "mac-listener"
+    private static let modes = ReceiverMode.allCases.filter { $0 != .adsb && $0 != .ais }
+
+    private struct Peer {
+        let connection: RemoteConnection
+        var name: String?
+        var listening = false
+        var digitalCapable = false
+        var watchingDigital = false
+        var lastDigitalState: RemoteDigitalState?
+        var lastDigitalFrame: Date?
+        var receiverCapable = false
+        var receiverKey: String?
+        var throughput = RemoteThroughput()
+        var watchingSpectrum = false
+        var spectrumCapable = false
+        var aprsCapable = false
+        var aprsControlCapable = false
+        var watchingAPRS = false
+        var lastAPRSRevision: Int?
+        var lastAPRSAt = Date.distantPast
+        var lastSpectrumSequence: Int?
+        var lastMessage = Date()
+        var commandWindow = Date()
+        var commandCount = 0
+    }
+
+    init(session: RadioSession) { self.session = session; receivers = IPhoneReceiverRouter(session: session) }
+
+    func setEnabled(_ value: Bool) {
+        if value { start() } else { stop() }
+    }
+
+    func resetPairing() {
+        let restart = enabled
+        stop()
+        do {
+            let key = try RemotePairing.newKey()
+            try RemotePairing.save(key, account: keyAccount)
+            pairingKey = key
+            if restart { start() }
+        } catch { status = error.localizedDescription }
+    }
+
+    private func start() {
+        guard listener == nil else { return }
+        do {
+            let key = try RemotePairing.load(account: keyAccount) ?? RemotePairing.newKey()
+            try RemotePairing.save(key, account: keyAccount)
+            let listener = try NWListener(using: RemotePairing.parameters(key: key))
+            pairingKey = key
+            self.listener = listener
+            enabled = true
+            status = "Starting local network service…"
+            listener.service = NWListener.Service(name: Host.current().localizedName ?? "Skywave Mac", type: SkywaveRemote.serviceType)
+            listener.stateUpdateHandler = { [weak self, weak listener] state in
+                Task { @MainActor in
+                    guard let self, let listener, self.listener === listener else { return }
+                    switch state {
+                    case .ready: self.status = "Ready for your iPhone on the local network"
+                    case .waiting(let error): self.status = "Waiting for local network access. \(error.localizedDescription)"
+                    case .failed(let error): self.stop(); self.status = error.localizedDescription
+                    default: break
+                    }
+                }
+            }
+            listener.newConnectionHandler = { [weak self, weak listener] connection in
+                Task { @MainActor in
+                    guard let self, let listener, self.listener === listener else { connection.cancel(); return }
+                    self.accept(connection)
+                }
+            }
+            listener.start(queue: .main)
+            timer = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(500))
+                    guard !Task.isCancelled else { break }
+                    self?.tick()
+                }
+            }
+            spectrumTimer = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(200))
+                    guard !Task.isCancelled else { break }
+                    self?.broadcastSpectrum()
+                    self?.broadcastDigitalSpectrum()
+                }
+            }
+        } catch { stop(); status = error.localizedDescription }
+    }
+
+    func stop() {
+        enabled = false
+        timer?.cancel(); timer = nil
+        spectrumTimer?.cancel(); spectrumTimer = nil
+        listener?.stateUpdateHandler = nil
+        listener?.newConnectionHandler = nil
+        listener?.cancel(); listener = nil
+        let owners = Array(peers.keys)
+        let connections = peers.values.map(\.connection)
+        peers.removeAll()
+        connections.forEach { $0.close(nil) }
+        connectedPhones = []
+        session.phoneReceiverAudiences = [:]
+        session.kenwoodRemoteAPRS.cancelApprovals()
+        owners.forEach { receivers.release($0); session.digitalReception.forget($0) }
+        status = "Remote access is off"
+    }
+
+    private func accept(_ connection: NWConnection) {
+        guard peers.count < 4 else { connection.cancel(); return }
+        let peer = RemoteConnection(connection)
+        peers[peer.id] = Peer(connection: peer)
+        peer.onMessage = { [weak self, weak peer] message in
+            guard let peer else { return }
+            self?.receive(message, from: peer.id)
+        }
+        peer.onClose = { [weak self] _ in
+            self?.session.kenwoodRemoteAPRS.forget(peer.id)
+            self?.session.digitalReception.forget(peer.id)
+            self?.receivers.release(peer.id)
+            self?.peers.removeValue(forKey: peer.id)
+            self?.updatePhones()
+            self?.updateAudioTap()
+        }
+        peer.start()
+    }
+
+    private func receive(_ message: RemoteMessage, from id: UUID) {
+        guard var peer = peers[id] else { return }
+        let now = Date()
+        if now.timeIntervalSince(peer.commandWindow) > 1 { peer.commandWindow = now; peer.commandCount = 0 }
+        peer.commandCount += 1
+        guard peer.commandCount <= 40 else { peer.connection.close("Too many remote commands."); return }
+        peer.lastMessage = now
+        if peer.name == nil {
+            guard case .hello(let version, let name, let capabilities) = message, version == SkywaveRemote.version else {
+                peer.connection.close("This companion version is incompatible with the Mac."); return
+            }
+            let label = name.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+            peer.name = label.isEmpty ? "iPhone" : String(label.prefix(80))
+            peer.digitalCapable = capabilities?.contains(SkywaveRemote.digitalCapability) == true
+            peer.receiverCapable = capabilities?.contains(SkywaveRemote.receiverCapability) == true
+            peer.receiverKey = receivers.defaultKey
+            peer.spectrumCapable = capabilities?.contains(SkywaveRemote.spectrumCapability) == true
+            peer.aprsCapable = capabilities?.contains(SkywaveRemote.aprsCapability) == true
+            peer.aprsControlCapable = capabilities?.contains(SkywaveRemote.aprsControlCapability) == true
+            peers[id] = peer
+            peer.connection.send(.hello(version: SkywaveRemote.version, name: Host.current().localizedName ?? "Skywave Mac",
+                capabilities: [SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.aprsControlCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability]))
+            peer.connection.send(.status(radioStatus(peer)))
+            updatePhones()
+            updateAudioTap()
+            return
+        }
+        peers[id] = peer
+        switch message {
+        case .ping: break
+        case .watchDigital(let enabled):
+            guard peer.digitalCapable else { return }
+            peers[id]?.watchingDigital = enabled
+            peers[id]?.lastDigitalState = nil; peers[id]?.lastDigitalFrame = nil
+            broadcastDigital()
+        case .startDigital(let request):
+            guard peer.digitalCapable, peer.watchingDigital else { return }
+            do {
+                try session.digitalReception.startRemote(request, owner: id)
+                peer.connection.send(.digitalResult(.init(id: request.id, success: true, message: "Digital reception started.")))
+            } catch {
+                peer.connection.send(.digitalResult(.init(id: request.id, success: false, message: error.localizedDescription)))
+            }
+            broadcastDigital()
+        case .stopDigital(let request):
+            guard peer.digitalCapable, peer.watchingDigital else { return }
+            let allowed = session.digitalReception.canControl(id)
+            if allowed { session.digitalReception.stop() }
+            peer.connection.send(.digitalResult(.init(id: request, success: allowed,
+                message: allowed ? "Digital reception stopped." : "This session was started on the Mac or another phone. Stop it there.")))
+            broadcastDigital()
+        case .listen(let enabled):
+            if enabled {
+                do { try receivers.listen(peer.receiverKey, owner: id) }
+                catch { peer.connection.send(.failure(error.localizedDescription)); return }
+            }
+            peers[id]?.listening = enabled
+            updateAudioTap()
+        case .selectReceiver(let key):
+            guard peer.receiverCapable, key.utf8.count <= 512 else { return }
+            if let issue = receivers.issue(key) { peer.connection.send(.failure(issue)); return }
+            if peer.receiverKey != key {
+                receivers.release(id)
+                peers[id]?.receiverKey = key
+                peers[id]?.listening = false
+                peers[id]?.lastSpectrumSequence = nil
+                peers[id]?.throughput = RemoteThroughput()
+                if peer.spectrumCapable { peer.connection.send(.spectrum(nil)) }
+                updateAudioTap()
+            }
+            broadcastStatus()
+        case .watchSpectrum(let enabled):
+            guard peer.spectrumCapable else { return }
+            peers[id]?.watchingSpectrum = enabled
+            peers[id]?.lastSpectrumSequence = nil
+            broadcastSpectrum()
+        case .watchAPRS(let enabled):
+            guard peer.aprsCapable else { return }
+            peers[id]?.watchingAPRS = enabled
+            peers[id]?.lastAPRSRevision = nil
+            if !enabled { session.kenwoodRemoteAPRS.forget(id) }
+            broadcastAPRS()
+        case .prepareBeacon(let draft):
+            guard peer.aprsCapable, peer.watchingAPRS else { return }
+            do { peer.connection.send(.beaconPreview(try session.kenwoodRemoteAPRS.prepare(draft, owner: id))) }
+            catch { peer.connection.send(.beaconResult(RemoteBeaconResult(id: draft.id, message: error.localizedDescription))) }
+        case .setAPRSService(let request, let running, let allowTransmit):
+            guard peer.aprsControlCapable, peer.watchingAPRS else { return }
+            let result: String
+            do { result = try session.kenwoodRemoteAPRS.setRemoteRunning(running, allowTransmit: allowTransmit) }
+            catch { result = error.localizedDescription }
+            peer.connection.send(.aprsServiceResult(RemoteBeaconResult(id: request, message: result)))
+            broadcastAPRS()
+        case .sendBeacon(let token):
+            guard peer.aprsCapable, peer.watchingAPRS else { return }
+            Task { [weak self, weak connection = peer.connection] in
+                guard let self, let connection, peers[id]?.connection === connection else { return }
+                let result = await session.kenwoodRemoteAPRS.send(token: token, owner: id)
+                if peers[id]?.connection === connection { connection.send(.beaconResult(result)) }
+                broadcastAPRS()
+            }
+        case .tune(let frequency, let rawMode):
+            Task { [weak self, weak connection = peer.connection] in
+                guard let self, let connection, peers[id]?.receiverKey == peer.receiverKey,
+                      peers[id]?.connection === connection else { return }
+                do { try await receivers.tune(peer.receiverKey, owner: id, frequency: frequency, mode: rawMode) }
+                catch { connection.send(.failure(error.localizedDescription)) }
+                broadcastStatus(); updateAudioTap()
+            }
+        case .stop:
+            if let issue = receivers.issue(peer.receiverKey) { peer.connection.send(.failure(issue)); return }
+            receivers.stop(peer.receiverKey)
+            broadcastStatus()
+        default: peer.connection.close("Unexpected remote message.")
+        }
+    }
+
+    private func radioStatus(_ peer: Peer) -> RemoteRadioStatus {
+        let key = peer.receiverKey
+        let snapshot = receivers.snapshot(key)
+        let settings = receivers.settings(key)
+        let range = receivers.range(key)
+        let modes = receivers.modes(key)
+        let pins = session.pinnedStations.filter { modes.contains($0.mode.rawValue) }
+        let issue = receivers.issue(key)
+        var choices = receivers.choices()
+        if let key, !choices.contains(where: { $0.id == key }) {
+            if choices.count >= 40 { choices.removeLast() }
+            choices.append(RemoteReceiverChoice(id: key, name: "Disconnected receiver", kind: "unavailable", available: false,
+                detail: "Reconnect this receiver or choose another one."))
+        }
+        let choice = choices.first { $0.id == key }
+        return RemoteRadioStatus(receiver: choice?.name ?? "Receiver unavailable",
+            detail: String((issue ?? snapshot.status).prefix(512)), running: snapshot.running,
+            receiving: snapshot.receiving && snapshot.tunedFrequency == settings.frequency,
+            canControl: issue == nil, frequency: settings.frequency, mode: settings.mode,
+            minimumFrequency: range.lowerBound, maximumFrequency: range.upperBound,
+            step: ReceiverMode(rawValue: settings.mode).map { session.deskStep(for: $0) } ?? 5_000,
+            modes: modes, profile: String((session.activeProfile?.name ?? "My Pins").prefix(160)),
+            pinCount: pins.count, pins: pins.prefix(200).map {
+                RemotePin(frequency: $0.frequency, mode: $0.mode.rawValue, name: String($0.name.prefix(160)))
+            }, receivers: peer.receiverCapable ? choices : nil, selectedReceiverID: peer.receiverCapable ? key : nil)
+    }
+
+    private func tick() {
+        receivers.releaseStoppedSDRs()
+        for id in Array(peers.keys) where peers[id]?.receiverKey == nil { peers[id]?.receiverKey = receivers.defaultKey }
+        for peer in Array(peers.values) where Date().timeIntervalSince(peer.lastMessage) > (peer.name == nil ? 10 : 15) {
+            peer.connection.close("The iPhone stopped responding.")
+        }
+        broadcastStatus()
+        broadcastAPRS()
+        broadcastDigital()
+        updateAudioTap()
+    }
+
+    private func broadcastStatus() {
+        guard peers.values.contains(where: { $0.name != nil }) else { return }
+        for peer in Array(peers.values) where peer.name != nil { peer.connection.send(.status(radioStatus(peer))) }
+    }
+
+    private func broadcastDigital() {
+        for (id, peer) in peers where peer.digitalCapable && peer.watchingDigital && peer.name != nil {
+            let state = session.digitalReception.remoteState(for: id)
+            guard state != peer.lastDigitalState else { continue }
+            if peer.connection.send(.digital(state), droppingIfBusy: true) { peers[id]?.lastDigitalState = state }
+        }
+    }
+
+    private func broadcastDigitalSpectrum() {
+        guard peers.values.contains(where: { $0.digitalCapable && $0.watchingDigital }) else { return }
+        let frame = session.digitalReception.remoteSpectrum()
+        for (id, peer) in peers where peer.digitalCapable && peer.watchingDigital && peer.name != nil {
+            guard peer.lastDigitalFrame != frame?.end || (frame == nil && peer.lastDigitalFrame != nil) else { continue }
+            if peer.connection.send(.digitalSpectrum(frame), droppingIfBusy: true) { peers[id]?.lastDigitalFrame = frame?.end }
+        }
+    }
+
+    private func updatePhones() { connectedPhones = peers.values.compactMap(\.name).sorted() }
+
+    private func broadcastAPRS() {
+        let watchers = peers.filter { $0.value.name != nil && $0.value.watchingAPRS }
+        guard !watchers.isEmpty else { return }
+        let snapshot = session.kenwoodRemoteAPRS.snapshot()
+        for (id, peer) in watchers where peer.lastAPRSRevision != snapshot.revision || Date().timeIntervalSince(peer.lastAPRSAt) > 3 {
+            if peer.connection.send(.aprs(snapshot), droppingIfBusy: true) {
+                peers[id]?.lastAPRSRevision = snapshot.revision
+                peers[id]?.lastAPRSAt = .now
+            }
+        }
+    }
+
+    private func broadcastSpectrum() {
+        let watchers = peers.filter { $0.value.name != nil && $0.value.watchingSpectrum }
+        guard !watchers.isEmpty else { return }
+        for (id, peer) in watchers {
+            let snapshot = receivers.snapshot(peer.receiverKey)
+            let settings = receivers.settings(peer.receiverKey)
+            let available = receivers.device(peer.receiverKey) != nil && receivers.issue(peer.receiverKey) == nil
+            && snapshot.receiving && snapshot.tunedFrequency == settings.frequency
+            let sequence = available ? snapshot.frame : -1
+            guard peer.lastSpectrumSequence != sequence else { continue }
+            let bins = snapshot.activitySpectrum.isEmpty ? snapshot.spectrum : snapshot.activitySpectrum
+            let span: Double
+            switch snapshot.mode {
+            case .broadcastFM, .hdRadio: span = Double(snapshot.inputRate)
+            case .broadcastAM: span = 300_000
+            case .amateurUSB, .amateurLSB, .aviationHF: span = 48_000
+            case .cbAM, .amateurAM: span = 100_000
+            default: span = 250_000
+            }
+            let frame = available ? RemoteSpectrumFrame.make(bins: bins, frequency: snapshot.tunedFrequency,
+            mode: snapshot.mode.rawValue, sequence: snapshot.frame, sampleRate: snapshot.inputRate,
+            offset: snapshot.tunerOffset, span: span) : nil
+            if peer.connection.send(.spectrum(frame), droppingIfBusy: true) {
+                peers[id]?.lastSpectrumSequence = sequence
+            }
+        }
+    }
+    private func updateAudioTap() {
+        var recipients: [String: [RemoteConnection]] = [:]
+        var audience: [String: [PhoneReceiverAudience]] = [:]
+        for id in Array(peers.keys) {
+            guard var peer = peers[id], let name = peer.name else { continue }
+            let rate = peer.throughput.sample(totalBytes: peer.connection.transmittedByteCount)
+            peers[id] = peer
+            if let key = peer.receiverKey {
+                if peer.listening { recipients[key, default: []].append(peer.connection) }
+                let active = receivers.snapshot(key).receiving && (peer.listening || (peer.watchingSpectrum && receivers.device(key) != nil))
+                audience[key, default: []].append(PhoneReceiverAudience(id: peer.connection.id, name: name, streaming: active, bytesPerSecond: rate))
+            }
+        }
+        audience = audience.mapValues { $0.sorted { $0.id.uuidString < $1.id.uuidString } }
+        if session.phoneReceiverAudiences != audience { session.phoneReceiverAudiences = audience }
+        receivers.updateAudio(recipients)
+    }
+}

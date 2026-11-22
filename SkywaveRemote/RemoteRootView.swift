@@ -1,0 +1,238 @@
+import SwiftUI
+import UIKit
+
+struct RemoteRootView: View {
+    @ObservedObject var client: RemoteClient
+    @State private var tab = 1
+    @State private var showingConnection = false
+    @State private var presentedConnection = false
+    @State private var pairingMac: RemoteMac?
+    @State private var pairingKey = ""
+    @AppStorage("remotePhoneName") private var phoneName = UIDevice.current.name
+    var body: some View {
+        TabView(selection: $tab) {
+            screen("Radio") { RemoteRadioView(client: client) }
+                .tabItem { Label("Radio", systemImage: "antenna.radiowaves.left.and.right") }.tag(1)
+            screen("Spectrum") { RemoteSpectrumView(client: client) }
+                .tabItem { Label("Spectrum", systemImage: "waveform.path") }.tag(2)
+            screen("Digital") { RemoteDigitalView(client: client) }
+                .tabItem { Label("Digital", systemImage: "waveform.path.ecg") }.tag(4)
+            screen("Kenwood APRS") { RemoteAPRSView(client: client) }
+                .tabItem { Label("APRS", systemImage: "map") }.tag(3)
+        }
+        .tint(.cyan)
+        .onAppear {
+            if !presentedConnection {
+                presentedConnection = true
+                showingConnection = !client.connected
+            }
+        }
+        .onChange(of: client.connected) { _, connected in
+            if connected { showingConnection = false; pairingMac = nil }
+        }
+        .sheet(isPresented: $showingConnection) {
+            NavigationStack {
+                connectionView.navigationTitle("Connection")
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showingConnection = false } } }
+            }
+            .sheet(item: $pairingMac) { mac in pairingView(mac) }
+        }
+        .alert("Skywave Remote", isPresented: Binding(get: { client.problem != nil }, set: { if !$0 { client.problem = nil } })) {
+            Button("OK") { client.problem = nil }
+        } message: { Text(client.problem ?? "") }
+    }
+
+    private func screen<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        NavigationStack {
+            content().navigationTitle(title)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { showingConnection = true } label: {
+                            Label(client.connected ? "Connected" : client.connecting ? "Connecting" : "Connect",
+                                  systemImage: client.connected ? "wifi" : "wifi.slash")
+                                .font(.caption).foregroundStyle(client.connected ? .cyan : .secondary)
+                                .labelStyle(.titleAndIcon)
+                        }
+                        .accessibilityLabel(client.connectionStatus + ". Connection settings")
+                    }
+                }
+        }
+    }
+
+    private func pairingView(_ mac: RemoteMac) -> some View {
+            NavigationStack {
+                Form {
+                    Section("Connect to \(mac.name)") {
+                        Text("On the Mac, open iPhone Remote in Skywave and turn on remote access. Choose Show pairing key, then enter or paste it here.")
+                        TextField("Pairing key (leave blank if saved)", text: $pairingKey)
+                            .textInputAutocapitalization(.characters).autocorrectionDisabled()
+                            .font(.system(.body, design: .monospaced))
+                            .accessibilityLabel("Pairing key")
+                        Button("Connect") {
+                            client.connect(to: mac, key: pairingKey)
+                            pairingKey = ""; pairingMac = nil
+                        }.buttonStyle(.borderedProminent)
+                    }
+                    Section {
+                        Button("Forget Saved Pairing", role: .destructive) { client.forget(mac) }
+                        Text("Pairing allows this phone to control the listening SDR, receive audio and Kenwood APRS, and request reviewed beacons when KISS transmit is enabled on the Mac. The key is saved in this phone’s Keychain after connecting.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                .navigationTitle("Pair with Mac")
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { pairingKey = ""; pairingMac = nil } } }
+            }
+    }
+
+    private var connectionView: some View {
+        List {
+            Section("This iPhone") {
+                TextField("Name shown on Mac", text: $phoneName).autocorrectionDisabled()
+                Text("Receiver Desk uses this name to identify this phone. Name changes take effect when you reconnect.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
+                Label(client.connectionStatus, systemImage: client.connected ? "checkmark.circle.fill" : "wifi")
+                if client.connecting { ProgressView() }
+                if client.connected || client.connecting {
+                    Button("Disconnect", role: .destructive) { client.disconnect() }
+                }
+            }
+            Section("Macs on your network") {
+                ForEach(client.macs) { mac in
+                    Button { pairingKey = ""; pairingMac = mac } label: {
+                        Label(mac.name, systemImage: "desktopcomputer")
+                    }.disabled(client.connecting)
+                }
+                if client.macs.isEmpty {
+                    Text("Enable iPhone Remote in Skywave on your Mac. Both devices need the same local network, with Local Network access allowed for Skywave.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Section {
+                Text("The Mac runs the radios. Your iPhone provides tuning, pinned stations and live audio through its speaker or AirPods. Audio pauses when this app goes into the background.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+private struct RemoteRadioView: View {
+    @ObservedObject var client: RemoteClient
+    @State private var frequency = ""
+    @State private var mode = "Broadcast FM"
+    @State private var inputProblem: String?
+    @FocusState private var editingFrequency: Bool
+
+    var body: some View {
+        Group {
+            if let radio = client.radio, client.connected {
+                Form {
+                    Section {
+                        if let receivers = radio.receivers, let selected = radio.selectedReceiverID {
+                            Picker("Receiver", selection: Binding(get: { selected }, set: client.selectReceiver)) {
+                                ForEach(receivers) { receiver in
+                                    Text(receiver.available ? receiver.name : "\(receiver.name) · Unavailable")
+                                        .tag(receiver.id).disabled(!receiver.available)
+                                }
+                            }
+                            ForEach(receivers.filter { !$0.available }) { receiver in
+                                Text("\(receiver.name): \(receiver.detail)").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        Label(radio.receiver, systemImage: "antenna.radiowaves.left.and.right")
+                            .font(.headline)
+                        Text(String(format: "%.6f MHz", Double(radio.frequency) / 1_000_000))
+                            .font(.system(.title2, design: .monospaced).bold())
+                            .minimumScaleFactor(0.65).lineLimit(1)
+                        Label(radio.receiving ? "Receiving" : radio.running ? "Starting" : "Stopped",
+                              systemImage: radio.receiving ? "circle.fill" : "circle")
+                            .foregroundStyle(radio.receiving ? .green : .secondary)
+                        Text(radio.detail).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Section("Tune") {
+                        TextField("Frequency in MHz", text: $frequency)
+                            .keyboardType(.decimalPad).focused($editingFrequency)
+                            .accessibilityLabel("Frequency in megahertz")
+                        Picker("Mode", selection: $mode) {
+                            ForEach(radio.modes, id: \.self) { Text($0).tag($0) }
+                        }
+                        Button(radio.running ? "Tune" : "Start Receiver") { tune(radio) }
+                            .buttonStyle(.borderedProminent)
+                        HStack {
+                            Button { step(-1, radio) } label: { Label("Down", systemImage: "minus") }
+                            Spacer()
+                            Text("\(radio.step.formatted()) Hz").font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            Button { step(1, radio) } label: { Label("Up", systemImage: "plus") }
+                        }.buttonStyle(.bordered)
+                        if let inputProblem { Text(inputProblem).foregroundStyle(.red).font(.footnote) }
+                    }.disabled(!radio.canControl)
+                    Section("Listen on iPhone") {
+                        Toggle("Live Audio", isOn: Binding(get: { client.listening }, set: client.setListening))
+                            .disabled(!radio.running || !radio.canControl)
+                        Text("Use the iPhone’s volume buttons to adjust listening volume. Mac volume and mute are separate.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        if client.listening {
+                            Text(client.audioDiagnostics).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                        Button("Stop Selected Receiver", role: .destructive) { client.stopRadio() }
+                            .disabled(!radio.running || !radio.canControl)
+                    }
+                    Section("Pins · \(radio.profile)") {
+                        ForEach(radio.pins) { pin in
+                            Button {
+                                frequency = text(pin.frequency); mode = pin.mode
+                                editingFrequency = false
+                                client.tune(frequency: pin.frequency, mode: pin.mode)
+                            } label: {
+                                VStack(alignment: .leading) {
+                                    Text(pin.name)
+                                    Text("\(text(pin.frequency)) MHz · \(pin.mode)").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }.disabled(!radio.canControl)
+                        }
+                        if radio.pins.isEmpty { Text("Pin stations on the Mac to see them here.").foregroundStyle(.secondary) }
+                        if radio.pinCount > radio.pins.count {
+                            Text("Showing the first \(radio.pins.count) of \(radio.pinCount) pins. Select another profile on the Mac to browse its stations.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .onAppear { sync(radio) }
+                .onChange(of: radio.frequency) { _, _ in if !editingFrequency { sync(radio) } }
+                .onChange(of: radio.mode) { _, _ in if !editingFrequency { sync(radio) } }
+                .onChange(of: radio.selectedReceiverID) { _, _ in editingFrequency = false; sync(radio) }
+                .toolbar {
+                    ToolbarItemGroup(placement: .keyboard) {
+                        Spacer()
+                        Button("Done") { editingFrequency = false }
+                    }
+                }
+            } else {
+                ContentUnavailableView("Connect to your Mac", systemImage: "desktopcomputer",
+                    description: Text("Use the connection button at the top right to choose your Mac."))
+            }
+        }
+    }
+
+    private func text(_ hz: UInt32) -> String { String(format: "%.6f", Double(hz) / 1_000_000) }
+    private func sync(_ radio: RemoteRadioStatus) { frequency = text(radio.frequency); mode = radio.mode }
+    private func tune(_ radio: RemoteRadioStatus) {
+        let input = frequency.replacingOccurrences(of: ",", with: ".")
+        guard let mhz = Double(input), mhz.isFinite,
+              (Double(radio.minimumFrequency)...Double(radio.maximumFrequency)).contains(mhz * 1_000_000) else {
+            inputProblem = "Enter a frequency from \(text(radio.minimumFrequency)) to \(text(radio.maximumFrequency)) MHz."
+            return
+        }
+        inputProblem = nil; editingFrequency = false
+        client.tune(frequency: UInt32((mhz * 1_000_000).rounded()), mode: mode)
+    }
+    private func step(_ direction: Int, _ radio: RemoteRadioStatus) {
+        let next = Int64(radio.frequency) + Int64(direction) * Int64(radio.step)
+        guard next >= radio.minimumFrequency, next <= radio.maximumFrequency else { return }
+        frequency = text(UInt32(next)); mode = radio.mode
+        inputProblem = nil; editingFrequency = false
+        client.tune(frequency: UInt32(next), mode: mode)
+    }
+}

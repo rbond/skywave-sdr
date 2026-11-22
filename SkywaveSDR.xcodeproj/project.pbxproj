@@ -10,6 +10,8 @@
 		B00000000000000000000010 /* Vendor/receiver-runtime/librtlsdr.0.dylib in Embed receiver runtime */ = {isa = PBXBuildFile; fileRef = B00000000000000000000020 /* Vendor/receiver-runtime/librtlsdr.0.dylib */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 		B00000000000000000000011 /* Vendor/receiver-runtime/libusb-1.0.0.dylib in Embed receiver runtime */ = {isa = PBXBuildFile; fileRef = B00000000000000000000021 /* Vendor/receiver-runtime/libusb-1.0.0.dylib */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 		B00000000000000000000012 /* Vendor/receiver-runtime/libskywavehd.dylib in Embed receiver runtime */ = {isa = PBXBuildFile; fileRef = B00000000000000000000022 /* Vendor/receiver-runtime/libskywavehd.dylib */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
+		C00000000000000000000010 /* SkywaveSDR/AudioBuffer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000020 /* SkywaveSDR/AudioBuffer.swift */; };
+		C00000000000000000000011 /* SkywaveSDR/RadioAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000021 /* SkywaveSDR/RadioAudio.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -33,6 +35,9 @@
 		B00000000000000000000020 /* Vendor/receiver-runtime/librtlsdr.0.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; path = "Vendor/receiver-runtime/librtlsdr.0.dylib"; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000021 /* Vendor/receiver-runtime/libusb-1.0.0.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; path = "Vendor/receiver-runtime/libusb-1.0.0.dylib"; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000022 /* Vendor/receiver-runtime/libskywavehd.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; path = "Vendor/receiver-runtime/libskywavehd.dylib"; sourceTree = SOURCE_ROOT; };
+		C00000000000000000000006 /* SkywaveRemote.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SkywaveRemote.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		C00000000000000000000020 /* SkywaveSDR/AudioBuffer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkywaveSDR/AudioBuffer.swift; sourceTree = SOURCE_ROOT; };
+		C00000000000000000000021 /* SkywaveSDR/RadioAudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkywaveSDR/RadioAudio.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -47,6 +52,8 @@
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		A00000000000000000000003 /* SkywaveSDR */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (B00000000000000000000024 /* PBXFileSystemSynchronizedBuildFileExceptionSet */, ); explicitFileTypes = {}; explicitFolders = (); path = SkywaveSDR; sourceTree = "<group>"; };
+		C00000000000000000000003 /* SkywaveRemote */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = SkywaveRemote; sourceTree = "<group>"; };
+		C00000000000000000000004 /* Shared */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Shared; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXGroup section */
@@ -54,8 +61,11 @@
 			isa = PBXGroup;
 			children = (
 				A00000000000000000000003 /* SkywaveSDR */,
+				C00000000000000000000003 /* SkywaveRemote */,
+				C00000000000000000000004 /* Shared */,
 				B00000000000000000000023 /* Receiver Runtime */,
 				A00000000000000000000004 /* Products */,
+				AFC34D5C30B33E87003D3B22 /* Recovered References */,
 			);
 			sourceTree = "<group>";
 		};
@@ -63,8 +73,18 @@
 			isa = PBXGroup;
 			children = (
 				A00000000000000000000006 /* SkywaveSDR.app */,
+				C00000000000000000000006 /* SkywaveRemote.app */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		AFC34D5C30B33E87003D3B22 /* Recovered References */ = {
+			isa = PBXGroup;
+			children = (
+				C00000000000000000000020 /* SkywaveSDR/AudioBuffer.swift */,
+				C00000000000000000000021 /* SkywaveSDR/RadioAudio.swift */,
+			);
+			name = "Recovered References";
 			sourceTree = "<group>";
 		};
 		B00000000000000000000023 /* Receiver Runtime */ = {
@@ -95,10 +115,31 @@
 			);
 			fileSystemSynchronizedGroups = (
 				A00000000000000000000003 /* SkywaveSDR */,
+				C00000000000000000000004 /* Shared */,
 			);
 			name = SkywaveSDR;
 			productName = SkywaveSDR;
 			productReference = A00000000000000000000006 /* SkywaveSDR.app */;
+			productType = "com.apple.product-type.application";
+		};
+		C00000000000000000000005 /* SkywaveRemote */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C00000000000000000000009 /* Build configuration list for PBXNativeTarget "SkywaveRemote" */;
+			buildPhases = (
+				C00000000000000000000007 /* Sources */,
+				C00000000000000000000008 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				C00000000000000000000003 /* SkywaveRemote */,
+				C00000000000000000000004 /* Shared */,
+			);
+			name = SkywaveRemote;
+			productName = SkywaveRemote;
+			productReference = C00000000000000000000006 /* SkywaveRemote.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -124,12 +165,20 @@
 			projectRoot = "";
 			targets = (
 				A00000000000000000000005 /* SkywaveSDR */,
+				C00000000000000000000005 /* SkywaveRemote */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
 		B00000000000000000000003 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C00000000000000000000008 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -162,6 +211,15 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C00000000000000000000007 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C00000000000000000000010 /* SkywaveSDR/AudioBuffer.swift in Sources */,
+				C00000000000000000000011 /* SkywaveSDR/RadioAudio.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -310,6 +368,63 @@
 			};
 			name = Release;
 		};
+		C00000000000000000000012 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 7;
+				DEVELOPMENT_TEAM = 44R8K53EEV;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = SkywaveRemoteInfo.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Skywave Remote";
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.skywave.sdr.remote;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		C00000000000000000000013 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 7;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = 44R8K53EEV;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = SkywaveRemoteInfo.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Skywave Remote";
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.skywave.sdr.remote;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -327,6 +442,15 @@
 			buildConfigurations = (
 				A00000000000000000000012 /* Debug */,
 				A00000000000000000000013 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		C00000000000000000000009 /* Build configuration list for PBXNativeTarget "SkywaveRemote" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C00000000000000000000012 /* Debug */,
+				C00000000000000000000013 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

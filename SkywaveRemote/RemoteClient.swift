@@ -1,0 +1,382 @@
+import AVFoundation
+import Combine
+import Foundation
+import Network
+import UIKit
+
+struct RemoteMac: Identifiable {
+    let endpoint: NWEndpoint
+    let name: String
+    let account: String
+    var id: String { account }
+    init?(endpoint: NWEndpoint) {
+        guard case .service(let name, let type, let domain, _) = endpoint else { return nil }
+        self.endpoint = endpoint
+        self.name = name
+        account = "iphone:\(name):\(type):\(domain)"
+    }
+}
+
+@MainActor
+final class RemoteClient: ObservableObject {
+    @Published private(set) var macs: [RemoteMac] = []
+    @Published private(set) var connectionStatus = "Looking for Skywave on your network…"
+    @Published private(set) var radio: RemoteRadioStatus?
+    @Published private(set) var connected = false
+    @Published private(set) var connecting = false
+    @Published private(set) var listening = false
+    @Published private(set) var spectrumSupported = false
+    @Published private(set) var audioDiagnostics = ""
+    let spectrum = RemoteSpectrumModel()
+    let aprs = RemoteAPRSModel()
+    let digital = RemoteDigitalModel()
+    @Published private(set) var digitalSupported = false
+    private var digitalVisible = false
+    private var digitalTimeout: Task<Void, Never>?
+    private var lastDigitalFrame = Date.distantPast
+    @Published private(set) var aprsSupported = false
+    @Published private(set) var aprsControlSupported = false
+    @Published private(set) var receiverSelectionSupported = false
+    private var aprsServiceTimeout: Task<Void, Never>?
+    private var aprsVisible = false
+    private var beaconTimeout: Task<Void, Never>?
+    @Published var problem: String?
+    private var browser: NWBrowser?
+    private var connection: RemoteConnection?
+    private var timer: Task<Void, Never>?
+    private let playback = RemoteAudioPlayback()
+    private var spectrumVisible = false
+    private var lastSpectrum = Date.distantPast
+    private var lastStatus = Date()
+    private var selectedMac: RemoteMac?
+    private var resumeMac: RemoteMac?
+    private var pendingKey: String?
+    private var observers: Set<AnyCancellable> = []
+
+    init() {
+        playback.onFailure = { [weak self] reason in
+            Task { @MainActor in
+                self?.setListening(false)
+                self?.problem = "Audio stopped. \(reason)"
+            }
+        }
+        NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
+            .receive(on: DispatchQueue.main).sink { [weak self] _ in
+                self?.setListening(false)
+            }.store(in: &observers)
+        NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
+            .receive(on: DispatchQueue.main).sink { [weak self] note in
+                let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+                if reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
+                    self?.setListening(false)
+                }
+            }.store(in: &observers)
+    }
+
+    func activate() {
+        guard browser == nil else { return }
+        let parameters = NWParameters.tcp
+        parameters.prohibitedInterfaceTypes = [.cellular]
+        let browser = NWBrowser(for: .bonjour(type: SkywaveRemote.serviceType, domain: nil), using: parameters)
+        self.browser = browser
+        browser.stateUpdateHandler = { [weak self, weak browser] state in
+            Task { @MainActor in
+                guard let self, let browser, self.browser === browser else { return }
+                switch state {
+                case .failed(let error), .waiting(let error):
+                    self.connectionStatus = "Discovery needs Local Network access. \(error.localizedDescription)"
+                case .ready:
+                    if !self.connected && !self.connecting { self.connectionStatus = "Choose a Mac to connect" }
+                default: break
+                }
+            }
+        }
+        browser.browseResultsChangedHandler = { [weak self, weak browser] results, _ in
+            Task { @MainActor in
+                guard let self, let browser, self.browser === browser else { return }
+                self.macs = results.compactMap { RemoteMac(endpoint: $0.endpoint) }.sorted { $0.name < $1.name }
+                if let resume = self.resumeMac, let mac = self.macs.first(where: { $0.id == resume.id }) {
+                    self.resumeMac = nil
+                    self.connect(to: mac, key: "")
+                }
+            }
+        }
+        browser.start(queue: .main)
+    }
+
+    func suspend() {
+        let resume = connected ? selectedMac : nil
+        disconnect()
+        resumeMac = resume
+        browser?.cancel(); browser = nil
+        macs = []
+    }
+
+    func connect(to mac: RemoteMac, key enteredKey: String) {
+        disconnect()
+        do {
+            let key: String
+            if enteredKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                guard let saved = try RemotePairing.load(account: mac.account) else { throw RemoteError.invalidKey }
+                key = saved
+            } else { key = try RemotePairing.normalize(enteredKey) }
+            selectedMac = mac
+            pendingKey = key
+            let peer = RemoteConnection(NWConnection(to: mac.endpoint, using: try RemotePairing.parameters(key: key)))
+            connection = peer
+            connecting = true
+            connectionStatus = "Connecting to \(mac.name)…"
+            peer.onReady = { [weak peer] in
+                let label = (UserDefaults.standard.string(forKey: "remotePhoneName") ?? UIDevice.current.name).trimmingCharacters(in: .whitespacesAndNewlines)
+                peer?.send(.hello(version: SkywaveRemote.version, name: label.isEmpty ? "iPhone" : String(label.prefix(80)),
+                    capabilities: [SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.aprsControlCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability]))
+            }
+            peer.setAudioReceiver { [playback] chunk in playback.receive(chunk) }
+            peer.onMessage = { [weak self] message in self?.receive(message) }
+            peer.onClose = { [weak self] reason in
+                guard let self else { return }
+                disconnect()
+                if let reason { problem = reason; connectionStatus = reason }
+            }
+            lastStatus = Date()
+            peer.start()
+            timer = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(2))
+                    guard !Task.isCancelled, let self else { break }
+                    if Date().timeIntervalSince(lastStatus) > 12 {
+                        connection?.close("The Mac stopped responding. Keep Skywave open and the Mac awake.")
+                        break
+                    }
+                    connection?.send(.ping)
+                    if Date().timeIntervalSince(lastSpectrum) > 3 { spectrum.clear() }
+                    if Date().timeIntervalSince(lastDigitalFrame) > 3 { digital.signal.clear() }
+                }
+            }
+        } catch { problem = error.localizedDescription; connectionStatus = error.localizedDescription }
+    }
+
+    func disconnect() {
+        timer?.cancel(); timer = nil
+        setListening(false)
+        connection?.onClose = nil
+        connection?.close(nil); connection = nil
+        connected = false; connecting = false; radio = nil; pendingKey = nil
+        spectrumSupported = false; spectrum.clear()
+        beaconTimeout?.cancel(); beaconTimeout = nil
+        aprsSupported = false; aprs.clear()
+        aprsControlSupported = false; aprsServiceTimeout?.cancel(); aprsServiceTimeout = nil
+        receiverSelectionSupported = false
+        digitalSupported = false; digital.clear(); digitalTimeout?.cancel(); digitalTimeout = nil
+        resumeMac = nil
+        connectionStatus = "Choose a Mac to connect"
+    }
+
+    func forget(_ mac: RemoteMac) {
+        if selectedMac?.id == mac.id { disconnect() }
+        do { try RemotePairing.forget(account: mac.account) }
+        catch { problem = error.localizedDescription }
+    }
+
+    func tune(frequency: UInt32, mode: String) {
+        guard connected, radio?.canControl == true else { return }
+        resetPlayback()
+        connection?.send(.tune(frequency: frequency, mode: mode))
+    }
+
+    func selectReceiver(_ id: String) {
+        guard connected, receiverSelectionSupported, radio?.receivers?.contains(where: { $0.id == id && $0.available }) == true,
+              radio?.selectedReceiverID != id else { return }
+        setListening(false); spectrum.clear(); resetPlayback()
+        connection?.send(.selectReceiver(id))
+    }
+
+    func stopRadio() {
+        guard connected, radio?.canControl == true else { return }
+        setListening(false)
+        connection?.send(.stop)
+    }
+
+    func setListening(_ value: Bool) {
+        if value {
+            guard connected, radio?.running == true, radio?.canControl == true else { return }
+            do {
+                let session = AVAudioSession.sharedInstance()
+                try session.setCategory(.playback, mode: .default)
+                try session.setActive(true)
+                listening = true
+                playback.setActive(true)
+                connection?.send(.listen(true))
+            } catch { problem = "Couldn’t start iPhone audio. \(error.localizedDescription)" }
+        } else {
+            if listening { connection?.send(.listen(false)) }
+            listening = false
+            playback.setActive(false)
+            audioDiagnostics = ""
+            resetPlayback()
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+    }
+
+    private func resetPlayback() { playback.reset() }
+
+    func setSpectrumVisible(_ value: Bool) {
+        spectrumVisible = value
+        if connected, spectrumSupported { connection?.send(.watchSpectrum(value)) }
+        if !value { spectrum.clear() }
+    }
+
+    func setDigitalVisible(_ value: Bool) {
+        digitalVisible = value
+        if connected, digitalSupported { connection?.send(.watchDigital(value)) }
+        if !value { digital.signal.clear() }
+    }
+
+    func startDigital(receiver: String?, mode: RemoteDigitalMode, frequency: UInt32) {
+        guard connected, digitalSupported, digitalVisible, digital.pending == nil else { return }
+        let request = RemoteDigitalRequest(id: UUID(), receiverID: receiver, mode: mode, frequency: frequency)
+        guard request.valid else { return }
+        digital.begin(request.id)
+        connection?.send(.startDigital(request))
+        startDigitalTimeout()
+    }
+
+    func stopDigital() {
+        guard connected, digitalSupported, digitalVisible, digital.pending == nil, digital.state?.canControl == true else { return }
+        let id = UUID(); digital.begin(id); connection?.send(.stopDigital(id)); startDigitalTimeout()
+    }
+
+    private func startDigitalTimeout() {
+        digitalTimeout?.cancel()
+        digitalTimeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(15))
+            guard !Task.isCancelled else { return }
+            self?.digital.timedOut()
+        }
+    }
+
+    func setAPRSVisible(_ value: Bool) {
+        aprsVisible = value
+        if connected, aprsSupported { connection?.send(.watchAPRS(value)) }
+        if !value {
+            beaconTimeout?.cancel(); beaconTimeout = nil
+            aprsServiceTimeout?.cancel(); aprsServiceTimeout = nil; aprs.clear()
+        }
+    }
+
+    func setAPRSService(running: Bool, allowTransmit: Bool) {
+        guard connected, aprsControlSupported, aprsVisible, !aprs.serviceBusy, !aprs.busy else { return }
+        let id = UUID()
+        aprs.beginService(id)
+        connection?.send(.setAPRSService(id: id, running: running, allowTransmit: allowTransmit))
+        aprsServiceTimeout?.cancel()
+        aprsServiceTimeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(15))
+            guard !Task.isCancelled else { return }
+            self?.aprs.serviceTimedOut()
+        }
+    }
+
+    func prepareBeacon(_ draft: RemoteBeaconDraft) {
+        guard connected, aprsSupported, aprsVisible, draft.valid, !aprs.busy, !aprs.serviceBusy else { return }
+        aprs.begin(draft.id)
+        connection?.send(.prepareBeacon(draft))
+        startBeaconTimeout()
+    }
+
+    func sendBeacon() {
+        guard connected, aprsVisible, let token = aprs.confirm() else { return }
+        connection?.send(.sendBeacon(token: token))
+        startBeaconTimeout()
+    }
+
+    private func startBeaconTimeout() {
+        beaconTimeout?.cancel()
+        beaconTimeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(15))
+            guard !Task.isCancelled else { return }
+            self?.aprs.timedOut()
+        }
+    }
+
+    private func receive(_ message: RemoteMessage) {
+        switch message {
+        case .hello(let version, _, let capabilities):
+            guard !connected, version == SkywaveRemote.version else {
+                connection?.close("Update Skywave on both devices to compatible versions."); return
+            }
+            connected = true; connecting = false; lastStatus = Date()
+            spectrumSupported = capabilities?.contains(SkywaveRemote.spectrumCapability) == true
+            aprsSupported = capabilities?.contains(SkywaveRemote.aprsCapability) == true
+            aprsControlSupported = capabilities?.contains(SkywaveRemote.aprsControlCapability) == true
+            digitalSupported = capabilities?.contains(SkywaveRemote.digitalCapability) == true
+            if digitalSupported && digitalVisible { connection?.send(.watchDigital(true)) }
+            receiverSelectionSupported = capabilities?.contains(SkywaveRemote.receiverCapability) == true
+            if aprsSupported && aprsVisible { connection?.send(.watchAPRS(true)) }
+            if spectrumSupported && spectrumVisible { connection?.send(.watchSpectrum(true)) }
+            connectionStatus = "Connected to \(selectedMac?.name ?? "Skywave")"
+            if let key = pendingKey, let mac = selectedMac {
+                do { try RemotePairing.save(key, account: mac.account) }
+                catch { problem = "Connected, but the pairing key could not be saved. \(error.localizedDescription)" }
+            }
+            pendingKey = nil
+        case .status(let next):
+            guard connected else { connection?.close("The Mac did not complete pairing."); return }
+            if let receivers = next.receivers {
+                guard receivers.count <= 40, Set(receivers.map(\.id)).count == receivers.count,
+                      next.selectedReceiverID.map({ selected in selected.utf8.count <= 512 && receivers.contains { $0.id == selected } }) ?? true,
+                      receivers.allSatisfy({ $0.id.utf8.count <= 512 && $0.name.utf8.count <= 320 && $0.detail.utf8.count <= 800 && $0.kind.utf8.count <= 40 }) else {
+                    connection?.close("Invalid receiver list."); return
+                }
+            }
+            lastStatus = Date()
+            if radio?.selectedReceiverID != next.selectedReceiverID {
+                setListening(false); spectrum.clear(); resetPlayback()
+            } else if radio?.frequency != next.frequency || radio?.mode != next.mode { resetPlayback() }
+            radio = next
+            if listening { audioDiagnostics = playback.diagnostics() }
+            if !next.running || !next.canControl { setListening(false) }
+            if !next.receiving || !next.canControl { spectrum.clear() }
+        case .audio(let chunk):
+            if connected && listening { playback.receive(chunk) }
+        case .spectrum(let frame):
+            guard connected, spectrumVisible, spectrumSupported else { return }
+            if let frame, !frame.valid { connection?.close("Invalid spectrum frame."); return }
+            lastSpectrum = Date()
+            spectrum.accept(frame)
+        case .digital(let state):
+            guard connected, digitalSupported, digitalVisible else { return }
+            guard state.valid else { connection?.close("Invalid Digital Modes state."); return }
+            digital.accept(state)
+        case .digitalSpectrum(let frame):
+            guard connected, digitalSupported, digitalVisible else { return }
+            guard let frame else { digital.signal.clear(); return }
+            guard frame.valid else { connection?.close("Invalid Digital Modes spectrum."); return }
+            guard frame.sessionID == digital.state?.sessionID, digital.state?.receiving == true else { return }
+            lastDigitalFrame = Date(); digital.signal.accept(frame)
+        case .digitalResult(let result):
+            guard connected, digitalSupported else { return }
+            guard result.message.utf8.count <= 2048 else { connection?.close("Invalid Digital Modes command result."); return }
+            digital.accept(result)
+            if digital.pending == nil { digitalTimeout?.cancel(); digitalTimeout = nil }
+        case .failure(let reason): problem = reason
+        case .aprs(let state):
+            guard connected, aprsVisible, aprsSupported else { return }
+            guard state.valid else { connection?.close("Invalid APRS snapshot."); return }
+            aprs.accept(state)
+        case .beaconPreview(let preview):
+            guard connected, aprsVisible, aprsSupported else { return }
+            guard preview.valid else { connection?.close("Invalid beacon preview."); return }
+            if aprs.accept(preview) { beaconTimeout?.cancel(); beaconTimeout = nil }
+        case .beaconResult(let result):
+            guard connected, aprsSupported else { return }
+            guard result.message.utf8.count <= 2048 else { connection?.close("Invalid beacon result."); return }
+            if aprs.accept(result) { beaconTimeout?.cancel(); beaconTimeout = nil }
+        case .aprsServiceResult(let result):
+            guard connected, aprsControlSupported else { return }
+            guard result.message.utf8.count <= 2048 else { connection?.close("Invalid service result."); return }
+            if aprs.acceptServiceResult(result) { aprsServiceTimeout?.cancel(); aprsServiceTimeout = nil }
+        default: connection?.close("Unexpected message from the Mac.")
+        }
+    }
+}

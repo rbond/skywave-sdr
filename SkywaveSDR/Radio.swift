@@ -133,6 +133,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
     private var activePlayback: RadioAudio?
     private var measuringRF = false
     private var audioTapForEpoch: (epoch: Int, receive: @Sendable ([Float], Date) -> Void)?
+    private var remoteAudioTap: (@Sendable ([Float], Int) -> Void)?
     private var captureTransmissions = false
     private var activeTransmissionCapture: (epoch: Int, buffer: TransmissionCapture)?
     private var deskGain = ReceiverGainSettings()
@@ -148,7 +149,14 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
         self.backend = backend
         self.monitorAudio = monitorAudio
     }
-    func independentReceiver() -> ReceiverRadio { ReceiverRadio(backend: backend, monitorAudio: false) }
+    func independentReceiver(monitorAudio: Bool = false) -> ReceiverRadio {
+        let receiver = ReceiverRadio(backend: backend, monitorAudio: monitorAudio)
+        // Engines share one physical inventory. A phone engine may be adopted by
+        // the desk before it ever discovers devices itself; don't replace the
+        // known inventory with that engine's initially empty snapshot.
+        receiver.state.devices = snapshot().devices
+        return receiver
+    }
     func openIQ(device: UInt32, antenna: ReceiverAntenna) throws -> any IQReceiverConnection {
         try backend.open(device: device, antenna: antenna)
     }
@@ -188,6 +196,10 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
     }
     func clearAudioTap() {
         lock.lock(); audioTapForEpoch = nil; lock.unlock()
+    }
+    // Separate from decoder taps: remote listening never replaces UTC-slot capture.
+    func setRemoteAudioTap(_ receive: (@Sendable ([Float], Int) -> Void)?) {
+        lock.withLock { remoteAudioTap = receive }
     }
     func waitUntilStopped() async {
         // The acquisition queue closes the USB handle before this barrier runs.
@@ -362,6 +374,8 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                     hd?.onAudio = { samples in
                         transmission?.append(samples)
                         playback?.write(samples, volume: currentVolume)
+                        let tap = self.lock.withLock { self.scanMuted || self.measuringRF ? nil : self.remoteAudioTap }
+                        tap?(samples, Int(currentMode.audioRate))
                     }
                     hd?.onDiscontinuity = { playback?.flush() }
                     var lastFrame = Date.distantPast
@@ -407,6 +421,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                         let mono = forceMono
                         let program = requestedHDProgram
                         let audioTap = audioTapForEpoch.flatMap { $0.epoch == epoch ? $0.receive : nil }
+                        let remoteTap = scanMuted || measuringRF ? nil : remoteAudioTap
                         let gain = requestedGain
                         let bandwidth = deskControlsSuspended ? nil : deskBandwidths[currentMode.rawValue]
                         lock.unlock()
@@ -480,6 +495,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                                 audio=squelch.process(audio,margin:carrierMargin,threshold:threshold)
                             }
                             playback?.write(audio,volume:currentVolume)
+                            remoteTap?(audio, Int(currentMode.audioRate))
                         }
                         let processingMS = (ProcessInfo.processInfo.systemUptime-processingStart)*1000
                         if Date().timeIntervalSince(lastFrame) > 0.05 {

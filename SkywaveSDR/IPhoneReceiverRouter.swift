@@ -1,0 +1,185 @@
+import Foundation
+
+@MainActor
+final class IPhoneReceiverRouter {
+    private let session: RadioSession
+    private var ports: [SerialPacketPort] = []
+    private var audioInputs: [KenwoodAudioDevice] = []
+    private var discoveredAt = Date.distantPast
+    private var lastSDR: [String: (snapshot: RadioSnapshot, frequency: UInt32, mode: String)] = [:]
+    private let findPorts: @Sendable () -> [SerialPacketPort]
+    private let findAudio: @Sendable () -> [KenwoodAudioDevice]
+    private let makeKenwood: @MainActor () -> KenwoodDeskModel
+    @MainActor private final class KenwoodRoute {
+        let model: KenwoodDeskModel
+        let relay = RemoteAudioRelay(deliver: { _ in })
+        var owners: Set<UUID> = []
+        var frequency: UInt32 = 144_390_000
+        var mode = "FM"
+        var closing = false
+        init(model: KenwoodDeskModel) { self.model = model }
+    }
+    private var kenwoods: [String: KenwoodRoute] = [:]
+    init(session: RadioSession,
+         findPorts: @escaping @Sendable () -> [SerialPacketPort] = { SerialPacketPort.discover() },
+         findAudio: @escaping @Sendable () -> [KenwoodAudioDevice] = { KenwoodAudioDevice.discover() },
+         makeKenwood: (@MainActor () -> KenwoodDeskModel)? = nil) {
+        self.session = session; self.findPorts = findPorts; self.findAudio = findAudio
+        self.makeKenwood = makeKenwood ?? { KenwoodDeskModel(monitorAudio: false) }
+    }
+    static func key(_ device: RadioDevice) -> String { "sdr:\(device.identity)" }
+    var defaultKey: String? { session.listeningReceiver.map(Self.key) ?? choices().first?.id }
+
+    private func discover() {
+        guard Date().timeIntervalSince(discoveredAt) > 5 else { return }
+        ports = findPorts().filter(\.supportsKenwoodSetup)
+        audioInputs = findAudio().filter { $0.sampleRate == 48_000 }
+        discoveredAt = .now
+    }
+    func device(_ key: String?) -> RadioDevice? { session.receiverDevices.first { Self.key($0) == key } }
+    private func port(_ key: String?) -> SerialPacketPort? { ports.first { "kenwood:\($0.id)" == key } }
+    private func audio(for port: SerialPacketPort) -> KenwoodAudioDevice? {
+        let savedPort = UserDefaults.standard.string(forKey: "KenwoodDeskPort") ?? ""
+        let savedAudio = UserDefaults.standard.string(forKey: "KenwoodDeskAudio") ?? ""
+        if savedPort == port.id, let input = audioInputs.first(where: { $0.id == savedAudio }) { return input }
+        return ports.count == 1 && audioInputs.count == 1 ? audioInputs[0] : nil
+    }
+    func choices() -> [RemoteReceiverChoice] {
+        discover()
+        var result = session.receiverDevices.prefix(32).map { device in
+            let issue = session.phoneReceiverIssue(device)
+            let detail = issue ?? (session.phoneOwns(device) ? "Shared iPhone listening session"
+                : session.listeningReceiver?.id == device.id && session.radio.snapshot().running ? "Listening on Mac; shared tuning" : "Available")
+            return RemoteReceiverChoice(id: Self.key(device), name: String(device.name.prefix(80)),
+                kind: device.family == .sdrplay ? "sdrplay" : "rtl", available: issue == nil, detail: String(detail.prefix(200)))
+        }
+        for port in ports.prefix(8) {
+            let key = "kenwood:\(port.id)"
+            let issue = kenwoods[key]?.closing == true ? "Waiting for the Kenwood to restore its settings…" : kenwoods[key]?.model.busy == true ? nil : KenwoodUseMonitor.shared.startBlocker(for: port.id)
+                ?? (audio(for: port) == nil ? "Select this radio's Kenwood USB audio input in Receiver Desk on the Mac." : nil)
+            result.append(RemoteReceiverChoice(id: key, name: String(port.name.prefix(80)), kind: "kenwood",
+                available: issue == nil, detail: String((issue ?? "Kenwood Band B USB audio; temporary settings restored on Stop").prefix(200))))
+        }
+        return result
+    }
+    func issue(_ key: String?) -> String? {
+        guard let choice = choices().first(where: { $0.id == key }) else { return "The selected receiver is unavailable. Choose a connected receiver." }
+        return choice.available ? nil : choice.detail
+    }
+    func sdr(_ key: String?) -> (any ScanRadio)? {
+        guard let device = device(key) else { return nil }
+        return session.phoneSession(for: device)?.radio ?? (session.listeningReceiver?.identity == device.identity ? session.radio : nil)
+    }
+    func snapshot(_ key: String?) -> RadioSnapshot {
+        if let engine = sdr(key) { return engine.snapshot() }
+        if let key, let stopped = lastSDR[key] { return stopped.snapshot }
+        if let key, let route = kenwoods[key] {
+            route.model.refreshAudio()
+            return RadioSnapshot(status: route.model.status, running: route.model.busy,
+                spectrum: route.model.listening ? [0] : [], frame: route.model.audioState.frames,
+                inputRate: 48_000, tunedFrequency: route.model.receiverState?.frequency ?? route.frequency)
+        }
+        return RadioSnapshot(status: issue(key) ?? "Ready to start this receiver")
+    }
+    func settings(_ key: String?) -> (frequency: UInt32, mode: String) {
+        if let engine = sdr(key) { let value = engine.settings(); return (value.frequency, value.mode.rawValue) }
+        if let key, let stopped = lastSDR[key] { return (stopped.frequency, stopped.mode) }
+        if let key, let route = kenwoods[key] {
+            let state = route.model.receiverState
+            return (state?.frequency ?? route.frequency, state.flatMap { KenwoodReceiveMode(rawValue: $0.mode)?.label } ?? route.mode)
+        }
+        return port(key) == nil ? (100_000_000, ReceiverMode.broadcastFM.rawValue) : (144_390_000, "FM")
+    }
+    func modes(_ key: String?) -> [String] {
+        if port(key) != nil { return KenwoodReceiveMode.allCases.map(\.label) }
+        return ReceiverMode.allCases.filter { $0 != .adsb && $0 != .ais }.map(\.rawValue)
+    }
+    func range(_ key: String?) -> ClosedRange<UInt32> {
+        if let device = device(key) {
+            return device.family == .sdrplay && session.phoneSession(for: device)?.antenna == .highZ ? 1_000...30_000_000 : device.family.frequencyRange
+        }
+        return 100_000...524_000_000
+    }
+
+    func tune(_ key: String?, owner: UUID, frequency: UInt32, mode: String) async throws {
+        if let issue = issue(key) { throw RadioError.message(issue) }
+        if let device = device(key) {
+            guard let mode = ReceiverMode.allCases.first(where: { $0.rawValue == mode }), mode != .adsb, mode != .ais else {
+                throw RadioError.message("Choose a supported receiver mode.")
+            }
+            if let issue = session.receptionIssue(frequency, mode: mode, receiver: device, antenna: session.phoneSession(for: device)?.antenna) { throw RadioError.message(issue) }
+            let route = try session.acquirePhoneReceiver(device, owner: owner)
+            route.radio.selectHDProgram(0)
+            if route.isUsing(session.radio) { session.listen(frequency, mode: mode) }
+            else {
+                route.radio.tune(frequency, mode: mode)
+                if !route.radio.snapshot().running { route.radio.start(device: device.id, frequency: frequency) }
+            }
+            return
+        }
+        guard let key, let port = port(key), let input = audio(for: port), range(key).contains(frequency),
+              let mode = KenwoodReceiveMode.allCases.first(where: { $0.label == mode }) else {
+            throw RadioError.message("Choose a supported Kenwood frequency/mode and configure its USB audio input on the Mac.")
+        }
+        let route = kenwoods[key] ?? KenwoodRoute(model: makeKenwood())
+        route.owners.insert(owner); route.frequency = frequency; route.mode = mode.label; kenwoods[key] = route
+        if route.model.listening {
+            guard route.model.receiverState?.memoryMode == 0 else { throw RadioError.message("The Kenwood is on a memory channel. Select VFO before tuning.") }
+            route.model.tune(frequency: KenwoodSetupDraft.mhz(frequency), mode: mode)
+        } else if !route.model.busy {
+            await route.model.start(portID: port.id, audioID: input.id, initialFrequency: frequency, initialMode: mode,
+                useOwner: .iPhoneRemote, receiveAudio: { [relay = route.relay] mono, _ in
+                    var stereo: [Float] = []; stereo.reserveCapacity(mono.count * 2)
+                    for sample in mono { stereo.append(sample); stereo.append(sample) }
+                    relay.receive(stereo, sampleRate: 48_000)
+                })
+        }
+    }
+    func listen(_ key: String?, owner: UUID) throws {
+        if let issue = issue(key) { throw RadioError.message(issue) }
+        if let device = device(key) { _ = try session.acquirePhoneReceiver(device, owner: owner) }
+        else if let key { kenwoods[key]?.owners.insert(owner) }
+    }
+    func stop(_ key: String?) {
+        if let engine = sdr(key) { engine.stop(); releaseStoppedSDRs() }
+        else if let key { kenwoods[key]?.model.stop() }
+    }
+    func releaseStoppedSDRs() {
+        for route in Array(session.phoneReceiverSessions.values) where !route.closing && !route.radio.snapshot().running {
+            var snapshot = route.radio.snapshot(); snapshot.spectrum = []; snapshot.activitySpectrum = []
+            let settings = route.radio.settings()
+            lastSDR[Self.key(route.device)] = (snapshot, settings.frequency, settings.mode.rawValue)
+            if lastSDR.count > 40, let first = lastSDR.keys.first { lastSDR[first] = nil }
+            for owner in Array(route.owners) { session.releasePhoneReceiver(owner: owner) }
+        }
+    }
+    func release(_ owner: UUID) {
+        session.releasePhoneReceiver(owner: owner)
+        for (key, route) in Array(kenwoods) where route.owners.remove(owner) != nil && route.owners.isEmpty {
+            route.closing = true
+            route.relay.setDelivery { _ in }
+            Task { [weak self] in
+                await route.model.stopAndWait(); route.relay.stop()
+                if self?.kenwoods[key] === route { self?.kenwoods[key] = nil }
+            }
+        }
+    }
+    func updateAudio(_ recipients: [String: [RemoteConnection]]) {
+        for route in session.phoneReceiverSessions.values {
+            let connections = recipients[Self.key(route.device)] ?? []
+            guard !connections.isEmpty else {
+                (route.radio as? ReceiverRadio)?.setRemoteAudioTap(nil); route.relay?.stop(); route.relay = nil; continue
+            }
+            let deliver: @Sendable (RemoteAudioChunk) -> Void = { chunk in connections.forEach { $0.sendAudio(chunk) } }
+            if let relay = route.relay { relay.setDelivery(deliver) }
+            else {
+                let relay = RemoteAudioRelay(deliver: deliver); route.relay = relay
+                (route.radio as? ReceiverRadio)?.setRemoteAudioTap { [weak relay] samples, rate in relay?.receive(samples, sampleRate: rate) }
+            }
+        }
+        for (key, route) in kenwoods {
+            let connections = recipients[key] ?? []
+            route.relay.setDelivery { chunk in connections.forEach { $0.sendAudio(chunk) } }
+        }
+    }
+}

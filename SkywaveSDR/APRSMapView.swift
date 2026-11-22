@@ -9,16 +9,16 @@ struct APRSMapView: View {
     @AppStorage("aprsSerialBaud") private var serialBaud = 9_600
     @AppStorage("aprsStationCallsign") private var stationCallsign = ""
     @AppStorage("aprsTransmitPath") private var transmitPath = ""
-    @StateObject private var serialInput = APRSSerialInput()
-    @StateObject private var inbox = APRSMessageInbox()
-    @StateObject private var beacon = APRSBeaconTransmitter()
+    @ObservedObject private var serialInput: APRSSerialInput
+    @ObservedObject private var inbox: APRSMessageInbox
+    @ObservedObject private var beacon: APRSBeaconTransmitter
     @StateObject private var kenwoodSetup = KenwoodSetupModel()
     @StateObject private var kenwoodGPS = KenwoodGPSModel()
     @State private var showKenwoodSetup = false
     @State private var setupTarget: KenwoodTNCMode?
     @State private var setupBusy = false
-    @State private var allowKISSTransmit = false
-    @State private var acknowledgeMessages = true
+    @AppStorage("aprsAllowKISSTransmit") private var allowKISSTransmit = false
+    @AppStorage("aprsAcknowledgeMessages") private var acknowledgeMessages = true
     @State private var configurationError: String?
     @AppStorage("aprsActivityPanel") private var panel = APRSActivityPanel.packets
     @State private var receiverChoice = ServiceReceiverChoice()
@@ -32,6 +32,13 @@ struct APRSMapView: View {
     @State private var camera: MapCameraPosition = .automatic
     @State private var sample = false
     @State private var run: UUID?
+
+    init(session: RadioSession) {
+        self.session = session
+        _serialInput = ObservedObject(wrappedValue: session.kenwoodRemoteAPRS.serial)
+        _inbox = ObservedObject(wrappedValue: session.kenwoodRemoteAPRS.inbox)
+        _beacon = ObservedObject(wrappedValue: session.kenwoodRemoteAPRS.beacon)
+    }
 
     private var selectedPanel: APRSActivityPanel { inputSource.supportedPanel(panel) }
     private var selectedSerialPort: SerialPacketPort? { serialInput.ports.first { $0.id == serialPortID } }
@@ -87,6 +94,7 @@ struct APRSMapView: View {
         }
         .frame(minWidth: 800, minHeight: 680)
         .onAppear {
+            if serialInput.isRunning { history = session.kenwoodRemoteAPRS.usbHistory; sample = false }
             antenna = session.selectedAntenna == .highZ ? .a : session.selectedAntenna
             refreshSerialPorts()
             panel = selectedPanel
@@ -97,7 +105,10 @@ struct APRSMapView: View {
         .onChange(of: serialInput.isConnected) { _, connected in
             if !connected { inbox.cancelPending(reason: "USB disconnected; further transmissions cancelled.") }
         }
-        .onReceive(serialInput.$activity) { session.updateUSBAPRSActivity($0) }
+        .onReceive(session.kenwoodRemoteAPRS.packets) { packet in
+            if sample { clear(); sample = false }
+            receive(packet)
+        }
         .onChange(of: inputSource) { _, _ in
             beacon.stop(reason: "Beaconing stopped because the APRS source changed.")
             inbox.cancelPending()
@@ -121,12 +132,11 @@ struct APRSMapView: View {
             beacon.stop(reason: "Beaconing stopped because the USB radio changed.")
             configurationError = nil; kenwoodSetup.reset(); kenwoodGPS.reset()
         }
-        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
-            beacon.stop(reason: "Automatic beaconing stopped because the Mac is going to sleep. Start it again when ready.")
-        }
         .onChange(of: showKenwoodSetup) { _, shown in
+            session.kenwoodRemoteAPRS.setPaused(shown || setupBusy)
             if shown { beacon.stop(reason: "Beaconing stopped for radio setup. Start it again when ready.") }
         }
+        .onChange(of: setupBusy) { _, busy in session.kenwoodRemoteAPRS.setPaused(busy || showKenwoodSetup) }
         .onChange(of: selection) { _, station in
             if let station, let location = stations[station]?.position {
                 camera = .region(MKCoordinateRegion(center: coordinate(location),
@@ -134,8 +144,13 @@ struct APRSMapView: View {
             }
         }
         .onDisappear {
-            kenwoodSetup.cancel(); kenwoodGPS.cancel(); stop()
-            session.updateUSBAPRSActivity(nil)
+            kenwoodSetup.cancel(); kenwoodGPS.cancel()
+            if inputSource == .sdr { stop() }
+            else {
+                beacon.stop(reason: "Automatic beaconing stopped because the APRS window closed.")
+                inbox.cancelPending(); run = nil
+            }
+            session.kenwoodRemoteAPRS.setPaused(false)
         }
         .sheet(isPresented: $showKenwoodSetup) {
             if let port = selectedSerialPort {
@@ -363,17 +378,8 @@ struct APRSMapView: View {
                 return
             }
         }
-        let token = UUID()
-        run = token
-        let messages = inbox
-        let beacon = beacon
-        serialInput.start(portID: serialPortID, source: inputSource, baud: serialBaud, allowTransmit: allowKISSTransmit,
-                          onDisconnect: {
-                              messages.cancelPending(reason: "USB disconnected; further transmissions cancelled.")
-                              beacon.stop(reason: "Beaconing stopped because the USB connection closed. Start it again after reconnecting.")
-                          }) { packet in
-            if run == token { receive(packet) }
-        }
+        session.kenwoodRemoteAPRS.start(portID: serialPortID, source: inputSource, baud: serialBaud,
+                                      allowTransmit: allowKISSTransmit, acknowledge: acknowledgeMessages)
         if serialInput.isRunning {
             if sample { clear() }
             sample = false
@@ -452,7 +458,7 @@ struct APRSMapView: View {
         inbox.cancelPending()
         run = nil
         if inputSource == .sdr { session.stopAPRSListening() }
-        else { serialInput.stop() }
+        else { session.kenwoodRemoteAPRS.stop() }
     }
 
     private var map: some View {
@@ -517,7 +523,7 @@ struct APRSMapView: View {
     }
 
     private func receive(_ packet: APRSPacket) {
-        if !sample {
+        if !sample && inputSource == .sdr {
             inbox.receive(packet, localCallsign: stationCallsign, path: transmitPath,
                           acknowledge: acknowledgeMessages, send: packetSender)
         }

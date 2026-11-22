@@ -5,8 +5,11 @@ final class RadioAudio {
     private let engine = AVAudioEngine()
     private let samples: AudioSampleBuffer
     private var source: AVAudioSourceNode?
-    init(sampleRate: Double = 48_000, replaySeconds: Int = 0) {
-        samples = AudioSampleBuffer(channels: 2, sampleRate: Int(sampleRate), prebufferSeconds: sampleRate == 44_100 ? 0.5 : 0.15, capacitySeconds: sampleRate == 44_100 ? 3 : 1, replaySeconds: replaySeconds)
+    init(sampleRate: Double = 48_000, replaySeconds: Int = 0,
+         prebufferSeconds: Double? = nil, capacitySeconds: Int? = nil) {
+        samples = AudioSampleBuffer(channels: 2, sampleRate: Int(sampleRate),
+            prebufferSeconds: prebufferSeconds ?? (sampleRate == 44_100 ? 0.5 : 0.15),
+            capacitySeconds: capacitySeconds ?? (sampleRate == 44_100 ? 3 : 1), replaySeconds: replaySeconds)
         let buffer = samples
         let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2)!
         let node = AVAudioSourceNode(format: format) { _, _, frames, audioBuffers in

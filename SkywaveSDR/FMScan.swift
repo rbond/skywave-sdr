@@ -133,7 +133,10 @@ struct PinnedStation: Codable, Identifiable {
 
 @MainActor
 final class RadioSession: ObservableObject {
-    let radio: any ScanRadio
+    @Published var radio: any ScanRadio
+    @Published var phoneReceiverSessions: [String: PhoneReceiverSession] = [:]
+    @Published var phoneReceiverAudiences: [String: [PhoneReceiverAudience]] = [:]
+    let independentRadioFactory: (@MainActor (Bool) -> any ScanRadio)?
     private let backgroundRadio: (any ScanRadio)?
     private let preferences: UserDefaults
     private let sdrplayRecovery: SDRplayRecoveryPolicy
@@ -157,8 +160,12 @@ final class RadioSession: ObservableObject {
 
     init(radio: any ScanRadio = ReceiverRadio(), preferences: UserDefaults = .standard, pinDatabaseURL: URL? = nil,
          transmissionFolder: URL? = nil, channelActivityURL: URL? = nil, backgroundRadio: (any ScanRadio)? = nil,
-         sdrplayRecovery: SDRplayRecoveryPolicy = SDRplayRecoveryPolicy()) {
+         sdrplayRecovery: SDRplayRecoveryPolicy = SDRplayRecoveryPolicy(),
+         independentRadioFactory: (@MainActor (Bool) -> any ScanRadio)? = nil) {
         self.radio = radio
+        self.independentRadioFactory = independentRadioFactory ?? (radio as? ReceiverRadio).map { source in
+            { monitor in source.independentReceiver(monitorAudio: monitor) }
+        }
         self.backgroundRadio = backgroundRadio ?? (radio as? ReceiverRadio)?.independentReceiver()
         self.preferences = preferences
         self.sdrplayRecovery = sdrplayRecovery
@@ -186,6 +193,7 @@ final class RadioSession: ObservableObject {
         transmissionInbox = TransmissionInbox(folder: transmissionFolder)
         channelActivity = ChannelActivityLog(url: channelActivityURL,
                                              inMemory: pinDatabaseURL != nil && channelActivityURL == nil)
+        kenwoodRemoteAPRS.onActivity = { [weak self] activity in self?.updateUSBAPRSActivity(activity) }
         do {
             let url = try pinDatabaseURL ?? PinnedStationDatabase.defaultURL()
             let database = try PinnedStationDatabase(url: url, legacyData: preferences.data(forKey: "PinnedStations"))
@@ -313,6 +321,7 @@ final class RadioSession: ObservableObject {
     }
     private var concurrentTask: Task<Void, Never>?
     private var restoreDeskPlayback = true
+    var keepsDeskPlayback: Bool { restoreDeskPlayback }
     @Published private(set) var backgroundScanReceiver: RadioDevice?
     var scanning: Bool { primaryScanning || concurrentReception != nil || externalReceiverDevice != nil }
     var assignedReceiver: RadioDevice? {
@@ -323,11 +332,13 @@ final class RadioSession: ObservableObject {
             externalReceiverUsesListeningReceiver
     }
     @Published var activeBand: ScanBand?
+    lazy var digitalReception = DigitalReceptionService(session: self)
     var receiverActivities: [ScanBand] { [activeBand, concurrentReception?.band].compactMap { $0 } }
 
     // Status from the Local APRS Map's independent USB input. Keep it outside the
     // SDR activities so displaying a Kenwood/TNC never changes receiver allocation.
     @Published private(set) var usbAPRSActivity: APRSSerialActivity?
+    let kenwoodRemoteAPRS = KenwoodRemoteAPRS()
     func updateUSBAPRSActivity(_ activity: APRSSerialActivity?) {
         if usbAPRSActivity != activity { usbAPRSActivity = activity }
     }
@@ -372,6 +383,8 @@ final class RadioSession: ObservableObject {
     private func includingActiveReceivers(_ detected: [RadioDevice]) -> [RadioDevice] {
         var devices = detected
         var active = externalReceiverReservations.map(\.device)
+        active += phoneReceiverSessions.values.map(\.device)
+        if !phoneReceiverSessions.isEmpty, let selectedReceiverIdentity { active.append(selectedReceiverIdentity) }
         if let backgroundScanReceiver, primaryScanning { active.append(backgroundScanReceiver) }
         if let concurrentReception { active.append(concurrentReception.receiver) }
         if (primaryScanning && backgroundScanReceiver == nil) || radio.snapshot().running,
@@ -455,7 +468,7 @@ final class RadioSession: ObservableObject {
     func receiverForService(_ requestedID: UInt32?, compatible: (RadioDevice) -> Bool = { _ in true }) -> RadioDevice? {
         let listeningID = listeningReceiver?.id
         let candidates = receiverDevices.filter { device in
-            (device.id == listeningID || backgroundRadio != nil) && compatible(device)
+            !phoneOwns(device) && (device.id == listeningID || backgroundRadio != nil) && compatible(device)
         }
         if let requestedID { return candidates.first { $0.id == requestedID } }
         return candidates.first { $0.id != listeningID } ?? candidates.first
@@ -483,6 +496,7 @@ final class RadioSession: ObservableObject {
 
     /// Read the stream already assigned to this physical receiver without changing tuner ownership.
     func snapshot(forReceiver id: UInt32) -> RadioSnapshot? {
+        if let route = phoneReceiverSessions.values.first(where: { $0.device.id == id }) { return route.radio.snapshot() }
         guard availableReceivers.contains(where: { $0.id == id }),
               !externalReceiverReservations.contains(where: { $0.device.id == id }) else { return nil }
         if let band = receiverActivities.first(where: { assignedReceiver(for: $0)?.id == id }) { return snapshot(for: band) }
@@ -553,8 +567,7 @@ final class RadioSession: ObservableObject {
     }
 
     func selectReceiver(_ id: UInt32) {
-        guard !scanning, !radio.snapshot().running,
-              let device = radio.snapshot().devices.first(where: { $0.id == id }) else { return }
+        guard let device = receiverDevices.first(where: { $0.id == id }), prepareDeskSelection(device) else { return }
         selectedDevice = id
         selectedReceiverIdentity = device
         hasSelectedReceiver = true
@@ -778,6 +791,7 @@ final class RadioSession: ObservableObject {
 
     func stopFTListening() {
         stopReception(.ftDigital)
+        digitalReception.receiverStopped()
     }
 
     func ftGain(for receiver: RadioDevice) -> ReceiverGainSettings {
@@ -1017,9 +1031,11 @@ final class RadioSession: ObservableObject {
 
     func cancelScan() { task?.cancel() }
 
-    func receiverDeskOpened() { restoreDeskPlayback = true }
+    func receiverDeskOpened() { restoreDeskPlayback = true; radio.setAudio(volume: Float(volume), muted: muted) }
 
     func receiverDeskClosed() {
+        restoreDeskPlayback = false
+        if phoneSharesDesk { radio.setAudio(volume: 0, muted: true); return }
         if listeningBusy {
             restoreDeskPlayback = false
         } else {

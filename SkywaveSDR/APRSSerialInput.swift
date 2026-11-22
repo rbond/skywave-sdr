@@ -36,6 +36,7 @@ final class APRSSerialInput: ObservableObject {
     var canTransmit: Bool { isRunning && isConnected && transmitEnabled }
     // A sender captured by a schedule/message belongs to exactly this USB connection.
     private var transmissionSession = UUID()
+    var transmissionIdentity: UUID { transmissionSession }
     func packetSender() -> APRSPacketSender? {
         guard canTransmit else { return nil }
         let token = transmissionSession

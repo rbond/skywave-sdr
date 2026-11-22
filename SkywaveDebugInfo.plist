@@ -7,8 +7,12 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_skywave._tcp</string>
+	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Skywave connects to the Pi-Star hotspot address you enter to show digital voice activity and radio status.</string>
+	<string>Skywave connects to local radio services and, when you enable iPhone Remote, shares radio controls and receiver audio with your paired iPhone.</string>
 	<key>SkywaveDeveloperToolsPath</key>
 	<string>$(PROJECT_DIR)/.build/tools</string>
 </dict>

@@ -37,6 +37,8 @@ final class FTAudioSpectrum: @unchecked Sendable {
     private var previousEnd: Date?
     private let lock = NSLock()
     private var pending: [FTAudioSpectrumFrame] = []
+    private var latestFrame: FTAudioSpectrumFrame?
+    var latest: FTAudioSpectrumFrame? { lock.withLock { latestFrame } }
 
     init?() {
         guard let setup = vDSP_create_fftsetup(Self.fftLog2, FFTRadix(kFFTRadix2)) else { return nil }
@@ -56,7 +58,7 @@ final class FTAudioSpectrum: @unchecked Sendable {
     func reset() {
         samples.removeAll(keepingCapacity: true)
         nextSample = 0; previousEnd = nil
-        lock.withLock { pending.removeAll(keepingCapacity: true) }
+        lock.withLock { pending.removeAll(keepingCapacity: true); latestFrame = nil }
     }
 
     func append(_ stereo: [Float], endingAt end: Date) {
@@ -83,6 +85,7 @@ final class FTAudioSpectrum: @unchecked Sendable {
                 }
                 let frame = FTAudioSpectrumFrame(end: frameEnd, levels: levels, waterfall: colors)
                 lock.withLock {
+                    latestFrame = frame
                     pending.append(frame)
                     if pending.count > FTAudioSpectrumFrame.historyDepth { pending.removeFirst() }
                 }

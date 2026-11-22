@@ -1,0 +1,261 @@
+import AppKit
+import Combine
+import Foundation
+
+/// Session-owned USB service shared by Mac windows and paired phones.
+@MainActor
+final class KenwoodRemoteAPRS {
+    let serial: APRSSerialInput
+    let beacon: APRSBeaconTransmitter
+    let inbox: APRSMessageInbox
+    let packets = PassthroughSubject<APRSPacket, Never>()
+    private(set) var usbHistory = APRSStationHistory()
+    var onActivity: (@MainActor (APRSSerialActivity?) -> Void)?
+    private let preferences: UserDefaults
+    private var observers: Set<AnyCancellable> = []
+    private var acknowledgeMessages = false
+    private var history = APRSStationHistory()
+    private var positionDates: [String: Date] = [:]
+    private var context = UUID()
+    private var signature = ""
+    private var displaySignature = ""
+    private var sourceIdentity = ""
+    private var revision = 0
+    private var approvals = RemoteBeaconApprovals()
+    private var prepared: [UUID: (token: UUID, packet: APRSOutboundPacket, sender: APRSPacketSender)] = [:]
+    private var sending = false
+    private var paused = false
+    private var lastAttempt = Date.distantPast
+    private var lastPortRefresh = Date.distantPast
+    private var serviceSignature = ""
+
+    init(serial: APRSSerialInput? = nil, beacon: APRSBeaconTransmitter? = nil,
+         inbox: APRSMessageInbox? = nil, preferences: UserDefaults = .standard) {
+        self.serial = serial ?? APRSSerialInput()
+        self.beacon = beacon ?? APRSBeaconTransmitter()
+        self.inbox = inbox ?? APRSMessageInbox()
+        self.preferences = preferences
+        self.serial.$activity.sink { [weak self] activity in self?.onActivity?(activity) }.store(in: &observers)
+        self.serial.$isRunning.sink { [weak self] running in
+            if !running {
+                self?.beacon.stop(reason: "Beaconing stopped with APRS reception.")
+                self?.inbox.cancelPending()
+                self?.cancelApprovals()
+            }
+        }.store(in: &observers)
+        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification).sink { [weak self] _ in
+            self?.cancelApprovals()
+            self?.beacon.stop(reason: "Beaconing stopped because the Mac is going to sleep.")
+        }.store(in: &observers)
+    }
+
+    func setPaused(_ paused: Bool) { self.paused = paused; synchronize() }
+
+    func start(portID: String, source: APRSInputSource, baud: Int, allowTransmit: Bool, acknowledge: Bool) {
+        guard !serial.isRunning, !KenwoodUseMonitor.shared.isShuttingDown else { return }
+        acknowledgeMessages = acknowledge
+        usbHistory = APRSStationHistory()
+        serial.start(portID: portID, source: source, baud: baud, allowTransmit: allowTransmit,
+                     onDisconnect: { [weak self] in
+                         self?.inbox.cancelPending(reason: "USB disconnected; further transmissions cancelled.")
+                         self?.beacon.stop(reason: "Beaconing stopped because the USB connection closed.")
+                         self?.cancelApprovals()
+                     }) { [weak self] packet in
+            guard let self else { return }
+            receive(packet, from: serial)
+        }
+        synchronize()
+    }
+
+    func stop() {
+        beacon.stop(reason: "Beaconing stopped with APRS reception.")
+        inbox.cancelPending(); cancelApprovals(); serial.stop(); synchronize()
+    }
+
+    private func refreshPorts(force: Bool = false) {
+        guard force || (!serial.isRunning && Date().timeIntervalSince(lastPortRefresh) > 5) else { return }
+        serial.refreshPorts(); lastPortRefresh = .now
+    }
+
+    private var selectedPort: SerialPacketPort? {
+        let saved = preferences.string(forKey: "aprsSerialPortID") ?? ""
+        if !saved.isEmpty { return serial.ports.first { $0.id == saved && $0.supportsKenwoodSetup } }
+        let candidates = serial.ports.filter(\.supportsKenwoodSetup)
+        return candidates.count == 1 ? candidates[0] : nil
+    }
+
+    private func serviceState() -> RemoteAPRSServiceState {
+        refreshPorts()
+        let port = selectedPort
+        let issue: String?
+        if paused { issue = "Finish Kenwood setup or the GPS read on the Mac first." }
+        else if KenwoodUseMonitor.shared.isShuttingDown { issue = "Skywave is shutting down." }
+        else if serial.isRunning { issue = "An APRS USB session is already running." }
+        else if preferences.string(forKey: "aprsInputSource") != APRSInputSource.kiss.rawValue {
+            issue = "One-time setup on Mac: choose KISS TNC (USB) in Local APRS Map and configure the TH-D74 for KISS over USB."
+        } else if port == nil { issue = "Connect the saved TH-D74 USB radio, or select its port in Local APRS Map on the Mac." }
+        else { issue = KenwoodUseMonitor.shared.startBlocker(for: port!.id) }
+        return RemoteAPRSServiceState(running: activity != nil, canStart: issue == nil,
+            canStop: activity != nil && !paused, portName: Self.bounded(activity?.receiverName ?? port?.name ?? "Kenwood TH-D74", 256),
+            startBlocker: issue.map { Self.bounded($0, 512) }, transmitEnabled: activity != nil && serial.transmitEnabled)
+    }
+
+    func setRemoteRunning(_ running: Bool, allowTransmit: Bool) throws -> String {
+        if !running {
+            guard !paused else { throw APRSOperationError.invalid("Finish Kenwood setup or the GPS read on the Mac first.") }
+            // A phone must not stop a generic TNC or another Kenwood feature.
+            guard activity != nil else { return "Kenwood APRS is already stopped." }
+            stop()
+            return "Kenwood APRS stopped."
+        }
+        if activity != nil { return "Kenwood APRS is already running. Stop it before changing transmit access." }
+        refreshPorts(force: true)
+        let state = serviceState()
+        if let issue = state.startBlocker { throw APRSOperationError.invalid(issue) }
+        guard let port = selectedPort else { throw APRSOperationError.invalid("No configured TH-D74 USB port is available.") }
+        if allowTransmit, let problem = APRSOutboundPacket.stationProblem(callsign: callsign, path: path) {
+            throw APRSOperationError.invalid(problem)
+        }
+        let configuredBaud = preferences.integer(forKey: "aprsSerialBaud")
+        let baud = configuredBaud == 0 ? 9_600 : configuredBaud
+        guard [9_600, 19_200, 38_400, 57_600, 115_200].contains(baud) else {
+            throw APRSOperationError.invalid("Choose a supported APRS serial baud rate on the Mac first.")
+        }
+        preferences.set(port.id, forKey: "aprsSerialPortID")
+        preferences.set(allowTransmit, forKey: "aprsAllowKISSTransmit")
+        preferences.set(false, forKey: "aprsAcknowledgeMessages")
+        start(portID: port.id, source: .kiss, baud: baud, allowTransmit: allowTransmit, acknowledge: false)
+        guard serial.isRunning else { throw APRSOperationError.invalid(serial.status) }
+        return "Starting Kenwood KISS APRS\(allowTransmit ? " with reviewed beacons enabled" : " in receive-only mode")…"
+    }
+
+    private var callsign: String { preferences.string(forKey: "aprsStationCallsign") ?? "" }
+    private var path: String { preferences.string(forKey: "aprsTransmitPath") ?? "" }
+    private var activity: APRSSerialActivity? {
+        guard let activity = serial.activity, activity.kenwoodPortID != nil else { return nil }
+        return activity
+    }
+
+    func synchronize() {
+        let active = activity
+        if let active {
+            let identity = "\(active.kenwoodPortID ?? ""):\(active.source):\(serial.transmissionIdentity)"
+            if identity != sourceIdentity {
+                sourceIdentity = identity; history = APRSStationHistory(); positionDates.removeAll(); revision += 1
+            }
+        }
+        let next = "\(sourceIdentity)|\(active != nil)|\(active?.isConnected ?? false)|\(serial.canTransmit)|\(callsign)|\(path)|\(beacon.isAutomatic)|\(beacon.isSending)|\(paused)"
+        if next != signature {
+            signature = next; context = UUID(); approvals.clear(); prepared.removeAll(); revision += 1
+        }
+        let display = "\(active?.status ?? "")|\(active?.packetCount ?? 0)"
+        if display != displaySignature { displaySignature = display; revision += 1 }
+    }
+
+    func receive(_ packet: APRSPacket, from input: APRSSerialInput) {
+        guard input === serial, serial.isRunning else { return }
+        usbHistory.receive(packet)
+        inbox.receive(packet, localCallsign: callsign, path: path, acknowledge: acknowledgeMessages, send: serial.packetSender())
+        packets.send(packet)
+        guard activity != nil else { return }
+        synchronize()
+        history.receive(packet)
+        if packet.isObjectRemoval { positionDates[packet.station] = nil }
+        else if packet.position != nil { positionDates[packet.station] = packet.time }
+        positionDates = positionDates.filter { history.stations[$0.key] != nil }
+        revision += 1
+    }
+
+    private var blocker: String? {
+        if paused { return "Finish Kenwood setup on the Mac before reviewing a phone beacon." }
+        guard let activity else { return "Start the Kenwood APRS service before reviewing a beacon." }
+        guard activity.source == .kiss else { return "On the Mac, choose KISS TNC (USB) to send beacons." }
+        guard activity.isConnected, serial.canTransmit else {
+            return "Start a KISS connection with reviewed beacons enabled to transmit."
+        }
+        if let problem = APRSOutboundPacket.stationProblem(callsign: callsign, path: path) { return problem }
+        if beacon.isAutomatic || beacon.isSending || sending { return "A beacon operation is already active. Stop it or wait on the Mac." }
+        return nil
+    }
+
+    func snapshot() -> RemoteAPRSState {
+        synchronize()
+        let service = serviceState()
+        let serviceKey = "\(service.running)|\(service.canStart)|\(service.canStop)|\(service.portName)|\(service.startBlocker ?? "")|\(service.transmitEnabled)"
+        if serviceSignature != serviceKey { serviceSignature = serviceKey; revision += 1 }
+        let stations = history.stations.values.sorted { $0.packet.time > $1.packet.time }.prefix(80).map { station in
+            var weather: [String] = []
+            if let value = station.weather?.temperatureF { weather.append("\(value)°F") }
+            if let value = station.weather?.humidity { weather.append("\(value)% humidity") }
+            if let value = station.weather?.windMPH { weather.append("Wind \(value) mph") }
+            return RemoteAPRSStation(id: station.packet.station, source: station.packet.source, heardAt: station.packet.time,
+                latitude: station.position?.latitude, longitude: station.position?.longitude, positionAt: positionDates[station.packet.station],
+                detail: Self.bounded(station.packet.body, 256), weather: weather.joined(separator: " · "))
+        }.filter(\.valid)
+        let packets = history.recent.prefix(60).map { packet in
+            let message = APRSMessage.parse(packet).map { "\($0.source) → \($0.addressee): \($0.text)" }
+            return RemoteAPRSPacket(id: packet.id, time: packet.time, source: Self.bounded(packet.source, 40),
+                line: Self.bounded("\(packet.source)>\(packet.destination)\(packet.path.map { "," + $0 }.joined()):\(packet.body)", 512),
+                message: message.map { Self.bounded($0, 256) })
+        }
+        return RemoteAPRSState(revision: revision, receiver: Self.bounded(activity?.receiverName ?? "Kenwood APRS", 256),
+            status: Self.bounded(activity?.status ?? (serial.activity == nil ? serial.status : "Kenwood APRS is stopped; another USB APRS source is active on the Mac."), 512),
+            connected: activity?.isConnected == true, callsign: Self.bounded(callsign, 40), path: Self.bounded(path, 160), beaconBlocker: blocker.map { Self.bounded($0, 512) },
+            stations: stations, packets: packets, service: service)
+    }
+
+    func prepare(_ draft: RemoteBeaconDraft, owner: UUID) throws -> RemoteBeaconPreview {
+        synchronize()
+        guard draft.valid else { throw APRSOperationError.invalid("Check the position, symbol and comment (43 printable ASCII characters maximum).") }
+        if let blocker { throw APRSOperationError.invalid(blocker) }
+        guard let sender = serial.packetSender() else { throw APRSOperationError.invalid("The Kenwood KISS connection is unavailable.") }
+        let packet = try APRSOutboundPacket.beacon(from: callsign, path: path, latitude: draft.latitude,
+            longitude: draft.longitude, symbol: draft.symbol, comment: draft.comment)
+        let entry = approvals.prepare(owner: owner, request: draft.id, context: context)
+        prepared[owner] = (entry.token, packet, sender)
+        return RemoteBeaconPreview(id: draft.id, token: entry.token, tnc2: packet.tnc2,
+            expiresAt: entry.expiresAt, positionDescription: draft.positionDescription)
+    }
+
+    func send(token: UUID, owner: UUID) async -> RemoteBeaconResult {
+        synchronize()
+        let request = prepared[owner]
+        // Remove even on errors. A changed radio/settings context requires a new preview.
+        guard let entry = approvals.consume(owner: owner, token: token, context: context),
+              let request, request.token == token else {
+            prepared[owner] = nil
+            return RemoteBeaconResult(id: token, message: "The preview expired or the radio/settings changed. Review a new beacon.")
+        }
+        prepared[owner] = nil
+        if let blocker { return RemoteBeaconResult(id: entry.request, message: blocker) }
+        guard Date().timeIntervalSince(lastAttempt) >= 10 else {
+            return RemoteBeaconResult(id: entry.request, message: "Wait 10 seconds between phone beacon attempts, then review again.")
+        }
+        lastAttempt = .now; sending = true; revision += 1
+        defer { sending = false; revision += 1 }
+        do {
+            try await request.sender(request.packet.ax25)
+            SkywaveLog.event(.receiver, "iPhone APRS beacon handed to Kenwood KISS TNC.")
+            return RemoteBeaconResult(id: entry.request, message: "Beacon handed to the Kenwood TNC. RF reception by another station is not confirmed.")
+        } catch {
+            return RemoteBeaconResult(id: entry.request, message: "Beacon not completed: \(error.localizedDescription). It will not be retried automatically.")
+        }
+    }
+
+    func forget(_ owner: UUID) { approvals.remove(owner); prepared[owner] = nil }
+    func cancelApprovals() { approvals.clear(); prepared.removeAll() }
+
+    private static func bounded(_ text: String, _ limit: Int) -> String {
+        var result = "", count = 0
+        for scalar in text.unicodeScalars {
+            if scalar.value < 32 || scalar.value == 127 {
+                guard count < limit else { break }
+                result.append(" "); count += 1; continue
+            }
+            let bytes = scalar.utf8.count
+            guard count + bytes <= limit else { break }
+            result.unicodeScalars.append(scalar); count += bytes
+        }
+        return result
+    }
+}

@@ -1,3 +1,5 @@
 # Skywave SDR
 
+When adding or changing features in the macOS app, assess the impact on the iOS app (`SkywaveRemote`) as part of the same work. Review shared code, remote commands and data models, connection behavior, and the corresponding iOS user experience. Update affected iOS code and shared interfaces together, preserving compatibility where needed. Validate affected macOS and iOS targets when feasible, and explicitly report any iOS limitations or validation gaps. Full feature parity is not required unless requested; call out when a feature remains macOS-only and why.
+
 When a feature adds, replaces, or removes a third-party radio package, helper, driver, or runtime, update the **Behind the Signal** inventory in `SkywaveSDR/RadioSoftwareCreditsView.swift` in the same change. Include the upstream project link, the Skywave feature name, and what the package does. Update the feature mapping when an existing package is used in a new part of Skywave. Follow existing build conditions for edition-specific packages.

@@ -19,6 +19,7 @@ struct ReceiverSidebar: View, Equatable {
                         .accessibilityAddTraits(.isSelected)
                         .padding(.bottom, 8)
                     shortcut("Receiver Setup", icon: "cable.connector", window: "receiver-setup")
+                    shortcut("iPhone Remote", icon: "iphone", window: "iphone-remote")
                     shortcut("Local Listening Guide", icon: "map", window: "listening-guide")
                     shortcut("Transmission Inbox", icon: "tray", window: "transmission-inbox")
                     shortcut("Activity Calendar", icon: "calendar", window: "activity-calendar")

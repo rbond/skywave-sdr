@@ -10,8 +10,8 @@ case "$variant" in
     --help|-h) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
 esac
-version="${2:-0.5.6}"
-build="${3:-52}"
+version="${2:-0.6.0}"
+build="${3:-53}"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build" =~ ^[0-9]+$ && $# -le 3 ]] || { usage >&2; exit 2; }
 root="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$root"
@@ -24,6 +24,10 @@ export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Develope
 mkdir -p "$work" "$output"
 if [[ ! -d "$source_tools" || ! -x "$wsjtx/Contents/MacOS/jt9" ]]; then
     echo "Set SKYWAVE_DECODER_TOOLS to the staged DecoderTools folder and SKYWAVE_WSJTX_APP to WSJT-X.app." >&2
+    exit 1
+fi
+if [[ ! -x "$source_tools/wsjt-x/wsprd-arm64/wsprd" ]]; then
+    echo "The staged DecoderTools folder must include the Apple Silicon WSPR decoder." >&2
     exit 1
 fi
 acars_tools="$source_tools/acars"
@@ -104,6 +108,12 @@ package() {
     done
     ditto "$acars_tools" "$tools/acars"
     ditto "$stage/jt9-arm64" "$tools/wsjt-x/jt9-arm64"
+    test -x "$tools/wsjt-x/wsprd-arm64/wsprd"
+    env -u DYLD_LIBRARY_PATH -u DYLD_FALLBACK_LIBRARY_PATH PATH=/usr/bin:/bin \
+        "$tools/wsjt-x/jt9-arm64/bin/jt9" --help > "$stage/packaged-jt9-$edition.txt"
+    for mode in ft8 ft4; do
+        grep -Eq -- "(^|[[:space:]])--${mode}([[:space:]]|$)" "$stage/packaged-jt9-$edition.txt"
+    done
     if [[ "$edition" == with-ATSC ]]; then
         test -x "$tools/broadcast-tv/runtime/bin/python"
         test -f "$app/Contents/Resources/ATSCDecode.py"
@@ -147,6 +157,17 @@ $receiver
 
 Digital Modes uses the bundled WSJT-X decoding helpers. The Nearby window can
 download FCC data after installation. This personal build is signed locally.
+
+iPhone companion: install Skywave Remote 0.1.0 (7) or newer from TestFlight.
+Open Workspace → iPhone Remote on this Mac and enable remote access after each
+launch. Allow Local Network/incoming connections if prompted, then pair from
+the phone's top-right connection button using this Mac's pairing key. Keep
+the Mac awake and both devices on the same local network. Digital Modes runs
+on the Mac; no separate WSJT-X installation is needed.
+
+For a Kenwood USB connection, select its serial/audio devices on this Mac.
+Audio-input permission is required for Kenwood voice/digital audio; configure
+the APRS port and callsign/path here before using phone APRS/beacons.
 INSTALL
     hdiutil create -srcfolder "$image" -volname "Skywave SDR" -fs HFS+ -format UDZO -imagekey zlib-level=6 "$dmg"
     hdiutil verify "$dmg"
