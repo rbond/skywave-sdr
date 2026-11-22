@@ -206,6 +206,13 @@ final class WSPRCapture: @unchecked Sendable {
         samples.reserveCapacity(sampleCount)
     }
 
+    func reset() {
+        lock.withLock {
+            framePosition = nil; cycleStart = 0
+            samples.removeAll(keepingCapacity: true)
+        }
+    }
+
     func append(_ stereo: [Float], endingAt time: Date) {
         let frames = stereo.count / 2
         guard frames > 0 else { return }

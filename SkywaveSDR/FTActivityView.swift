@@ -118,10 +118,16 @@ struct FTActivityView: View {
         }
         .onChange(of: frequency) { _, _ in resetGraph() }
         .onChange(of: inputSource) { _, _ in resetGraph(); status = nil }
+        .onChange(of: session.ftReceptionPhase) { _, phase in
+            guard !usesKenwood else { return }
+            graph.paused = phase != .receiving
+            if phase != .receiving { status = nil }
+        }
         .onChange(of: listening) { _, listening in
             if !listening {
                 liveRun = nil
                 graph.input = nil
+                graph.reset()
                 stopAudioMonitoring()
             }
         }
@@ -155,7 +161,10 @@ struct FTActivityView: View {
                 }
             }
             .font(.callout)
-            Text(receiverStatus).font(.callout).foregroundStyle(.secondary)
+            Label(receiverStatus, systemImage: !usesKenwood && session.ftReceptionPhase == .failed
+                  ? "exclamationmark.triangle.fill" : "antenna.radiowaves.left.and.right")
+                .font(.callout)
+                .foregroundStyle(!usesKenwood && [.failed, .reconnecting].contains(session.ftReceptionPhase) ? Color.orange : Color.secondary)
             if let error = audioError {
                 Label(error, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
             }
@@ -187,6 +196,13 @@ struct FTActivityView: View {
                 let selected = messages.first { $0.id == selection && $0.frequency == frequency && $0.mode == mode }
                 FTActivityGraphPlot(graph: graph, range: spectrumRange, selected: selected, period: period, listening: listening)
                     .frame(minHeight: 210, idealHeight: 220)
+                    .overlay {
+                        if !usesKenwood, session.ftReceptionPhase != .receiving {
+                            Text(session.ftReceptionPhase == .reconnecting ? "Reconnecting SDRplay · live spectrum paused"
+                                 : "\(session.ftReceptionPhase.label) · no live spectrum")
+                                .font(.callout).padding(10).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                        }
+                    }
                 mapAndDecodes.frame(minHeight: 225)
             }
             // NSSplitView can otherwise compress its panes below their SwiftUI content
@@ -213,6 +229,7 @@ struct FTActivityView: View {
             return kenwoodInput.status
         }
         guard !listening else { return session.ftReceiverStatus }
+        if session.ftReceptionPhase == .failed { return session.ftReceiverStatus }
         guard let frequency else { return "Enter the USB dial frequency or downconverter IF in MHz." }
         if device == nil, !session.availableReceivers.isEmpty {
             if let receiver = session.availableReceivers.first(where: { $0.id == receiverChoice.requestedID }),
@@ -359,16 +376,22 @@ struct FTActivityView: View {
         let captureSeconds = mode == .wspr ? Double(WSPRRecording.captureSeconds) : period
         let spectrum = FTAudioSpectrum()
         let monitor = FTAudioMonitor()
+        let continuity = FTStreamContinuity()
         let capture = WSPRCapture(slotSeconds: period, captureSeconds: captureSeconds, clockTolerance: 0.25) { recording in
+            let stream = continuity.current
             Task { @MainActor in
-                guard liveRun == run, !decoding, !usesKenwood || kenwoodInput.receiving else { return }
+                guard liveRun == run, continuity.contains(stream), !decoding,
+                      usesKenwood || session.ftReceptionPhase == .receiving,
+                      !usesKenwood || kenwoodInput.receiving else { return }
                 decoding = true
                 let result = await Task.detached(priority: .utility) {
                     await Self.decode(recording, settings: settings, frequency: frequency,
                                       executable: executable, wsprDecoder: wsprDecoder)
                 }.value
                 decoding = false
-                guard liveRun == run, !usesKenwood || kenwoodInput.receiving else { return }
+                guard liveRun == run, continuity.contains(stream),
+                      usesKenwood || session.ftReceptionPhase == .receiving,
+                      !usesKenwood || kenwoodInput.receiving else { return }
                 switch result {
                 case .success(let spots):
                     messages = Array((spots + messages).prefix(500))
@@ -390,9 +413,13 @@ struct FTActivityView: View {
                                portID: kenwoodPortID, audioID: kenwoodAudioID, receive: receiveAudio)
             guard kenwoodInput.active else { return }
         } else {
-            guard session.startFTListening(frequency: frequency, receiverID: receiverID, antenna: antenna, onAudio: receiveAudio) else { return }
+            guard session.startFTListening(frequency: frequency, receiverID: receiverID, antenna: antenna,
+                onAudioReset: {
+                    continuity.reset(); capture.reset(); spectrum?.reset(); monitor.reset()
+                }, onAudio: receiveAudio) else { return }
         }
         resetGraph()
+        graph.paused = false
         graph.input = spectrum
         audioError = nil
         audioMonitor = monitor
@@ -470,6 +497,8 @@ private final class FTAudioMonitor: @unchecked Sendable {
     func setVolume(_ value: Float) {
         lock.withLock { volume = value }
     }
+
+    func reset() { lock.withLock { output?.flush() } }
 
     func append(_ samples: [Float]) {
         lock.withLock { output?.write(samples, volume: volume) }

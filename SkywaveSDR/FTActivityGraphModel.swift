@@ -10,6 +10,9 @@ import Foundation
     var input: FTAudioSpectrum? {
         didSet { if oldValue !== input { lastRefresh = nil; lastDelayLog = nil } }
     }
+    var paused = false {
+        didSet { if paused { reset(); lastRefresh = nil } }
+    }
     private var cpuMeter = ProcessCPUMeter()
     private var lastRefresh: ContinuousClock.Instant?
     private var lastDelayLog: ContinuousClock.Instant?
@@ -18,6 +21,7 @@ import Foundation
         cpuMeter.update()
         if cpuCores != cpuMeter.cores { cpuCores = cpuMeter.cores }
         let now = ContinuousClock.now, frames = input?.drain() ?? []
+        guard !paused else { return }
         if input != nil, let previous = lastRefresh, previous.duration(to: now) > .seconds(1),
            lastDelayLog.map({ $0.duration(to: now) >= .seconds(30) }) ?? true {
             let gap = previous.duration(to: now).components

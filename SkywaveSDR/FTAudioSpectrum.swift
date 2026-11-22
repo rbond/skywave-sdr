@@ -1,6 +1,15 @@
 import Accelerate
 import Foundation
 
+/// Tags recordings before they reach the main actor, rejecting in-flight results from an old stream.
+final class FTStreamContinuity: @unchecked Sendable {
+    private let lock = NSLock()
+    private var generation = UUID()
+    var current: UUID { lock.withLock { generation } }
+    func reset() { lock.withLock { generation = UUID() } }
+    func contains(_ token: UUID) -> Bool { lock.withLock { generation == token } }
+}
+
 struct FTAudioSpectrumFrame: Sendable {
     let end: Date
     let levels: [Float]
@@ -42,6 +51,13 @@ final class FTAudioSpectrum: @unchecked Sendable {
     }
 
     deinit { vDSP_destroy_fftsetup(setup) }
+
+    /// Call after the acquisition queue has drained; append has a single producer.
+    func reset() {
+        samples.removeAll(keepingCapacity: true)
+        nextSample = 0; previousEnd = nil
+        lock.withLock { pending.removeAll(keepingCapacity: true) }
+    }
 
     func append(_ stereo: [Float], endingAt end: Date) {
         let sampleCount = stereo.count & ~1

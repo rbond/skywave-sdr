@@ -86,6 +86,26 @@ struct FMScanSignal {
 
 struct ReceiverTuneRequest: Equatable { let id = UUID(); let frequency: UInt32; let mode: ReceiverMode }
 
+enum FTReceptionPhase: Equatable {
+    case idle, starting, receiving, reconnecting, stopped, failed
+    var label: String {
+        switch self {
+        case .idle: "Ready"
+        case .starting: "Starting"
+        case .receiving: "Receiving"
+        case .reconnecting: "Reconnecting"
+        case .stopped: "Stopped"
+        case .failed: "Stopped · Error"
+        }
+    }
+}
+
+struct SDRplayRecoveryPolicy {
+    var delays: [Duration] = [.seconds(2), .seconds(5), .seconds(10)]
+    var pollInterval: Duration = .milliseconds(250)
+    var sampleTimeout: Double = 5
+}
+
 struct PinnedStation: Codable, Identifiable {
     static let frequencyRange: ClosedRange<UInt32> = 1_000...2_000_000_000
     struct ID: Hashable {
@@ -116,6 +136,7 @@ final class RadioSession: ObservableObject {
     let radio: any ScanRadio
     private let backgroundRadio: (any ScanRadio)?
     private let preferences: UserDefaults
+    private let sdrplayRecovery: SDRplayRecoveryPolicy
     private static let activeProfileKey = "ActiveLocationProfile"
     private static let deskSettingsKey = "ReceiverDeskSignalSettings"
     // Keep the original key so existing RTL-SDR Digital Modes settings still load.
@@ -135,10 +156,12 @@ final class RadioSession: ObservableObject {
     var activeProfile: LocationProfile? { locationProfiles.first { $0.id == activeProfileID } }
 
     init(radio: any ScanRadio = ReceiverRadio(), preferences: UserDefaults = .standard, pinDatabaseURL: URL? = nil,
-         transmissionFolder: URL? = nil, channelActivityURL: URL? = nil, backgroundRadio: (any ScanRadio)? = nil) {
+         transmissionFolder: URL? = nil, channelActivityURL: URL? = nil, backgroundRadio: (any ScanRadio)? = nil,
+         sdrplayRecovery: SDRplayRecoveryPolicy = SDRplayRecoveryPolicy()) {
         self.radio = radio
         self.backgroundRadio = backgroundRadio ?? (radio as? ReceiverRadio)?.independentReceiver()
         self.preferences = preferences
+        self.sdrplayRecovery = sdrplayRecovery
         if let data = preferences.data(forKey: "HFAviationReceiverGains"),
            let saved = try? JSONDecoder().decode([String: ReceiverGainSettings].self, from: data) {
             hfAviationGainSettings = saved
@@ -450,8 +473,12 @@ final class RadioSession: ObservableObject {
     }
 
     func snapshot(for band: ScanBand) -> RadioSnapshot {
-        if usesSpareReceiver(for: band), let backgroundRadio { return backgroundRadio.snapshot() }
-        return radio.snapshot()
+        var snapshot = (usesSpareReceiver(for: band) ? backgroundRadio : nil)?.snapshot() ?? radio.snapshot()
+        if band == .ftDigital, ftReceptionPhase != .receiving {
+            snapshot.spectrum = []; snapshot.activitySpectrum = []
+            snapshot.status = ftReceiverStatus
+        }
+        return snapshot
     }
 
     /// Read the stream already assigned to this physical receiver without changing tuner ownership.
@@ -650,6 +677,7 @@ final class RadioSession: ObservableObject {
 
     @Published private(set) var wsprReceiverStatus = "Choose an amateur band and start listening."
     @Published private(set) var ftReceiverStatus = "Choose a mode and band, then start listening."
+    @Published private(set) var ftReceptionPhase = FTReceptionPhase.idle
     @Published private(set) var noaaWeatherStatus = ""
     @Published private(set) var aviationWeatherStatus = "Choose an airport weather broadcast."
     @Published private(set) var hfAviationStatus = "Choose a region and HF channel, then Tune."
@@ -741,10 +769,11 @@ final class RadioSession: ObservableObject {
     }
 
     func startFTListening(frequency: UInt32, receiverID: UInt32?, antenna: ReceiverAntenna?,
+                          onAudioReset: @escaping @Sendable () -> Void = {},
                           onAudio: @escaping @Sendable ([Float], Date) -> Void) -> Bool {
         startDigitalReception(.ftDigital, frequency: frequency, mode: .amateurUSB, status: \.ftReceiverStatus,
                               receiving: "Receiving USB audio in UTC-aligned slots.",
-                              receiverID: receiverID, antenna: antenna, onAudio: onAudio)
+                              receiverID: receiverID, antenna: antenna, onAudioReset: onAudioReset, onAudio: onAudio)
     }
 
     func stopFTListening() {
@@ -865,6 +894,7 @@ final class RadioSession: ObservableObject {
                                        status: ReferenceWritableKeyPath<RadioSession, String>, receiving: String,
                                        receiverID: UInt32?, antenna: ReceiverAntenna? = nil,
                                        audible: Bool = false,
+                                       onAudioReset: @escaping @Sendable () -> Void = {},
                                        onAudio: (@Sendable ([Float], Date) -> Void)? = nil) -> Bool {
         guard canScheduleDigitalReception(band) else {
             self[keyPath: status] = "Stop the current receiver activity before starting."
@@ -896,27 +926,93 @@ final class RadioSession: ObservableObject {
         default: gain = nil
         }
         self[keyPath: status] = "Tuning the receiver…"
+        if band == .ftDigital { ftReceptionPhase = .starting }
         startMeasurementScan(band, measureRF: false, receiver: background, backgroundDevice: background == nil ? nil : device,
                              silent: !audible, antenna: serviceAntenna, gain: gain,
                              concurrentDevice: primaryScanning ? device : nil) { [self] in
             defer { if onAudio != nil { radio.clearAudioTap() } }
+            if band == .ftDigital, device.family == .sdrplay {
+                await receiveFTWithRecovery(radio: radio, device: device, frequency: frequency, antenna: serviceAntenna,
+                                            onAudioReset: onAudioReset, onAudio: onAudio)
+                return
+            }
             do {
                 let initial = try await tuneForMeasurement(frequency, mode: mode, receiver: radio, device: device,
                                                            antenna: serviceAntenna)
                 if let onAudio { radio.setAudioTap(epoch: initial.tuneEpoch, receive: onAudio) }
                 self[keyPath: status] = receiving
+                if band == .ftDigital { ftReceptionPhase = .receiving }
                 while true {
                     try await pause(0.25)
                     _ = try measurementSnapshot(epoch: initial.tuneEpoch, receiver: radio)
                 }
             } catch is CancellationError {
                 self[keyPath: status] = background == nil ? "Reception stopped · previous tuning restored." : "Reception stopped."
+                if band == .ftDigital { ftReceptionPhase = .stopped }
             } catch {
                 SkywaveLog.failure(.scan, "\(band.logName) reception failed.", error)
                 self[keyPath: status] = error.localizedDescription
+                if band == .ftDigital { ftReceptionPhase = .failed }
             }
         }
         return true
+    }
+
+    private func receiveFTWithRecovery(radio: any ScanRadio, device: RadioDevice, frequency: UInt32,
+                                       antenna: ReceiverAntenna?, onAudioReset: @Sendable () -> Void,
+                                       onAudio: (@Sendable ([Float], Date) -> Void)?) async {
+        var retries = 0
+        do {
+            while true {
+                do {
+                    try Task.checkCancellation()
+                    let initial = try await tuneForMeasurement(frequency, mode: .amateurUSB, receiver: radio,
+                        device: device, antenna: antenna, sampleTimeout: sdrplayRecovery.sampleTimeout)
+                    if let onAudio { radio.setAudioTap(epoch: initial.tuneEpoch, receive: onAudio) }
+                    ftReceptionPhase = .receiving
+                    ftReceiverStatus = retries == 0 ? "Receiving USB audio in UTC-aligned slots."
+                        : "SDRplay reconnected · waiting for the next complete UTC slot."
+                    if retries > 0 { SkywaveLog.event(.scan, "Digital Modes SDRplay reconnected after attempt \(retries).") }
+                    var lastFrame = initial.frame, lastSample = ContinuousClock.now
+                    while true {
+                        try await Task.sleep(for: sdrplayRecovery.pollInterval)
+                        let snapshot = try measurementSnapshot(epoch: initial.tuneEpoch, receiver: radio)
+                        if snapshot.frame != lastFrame {
+                            lastFrame = snapshot.frame; lastSample = .now
+                        } else if lastSample.duration(to: .now) >= .seconds(sdrplayRecovery.sampleTimeout) {
+                            throw SDRplayFailure(code: -5, message: "SDRplay stopped delivering fresh samples.")
+                        }
+                    }
+                } catch is CancellationError { throw CancellationError() }
+                catch {
+                    try Task.checkCancellation()
+                    SkywaveLog.failure(.scan, "Digital Modes SDRplay reception interrupted.", error)
+                    guard let failure = error as? SDRplayFailure, failure.canReconnect,
+                          retries < sdrplayRecovery.delays.count else { throw error }
+                    retries += 1
+                    ftReceptionPhase = .reconnecting
+                    ftReceiverStatus = "Reconnecting SDRplay · attempt \(retries)/\(sdrplayRecovery.delays.count). \(failure.localizedDescription)"
+                    SkywaveLog.event(.scan, "Digital Modes SDRplay reconnect attempt \(retries)/\(sdrplayRecovery.delays.count).")
+                    radio.clearAudioTap()
+                    radio.stop()
+                    await radio.waitUntilStopped()
+                    try Task.checkCancellation()
+                    // No callback from the old stream can append after this barrier.
+                    onAudioReset()
+                    try await Task.sleep(for: sdrplayRecovery.delays[retries - 1])
+                    try Task.checkCancellation()
+                    if let antenna { radio.setAntenna(antenna) }
+                    radio.setServiceGain(ftGain(for: device))
+                }
+            }
+        } catch is CancellationError {
+            ftReceptionPhase = .stopped
+            ftReceiverStatus = "Digital Modes stopped."
+        } catch {
+            ftReceptionPhase = .failed
+            ftReceiverStatus = "Digital Modes stopped\(retries > 0 ? " after \(retries) reconnect attempts" : ""). \(error.localizedDescription) Check SDRplay USB/API service, then Start Listening to try again."
+            SkywaveLog.failure(.scan, "Digital Modes SDRplay recovery stopped after \(retries) attempts.", error)
+        }
     }
 
     func cancelScan() { task?.cancel() }
@@ -1044,16 +1140,21 @@ final class RadioSession: ObservableObject {
     private func pause(_ seconds: Double) async throws {
         try await Task.sleep(for:.seconds(seconds))
     }
-    private func sample(epoch: Int, seconds: Double, receiver: (any ScanRadio)? = nil) async throws -> RadioSnapshot {
+    private func sample(epoch: Int, seconds: Double, receiver: (any ScanRadio)? = nil,
+                        timeoutFailure: SDRplayFailure? = nil) async throws -> RadioSnapshot {
         let radio = receiver ?? self.radio
         let deadline = ContinuousClock.now + .seconds(seconds)
         while ContinuousClock.now < deadline {
             try Task.checkCancellation()
             let state=radio.snapshot()
-            if !state.running { throw RadioError.message(state.status) }
+            if !state.running {
+                if let failure = state.streamFailure { throw failure }
+                throw RadioError.message(state.status)
+            }
             if state.tuneEpoch == epoch && !state.spectrum.isEmpty { return state }
             try await pause(0.05)
         }
+        if let timeoutFailure { throw timeoutFailure }
         throw RadioError.message("Timed out waiting for receiver samples")
     }
     let transmissionInbox: TransmissionInbox
@@ -1259,7 +1360,9 @@ final class RadioSession: ObservableObject {
                 radio.setScanMuted(false)
                 if gain != nil { radio.setServiceGain(nil) }
                 if backgroundDevice == nil { radio.suspendDeskControls(false) }
-                if backgroundDevice == nil, saved.running, restoreDeskPlayback, !radio.snapshot().running {
+                let failedSDRplayFT = band == .ftDigital && ftReceptionPhase == .failed
+                    && (backgroundDevice?.family ?? listeningReceiver?.family) == .sdrplay
+                if backgroundDevice == nil, saved.running, restoreDeskPlayback, !radio.snapshot().running, !failedSDRplayFT {
                     radio.start(device: listeningID, frequency: saved.frequency)
                 }
                 if concurrentDevice != nil {
@@ -1292,18 +1395,20 @@ final class RadioSession: ObservableObject {
 
     private func tuneForMeasurement(_ frequency: UInt32, mode: ReceiverMode,
                                     receiver: (any ScanRadio)? = nil, device: RadioDevice? = nil,
-                                    antenna: ReceiverAntenna? = nil) async throws -> RadioSnapshot {
+                                    antenna: ReceiverAntenna? = nil, sampleTimeout: Double = 5) async throws -> RadioSnapshot {
         try Task.checkCancellation()
         if let issue = receptionIssue(frequency, mode: mode, receiver: device, antenna: antenna) { throw RadioError.message(issue) }
         let radio = receiver ?? self.radio
         let epoch = radio.scanTune(frequency, mode: mode)
         if !radio.snapshot().running { radio.start(device: device?.id ?? selectedDevice, frequency: frequency) }
-        return try await sample(epoch: epoch, seconds: 5, receiver: radio)
+        return try await sample(epoch: epoch, seconds: sampleTimeout, receiver: radio,
+            timeoutFailure: device?.family == .sdrplay ? SDRplayFailure(code: -5, message: "SDRplay did not deliver fresh receiver samples.") : nil)
     }
 
     private func measurementSnapshot(epoch: Int, receiver: (any ScanRadio)? = nil) throws -> RadioSnapshot {
         try Task.checkCancellation()
         let snapshot = (receiver ?? radio).snapshot()
+        if !snapshot.running, let failure = snapshot.streamFailure { throw failure }
         guard snapshot.running, snapshot.tuneEpoch == epoch else {
             throw RadioError.message("The receiver stopped during the scan.")
         }

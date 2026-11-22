@@ -42,6 +42,7 @@ struct RadioSnapshot: Sendable {
     var devices: [RadioDevice] = []
     var status = "Ready to discover receivers"
     var running = false
+    var streamFailure: SDRplayFailure?
     var spectrum: [Float] = []
     var receiving: Bool { running && tunedFrequency > 0 && !spectrum.isEmpty }
     var activitySpectrum: [Float] = []
@@ -289,6 +290,8 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
         state.hd = HDInfo(); state.stereoLocked = false; state.rds = RDSInfo(); state.running = true; stopping = false; requestedFrequency = frequency
         state.status = "Starting reception"
         state.tunedFrequency = 0
+        state.streamFailure = nil
+        state.spectrum = []; state.activitySpectrum = []
         state.gainError = nil
         state.receiverGain = nil
         state.rfOverload = false
@@ -538,7 +541,11 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                 SkywaveLog.event(.receiver, "\(family) reception stopped.")
             } catch {
                 SkywaveLog.failure(.receiver, "\(family) failed while \(stage).", error)
-                update { $0.status = error.localizedDescription }
+                update {
+                    $0.status = error.localizedDescription
+                    $0.streamFailure = error as? SDRplayFailure
+                    $0.spectrum = []; $0.activitySpectrum = []; $0.frame += 1
+                }
             }
             update { state in activeDeviceID = nil; state.running = false }
         }

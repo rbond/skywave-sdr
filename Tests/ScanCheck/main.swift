@@ -188,6 +188,7 @@ private final class QuietACARSConnection: IQReceiverConnection, @unchecked Senda
     var clipSamples = false
     var overload: Bool?
     var failGain = false
+    var streamFailure: SDRplayFailure?
     var gains: [ReceiverGainSettings] = []
     var hardwareOverload: Bool? { lock.withLock { overload } }
     func configureGPS(constellation: GNSSConstellation, biasT: Bool, gain: Int) throws {
@@ -208,6 +209,7 @@ private final class QuietACARSConnection: IQReceiverConnection, @unchecked Senda
     func read(_ receive: @escaping (UnsafeMutablePointer<UInt8>, Int) -> Bool) throws {
         var bytes = [UInt8](repeating: 127, count: 4096)
         while !lock.withLock({ cancelled }) {
+            if let failure = lock.withLock({ streamFailure }) { throw failure }
             let (emit, wide, clip) = lock.withLock { (emitSamples, signed16Samples, clipSamples) }
             if emit {
                 for index in bytes.indices { bytes[index] = wide ? (clip ? (index.isMultiple(of: 2) ? 255 : 127) : 0) : (clip ? 0 : 127) }
@@ -439,6 +441,15 @@ private struct QuietACARSBackend: IQReceiverBackend {
     }
 
     @MainActor static func main() async throws {
+        if CommandLine.arguments.contains("--sdrplay-recovery") {
+            try await SDRplayRecoveryChecks.run()
+            try await checkSDRplayStreamFailure()
+            return
+        }
+        if CommandLine.arguments.contains("--independent-receivers") {
+            await checkIndependentReceptionPairs()
+            return
+        }
         if CommandLine.arguments.contains("--review-regressions") {
             try await checkExternalDecoderIndependence()
             try await checkSampleReceptionStatus()
@@ -775,6 +786,23 @@ private struct QuietACARSBackend: IQReceiverBackend {
         print("PASS: shared volume/mute/squelch and CB channel routing")
         print("PASS: AM band plan, carrier detection with DC/adjacent interference, scan ownership, metadata isolation, restoration and result tuning")
         print("PASS: US band plan, signal/DC screening, RDS results, cancellation/settings restoration, stopped receiver restoration, failure cleanup")
+    }
+
+    @MainActor static func checkSDRplayStreamFailure() async throws {
+        let device = RadioDevice(id: SDRplayReceiver.firstDeviceID, name: "Injected SDRplay", family: .sdrplay)
+        let connection = QuietACARSConnection(); connection.emitSamples = true
+        let radio = ReceiverRadio(backend: QuietACARSBackend(devices: [device], receiverID: device.id, connection: connection),
+                                  monitorAudio: false)
+        radio.tune(14_074_000, mode: .amateurUSB)
+        radio.start(device: device.id, frequency: 14_074_000)
+        try await SDRplayRecoveryChecks.wait { radio.snapshot().receiving }
+        connection.lock.withLock { connection.streamFailure = SDRplayFailure(code: -5, message: "Injected SDRplay timeout") }
+        try await SDRplayRecoveryChecks.wait { !radio.snapshot().running }
+        await radio.waitUntilStopped()
+        let failed = radio.snapshot()
+        precondition(failed.streamFailure?.code == -5 && !failed.receiving && failed.spectrum.isEmpty && failed.activitySpectrum.isEmpty)
+        precondition(connection.lock.withLock { connection.closed })
+        print("PASS: actual ReceiverRadio acquisition preserves the typed SDRplay failure through cleanup and clears stale signal plots")
     }
 
     private final class ProfilePreferences: UserDefaults {

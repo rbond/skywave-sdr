@@ -536,7 +536,8 @@ struct ReceiverView: View {
         let activity = receiverBarActivity
         let owner = external?.name ?? activity.map { scanPresentation($0.band).title }
         let receiving = external != nil ? external?.activity?.state.isReceiving == true : snapshot.receiving
-        let phase = external?.activity?.state.label ?? (external != nil ? "Starting" : receiving ? "Receiving" : snapshot.running ? "Starting" : "Stopped")
+        let phase = external?.activity?.state.label ?? (activity?.band == .ftDigital ? session.ftReceptionPhase.label
+            : snapshot.streamFailure != nil ? "Stopped · Error" : external != nil ? "Starting" : receiving ? "Receiving" : snapshot.running ? "Starting" : "Stopped")
         return ScrollView {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
@@ -821,7 +822,7 @@ struct ReceiverView: View {
             }
             Spacer()
             VStack(alignment: .leading, spacing: 3) {
-                Label(receiving ? (band.supportsIndependentReception ? "Receiving" : "Scanning") : "Starting",
+                Label(band == .ftDigital ? session.ftReceptionPhase.label : receiving ? (band.supportsIndependentReception ? "Receiving" : "Scanning") : "Starting",
                       systemImage: "circle.fill")
                     .font(.caption).foregroundStyle(receiving ? Color.green : Color.orange).fixedSize()
                     .help(receiving ? "The receiver is processing samples; decoded traffic may be quiet." : "Waiting for receiver samples.")
@@ -1315,6 +1316,9 @@ struct ReceiverView: View {
         if external {
             receptionStatus = externalActivity?.state.label ?? "In use"
             statusColor = receiving ? .green : externalActivity?.state == .failed ? .red : .orange
+        } else if activity?.band == .ftDigital {
+            receptionStatus = session.ftReceptionPhase.label
+            statusColor = session.ftReceptionPhase == .receiving ? .green : .orange
         } else if let activity, activity.band.isWeatherVoiceReception {
             (receptionStatus, statusColor) = receiving ? ("Live", .green) : ("Starting", .orange)
         } else if let activity {
@@ -1325,6 +1329,8 @@ struct ReceiverView: View {
             (receptionStatus, statusColor) = ("Live", .green)
         } else if snapshot.running {
             (receptionStatus, statusColor) = ("Starting", .orange)
+        } else if snapshot.streamFailure != nil {
+            (receptionStatus, statusColor) = ("Stopped · Error", .red)
         } else {
             (receptionStatus, statusColor) = ("Stopped", .secondary)
         }
@@ -1392,8 +1398,12 @@ struct ReceiverView: View {
             receptionStatus = kenwoodDeskActivity?.phase ?? (kenwood.listening ? "Receiving" : kenwood.busy ? "Starting / stopping" : "Stopped")
         } else if let external {
             receptionStatus = external.activity?.state.label ?? "In use"
+        } else if activity?.band == .ftDigital {
+            receptionStatus = session.ftReceptionPhase.label
         } else if let activity {
             receptionStatus = activity.receiving ? (activity.band.supportsIndependentReception ? "Receiving" : "Scanning") : "Starting"
+        } else if viewedSnapshot.streamFailure != nil {
+            receptionStatus = "Stopped · Error"
         } else {
             receptionStatus = !inspectingSDR && session.listeningBusy ? "Scanning" : viewedSnapshot.running ? (viewedSnapshot.receiving ? "Receiving" : "Starting") : "Stopped"
         }

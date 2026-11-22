@@ -56,18 +56,21 @@ final class SDRplayReceiver: IQReceiverBackend, @unchecked Sendable {
     }
 
     static func check(_ status: Int32, action: String) throws {
+        let message: String
         switch status {
         case 0: return
-        case Int32(SKY_RSP_NO_SDK): throw RadioError.message("This Skywave build needs the SDRplay Hardware API SDK to enable RSP2pro support.")
-        case Int32(SKY_RSP_NO_DRIVER): throw RadioError.message("Install the SDRplay Hardware API 3.15 for macOS, then refresh the receiver list.")
-        case Int32(SKY_RSP_VERSION): throw RadioError.message("The installed SDRplay API version does not match this Skywave build.")
-        case Int32(SKY_RSP_UNAVAILABLE): throw RadioError.message("The RSP2pro is unavailable. Check USB and close other SDR apps.")
-        case Int32(SKY_RSP_TIMEOUT): throw RadioError.message("The RSP2pro stopped delivering samples. Check its USB connection.")
-        case Int32(SKY_RSP_REMOVED): throw RadioError.message("The RSP2pro disconnected or reported a hardware failure.")
-        case Int32(SKY_RSP_OVERRUN): throw RadioError.message("The Mac could not keep up with the receiver’s sample stream. Try again.")
-        case 14, 24: throw RadioError.message("The SDRplay API service is unavailable or incompatible. Check the Hardware API installation.")
-        default: throw RadioError.message("SDRplay couldn’t \(action) (API error \(status)).")
+        case Int32(SKY_RSP_NO_SDK): message = "This Skywave build needs the SDRplay Hardware API SDK to enable RSP2pro support."
+        case Int32(SKY_RSP_NO_DRIVER): message = "Install the SDRplay Hardware API 3.15 for macOS, then refresh the receiver list."
+        case Int32(SKY_RSP_VERSION): message = "The installed SDRplay API version does not match this Skywave build."
+        case Int32(SKY_RSP_UNAVAILABLE): message = "The RSP2pro is unavailable. Check USB and close other SDR apps."
+        case Int32(SKY_RSP_TIMEOUT): message = "The RSP2pro stopped delivering samples. Check its USB connection."
+        case Int32(SKY_RSP_REMOVED): message = "The RSP2pro disconnected or reported a hardware failure."
+        case Int32(SKY_RSP_OVERRUN): message = "The Mac could not keep up with the receiver’s sample stream. Try again."
+        case 14: message = "The SDRplay API service is not responding. Check its USB connection and Hardware API service."
+        case 24: message = "The SDRplay API service version is incompatible. Check the Hardware API installation."
+        default: message = "SDRplay couldn’t \(action) (API error \(status))."
         }
+        throw SDRplayFailure(code: status, message: message)
     }
 }
 
