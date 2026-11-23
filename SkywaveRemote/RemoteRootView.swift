@@ -21,6 +21,11 @@ struct RemoteRootView: View {
                 .tabItem { Label("APRS", systemImage: "map") }.tag(3)
         }
         .tint(.cyan)
+        .onOpenURL { url in
+            if url.scheme == "skywave-remote", url.host == "radio" {
+                tab = 1; showingConnection = false
+            }
+        }
         .onAppear {
             if !presentedConnection {
                 presentedConnection = true
@@ -91,6 +96,12 @@ struct RemoteRootView: View {
                 Text("Receiver Desk uses this name to identify this phone. Name changes take effect when you reconnect.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Section("Dynamic Island & Lock Screen") {
+                Toggle("Show Radio Live Activity", isOn: $client.showLiveActivity)
+                RemoteLiveActivityNotice(activity: client.liveActivity)
+                Text("Shows the receiver, frequency and mode while Live Audio plays. Pause affects this phone’s audio. Tap the activity to open Radio.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section {
                 Label(client.connectionStatus, systemImage: client.connected ? "checkmark.circle.fill" : "wifi")
                 if client.connecting { ProgressView() }
@@ -110,7 +121,7 @@ struct RemoteRootView: View {
                 }
             }
             Section {
-                Text("The Mac runs the radios. Your iPhone provides tuning, pinned stations and live audio through its speaker or AirPods. Audio pauses when this app goes into the background.")
+                Text("The Mac runs the radios. Your iPhone provides tuning, pinned stations and live audio through its speaker or AirPods. Live audio continues when you lock the phone or switch apps. Keep the Mac awake and connected; displays refresh when you return.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }

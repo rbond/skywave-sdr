@@ -52,8 +52,20 @@ final class RemoteClient: ObservableObject {
     private var resumeMac: RemoteMac?
     private var pendingKey: String?
     private var observers: Set<AnyCancellable> = []
+    private var foreground = true
+    let liveActivity = RemoteLiveActivity()
+    @Published var showLiveActivity = UserDefaults.standard.object(forKey: "showRadioLiveActivity") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(showLiveActivity, forKey: "showRadioLiveActivity")
+            refreshLiveActivity()
+        }
+    }
 
     init() {
+        RemoteActivityActions.pause = { [weak self] sessionID in
+            guard let self, self.liveActivity.sessionID?.uuidString == sessionID else { return }
+            self.setListening(false)
+        }
         playback.onFailure = { [weak self] reason in
             Task { @MainActor in
                 self?.setListening(false)
@@ -74,6 +86,9 @@ final class RemoteClient: ObservableObject {
     }
 
     func activate() {
+        foreground = true
+        refreshLiveActivity()
+        updateDisplaySubscriptions()
         guard browser == nil else { return }
         let parameters = NWParameters.tcp
         parameters.prohibitedInterfaceTypes = [.cellular]
@@ -105,9 +120,21 @@ final class RemoteClient: ObservableObject {
     }
 
     func suspend() {
+        foreground = false
+        updateDisplaySubscriptions()
+        // A live playback session may keep receiving audio while locked.
+        // Disconnecting here releases the Mac's phone-only receiver.
+        if connected && listening {
+            stopDiscovery()
+            return
+        }
         let resume = connected ? selectedMac : nil
         disconnect()
         resumeMac = resume
+        stopDiscovery()
+    }
+
+    private func stopDiscovery() {
         browser?.cancel(); browser = nil
         macs = []
     }
@@ -135,7 +162,9 @@ final class RemoteClient: ObservableObject {
             peer.onMessage = { [weak self] message in self?.receive(message) }
             peer.onClose = { [weak self] reason in
                 guard let self else { return }
+                let resume = foreground ? nil : selectedMac
                 disconnect()
+                resumeMac = resume
                 if let reason { problem = reason; connectionStatus = reason }
             }
             lastStatus = Date()
@@ -215,20 +244,37 @@ final class RemoteClient: ObservableObject {
             audioDiagnostics = ""
             resetPlayback()
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            if !foreground && (connected || connecting) {
+                // Release silent background sessions after the surrounding
+                // status/disconnect callback has finished.
+                Task { [weak self] in
+                    guard let self, !foreground, !listening, connected || connecting else { return }
+                    suspend()
+                }
+            }
         }
+        refreshLiveActivity()
+    }
+
+    private func refreshLiveActivity() {
+        let state = connected && listening ? radio.map {
+            RadioActivityState(receiver: $0.receiver, frequency: $0.frequency, mode: $0.mode,
+                mac: selectedMac?.name ?? "Skywave Mac", receiving: $0.receiving)
+        } : nil
+        liveActivity.refresh(state, canStart: foreground, enabled: showLiveActivity)
     }
 
     private func resetPlayback() { playback.reset() }
 
     func setSpectrumVisible(_ value: Bool) {
         spectrumVisible = value
-        if connected, spectrumSupported { connection?.send(.watchSpectrum(value)) }
+        if connected, spectrumSupported { connection?.send(.watchSpectrum(value && foreground)) }
         if !value { spectrum.clear() }
     }
 
     func setDigitalVisible(_ value: Bool) {
         digitalVisible = value
-        if connected, digitalSupported { connection?.send(.watchDigital(value)) }
+        if connected, digitalSupported { connection?.send(.watchDigital(value && foreground)) }
         if !value { digital.signal.clear() }
     }
 
@@ -257,11 +303,19 @@ final class RemoteClient: ObservableObject {
 
     func setAPRSVisible(_ value: Bool) {
         aprsVisible = value
-        if connected, aprsSupported { connection?.send(.watchAPRS(value)) }
+        if connected, aprsSupported { connection?.send(.watchAPRS(value && foreground)) }
         if !value {
             beaconTimeout?.cancel(); beaconTimeout = nil
             aprsServiceTimeout?.cancel(); aprsServiceTimeout = nil; aprs.clear()
         }
+    }
+
+    private func updateDisplaySubscriptions() {
+        guard connected else { return }
+        if spectrumSupported { connection?.send(.watchSpectrum(spectrumVisible && foreground)) }
+        if digitalSupported { connection?.send(.watchDigital(digitalVisible && foreground)) }
+        if aprsSupported { connection?.send(.watchAPRS(aprsVisible && foreground)) }
+        if !foreground { spectrum.clear(); digital.signal.clear() }
     }
 
     func setAPRSService(running: Bool, allowTransmit: Bool) {
@@ -310,10 +364,8 @@ final class RemoteClient: ObservableObject {
             aprsSupported = capabilities?.contains(SkywaveRemote.aprsCapability) == true
             aprsControlSupported = capabilities?.contains(SkywaveRemote.aprsControlCapability) == true
             digitalSupported = capabilities?.contains(SkywaveRemote.digitalCapability) == true
-            if digitalSupported && digitalVisible { connection?.send(.watchDigital(true)) }
             receiverSelectionSupported = capabilities?.contains(SkywaveRemote.receiverCapability) == true
-            if aprsSupported && aprsVisible { connection?.send(.watchAPRS(true)) }
-            if spectrumSupported && spectrumVisible { connection?.send(.watchSpectrum(true)) }
+            updateDisplaySubscriptions()
             connectionStatus = "Connected to \(selectedMac?.name ?? "Skywave")"
             if let key = pendingKey, let mac = selectedMac {
                 do { try RemotePairing.save(key, account: mac.account) }
@@ -337,19 +389,20 @@ final class RemoteClient: ObservableObject {
             if listening { audioDiagnostics = playback.diagnostics() }
             if !next.running || !next.canControl { setListening(false) }
             if !next.receiving || !next.canControl { spectrum.clear() }
+            refreshLiveActivity()
         case .audio(let chunk):
             if connected && listening { playback.receive(chunk) }
         case .spectrum(let frame):
-            guard connected, spectrumVisible, spectrumSupported else { return }
+            guard connected, foreground, spectrumVisible, spectrumSupported else { return }
             if let frame, !frame.valid { connection?.close("Invalid spectrum frame."); return }
             lastSpectrum = Date()
             spectrum.accept(frame)
         case .digital(let state):
-            guard connected, digitalSupported, digitalVisible else { return }
+            guard connected, foreground, digitalSupported, digitalVisible else { return }
             guard state.valid else { connection?.close("Invalid Digital Modes state."); return }
             digital.accept(state)
         case .digitalSpectrum(let frame):
-            guard connected, digitalSupported, digitalVisible else { return }
+            guard connected, foreground, digitalSupported, digitalVisible else { return }
             guard let frame else { digital.signal.clear(); return }
             guard frame.valid else { connection?.close("Invalid Digital Modes spectrum."); return }
             guard frame.sessionID == digital.state?.sessionID, digital.state?.receiving == true else { return }
@@ -361,7 +414,7 @@ final class RemoteClient: ObservableObject {
             if digital.pending == nil { digitalTimeout?.cancel(); digitalTimeout = nil }
         case .failure(let reason): problem = reason
         case .aprs(let state):
-            guard connected, aprsVisible, aprsSupported else { return }
+            guard connected, foreground, aprsVisible, aprsSupported else { return }
             guard state.valid else { connection?.close("Invalid APRS snapshot."); return }
             aprs.accept(state)
         case .beaconPreview(let preview):

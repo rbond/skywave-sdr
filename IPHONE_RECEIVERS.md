@@ -52,3 +52,13 @@ The viewed receiver's top bar shows its actual tuned frequency. When the desk ad
 New independent receiver engines inherit the known USB inventory before asynchronous refresh. Adopting a phone engine also refreshes discovery, so switching streams does not replace the Mac/iPhone receiver choices with an empty engine-local list. Explicit refresh still reflects genuine device removal. A production-engine regression covers the list handoff, rather than relying only on fake engines preloaded with devices.
 
 These changes remain compatible with internal TestFlight build 6; the iPhone needs no new installation.
+
+## Locked iPhone and background listening
+
+Build **0.1.0 (8)** enables iOS background audio. Start a receiver and enable **Live Audio** before locking the phone or switching apps. Playback keeps the same encrypted connection, receiver and frequency. Bonjour discovery and hidden spectrum/waterfall/APRS subscriptions pause; foreground return restores the subscriptions without reconnecting or restarting Radio. The Mac must stay awake and the phone must retain network access.
+
+With Live Audio off, entering the background disconnects and releases phone-owned receivers, as before. On return, the phone reconnects using its saved pairing key; Live Audio stays off. APRS is a separate Mac service: it continues receiving while the phone is asleep and refreshes its snapshot when you reopen APRS. This does not restart the Kenwood service or send a beacon. Phone calls, disconnected headphones, network loss, Mac sleep, or force-quitting can stop audio; start Live Audio again after resolving the interruption.
+
+This is an iPhone-only change, compatible with both Mac **0.6.0 (53)** installers. No shared protocol, Mac receiver routing, third-party software, or APRS transmission behavior changes. `Tests/RemoteLifecycleCheck/run.sh` exercises the production client and encrypted transport on macOS, substituting iOS audio-session/device APIs and the audio output sink. It checks background playback beyond the heartbeat timeout, unchanged connection/tuning, hidden subscriptions, silent background release, saved-key reconnection and explicit Disconnect. Actual iOS screen-lock playback and audio routing require a physical-iPhone TestFlight check; the host test cannot establish iOS background scheduling.
+
+Build **0.1.0 (10)** adds a custom Radio Live Activity with frequency, mode, receiver, Mac name and phone-audio Pause. See [IPHONE_LIVE_ACTIVITY.md](IPHONE_LIVE_ACTIVITY.md). The owner confirmed build 8 background audio works on a physical iPhone.

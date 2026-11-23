@@ -1,0 +1,15 @@
+# Live Activity layout and state checks
+
+Run `Tests/LiveActivityCheck/run.sh` with Xcode installed. It renders the production
+card/details/badge views at 320 and 430 points using a macOS SwiftUI host. Fixtures
+cover normal, stale, GHz and long receiver/Mac labels, as well as Codable size and
+frequency formatting. Images are saved under `.build/live-activity-layout`.
+
+This is not an iOS simulator or a screenshot of the system Dynamic Island. Build
+the iOS app and embedded WidgetKit extension too, then use a physical iPhone to
+check ActivityKit authorization, island/Lock Screen placement and Pause delivery.
+See `Tests/RemoteLifecycleCheck` for real-client transport and intent regressions.
+
+Before upload, run `python3 Tests/LiveActivityCheck/verify-archive.py PATH.xcarchive`.
+It verifies embedded host/widget metadata and catches the 90626 Siri description
+rejection that prevented build 9 from becoming available in TestFlight.
