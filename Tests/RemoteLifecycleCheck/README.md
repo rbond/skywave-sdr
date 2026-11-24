@@ -24,3 +24,12 @@ Live Activity checks use the real AudioPlaybackIntent and production client to
 verify current frequency, opt-out without stopping audio, per-session Pause identity
 and absence of a shared receiver Stop command. ActivityKit rendering/authorization
 requires the signed iOS app and extension on a physical iPhone.
+
+D-STAR checks advertise the optional audio capability and feed waiting/listening,
+replacement-session and failed statuses through the production client. They
+verify PCM playback, Live Activity labels without a fabricated MHz value,
+rejection of phone tune/band/start/receiver-Stop commands, and automatic pause
+on failure or session replacement until a fresh explicit Listen. Legacy status
+without the optional D-STAR field remains supported. These checks do not prove
+physical TH-D74 voice decoding, the Mac server's full end-to-end hardware path,
+or actual iOS audio/ActivityKit presentation.

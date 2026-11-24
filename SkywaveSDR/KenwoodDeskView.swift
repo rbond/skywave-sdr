@@ -112,7 +112,7 @@ struct ReceiverDeskHostView: View {
         .frame(maxWidth: compact ? 150 : nil, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
         if !compact, source == .kenwood {
-            KenwoodBatteryIndicator(portID: activity?.portID ?? portID, current: activity?.audioActivity?.receiving ?? kenwood.listening)
+            KenwoodBatteryIndicator(portID: activity?.portID ?? portID, current: activity?.audioActivity.map { $0.receiving && $0.owner != .dstar } ?? kenwood.listening)
                 .frame(height: 16)
         }
         else if !compact, session.listeningReceiver != nil { ReceiverUSBPowerIndicator() }
@@ -127,7 +127,8 @@ struct ReceiverDeskHostView: View {
             }
             return "Packet band · Awaiting verification"
         }
-        if let band = activity?.listeningBand { return "\(band.label) · USB audio" }
+        if let band = activity?.listeningBand { return "\(band.label)\(activity?.audioActivity?.tuningReadAt == nil ? "" : " · Last read") · USB audio" }
+        if activity?.audioActivity?.owner == .dstar { return "Band set on radio · USB audio" }
         if kenwood.busy { return "\(kenwood.listeningBand.label) · USB audio" }
         if let activity { return "Band unavailable · \(activity.title)" }
         return "\((KenwoodBand(rawValue: listeningBandRaw) ?? .b).label) · Desk audio on Start"
@@ -298,7 +299,7 @@ struct KenwoodDeskView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .bottom, spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(externalActivity?.packetActivity?.packetConnection != nil ? "FREQUENCY · VERIFIED AT START" : externalActivity?.packetActivity?.lastReadFrequency != nil ? "FREQUENCY · LAST READ" : externalActivity == nil && !model.listening ? "FREQUENCY · DRAFT" : "FREQUENCY")
+                    Text(externalActivity?.packetActivity?.packetConnection != nil ? "FREQUENCY · VERIFIED AT START" : externalActivity?.packetActivity?.lastReadFrequency != nil || externalActivity?.audioActivity?.tuningReadAt != nil ? "FREQUENCY · LAST READ" : externalActivity == nil && !model.listening ? "FREQUENCY · DRAFT" : "FREQUENCY")
                         .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     TextField("Frequency in MHz", text: Binding(
                         get: { externalActivity.map { ($0.audioActivity?.frequency ?? $0.packetActivity?.packetConnection?.frequency ?? $0.packetActivity?.lastReadFrequency?.hertz).map(KenwoodSetupDraft.mhz) ?? "—" } ?? frequency },
@@ -335,8 +336,8 @@ struct KenwoodDeskView: View {
             }
             HStack(spacing: 10) {
                 Group {
-                if let activity = externalActivity, activity.audioActivity == nil {
-                    LabeledContent("Mode", value: activity.title).frame(width: 248)
+                if let activity = externalActivity, activity.audioActivity == nil || activity.audioActivity?.modulation == nil {
+                    LabeledContent("Mode", value: activity.audioActivity?.radioModeLabel.map { "\($0) · Last read" } ?? (activity.audioActivity?.owner == .dstar ? "DV/DR · set on radio" : activity.title)).frame(width: 248)
                 } else {
                 Picker("Mode", selection: Binding(get: { externalActivity?.audioActivity?.modulation ?? mode }, set: { selected in
                     mode = selected
@@ -367,7 +368,10 @@ struct KenwoodDeskView: View {
                 } else if let readback = activity.packetActivity?.lastReadFrequency {
                     Text("\(readback.bandLabel) frequency · Last read \(readback.readAt.formatted(date: .abbreviated, time: .standard)); not monitored live.")
                         .font(.caption).foregroundStyle(.secondary)
-                } else if activity.audioActivity == nil {
+                } else if let readAt = activity.audioActivity?.tuningReadAt {
+                    Text("Radio tuning last read \(readAt.formatted(date: .abbreviated, time: .standard)); use Read Radio in D-STAR to refresh.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else if activity.audioActivity == nil || activity.audioActivity?.owner == .dstar {
                     Text("Tuned frequency is not reported by this connection.").font(.caption).foregroundStyle(.secondary)
                 }
             } else if let state = model.receiverState {
@@ -421,11 +425,11 @@ struct KenwoodDeskView: View {
                 }
                 Button("Refresh", action: refresh).disabled(model.busy || externalActivity != nil)
                 if externalActivity == nil || externalActivity?.audioActivity != nil {
-                Text("\((externalActivity != nil ? KenwoodBand.b : selectedBand).label) · single-band \(externalActivity?.audioActivity?.output.label ?? "AF")").foregroundStyle(.secondary)
+                Text(externalActivity?.audioActivity?.owner == .dstar ? "Speaker audio · band last read or set on radio" : "\((externalActivity != nil ? KenwoodBand.b : selectedBand).label) · single-band \(externalActivity?.audioActivity?.output.label ?? "AF")").foregroundStyle(.secondary)
                 if let activity = externalActivity, activity.audioActivity != nil {
                     Text("\(activity.title) owns this receiver. Its live USB \(activity.audioActivity?.output.label ?? "AF") signal is displayed here.")
                         .font(.caption).foregroundStyle(.secondary)
-                    Text("Mode: \(activity.audioActivity?.modulation.label ?? "Not reported") · Squelch: Open").font(.caption).foregroundStyle(.secondary)
+                    Text(activity.audioActivity?.owner == .dstar ? "Use D-STAR for verified receive controls. Last-read tuning is historical; USB samples do not establish D-STAR lock." : "Mode: \(activity.audioActivity?.modulation?.label ?? "Not reported") · Squelch: Open").font(.caption).foregroundStyle(.secondary)
                 }
                 if let state = model.receiverState {
                     if state.memoryMode != 0 {
@@ -452,7 +456,7 @@ struct KenwoodDeskView: View {
                 }.disabled(!canTune)
                 Divider()
                 Text("USB \(externalActivity?.audioActivity?.output.label ?? "AF") · 48 kHz mono").font(.caption).foregroundStyle(.secondary)
-                Text("Stop APRS or GNSS listening on this Kenwood first. Menu 980 must be COM + AF/IF Output. Stop restores the radio settings changed by this session.")
+                Text(externalActivity?.audioActivity?.owner == .dstar ? "D-STAR owns this input. Use Open D-STAR for receive controls and playback. Stop closes audio; explicit tuning changes stay on the radio." : "Stop APRS or GNSS listening on this Kenwood first. Menu 980 must be COM + AF/IF Output. Stop restores the radio settings changed by this session.")
                     .font(.caption).foregroundStyle(.secondary)
                 } else {
                     Text("Stop this session in its window before starting USB audio or changing radio settings here.")

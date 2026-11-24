@@ -193,6 +193,22 @@ enum KenwoodControlError: LocalizedError {
     var errorDescription: String? { if case .message(let text) = self { text } else { nil } }
 }
 
+enum DStarMode: Int, Codable, CaseIterable, Identifiable, Sendable {
+    case dv = 1, dr = 7
+    var id: Self { self }
+    var label: String { self == .dv ? "DV" : "DR" }
+    static func validateFrequency(_ frequency: UInt32, model: String?) throws {
+        let valid = (136_000_000...174_000_000).contains(frequency) || (410_000_000...470_000_000).contains(frequency) ||
+            (model != "TH-D74E" && (216_000_000...260_000_000).contains(frequency))
+        guard valid else { throw KenwoodControlError.message("Choose a DV frequency in the radio’s supported VHF/UHF ranges.") }
+    }
+}
+
+enum DStarReceiveCommand: Sendable {
+    case read, tuneDV(KenwoodBand, UInt32), squelch(KenwoodBand, Int)
+    var changesRadio: Bool { if case .read = self { false } else { true } }
+}
+
 enum KenwoodReceiveMode: Int, CaseIterable, Identifiable, Sendable {
     case fm = 0, am = 2, lsb = 3, usb = 4, cw = 5, nfm = 6, wfm = 8, reverseCW = 9
     var id: Self { self }
@@ -450,6 +466,76 @@ final class KenwoodControlSession: @unchecked Sendable {
                     nextUpdate = .now.advanced(by: .milliseconds(350))
                 }
             }
+        }
+    }
+
+    /// Explicit receive changes, not a temporary audio session. The existing
+    /// transaction restores touched VFO/source/squelch/band fields on failure.
+    func dstarReceive(_ command: DStarReceiveCommand, expected: KenwoodSettings? = nil) async throws -> KenwoodSettings {
+        try await transaction(allowKISSExit: false) { snapshot in
+            guard command.changesRadio else { return snapshot }
+            guard let expected, expected == snapshot else {
+                throw KenwoodControlError.message("Radio settings changed since Read Radio. Read again before applying receive controls.")
+            }
+            guard snapshot.mode == .off, snapshot.beaconControl == 0 else {
+                throw KenwoodControlError.message("Set the handheld TNC to Off and beacon control to Manual before D-STAR tuning. Skywave will not disable them here.")
+            }
+            // read() updates recovery state; retain the original until the entire
+            // command and its final read-back have succeeded.
+            defer { original = snapshot }
+            let band: KenwoodBand
+            switch command {
+            case .read: return snapshot
+            case .tuneDV(let value, let frequency):
+                band = value
+                try DStarMode.validateFrequency(frequency, model: snapshot.model)
+            case .squelch(let value, _): band = value
+            }
+            guard let current = snapshot.bands[band] else { throw KenwoodControlError.message("The radio did not report the selected band.") }
+            if case .squelch(_, let level) = command {
+                guard (0...5).contains(level), let old = current.squelch else { throw KenwoodControlError.message("Squelch read-back is unavailable.") }
+                if old != level {
+                    guard let control = snapshot.controlBand else { throw KenwoodControlError.message("Read the active band before changing squelch.") }
+                    if control != band.rawValue {
+                        changed = true; oldControlBand = control
+                        try setAndVerify("BC \(band.rawValue)", query: "BC", expected: "BC \(band.rawValue)")
+                    }
+                    changed = true; oldSquelches[band] = old
+                    try setAndVerify("SQ \(band.rawValue),\(level)", query: "SQ \(band.rawValue)", expected: "SQ \(band.rawValue),\(level)")
+                }
+            } else {
+                guard current.memoryMode != 3, snapshot.configurationProblem == nil,
+                      let source = current.memoryMode, let vfo = current.vfoFrequency, let vfoMode = current.vfoModulation,
+                      let control = snapshot.controlBand else {
+                    throw KenwoodControlError.message("This source cannot be safely recovered for VFO tuning. Select VFO on the handheld and Read Radio again. DR repeater selection stays on the handheld.")
+                }
+                // Single-band firmware rejects mode/source writes to an inactive
+                // band. Activate first, then record only fields about to be touched.
+                if control != band.rawValue {
+                    changed = true; oldControlBand = control
+                    try setAndVerify("BC \(band.rawValue)", query: "BC", expected: "BC \(band.rawValue)")
+                }
+                changed = true
+                oldMemoryModes[band] = source
+                oldFrequencies[band] = vfo; oldModulations[band] = vfoMode
+                // Do not write a saved memory or Call channel's contents.
+                if source != 0 { try setAndVerify("VM \(band.rawValue),0", query: "VM \(band.rawValue)", expected: "VM \(band.rawValue),0") }
+                try setAndVerify("MD \(band.rawValue),1", query: "MD \(band.rawValue)", expected: "MD \(band.rawValue),1")
+                if case .tuneDV(_, let frequency) = command {
+                    let text = String(format: "%010u", frequency)
+                    try setAndVerify("FQ \(band.rawValue),\(text)", query: "FQ \(band.rawValue)", expected: "FQ \(band.rawValue),\(text)", numericFrequency: frequency)
+                }
+            }
+            let verified = try read(allowKISSExit: false)
+            let result = verified.bands[band]
+            let valid: Bool
+            switch command {
+            case .read: valid = true
+            case .squelch(_, let level): valid = result?.squelch == level
+            case .tuneDV(_, let frequency): valid = result?.frequency == frequency && result?.modulation == 1 && result?.memoryMode == 0 && verified.controlBand == band.rawValue
+            }
+            guard valid else { throw KenwoodControlError.message("D-STAR receive settings did not match final read-back. Recovery will be attempted.") }
+            return verified
         }
     }
 

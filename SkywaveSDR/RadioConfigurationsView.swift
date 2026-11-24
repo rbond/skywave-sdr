@@ -10,7 +10,7 @@ struct RadioConfigurationsView: View {
     @State private var fileError: String?
     init(port: SerialPacketPort) { _model = StateObject(wrappedValue: RadioConfigurationModel(port: port)) }
     init(model: RadioConfigurationModel) { _model = StateObject(wrappedValue: model) }
-    private var blocker: String? { usage.use(for: model.port.id).flatMap { model.busy ? nil : "Stop \($0.owner.rawValue) in its window before reading or restoring this radio." } }
+    private var blocker: String? { model.busy ? nil : usage.startBlocker(for: model.port.id) }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack { Label("Radio Configurations", systemImage: "externaldrive").font(.title2.bold()); Spacer(); Button("Done") { dismiss() }.disabled(model.busy) }
@@ -23,6 +23,7 @@ struct RadioConfigurationsView: View {
                 if model.busy { ProgressView().controlSize(.small) }
             }
             if let blocker { Text(blocker).font(.callout).foregroundStyle(.orange) }
+            KenwoodControlRecoveryView()
             HSplitView {
                 List(selection: $model.selectedID) {
                     ForEach(model.configurations) { item in
@@ -54,13 +55,13 @@ struct RadioConfigurationsView: View {
                             Button("Read Current & Preview Restore") { Task { await model.prepareRestore() } }
                                 .disabled(model.busy || blocker != nil || model.restoreProblem != nil)
                             if model.preview != nil {
-                                GroupBox("Changes to apply") {
+                                GroupBox("Setting differences") {
                                     VStack(alignment: .leading, spacing: 5) {
                                         if model.changes.isEmpty { Text("Reported settings already match.") }
                                         ForEach(model.changes, id: \.self) { Text($0) }
                                     }.font(.callout).frame(maxWidth: .infinity, alignment: .leading)
                                 }
-                                Text("A recovery snapshot is saved before writing. Restore recalls selected channels and verifies their frequency/mode; it does not rewrite channel contents or resume Skywave transmissions.")
+                                Text("The preview lists setting differences. Restore also stops the TNC, reapplies saved operating settings including matching values, and reselects the saved TNC mode/data band. A recovery snapshot is saved first. Channel contents are not rewritten and Skywave transmissions are not resumed.")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             if let result = model.lastResult { Text(result).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
@@ -72,7 +73,7 @@ struct RadioConfigurationsView: View {
             }.frame(minHeight: 320)
             if model.preview != nil {
                 HStack {
-                    Text("\(model.changes.count) changes in the preview").font(.caption).foregroundStyle(.secondary)
+                    Text("\(model.changes.count) setting differences").font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("Restore & Verify") { Task { await model.restore() } }
                         .buttonStyle(.borderedProminent).disabled(model.busy || blocker != nil || model.changes.isEmpty)

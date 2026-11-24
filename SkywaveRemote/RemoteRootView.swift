@@ -163,10 +163,16 @@ private struct RemoteRadioView: View {
                                     .font(.caption).foregroundStyle(.secondary)
                             } else { LabeledContent("Listening band", value: band == 0 ? "Band A" : "Band B") }
                         }
-                        Text(String(format: "%.6f MHz", Double(radio.frequency) / 1_000_000))
-                            .font(.system(.title2, design: .monospaced).bold())
-                            .minimumScaleFactor(0.65).lineLimit(1)
-                        Label(radio.receiving ? "Receiving" : radio.running ? "Starting" : "Stopped",
+                        if radio.dstarAudio != nil {
+                            Text("D-STAR · USB speaker audio").font(.title3.bold())
+                            Text("Channel and DV/DR are set on the handheld. Any band settings below are last-read values.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Text(String(format: "%.6f MHz", Double(radio.frequency) / 1_000_000))
+                                .font(.system(.title2, design: .monospaced).bold())
+                                .minimumScaleFactor(0.65).lineLimit(1)
+                        }
+                        Label(radio.dstarAudio?.phase.rawValue ?? (radio.receiving ? "Receiving" : radio.running ? "Starting" : "Stopped"),
                               systemImage: radio.receiving ? "circle.fill" : "circle")
                             .foregroundStyle(radio.receiving ? .green : .secondary)
                         Text(radio.detail).font(.footnote).foregroundStyle(.secondary)
@@ -177,7 +183,8 @@ private struct RemoteRadioView: View {
                     if let bands = radio.kenwoodBands, !bands.isEmpty {
                         Section("Kenwood · Last-read settings") { RemoteKenwoodBandRows(bands: bands) }
                     }
-                    Section("Tune") {
+                    if radio.dstarAudio == nil {
+                      Section("Tune") {
                         TextField("Frequency in MHz", text: $frequency)
                             .keyboardType(.decimalPad).focused($editingFrequency)
                             .accessibilityLabel("Frequency in megahertz")
@@ -200,7 +207,8 @@ private struct RemoteRadioView: View {
                             Button { step(1, radio) } label: { Label("Up", systemImage: "plus") }
                         }.buttonStyle(.bordered)
                         if let inputProblem { Text(inputProblem).foregroundStyle(.red).font(.footnote) }
-                    }.disabled(!radio.canControl)
+                      }.disabled(!radio.canControl)
+                    }
                     Section("Listen on iPhone") {
                         Toggle("Live Audio", isOn: Binding(get: { client.listening }, set: client.setListening))
                             .disabled(!radio.running || !radio.canControl)
@@ -209,10 +217,16 @@ private struct RemoteRadioView: View {
                         if client.listening {
                             Text(client.audioDiagnostics).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         }
-                        Button("Stop Selected Receiver", role: .destructive) { client.stopRadio() }
-                            .disabled(!radio.running || !radio.canControl)
+                        if radio.dstarAudio != nil {
+                            Text("Live Audio shares the D-STAR session started on the Mac. Turning it off pauses only this phone. Mac volume, mute and replay are separate; stopping or closing D-STAR on the Mac ends this stream. USB samples can include silence and do not confirm a D-STAR signal or voice.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        } else {
+                            Button("Stop Selected Receiver", role: .destructive) { client.stopRadio() }
+                                .disabled(!radio.running || !radio.canControl)
+                        }
                     }
-                    Section("Pins · \(radio.profile)") {
+                    if radio.dstarAudio == nil {
+                      Section("Pins · \(radio.profile)") {
                         if let filter = radio.pinFilter {
                             Text(filter.summary).font(.footnote).foregroundStyle(.secondary)
                         }
@@ -237,6 +251,7 @@ private struct RemoteRadioView: View {
                             Text("Showing the first \(radio.pins.count) of \(radio.pinCount) pins. Select another profile on the Mac to browse its stations.")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
+                      }
                     }
                 }
                 .onAppear { sync(radio) }

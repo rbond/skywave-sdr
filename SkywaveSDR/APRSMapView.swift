@@ -229,6 +229,9 @@ struct APRSMapView: View {
             Text(configurationError ?? (!listening ? startBlocker : nil) ?? (sample ? "Sample packets · preview only" : inputSource == .sdr ? session.aprsStatus : serialInput.status))
                 .font(.callout).foregroundStyle(configurationError != nil || (!listening && startBlocker != nil) || sample ? Color.orange : Color.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if inputSource != .sdr, selectedSerialPort?.supportsKenwoodSetup == true {
+                KenwoodControlRecoveryView()
+            }
             HSplitView {
                 map.frame(minWidth: 430)
                 VStack(alignment: .leading, spacing: 9) {
@@ -405,7 +408,9 @@ struct APRSMapView: View {
         await serialInput.stopAndWait()
         guard let result = await kenwoodSetup.execute(portID: serialPortID, baud: serialBaud, apply: apply) else {
             serialInput.rememberFrequency(nil, for: serialPortID)
-            configurationError = kenwoodSetup.status
+            // Ownership/data-mode blockers are live state, not persistent
+            // connection failures. Do not freeze one after it has cleared.
+            configurationError = kenwoodSetup.blockedByOwnership ? nil : kenwoodSetup.status
             return
         }
         configurationError = nil

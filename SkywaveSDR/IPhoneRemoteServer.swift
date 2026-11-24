@@ -26,6 +26,8 @@ final class IPhoneRemoteServer: ObservableObject {
         var lastDigitalState: RemoteDigitalState?
         var lastDigitalFrame: Date?
         var kenwoodListeningCapable = false
+        var dstarListeningCapable = false
+        var dstarSessionID: UUID?
         var listeningBand = KenwoodBand.b
         var receiverCapable = false
         var receiverKey: String?
@@ -117,6 +119,7 @@ final class IPhoneRemoteServer: ObservableObject {
         let owners = Array(peers.keys)
         let connections = peers.values.map(\.connection)
         peers.removeAll()
+        receivers.updateAudio([:])
         connections.forEach { $0.close(nil) }
         connectedPhones = []
         session.phoneReceiverAudiences = [:]
@@ -159,6 +162,8 @@ final class IPhoneRemoteServer: ObservableObject {
             peer.name = label.isEmpty ? "iPhone" : String(label.prefix(80))
             peer.digitalCapable = capabilities?.contains(SkywaveRemote.digitalCapability) == true
             peer.kenwoodListeningCapable = capabilities?.contains(SkywaveRemote.kenwoodListeningCapability) == true
+            peer.dstarListeningCapable = capabilities?.contains(SkywaveRemote.receiverCapability) == true
+                && capabilities?.contains(SkywaveRemote.dstarListeningCapability) == true
             peer.receiverCapable = capabilities?.contains(SkywaveRemote.receiverCapability) == true
             peer.receiverKey = receivers.defaultKey
             peer.spectrumCapable = capabilities?.contains(SkywaveRemote.spectrumCapability) == true
@@ -166,7 +171,7 @@ final class IPhoneRemoteServer: ObservableObject {
             peer.aprsControlCapable = capabilities?.contains(SkywaveRemote.aprsControlCapability) == true
             peers[id] = peer
             peer.connection.send(.hello(version: SkywaveRemote.version, name: Host.current().localizedName ?? "Skywave Mac",
-                capabilities: [SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.aprsControlCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability]))
+                capabilities: [SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.aprsControlCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability]))
             peer.connection.send(.status(radioStatus(peer)))
             updatePhones()
             updateAudioTap()
@@ -198,18 +203,24 @@ final class IPhoneRemoteServer: ObservableObject {
             broadcastDigital()
         case .listen(let enabled):
             if enabled {
+                guard !receivers.isDStar(peer.receiverKey) || peer.dstarListeningCapable else { return }
                 do { try receivers.listen(peer.receiverKey, owner: id) }
                 catch { peer.connection.send(.failure(error.localizedDescription)); return }
             }
             peers[id]?.listening = enabled
+            peers[id]?.dstarSessionID = enabled ? receivers.dstarStatus(peer.receiverKey)?.sessionID : nil
             updateAudioTap()
         case .selectReceiver(let key):
             guard peer.receiverCapable, key.utf8.count <= 512 else { return }
+            guard !receivers.isDStar(key) || peer.dstarListeningCapable else {
+                peer.connection.send(.failure("Update the iPhone app to listen to D-STAR.")); return
+            }
             if let issue = receivers.issue(key) { peer.connection.send(.failure(issue)); return }
             if peer.receiverKey != key {
                 receivers.release(id)
                 peers[id]?.receiverKey = key
                 peers[id]?.listening = false
+                peers[id]?.dstarSessionID = nil
                 peers[id]?.lastSpectrumSequence = nil
                 peers[id]?.throughput = RemoteThroughput()
                 if peer.spectrumCapable { peer.connection.send(.spectrum(nil)) }
@@ -273,6 +284,9 @@ final class IPhoneRemoteServer: ObservableObject {
                 broadcastStatus(); updateAudioTap()
             }
         case .stop:
+            guard !receivers.isDStar(peer.receiverKey) else {
+                peer.connection.send(.failure("Turn Live Audio off to pause this phone. Stop D-STAR listening on the Mac to end the shared session.")); return
+            }
             if let issue = receivers.issue(peer.receiverKey) { peer.connection.send(.failure(issue)); return }
             receivers.stop(peer.receiverKey)
             broadcastStatus()
@@ -289,7 +303,8 @@ final class IPhoneRemoteServer: ObservableObject {
         let modes = receivers.modes(key, band: band)
         let pins = receivers.compatiblePins(session.pinnedStations, for: key, band: band)
         let issue = receivers.issue(key) ?? (!peer.kenwoodListeningCapable && receivers.listeningBand(key) == .a ? "This Kenwood is listening on Band A. Update the iPhone app to control it." : nil)
-        var choices = receivers.choices()
+        let dstar = peer.dstarListeningCapable ? receivers.dstarStatus(key) : nil
+        var choices = receivers.choices(includeDStar: peer.dstarListeningCapable)
         if let key, !choices.contains(where: { $0.id == key }) {
             if choices.count >= 40 { choices.removeLast() }
             choices.append(RemoteReceiverChoice(id: key, name: "Disconnected receiver", kind: "unavailable", available: false,
@@ -298,7 +313,7 @@ final class IPhoneRemoteServer: ObservableObject {
         let choice = choices.first { $0.id == key }
         return RemoteRadioStatus(receiver: choice?.name ?? "Receiver unavailable",
             detail: String((issue ?? snapshot.status).prefix(512)), running: snapshot.running,
-            receiving: snapshot.receiving && snapshot.tunedFrequency == settings.frequency,
+            receiving: dstar.map { $0.phase == .listening } ?? (snapshot.receiving && snapshot.tunedFrequency == settings.frequency),
             canControl: issue == nil, frequency: settings.frequency, mode: settings.mode,
             minimumFrequency: range.lowerBound, maximumFrequency: range.upperBound,
             step: ReceiverMode(rawValue: settings.mode).map { session.deskStep(for: $0) } ?? 5_000,
@@ -308,7 +323,8 @@ final class IPhoneRemoteServer: ObservableObject {
             listeningBand: receivers.isKenwood(key) && receivers.packetConnection(key) == nil
                 && (issue == nil || receivers.listeningBand(key) != nil) ? band.rawValue : nil,
             pinFilter: RemotePinFilter(total: session.pinnedStations.count, compatible: pins.count,
-                context: receivers.isKenwood(key) ? "Kenwood \(band.label) (frequency and mode)" : choice?.name ?? "this receiver"))
+                context: receivers.isKenwood(key) ? "Kenwood \(band.label) (frequency and mode)" : choice?.name ?? "this receiver"),
+            dstarAudio: dstar)
     }
 
     private func tick() {
@@ -391,11 +407,17 @@ final class IPhoneRemoteServer: ObservableObject {
         var audience: [String: [PhoneReceiverAudience]] = [:]
         for id in Array(peers.keys) {
             guard var peer = peers[id], let name = peer.name else { continue }
+            if receivers.isDStar(peer.receiverKey), peer.listening,
+               receivers.dstarStatus(peer.receiverKey)?.canListen != true || peer.dstarSessionID != receivers.dstarStatus(peer.receiverKey)?.sessionID {
+                // A Mac Stop/failure/restart requires a fresh explicit phone
+                // subscription; it must not silently attach to the next run.
+                peer.listening = false; peer.dstarSessionID = nil
+            }
             let rate = peer.throughput.sample(totalBytes: peer.connection.transmittedByteCount)
             peers[id] = peer
             if let key = peer.receiverKey {
                 if peer.listening { recipients[key, default: []].append(peer.connection) }
-                let active = receivers.snapshot(key).receiving && (peer.listening || (peer.watchingSpectrum && receivers.device(key) != nil))
+                let active = receivers.receiving(key) && (peer.listening || (peer.watchingSpectrum && receivers.device(key) != nil))
                 audience[key, default: []].append(PhoneReceiverAudience(id: peer.connection.id, name: name, streaming: active, bytesPerSecond: rate))
             }
         }

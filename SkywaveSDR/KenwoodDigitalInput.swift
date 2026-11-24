@@ -30,18 +30,18 @@ enum DigitalReceiverSource: String, CaseIterable, Identifiable {
 }
 
 enum KenwoodDigitalOwner: String {
-    case digitalModes, wspr, noaaWeather, aviationWeather, hfAviation, ais
+    case digitalModes, wspr, noaaWeather, aviationWeather, hfAviation, ais, dstar
     var title: String {
-        switch self { case .digitalModes: "Digital Modes"; case .wspr: "WSPR reception"; case .noaaWeather: "NOAA Weather Radio"; case .aviationWeather: "Aviation WX"; case .hfAviation: "HF Aviation"; case .ais: "Live Ship Map" }
+        switch self { case .digitalModes: "Digital Modes"; case .wspr: "WSPR reception"; case .noaaWeather: "NOAA Weather Radio"; case .aviationWeather: "Aviation WX"; case .hfAviation: "HF Aviation"; case .ais: "Live Ship Map"; case .dstar: "D-STAR Listening" }
     }
     var windowID: String {
-        switch self { case .digitalModes: "ft-activity"; case .wspr: "wspr"; case .noaaWeather: "noaa-wx"; case .aviationWeather: "aviation-wx"; case .hfAviation: "hf-aviation"; case .ais: "ais-map" }
+        switch self { case .digitalModes: "ft-activity"; case .wspr: "wspr"; case .noaaWeather: "noaa-wx"; case .aviationWeather: "aviation-wx"; case .hfAviation: "hf-aviation"; case .ais: "ais-map"; case .dstar: "dstar-listening" }
     }
     var openLabel: String {
-        switch self { case .digitalModes: "Open Digital Modes"; case .wspr: "Open WSPR Map"; case .noaaWeather: "Open NOAA Weather"; case .aviationWeather: "Open Aviation WX"; case .hfAviation: "Open HF Aviation"; case .ais: "Open Ship Map" }
+        switch self { case .digitalModes: "Open Digital Modes"; case .wspr: "Open WSPR Map"; case .noaaWeather: "Open NOAA Weather"; case .aviationWeather: "Open Aviation WX"; case .hfAviation: "Open HF Aviation"; case .ais: "Open Ship Map"; case .dstar: "Open D-STAR" }
     }
     var useOwner: KenwoodUseOwner {
-        switch self { case .digitalModes: .digitalModes; case .wspr: .wspr; case .noaaWeather: .noaaWeather; case .aviationWeather: .aviationWeather; case .hfAviation: .hfAviation; case .ais: .ais }
+        switch self { case .digitalModes: .digitalModes; case .wspr: .wspr; case .noaaWeather: .noaaWeather; case .aviationWeather: .aviationWeather; case .hfAviation: .hfAviation; case .ais: .ais; case .dstar: .dstar }
     }
 }
 
@@ -54,9 +54,13 @@ struct KenwoodDigitalActivity: Identifiable, Equatable {
     let stopping: Bool
     let frequency: UInt32?
     let status: String
-    var modulation: KenwoodReceiveMode = .usb
+    var modulation: KenwoodReceiveMode? = .usb
     var output: KenwoodAudioOutput = .af
-    var phase: String { stopping ? "Stopping" : receiving ? "Receiving" : "Starting" }
+    var listeningBand: KenwoodBand? = .b
+    var phaseOverride: String? = nil
+    var radioModeLabel: String? = nil
+    var tuningReadAt: Date? = nil
+    var phase: String { phaseOverride ?? (stopping ? "Stopping" : receiving ? "Receiving" : "Starting") }
     var title: String { "\(owner.title) · TH-D74 · \(mode)" }
 }
 
@@ -66,6 +70,7 @@ enum KenwoodDeskActivity: Equatable, Identifiable {
 
     static func current(portID: String, digital: [KenwoodDigitalActivity], aprs: APRSSerialActivity?,
                         uses: [KenwoodPortUse]) -> Self? {
+        if let data = uses.first(where: { $0.owner == .dstarData }) { return .other(data) }
         let use = uses.first { $0.owner != .receiverDesk && (portID.isEmpty || $0.portID == portID) }
         if let use, use.phase == .stopping { return .other(use) }
         if let activity = digital.first(where: { portID.isEmpty || $0.portID == portID }) { return .audio(activity) }
@@ -85,7 +90,7 @@ enum KenwoodDeskActivity: Equatable, Identifiable {
     var audioActivity: KenwoodDigitalActivity? { if case .audio(let value) = self { value } else { nil } }
     var packetActivity: APRSSerialActivity? { if case .packets(let value) = self { value } else { nil } }
     var listeningBand: KenwoodBand? {
-        switch self { case .audio: .b; case .packets: nil; case .other(let use): use.listeningBand }
+        switch self { case .audio(let value): value.listeningBand; case .packets: nil; case .other(let use): use.listeningBand }
     }
     var title: String {
         switch self { case .audio(let value): value.owner.title; case .packets(let value): (value.packetConnection.map { "\($0.band.label) · " } ?? "") + (value.source == .kiss ? "KISS APRS" : "APRS reception"); case .other(let value): (value.listeningBand.map { "\($0.label) · " } ?? "") + value.owner.rawValue }
@@ -97,7 +102,7 @@ enum KenwoodDeskActivity: Equatable, Identifiable {
         switch self { case .audio(let value): value.receiving && !value.stopping; case .packets(let value): value.isConnected; case .other(let value): value.phase == .connected || value.phase == .receiving }
     }
     var status: String {
-        switch self { case .audio(let value): value.status; case .packets(let value): value.status; case .other: "\(title) · \(phase)" }
+        switch self { case .audio(let value): value.status; case .packets(let value): value.status; case .other(let value): value.detail ?? "\(title) · \(phase)" }
     }
     var windowID: String {
         switch self { case .audio(let value): value.owner.windowID; case .packets: "aprs-map"; case .other(let value): value.owner.windowID }
@@ -113,7 +118,7 @@ enum KenwoodDeskActivity: Equatable, Identifiable {
     @Published private(set) var audio = KenwoodDeskAudioState()
     private(set) var audioID = ""
     func update(id: UUID, audioID: String, audio: KenwoodDeskAudioState) {
-        guard activityID != id || self.audio.frames != audio.frames else { return }
+        guard activityID != id || self.audio.frames != audio.frames || self.audio.replaying != audio.replaying || self.audio.replaySeconds != audio.replaySeconds else { return }
         self.audioID = audioID; activityID = id; self.audio = audio
     }
     func clear(_ id: UUID) {

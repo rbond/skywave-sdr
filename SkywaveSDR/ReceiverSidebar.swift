@@ -73,6 +73,11 @@ struct ReceiverSidebar: View, Equatable {
                     shortcut("Bluetooth", icon: "antenna.radiowaves.left.and.right", window: "bluetooth")
                 }
 
+                sidebarSection("D-STAR") {
+                    shortcut("Kenwood Listening", icon: "waveform", window: "dstar-listening")
+                    shortcut("Text / Data", icon: "text.bubble", window: "dstar-data")
+                }
+
                 sidebarSection("Nearby") {
                     shortcut("FCC Radio Listings", icon: "location", window: "nearby-radio")
                     shortcut("Amateur Repeaters", icon: "antenna.radiowaves.left.and.right", window: "nearby-repeaters")

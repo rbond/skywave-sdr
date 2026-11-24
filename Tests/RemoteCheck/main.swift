@@ -96,11 +96,19 @@ struct RemoteChecks {
         }
         if case .status(var radio) = messages.last! {
             let legacy = try JSONDecoder().decode(RemoteRadioStatus.self, from: JSONEncoder().encode(radio))
-            precondition(legacy.listeningBand == nil && legacy.pinFilter == nil)
+            precondition(legacy.listeningBand == nil && legacy.pinFilter == nil && legacy.dstarAudio == nil)
             radio.listeningBand = 0
             radio.pinFilter = RemotePinFilter(total: 4, compatible: 1, context: "Kenwood Band A")
             let roundTrip = try JSONDecoder().decode(RemoteRadioStatus.self, from: JSONEncoder().encode(radio))
             precondition(roundTrip.listeningBand == 0 && roundTrip.pinFilter?.valid == true && roundTrip.pinFilter?.hidden == 3)
+            let dstar = RemoteDStarAudioStatus(sessionID: UUID(), phase: .listening)
+            precondition(dstar.valid && dstar.canListen)
+            precondition(!RemoteDStarAudioStatus(sessionID: nil, phase: .listening).valid)
+            precondition(!RemoteDStarAudioStatus(sessionID: UUID(), phase: .failed).valid)
+            precondition(!RemoteDStarAudioStatus(sessionID: UUID(), phase: .stopping).canListen)
+            radio.dstarAudio = dstar
+            let audioRoundTrip = try JSONDecoder().decode(RemoteRadioStatus.self, from: JSONEncoder().encode(radio))
+            precondition(audioRoundTrip.dstarAudio == dstar)
             for filter in [RemotePinFilter(total: -1, compatible: 0, context: "A"),
                            RemotePinFilter(total: 1, compatible: 2, context: "A"),
                            RemotePinFilter(total: 1, compatible: -1, context: "A"),

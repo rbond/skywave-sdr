@@ -44,8 +44,21 @@ final class IPhoneReceiverRouter {
     }
 
     func kenwoodBands(_ key: String?) -> [RemoteKenwoodBandStatus]? {
-        guard let port = port(key) else { return nil }
+        guard let port = port(key) ?? ports.first(where: { "dstar:\($0.id)" == key }) else { return nil }
         return KenwoodBandMonitor.shared.remoteStatus(for: port.id)
+    }
+
+    func isDStar(_ key: String?) -> Bool { key?.hasPrefix("dstar:") == true }
+    private func dstarModel(_ key: String?) -> DStarListeningModel? {
+        guard let model = session.dstarListening, "dstar:\(model.listeningPortID)" == key else { return nil }
+        return model
+    }
+    func dstarStatus(_ key: String?) -> RemoteDStarAudioStatus? {
+        guard isDStar(key) else { return nil }
+        return dstarModel(key)?.remoteStatus ?? .init(sessionID: nil, phase: .stopped)
+    }
+    func receiving(_ key: String?) -> Bool {
+        dstarStatus(key).map { $0.phase == .listening } ?? snapshot(key).receiving
     }
 
     private func port(_ key: String?) -> SerialPacketPort? { ports.first { "kenwood:\($0.id)" == key } }
@@ -55,9 +68,9 @@ final class IPhoneReceiverRouter {
         if savedPort == port.id, let input = audioInputs.first(where: { $0.id == savedAudio }) { return input }
         return ports.count == 1 && audioInputs.count == 1 ? audioInputs[0] : nil
     }
-    func choices() -> [RemoteReceiverChoice] {
+    func choices(includeDStar: Bool = false) -> [RemoteReceiverChoice] {
         discover()
-        var result = session.receiverDevices.prefix(32).map { device in
+        var result = session.receiverDevices.prefix(includeDStar ? 24 : 32).map { device in
             let issue = session.phoneReceiverIssue(device)
             let detail = issue ?? (session.phoneOwns(device) ? "Shared iPhone listening session"
                 : session.deskOwnsPlayback(device) || session.listeningReceiver?.id == device.id && session.radio.snapshot().running ? "Listening on Mac; shared tuning" : "Available")
@@ -70,11 +83,21 @@ final class IPhoneReceiverRouter {
                 ?? (audio(for: port) == nil ? "Select this radio's Kenwood USB audio input in Receiver Desk on the Mac." : nil)
             result.append(RemoteReceiverChoice(id: key, name: String(port.name.prefix(80)), kind: "kenwood",
                 available: issue == nil, detail: String((issue ?? "Kenwood selectable A/B USB audio; temporary settings restored on Stop").prefix(200))))
+            if includeDStar {
+                let dataKey = "dstar:\(port.id)"
+                let model = dstarModel(dataKey)
+                let ready = model?.remoteStatus.canListen == true
+                let detail = ready ? "Shared Mac D-STAR USB audio; tuning and replay stay on the Mac/handheld."
+                    : model?.active == true || model?.phase == .failed ? model?.status ?? "D-STAR is unavailable."
+                    : "Start D-STAR → Kenwood Listening on the Mac, then enable Live Audio here."
+                result.append(.init(id: dataKey, name: String(port.name.prefix(64)) + " · D-STAR", kind: "kenwood-dstar",
+                    available: ready, detail: String(detail.prefix(200))))
+            }
         }
         return result
     }
     func issue(_ key: String?) -> String? {
-        guard let choice = choices().first(where: { $0.id == key }) else { return "The selected receiver is unavailable. Choose a connected receiver." }
+        guard let choice = choices(includeDStar: true).first(where: { $0.id == key }) else { return "The selected receiver is unavailable. Choose a connected receiver." }
         return choice.available ? nil : choice.detail
     }
     func sdr(_ key: String?) -> (any ScanRadio)? {
@@ -83,6 +106,12 @@ final class IPhoneReceiverRouter {
             ?? (session.listeningReceiver?.identity == device.identity ? session.radio : nil)
     }
     func snapshot(_ key: String?) -> RadioSnapshot {
+        if isDStar(key) {
+            let model = dstarModel(key)
+            return RadioSnapshot(status: model?.status ?? "Start D-STAR → Kenwood Listening on the Mac.", running: model?.active == true,
+                frame: model?.remoteStatus.canListen == true ? session.kenwoodDigitalSignal.audio.frames : 0,
+                inputRate: 48_000)
+        }
         if let engine = sdr(key) { return engine.snapshot() }
         if let key, let stopped = lastSDR[key] { return stopped.snapshot }
         if let key, let route = kenwoods[key] {
@@ -99,6 +128,7 @@ final class IPhoneReceiverRouter {
     }
     func isKenwood(_ key: String?) -> Bool { port(key) != nil }
     func settings(_ key: String?, band: KenwoodBand = .b) -> (frequency: UInt32, mode: String) {
+        if isDStar(key) { return (0, "D-STAR USB audio") }
         if let connection = packetConnection(key) { return (connection.frequency, "FM") }
         if let engine = sdr(key) { let value = engine.settings(); return (value.frequency, value.mode.rawValue) }
         if let key, let stopped = lastSDR[key] { return (stopped.frequency, stopped.mode) }
@@ -112,10 +142,12 @@ final class IPhoneReceiverRouter {
         return port(key) == nil ? (100_000_000, ReceiverMode.broadcastFM.rawValue) : (144_390_000, "FM")
     }
     func modes(_ key: String?, band: KenwoodBand = .b) -> [String] {
+        if isDStar(key) { return [] }
         if port(key) != nil { return band.listeningModes.map(\.label) }
         return ReceiverMode.allCases.filter { $0 != .adsb && $0 != .ais }.map(\.rawValue)
     }
     func range(_ key: String?, band: KenwoodBand = .b) -> ClosedRange<UInt32> {
+        if isDStar(key) { return 0...0 }
         if let device = device(key) {
             return device.family == .sdrplay && session.phoneSession(for: device)?.antenna == .highZ ? 1_000...30_000_000 : device.family.frequencyRange
         }
@@ -123,6 +155,7 @@ final class IPhoneReceiverRouter {
     }
 
     func compatiblePins(_ pins: [PinnedStation], for key: String?, band: KenwoodBand) -> [RemotePin] {
+        if isDStar(key) { return [] }
         let modes = modes(key, band: band)
         return pins.compactMap { pin in
             let mode: String
@@ -139,6 +172,7 @@ final class IPhoneReceiverRouter {
     }
 
     func tune(_ key: String?, owner: UUID, frequency: UInt32, mode: String, band: KenwoodBand = .b, useCurrentTuning: Bool = false) async throws {
+        guard !isDStar(key) else { throw RadioError.message("D-STAR tuning stays on the Mac or handheld. This source shares live audio only.") }
         if let issue = issue(key) { throw RadioError.message(issue) }
         if let device = device(key) {
             guard let mode = ReceiverMode.allCases.first(where: { $0.rawValue == mode }), mode != .adsb, mode != .ais else {
@@ -181,6 +215,8 @@ final class IPhoneReceiverRouter {
         else if let key { kenwoods[key]?.owners.insert(owner) }
     }
     func stop(_ key: String?) {
+        // Pausing/unsubscribing a phone never stops the Mac-owned D-STAR input.
+        if isDStar(key) { return }
         if let engine = sdr(key) {
             if let device = device(key) { session.deskSession(for: device)?.requestedPlayback = false }
             engine.stop(); releaseStoppedSDRs()
@@ -208,6 +244,11 @@ final class IPhoneReceiverRouter {
         }
     }
     func updateAudio(_ recipients: [String: [RemoteConnection]]) {
+        if let model = session.dstarListening {
+            let connections = recipients["dstar:\(model.listeningPortID)"] ?? []
+            if connections.isEmpty { model.setRemoteDelivery(nil) }
+            else { model.setRemoteDelivery { chunk in connections.forEach { $0.sendAudio(chunk) } } }
+        }
         for route in session.phoneReceiverSessions.values {
             let connections = recipients[Self.key(route.device)] ?? []
             guard !connections.isEmpty else {

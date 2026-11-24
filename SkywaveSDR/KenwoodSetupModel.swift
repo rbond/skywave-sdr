@@ -8,6 +8,7 @@ final class KenwoodSetupModel: ObservableObject {
     @Published private(set) var isBusy = false
     @Published private(set) var status = "Read the connected radio before editing settings."
     @Published private(set) var failed = false
+    @Published private(set) var blockedByOwnership = false
     @Published private(set) var guidedMode: KenwoodTNCMode?
     private var worker: Task<KenwoodSettings, Error>?
     private let recovery: @Sendable (KenwoodSettings, String) throws -> Void
@@ -24,7 +25,7 @@ final class KenwoodSetupModel: ObservableObject {
     func cancel() { worker?.cancel() }
     func reset() {
         guard !isBusy else { return }
-        settings = nil; failed = false; draft = KenwoodSetupDraft(); guidedMode = nil
+        settings = nil; failed = false; blockedByOwnership = false; draft = KenwoodSetupDraft(); guidedMode = nil
         status = "Read the connected radio before editing settings."
     }
 
@@ -47,6 +48,11 @@ final class KenwoodSetupModel: ObservableObject {
 
     func useManualSetup() { guidedMode = nil; draft.allowVFOTransition = false }
 
+    func statusForDisplay(ownershipBlocker: String?) -> String {
+        guard blockedByOwnership else { return status }
+        return ownershipBlocker ?? "Kenwood controls are available. Read settings again to refresh the radio configuration."
+    }
+
     var changes: [String] {
         guard let settings else { return [] }
         return (try? draft.changes(from: settings)) ?? []
@@ -68,6 +74,7 @@ final class KenwoodSetupModel: ObservableObject {
 
     func execute(portID: String, baud: Int, apply: Bool) async -> KenwoodSettings? {
         guard !isBusy else { return nil }
+        blockedByOwnership = false
         guard !apply || settings != nil else {
             failed = true; status = "Read Current Settings before applying changes."
             return nil
@@ -79,6 +86,7 @@ final class KenwoodSetupModel: ObservableObject {
         let useID = UUID()
         guard KenwoodUseMonitor.shared.begin(id: useID, portID: portID, owner: .setup,
                                               stop: { [weak self] in self?.cancel() }) else {
+            blockedByOwnership = true
             status = KenwoodUseMonitor.shared.startBlocker(for: portID) ?? "The Kenwood is unavailable."
             return nil
         }

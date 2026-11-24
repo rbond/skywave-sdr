@@ -65,7 +65,7 @@ struct RemoteSpectrumView: View {
             } else if !client.spectrumSupported {
                 ContentUnavailableView("Update Skywave on the Mac", systemImage: "arrow.down.app",
                     description: Text("This Mac version supports controls and audio. Run the updated Mac app to enable the spectrum and waterfall."))
-            } else if client.radio?.receivers?.first(where: { $0.id == client.radio?.selectedReceiverID })?.kind == "kenwood" {
+            } else if client.radio?.dstarAudio != nil || client.radio?.receivers?.first(where: { $0.id == client.radio?.selectedReceiverID })?.kind == "kenwood" {
                 ContentUnavailableView("Kenwood USB audio", systemImage: "waveform",
                     description: Text("The TH-D74 supplies demodulated audio. Select an SDR in Radio for an RF spectrum and waterfall."))
             } else {

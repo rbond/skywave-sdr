@@ -49,7 +49,7 @@ struct ReceiverSetupView: View {
     }
     private var kenwoodPort: SerialPacketPort? { kenwoodHardware.ports.first { $0.id == kenwoodPortID } }
     private var currentKenwoodUse: KenwoodPortUse? { kenwoodUse.use(for: kenwoodPortID) }
-    private var canConfigureKenwood: Bool { kenwoodPort != nil && currentKenwoodUse == nil && !kenwoodSetup.isBusy }
+    private var canConfigureKenwood: Bool { kenwoodPort != nil && kenwoodUse.startBlocker(for: kenwoodPortID) == nil && !kenwoodSetup.isBusy }
     @State private var receiver = RadioSnapshot()
     @State private var checking = false
     @State private var lastDiscovery = Date.distantPast
@@ -199,7 +199,7 @@ struct ReceiverSetupView: View {
                 Label(kenwoodPort == nil ? "USB serial not detected" : "USB serial detected", systemImage: "cable.connector")
                 Spacer()
                 KenwoodBatteryIndicator(portID: kenwoodPortID,
-                    current: currentKenwoodUse?.phase == .receiving || currentKenwoodUse?.phase == .connected)
+                    current: currentKenwoodUse?.owner != .dstarData && (currentKenwoodUse?.phase == .receiving || currentKenwoodUse?.phase == .connected))
             }
             if kenwoodHardware.audio.isEmpty {
                 Text("Kenwood USB audio not detected. Set Menu 980 to COM + AF/IF Output for audio reception.")
@@ -224,6 +224,9 @@ struct ReceiverSetupView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            if currentKenwoodUse == nil, kenwoodUse.dataModeNeedsAcknowledgement {
+                KenwoodControlRecoveryView()
+            }
             if let activity = session.usbAPRSActivity, activity.kenwoodPortID == kenwoodPortID,
                let connection = activity.packetConnection { APRSPacketConnectionView(connection: connection) }
             if let settings = kenwoodSetup.settings {
@@ -241,7 +244,8 @@ struct ReceiverSetupView: View {
                 Button("Save Current Radio Setup…") { configurationsPort = kenwoodPort }.disabled(kenwoodPort == nil)
                 Button("Saved Radio Configurations…") { configurationsPort = kenwoodPort }.disabled(kenwoodPort == nil)
             }
-            Text(kenwoodSetup.status).font(.caption).foregroundStyle(kenwoodSetup.failed ? Color.orange : Color.secondary)
+            Text(kenwoodSetup.statusForDisplay(ownershipBlocker: kenwoodUse.startBlocker(for: kenwoodPortID)))
+                .font(.caption).foregroundStyle(kenwoodSetup.failed ? Color.orange : Color.secondary)
         }
     }
 
@@ -252,6 +256,8 @@ struct ReceiverSetupView: View {
                 kenwoodFeature("Receiver Desk", detail: "Listen and tune Band A or B using USB AF audio. Choose the listening band beneath Kenwood TH-D74; stop before switching. Band A supports FM/NFM in its VHF/UHF ranges; Band B offers wider coverage.", window: "receiver")
                 kenwoodFeature("Local APRS Map", detail: "Choose Kenwood APRS output for reception, or KISS TNC for optional messaging and manual beacons. Menus 982/983 → USB; 580 → Raw Packets for APRS output.", window: "aprs-map")
                 kenwoodFeature("GNSS Lab", detail: "Choose Kenwood USB GPS. Enable GPS (400) and PC Output GPS → USB (981). A position requires a GPS fix.", window: "gps-lab")
+                kenwoodFeature("D-STAR Listening", detail: "Listen to decoded USB speaker audio, read both bands and apply verified DV tuning/squelch. Select DR and its repeater on the handheld. Audio Start leaves tuning alone.", window: "dstar-listening")
+                kenwoodFeature("D-STAR Text/Data", detail: "Separate normal/fast digital-data stream, receive-only by default, with reviewed text/hex sends. Configure Menu 984 and the data mode on the handheld; APRS/KISS is separate.", window: "dstar-data")
                 kenwoodFeature("Digital Modes", detail: "Choose Kenwood USB audio for FT8 and other supported audio decoders. Menu 980 → COM + AF/IF Output.", window: "ft-activity")
                 kenwoodFeature("WSPR Map", detail: "Choose Kenwood USB audio to capture and decode WSPR. The two SDRs remain available.", window: "wspr")
                 Text("Opening a feature leaves running sessions and radio settings alone. Use one Kenwood USB session at a time. This radio uses battery or external DC power; USB carries control and audio.")

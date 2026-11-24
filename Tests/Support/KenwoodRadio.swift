@@ -23,6 +23,7 @@ final class TestKenwoodTransport: SerialPacketTransport, @unchecked Sendable {
     var rejectsRedundantOff = false
     // Simulated prerequisite for exercising single-band handoff and recovery.
     var requiresActivePacketBand = false
+    var requiresActiveTuningBand = false
     var band = 0
     var speed = 0
     var frequencies = [0: UInt32(144_390_000), 1: UInt32(433_000_000)]
@@ -132,6 +133,7 @@ final class TestKenwoodTransport: SerialPacketTransport, @unchecked Sendable {
                 reply("DL \(dualBand)")
             case "SQ":
                 guard let b = values.first.map(Int.init) else { reply("N"); return }
+                if requiresActiveTuningBand && dualBand == 1 && values.count == 2 && b != controlBand { reply("?"); return }
                 if values.count == 2 {
                     squelchWriteModes.append(mode)
                     if !ignore { squelches[b] = Int(values[1]) }
@@ -160,6 +162,7 @@ final class TestKenwoodTransport: SerialPacketTransport, @unchecked Sendable {
             case "FQ", "VM", "MD":
                 guard let first = values.first else { reply("N"); return }
                 let b = Int(first)
+                if requiresActiveTuningBand && dualBand == 1 && values.count == 2 && b != controlBand { reply("?"); return }
                 if values.count == 2, !ignore {
                     if name == "FQ" { precondition(memories[b] == 0, "A memory channel was programmed"); frequencies[b] = values[1] }
                     if name == "VM" {

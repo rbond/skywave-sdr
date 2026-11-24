@@ -37,6 +37,7 @@ final class RemoteClient: ObservableObject {
     @Published private(set) var aprsSupported = false
     @Published private(set) var aprsControlSupported = false
     @Published private(set) var kenwoodListeningSupported = false
+    @Published private(set) var dstarListeningSupported = false
     @Published private(set) var receiverSelectionSupported = false
     private var aprsServiceTimeout: Task<Void, Never>?
     private var aprsVisible = false
@@ -157,7 +158,7 @@ final class RemoteClient: ObservableObject {
             peer.onReady = { [weak peer] in
                 let label = (UserDefaults.standard.string(forKey: "remotePhoneName") ?? UIDevice.current.name).trimmingCharacters(in: .whitespacesAndNewlines)
                 peer?.send(.hello(version: SkywaveRemote.version, name: label.isEmpty ? "iPhone" : String(label.prefix(80)),
-                    capabilities: [SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.aprsControlCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability]))
+                    capabilities: [SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.aprsControlCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability]))
             }
             peer.setAudioReceiver { [playback] chunk in playback.receive(chunk) }
             peer.onMessage = { [weak self] message in self?.receive(message) }
@@ -198,6 +199,7 @@ final class RemoteClient: ObservableObject {
         aprsControlSupported = false; aprsServiceTimeout?.cancel(); aprsServiceTimeout = nil
         receiverSelectionSupported = false
         kenwoodListeningSupported = false
+        dstarListeningSupported = false
         digitalSupported = false; digital.clear(); digitalTimeout?.cancel(); digitalTimeout = nil
         resumeMac = nil
         connectionStatus = "Choose a Mac to connect"
@@ -210,7 +212,7 @@ final class RemoteClient: ObservableObject {
     }
 
     func selectKenwoodListeningBand(_ band: Int) {
-        guard connected, kenwoodListeningSupported, radio?.running == false, radio?.canControl == true, (0...1).contains(band) else { return }
+        guard connected, kenwoodListeningSupported, radio?.dstarAudio == nil, radio?.running == false, radio?.canControl == true, (0...1).contains(band) else { return }
         setListening(false); resetPlayback()
         connection?.send(.selectKenwoodListeningBand(band))
     }
@@ -220,7 +222,7 @@ final class RemoteClient: ObservableObject {
         connection?.send(.startKenwoodListening)
     }
     func tune(frequency: UInt32, mode: String) {
-        guard connected, radio?.canControl == true else { return }
+        guard connected, radio?.canControl == true, radio?.dstarAudio == nil else { return }
         resetPlayback()
         connection?.send(.tune(frequency: frequency, mode: mode))
     }
@@ -233,7 +235,7 @@ final class RemoteClient: ObservableObject {
     }
 
     func stopRadio() {
-        guard connected, radio?.canControl == true else { return }
+        guard connected, radio?.canControl == true, radio?.dstarAudio == nil else { return }
         setListening(false)
         connection?.send(.stop)
     }
@@ -271,7 +273,7 @@ final class RemoteClient: ObservableObject {
     private func refreshLiveActivity() {
         let state = connected && listening ? radio.map {
             RadioActivityState(receiver: $0.receiver, frequency: $0.frequency, mode: $0.mode,
-                mac: selectedMac?.name ?? "Skywave Mac", receiving: $0.receiving)
+                mac: selectedMac?.name ?? "Skywave Mac", receiving: $0.receiving, dstarAudio: $0.dstarAudio != nil)
         } : nil
         liveActivity.refresh(state, canStart: foreground, enabled: showLiveActivity)
     }
@@ -377,6 +379,7 @@ final class RemoteClient: ObservableObject {
             aprsControlSupported = capabilities?.contains(SkywaveRemote.aprsControlCapability) == true
             digitalSupported = capabilities?.contains(SkywaveRemote.digitalCapability) == true
             kenwoodListeningSupported = capabilities?.contains(SkywaveRemote.kenwoodListeningCapability) == true
+            dstarListeningSupported = capabilities?.contains(SkywaveRemote.dstarListeningCapability) == true
             receiverSelectionSupported = capabilities?.contains(SkywaveRemote.receiverCapability) == true
             updateDisplaySubscriptions()
             connectionStatus = "Connected to \(selectedMac?.name ?? "Skywave")"
@@ -401,8 +404,12 @@ final class RemoteClient: ObservableObject {
             guard RemoteKenwoodBandStatus.validRows(next.kenwoodBands), next.packetConnection?.valid ?? true, next.listeningBand.map({ (0...1).contains($0) }) ?? true else {
                 connection?.close("Invalid Kenwood band status."); return
             }
+            guard next.dstarAudio?.valid ?? true,
+                  next.dstarAudio == nil || (dstarListeningSupported && next.modes.isEmpty && next.pins.isEmpty && next.listeningBand == nil && next.packetConnection == nil) else {
+                connection?.close("Invalid D-STAR audio status."); return
+            }
             lastStatus = Date()
-            if radio?.selectedReceiverID != next.selectedReceiverID {
+            if radio?.selectedReceiverID != next.selectedReceiverID || radio?.dstarAudio?.sessionID != next.dstarAudio?.sessionID {
                 setListening(false); spectrum.clear(); resetPlayback()
             } else if radio?.frequency != next.frequency || radio?.mode != next.mode || radio?.listeningBand != next.listeningBand { resetPlayback() }
             radio = next

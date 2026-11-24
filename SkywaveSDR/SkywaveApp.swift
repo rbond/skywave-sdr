@@ -98,6 +98,12 @@ struct SkywaveApp: App {
         Window("HF Aviation", id: "hf-aviation") { HFAviationView(session: session) }
             .defaultSize(width: 1180, height: 950)
             .windowResizability(.contentMinSize)
+        Window("D-STAR Listening", id: "dstar-listening") { DStarListeningView(session: session) }
+            .defaultSize(width: 760, height: 820)
+            .windowResizability(.contentMinSize)
+        Window("D-STAR Text/Data", id: "dstar-data") { DStarDataView() }
+            .defaultSize(width: 900, height: 900)
+            .windowResizability(.contentMinSize)
         Window("Weather Balloon Tracker", id: "balloon-tracker") { BalloonTrackerView(session: session) }
             .defaultSize(width: 1080, height: 760)
         Window("Cockpit Weather", id: "uat-weather") { UATWeatherView(session: session) }
@@ -294,7 +300,7 @@ struct ReceiverView: View {
     }
 
     private enum ActivityBanner: Identifiable {
-        case sdr(ScanBand), aprs(APRSSerialActivity), kenwood(KenwoodDigitalActivity), external(String), phone(PhoneReceiverActivity), desk(DeskReceiverActivity), deskKenwood, phoneKenwood(KenwoodPortUse)
+        case sdr(ScanBand), aprs(APRSSerialActivity), kenwood(KenwoodDigitalActivity), external(String), phone(PhoneReceiverActivity), desk(DeskReceiverActivity), deskKenwood, phoneKenwood(KenwoodPortUse), kenwoodData(KenwoodPortUse)
         var id: String {
             switch self {
             case .sdr(let band): "sdr:\(band)"
@@ -305,6 +311,7 @@ struct ReceiverView: View {
             case .desk(let activity): "desk:\(activity.id)"
             case .deskKenwood: "kenwood-desk-audio"
             case .phoneKenwood(let use): "phone-kenwood:\(use.id)"
+            case .kenwoodData(let use): "kenwood-data:\(use.id)"
             }
         }
     }
@@ -317,6 +324,7 @@ struct ReceiverView: View {
         banners += session.deskReceiverActivities.map(ActivityBanner.desk)
         if kenwood.busy { banners.append(.deskKenwood) }
         banners += kenwoodUse.phoneAudioUses.map(ActivityBanner.phoneKenwood)
+        banners += kenwoodUse.uses.filter { $0.owner == .dstarData }.map(ActivityBanner.kenwoodData)
         func isSelected(_ banner: ActivityBanner) -> Bool {
             switch banner {
             case .kenwood: usesKenwood
@@ -327,6 +335,7 @@ struct ReceiverView: View {
             case .desk(let activity): !usesKenwood && activity.device.id == viewedReceiverID
             case .deskKenwood: usesKenwood
             case .phoneKenwood: usesKenwood
+            case .kenwoodData: usesKenwood
             }
         }
         return banners.sorted { isSelected($0) && !isSelected($1) }
@@ -475,6 +484,7 @@ struct ReceiverView: View {
                             case .desk(let activity): deskReceiverBanner(activity)
                             case .deskKenwood: kenwoodDeskPlaybackBanner
                             case .phoneKenwood(let use): phoneKenwoodBanner(use)
+                            case .kenwoodData(let use): kenwoodDataBanner(use)
                             }
                         }
                     }
@@ -499,6 +509,20 @@ struct ReceiverView: View {
             Label(kenwood.receptionPhase, systemImage: "circle.fill")
                 .font(.caption).foregroundStyle(kenwood.receiving ? Color.green : Color.orange)
             Button("Stop Kenwood") { kenwood.stop() }
+        }.padding(9).background(.cyan.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func kenwoodDataBanner(_ use: KenwoodPortUse) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("D-STAR Text/Data · Kenwood").font(.headline)
+                Text(use.detail ?? "Opening digital-data stream; radio mode is set manually.")
+                    .font(.caption).lineLimit(1).help(use.detail ?? "")
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            Label(use.phase.rawValue, systemImage: "circle.fill")
+                .font(.caption).foregroundStyle(use.phase == .connected ? Color.green : .orange).fixedSize()
+            Button("Stop") { kenwoodUse.stop(use.id) }.disabled(use.phase == .stopping)
+            Button("Open Text/Data") { openWindow(id: "dstar-data") }
         }.padding(9).background(.cyan.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
     }
 
@@ -994,10 +1018,19 @@ struct ReceiverView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Label(activity.phase, systemImage: "circle.fill")
                     .font(.caption).foregroundStyle(activity.receiving ? Color.green : Color.orange).fixedSize()
-                KenwoodBatteryIndicator(portID: activity.portID, current: activity.receiving)
+                KenwoodBatteryIndicator(portID: activity.portID, current: activity.receiving && activity.owner != .dstar)
             }
             if let frequency = activity.frequency {
-                Text("\(frequencyText(frequency)) MHz \(activity.modulation.label)").monospacedDigit().fixedSize()
+                Text("\(activity.tuningReadAt == nil ? "" : "Last read · ")\(frequencyText(frequency)) MHz \(activity.radioModeLabel ?? activity.modulation?.label ?? "Set on radio")")
+                    .monospacedDigit().fixedSize()
+                    .help(activity.tuningReadAt.map { "Read \($0.formatted(date: .abbreviated, time: .standard)); use Read Radio in D-STAR to refresh." } ?? "Verified receiver frequency")
+            }
+            if activity.owner == .dstar {
+                Button("Stop") {
+                    if let use = kenwoodUse.uses.first(where: { $0.portID == activity.portID && $0.owner == .dstar }) {
+                        kenwoodUse.stop(use.id)
+                    }
+                }
             }
             Button(activity.owner.openLabel) { openWindow(id: activity.owner.windowID) }
         }
@@ -1633,7 +1666,7 @@ struct ReceiverView: View {
                   (try? band.validateListening(value, mode: receiveMode)) != nil,
                   kenwoodDeskActivity == nil, !kenwoodUse.isShuttingDown else { return false }
             if kenwood.busy { return kenwood.listening }
-            return !kenwoodPortID.isEmpty && !kenwoodAudioID.isEmpty && kenwoodUse.use(for: kenwoodPortID) == nil
+            return !kenwoodPortID.isEmpty && !kenwoodAudioID.isEmpty && kenwoodUse.startBlocker(for: kenwoodPortID) == nil
         }
         return !inspectingSDR && !session.listeningBusy && !state.devices.isEmpty
     }

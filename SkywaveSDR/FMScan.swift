@@ -344,6 +344,9 @@ final class RadioSession: ObservableObject {
         if usbAPRSActivity != activity { usbAPRSActivity = activity }
     }
     let kenwoodDigitalSignal = KenwoodDigitalSignal()
+    // The Mac window owns this session. Phones only subscribe to its existing
+    // speaker samples and never acquire or retune another Kenwood connection.
+    weak var dstarListening: DStarListeningModel?
     @Published private(set) var kenwoodDigitalActivities: [KenwoodDigitalActivity] = []
     func updateKenwoodDigitalActivity(_ activity: KenwoodDigitalActivity) {
         if let index = kenwoodDigitalActivities.firstIndex(where: { $0.id == activity.id }) {

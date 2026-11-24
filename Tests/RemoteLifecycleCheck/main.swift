@@ -41,7 +41,7 @@ import Network
             if case .hello = message {
                 handshaken.insert(peer.id)
                 peer.send(.hello(version: SkywaveRemote.version, name: name, capabilities:
-                    [SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability]))
+                    [SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability]))
                 peer.send(.status(status))
             }
         }
@@ -199,6 +199,42 @@ import Network
         try await wait("foreground recovery after background loss") { client.connected && client.radio != nil }
         precondition(!client.listening && server.connections == 4)
         print("PASS: background network loss cleans playback and remembers the Mac for foreground recovery")
+        precondition(client.dstarListeningSupported)
+        let firstDStar = UUID()
+        server.status = RemoteRadioStatus(receiver: "TH-D74 · D-STAR", detail: "USB audio connected; waiting for samples.",
+            running: true, receiving: false, canControl: true, frequency: 0, mode: "D-STAR USB audio",
+            minimumFrequency: 0, maximumFrequency: 0, step: 0, modes: [], profile: "Test", pinCount: 0, pins: [],
+            receivers: [.init(id: "dstar:test", name: "TH-D74 · D-STAR", kind: "kenwood-dstar", available: true, detail: "Shared Mac audio")],
+            selectedReceiverID: "dstar:test", dstarAudio: .init(sessionID: firstDStar, phase: .waiting))
+        try await wait("D-STAR source status") { client.radio?.dstarAudio?.sessionID == firstDStar }
+        precondition(!client.listening)
+        let dstarBefore = RemoteAudioPlayback.received
+        client.setListening(true)
+        try await wait("D-STAR PCM playback") { RemoteAudioPlayback.received > dstarBefore + 2 }
+        precondition(client.liveActivity.state?.frequencyLabel == "D-STAR · USB audio")
+        precondition(client.liveActivity.state?.compactFrequency == "D-STAR" && client.liveActivity.state?.compactUnit == "audio")
+        server.messages = []
+        client.tune(frequency: 145_670_000, mode: "DV"); client.stopRadio()
+        client.selectKenwoodListeningBand(0); client.startKenwoodListening()
+        try await Task.sleep(for: .milliseconds(200))
+        precondition(client.listening && !server.messages.contains {
+            switch $0 { case .tune, .stop, .selectKenwoodListeningBand, .startKenwoodListening: true; default: false }
+        })
+        server.status.receiving = true
+        server.status.dstarAudio = .init(sessionID: firstDStar, phase: .listening)
+        try await wait("D-STAR sample status") { client.radio?.dstarAudio?.phase == .listening }
+        precondition(client.listening)
+        let nextDStar = UUID()
+        server.status.dstarAudio = .init(sessionID: nextDStar, phase: .listening)
+        try await wait("D-STAR restart invalidates subscription") { client.radio?.dstarAudio?.sessionID == nextDStar && !client.listening }
+        precondition(client.liveActivity.state == nil)
+        client.setListening(true)
+        precondition(client.listening)
+        server.status.running = false; server.status.receiving = false; server.status.canControl = false
+        server.status.dstarAudio = .init(sessionID: nil, phase: .failed)
+        try await wait("D-STAR failure stops phone audio") { client.radio?.dstarAudio?.phase == .failed && !client.listening }
+        precondition(client.liveActivity.state == nil)
+        print("PASS: D-STAR source/phase and PCM audio, honest Live Activity without fabricated MHz, no phone tuning/receiver Stop, restart/failure invalidates playback until explicit Listen")
         client.disconnect(); client.activate()
         try await Task.sleep(for: .milliseconds(400))
         precondition(!client.connected && !client.listening)

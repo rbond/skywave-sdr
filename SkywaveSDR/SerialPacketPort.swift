@@ -6,7 +6,7 @@ import IOKit
 /// Ownership and shutdown coordination. Discovery never takes over a live USB session.
 enum KenwoodUseOwner: String {
     case receiverDesk = "Receiver Desk", digitalModes = "Digital Modes", wspr = "WSPR", noaaWeather = "NOAA Weather Radio", aviationWeather = "Aviation WX",
-         hfAviation = "HF Aviation", ais = "Live Ship Map", aprs = "APRS output", kiss = "KISS APRS", gnss = "GNSS Lab", beaconGPS = "Beacon GPS", setup = "Radio settings", iPhoneRemote = "iPhone Remote"
+         hfAviation = "HF Aviation", dstar = "D-STAR Listening", dstarData = "D-STAR Text/Data", ais = "Live Ship Map", aprs = "APRS output", kiss = "KISS APRS", gnss = "GNSS Lab", beaconGPS = "Beacon GPS", setup = "Radio settings", iPhoneRemote = "iPhone Remote"
     var windowID: String {
         switch self {
         case .receiverDesk: "receiver"
@@ -15,6 +15,8 @@ enum KenwoodUseOwner: String {
         case .noaaWeather: "noaa-wx"
         case .aviationWeather: "aviation-wx"
         case .hfAviation: "hf-aviation"
+        case .dstar: "dstar-listening"
+        case .dstarData: "dstar-data"
         case .ais: "ais-map"
         case .aprs, .kiss, .beaconGPS: "aprs-map"
         case .gnss: "gps-lab"
@@ -33,19 +35,45 @@ struct KenwoodPortUse: Identifiable, Equatable {
     var listeningBand: KenwoodBand? = nil
     var listeningFrequency: UInt32? = nil
     var listeningMode: Int? = nil
+    var detail: String? = nil
 }
 
 @MainActor final class KenwoodUseMonitor: ObservableObject {
     static let shared = KenwoodUseMonitor()
     @Published private(set) var uses: [KenwoodPortUse] = []
+    @Published private(set) var dataModeNeedsAcknowledgement: Bool
     private(set) var isShuttingDown = false
+    private let preferences: UserDefaults
     private var stopActions: [UUID: @MainActor () -> Void] = [:]
+
+    init(preferences: UserDefaults = .standard) {
+        self.preferences = preferences
+        dataModeNeedsAcknowledgement = preferences.bool(forKey: "KenwoodDStarDataModeNeedsAcknowledgement")
+    }
+    func requireDataModeAcknowledgement() {
+        dataModeNeedsAcknowledgement = true
+        preferences.set(true, forKey: "KenwoodDStarDataModeNeedsAcknowledgement")
+    }
+    var canAcknowledgeControlMode: Bool {
+        !isShuttingDown && !uses.contains(where: { $0.owner == .dstarData })
+    }
+    func acknowledgeControlMode() {
+        guard canAcknowledgeControlMode else { return }
+        dataModeNeedsAcknowledgement = false
+        preferences.set(false, forKey: "KenwoodDStarDataModeNeedsAcknowledgement")
+    }
 
     @discardableResult
     func begin(id: UUID, portID: String, owner: KenwoodUseOwner,
                stop: (@MainActor () -> Void)? = nil) -> Bool {
         guard !uses.contains(where: { $0.id == id }) else { return true }
         guard !isShuttingDown else { return false }
+        guard owner == .dstarData || !dataModeNeedsAcknowledgement else { return false }
+        // A Bluetooth SPP alias cannot be reliably mapped to a USB serial
+        // identity. Data mode therefore reserves the Kenwood interfaces as a
+        // group, preventing another owner from sending CAT/KISS bytes as RF data.
+        guard owner != .dstarData || uses.isEmpty else { return false }
+        guard !uses.contains(where: { $0.owner == .dstarData }) else { return false }
         guard !uses.contains(where: { $0.portID == portID }) else { return false }
         stopActions[id] = stop
         uses.append(.init(id: id, portID: portID, owner: owner, phase: .starting))
@@ -57,6 +85,11 @@ struct KenwoodPortUse: Identifiable, Equatable {
     }
     func end(_ id: UUID?) {
         if let id { stopActions[id] = nil; uses.removeAll { $0.id == id } }
+    }
+    func setDetail(_ id: UUID, _ detail: String) {
+        guard let index = uses.firstIndex(where: { $0.id == id }) else { return }
+        let bounded = String(detail.prefix(240))
+        if uses[index].detail != bounded { uses[index].detail = bounded }
     }
     func setListeningBand(_ id: UUID, _ band: KenwoodBand) {
         guard let index = uses.firstIndex(where: { $0.id == id }) else { return }
@@ -74,10 +107,13 @@ struct KenwoodPortUse: Identifiable, Equatable {
     }
     var phoneAudioUses: [KenwoodPortUse] { uses.filter { $0.owner == .iPhoneRemote } }
     func stop(_ id: UUID) { stopActions[id]?() }
-    func use(for portID: String) -> KenwoodPortUse? { uses.first { $0.portID == portID } }
+    func use(for portID: String) -> KenwoodPortUse? {
+        uses.first { $0.owner == .dstarData } ?? uses.first { $0.portID == portID }
+    }
     func startBlocker(for portID: String) -> String? {
         if isShuttingDown { return "Skywave is quitting; wait for radio restoration to finish." }
-        if let use = use(for: portID) { return "Kenwood is in use by \(use.owner.rawValue)\(use.listeningBand.map { " · \($0.label)" } ?? "") · \(use.phase.rawValue). Stop that session in its window first." }
+        if let use = uses.first(where: { $0.owner == .dstarData }) ?? use(for: portID) { return "Kenwood is in use by \(use.owner.rawValue)\(use.listeningBand.map { " · \($0.label)" } ?? "") · \(use.phase.rawValue). Stop that session in its window first." }
+        if dataModeNeedsAcknowledgement { return "Kenwood USB controls are paused after D-STAR digital-data use. Restore USB PC control on the handheld, then choose Restore USB Controls on the Mac in Receiver Setup, Local APRS Map or D-STAR Text/Data." }
         return nil
     }
 

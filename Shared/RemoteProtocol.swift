@@ -10,6 +10,7 @@ enum SkywaveRemote {
     static let receiverCapability = "receiver-choice-v1"
     static let digitalCapability = "digital-v1"
     static let kenwoodListeningCapability = "kenwood-listening-band-v1"
+    static let dstarListeningCapability = "kenwood-dstar-audio-v1"
 
     static func frame(_ message: RemoteMessage) throws -> Data {
         let payload = try JSONEncoder().encode(message)
@@ -97,6 +98,20 @@ struct RemoteRadioStatus: Codable, Sendable {
     var packetConnection: RemoteAPRSPacketConnection? = nil
     var listeningBand: Int? = nil
     var pinFilter: RemotePinFilter? = nil
+    var dstarAudio: RemoteDStarAudioStatus? = nil
+}
+
+/// Speaker-sample status, never a claim of D-STAR RF lock or voice activity.
+/// Optional in Radio status for compatibility with older clients and servers.
+struct RemoteDStarAudioStatus: Codable, Equatable, Sendable {
+    enum Phase: String, Codable, Sendable {
+        case stopped = "Stopped", permission = "Waiting for permission", starting = "Starting"
+        case waiting = "Waiting for USB audio", listening = "Listening", stopping = "Stopping", failed = "Stopped · Error"
+    }
+    let sessionID: UUID?
+    let phase: Phase
+    var canListen: Bool { sessionID != nil && [.waiting, .listening].contains(phase) }
+    var valid: Bool { (sessionID != nil) == ![.stopped, .failed].contains(phase) }
 }
 
 struct RemotePinFilter: Codable, Sendable {

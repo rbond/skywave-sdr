@@ -3,6 +3,7 @@ import SwiftUI
 @MainActor
 struct KenwoodSetupView: View {
     @ObservedObject var model: KenwoodSetupModel
+    @ObservedObject private var ownership = KenwoodUseMonitor.shared
     let port: SerialPacketPort
     let operationInProgress: Bool
     let read: () async -> Void
@@ -27,6 +28,7 @@ struct KenwoodSetupView: View {
                 Text("\(port.name) · \(URL(fileURLWithPath: port.path).lastPathComponent)").font(.callout).foregroundStyle(.secondary)
                 KenwoodBatteryIndicator(portID: port.id)
             }
+            KenwoodControlRecoveryView()
             Text(pausesReception
                  ? "Setup briefly pauses this Kenwood’s packet reception. SDR receivers continue independently. Reception resumes with Skywave’s KISS transmit toggle off."
                  : "Stop other Kenwood sessions before reading or applying settings. SDR receivers continue independently. Changes are applied only when you choose Apply to Radio.")
@@ -125,7 +127,8 @@ struct KenwoodSetupView: View {
             }
             HStack(alignment: .top, spacing: 10) {
                 if busy { ProgressView().controlSize(.small) }
-                Text(model.status).font(.callout).foregroundStyle(model.failed ? Color.orange : Color.secondary)
+                Text(model.statusForDisplay(ownershipBlocker: ownership.startBlocker(for: port.id)))
+                    .font(.callout).foregroundStyle(model.failed ? Color.orange : Color.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack {
