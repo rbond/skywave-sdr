@@ -96,7 +96,7 @@ func kenwoodDeskActivityCheckMain() -> Int32 {
                 for _ in 0..<200 { if condition() { return }; try? await Task.sleep(for: .milliseconds(10)) }
                 preconditionFailure("Timed out waiting for packet status")
             }
-            @MainActor func render(_ name: String, inspectedReceiverID: UInt32? = nil) async {
+            @MainActor func render(_ name: String, inspectedReceiverID: UInt32? = nil, expectedPhase: String = "Connected") async {
                 let view = ReceiverView(session: session, spaceWeatherAlerts: SpaceWeatherAlerts(), kenwood: desk,
                                         usesKenwood: inspectedReceiverID == nil, receiverSelector: AnyView(Text(inspectedReceiverID == rtl.id ? rtl.name : inspectedReceiverID == rsp.id ? rsp.name : "Kenwood TH-D74")),
                                         inspectedReceiverID: inspectedReceiverID)
@@ -109,7 +109,7 @@ func kenwoodDeskActivityCheckMain() -> Int32 {
                 host.cacheDisplay(in: host.bounds, to: bitmap)
                 try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: ".build/kenwood-desk-activity-check/\(name).png"))
                 precondition(!desk.busy && !desk.listening && unchangedSDRs())
-                precondition(radio.epoch == 0 && spare.epoch == 0 && activity()?.phase == "Connected")
+                precondition(radio.epoch == 0 && spare.epoch == 0 && activity()?.phase == expectedPhase)
                 precondition(UserDefaults.standard.string(forKey: "KenwoodDeskPort") == port.id, "Desk metadata discovery replaced the owning session's receiver selection")
                 window.contentView = nil; window.close()
             }
@@ -123,13 +123,20 @@ func kenwoodDeskActivityCheckMain() -> Int32 {
             for source in [APRSInputSource.kenwood, .kiss] {
                 let transport = PacketTransport()
                 let input = APRSSerialInput(discover: { [port] }, connect: { _, _, writable in
-                    precondition(!writable); return transport
+                    precondition(writable); return transport
+                }, verify: { _, inputSource in
+                    let band: KenwoodBand = inputSource == .kiss ? .a : .b
+                    return KenwoodSettings(model: "TH-D74", firmware: "1.10", mode: inputSource == .kiss ? .kiss : .aprs,
+                        band: band, speed: .baud1200, bands: [band: KenwoodBandSettings(frequency: 144_390_000, memoryMode: 0, modulation: 0)],
+                        beaconControl: 0, kissOnUSB: inputSource == .kiss)
                 })
                 let observation = input.$activity.sink { session.updateUSBAPRSActivity($0) }
                 input.refreshPorts()
                 input.start(portID: port.id, source: source, baud: 9_600) { _ in }
                 await wait { input.isConnected }
                 precondition(activity()?.phase == "Connected" && activity()?.connected == true && activity()?.packetActivity?.packetCount == 0)
+                let verified = input.packetConnection!
+                precondition(verified.band == (source == .kiss ? .a : .b) && activity()?.title.contains(verified.band.label) == true)
                 let useBefore = KenwoodUseMonitor.shared.use(for: port.id)!.id
                 for owner in [KenwoodDigitalOwner.ais, .digitalModes, .wspr, .noaaWeather, .aviationWeather, .hfAviation] {
                     let blocked = KenwoodDigitalInput(model: desk)
@@ -161,7 +168,7 @@ func kenwoodDeskActivityCheckMain() -> Int32 {
                 transport.emit(source == .kiss ? KISSFrame.data(beacon.ax25) : Array("N0TEST>APRS:!3357.16N/08432.99W>QA\r\n".utf8))
                 await wait { input.packetCount == 1 }
                 precondition(activity()?.packetActivity?.packetCount == 1 && activity()?.packetActivity?.lastReadFrequency == nil)
-                await render("\(source.rawValue)-unknown-frequency")
+                await render("\(source.rawValue)-verified-packet-band")
                 var selection = ReceiverDeskSelection()
                 for receiver in [rsp, rtl, rsp, rtl] {
                     precondition(selection.select(receiver.id, in: session))
@@ -174,10 +181,11 @@ func kenwoodDeskActivityCheckMain() -> Int32 {
                 await render("\(source.rawValue)-rtl-aircraft-data", inspectedReceiverID: rtl.id)
                 await render("\(source.rawValue)-sdrplay-gnss", inspectedReceiverID: rsp.id)
 
-                let readback = APRSRadioFrequency(hertz: 144_390_000, bandLabel: "Band B", readAt: Date(timeIntervalSince1970: 1_700_000_000))
+                let readback = APRSRadioFrequency(hertz: 145_000_000, bandLabel: "Other band", readAt: Date(timeIntervalSince1970: 1_700_000_000))
                 input.rememberFrequency(readback, for: port.id)
                 precondition(activity()?.packetActivity?.lastReadFrequency == readback && activity()?.audioActivity == nil)
-                await render("\(source.rawValue)-last-read-frequency")
+                precondition(activity()?.packetActivity?.packetConnection == verified)
+                await render("\(source.rawValue)-verified-over-historical-frequency")
                 let reconnecting = APRSSerialActivity(receiverName: port.name, source: source, isConnected: false,
                     status: "USB connection lost; reconnecting", packetCount: 1, kenwoodPortID: port.id)
                 let display = KenwoodDeskActivity.current(portID: port.id, digital: [], aprs: reconnecting, uses: [])!
@@ -199,6 +207,24 @@ func kenwoodDeskActivityCheckMain() -> Int32 {
             precondition(activity()?.phase == "Stopping" && activity()?.connected == false)
             KenwoodUseMonitor.shared.end(useID)
             precondition(activity() == nil && !desk.busy && unchangedSDRs())
+            let phoneUse = UUID()
+            var stoppedFromBanner = false
+            KenwoodUseMonitor.shared.begin(id: phoneUse, portID: port.id, owner: .iPhoneRemote,
+                stop: { stoppedFromBanner = true })
+            KenwoodUseMonitor.shared.setListeningState(phoneUse,
+                .init(frequency: 145_520_000, mode: 0, memoryMode: 0, squelch: 1, band: .a))
+            KenwoodUseMonitor.shared.update(phoneUse, phase: .receiving)
+            session.phoneReceiverAudiences["kenwood:\(port.id)"] = [.init(id: UUID(), name: "QA iPhone", streaming: false)]
+            precondition(KenwoodUseMonitor.shared.phoneAudioUses.count == 1)
+            await render("phone-kenwood-selected-on-rtl", inspectedReceiverID: rtl.id, expectedPhase: "Receiving")
+            await render("phone-kenwood-selected-on-sdrplay", inspectedReceiverID: rsp.id, expectedPhase: "Receiving")
+            KenwoodUseMonitor.shared.stop(phoneUse)
+            precondition(stoppedFromBanner)
+            KenwoodUseMonitor.shared.update(phoneUse, phase: .stopping)
+            await render("phone-kenwood-restoring", inspectedReceiverID: rtl.id, expectedPhase: "Stopping")
+            KenwoodUseMonitor.shared.end(phoneUse)
+            session.phoneReceiverAudiences = [:]
+            precondition(KenwoodUseMonitor.shared.phoneAudioUses.isEmpty && unchangedSDRs())
             session.restoreAfterExternalReceiver("GNSS Lab"); session.restoreAfterExternalReceiver(AviationDataMode.datalink.name)
             var idleSelection = ReceiverDeskSelection()
             precondition(idleSelection.select(rtl.id, in: session) && session.selectedDevice == rtl.id)
@@ -221,7 +247,25 @@ func kenwoodDeskActivityCheckMain() -> Int32 {
                 for _ in 0..<200 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
                 precondition(!session.scanning)
             }
-            print("PASS: Kenwood Aviation-to-APRS/KISS desk activity, live packet counts, quiet/reconnecting/stop states, historical/unknown frequency, GNSS ownership, unrelated TNC isolation and eight complete desk renders; RTL/SDRplay desk inspection keeps external and native assignments unchanged, with idle tuning selection restored")
+            for band in [0, 1] {
+                let suite = "ListeningBandRender-\(UUID())"
+                let prefs = UserDefaults(suiteName: suite)!
+                prefs.set(ReceiverDeskSource.kenwood.rawValue, forKey: "ReceiverDeskSource")
+                prefs.set(band, forKey: "KenwoodDeskListeningBand")
+                prefs.set(port.id, forKey: "KenwoodDeskPort")
+                prefs.set(true, forKey: "HasOpenedReceiverSetup")
+                let root = ReceiverDeskHostView(session: session, spaceWeatherAlerts: SpaceWeatherAlerts()).defaultAppStorage(prefs)
+                let host = NSHostingView(rootView: root)
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1320, height: 940), styleMask: [.titled], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false; window.contentView = host
+                try? await Task.sleep(for: .milliseconds(500)); host.layoutSubtreeIfNeeded()
+                let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: ".build/kenwood-desk-activity-check/listening-band-\(band).png"))
+                precondition(KenwoodUseMonitor.shared.uses.isEmpty, "Displaying a listening-band picker opened a radio session")
+                window.contentView = nil; window.close(); prefs.removePersistentDomain(forName: suite)
+            }
+            print("PASS: verified A/B packet contexts, historical isolation, ownership, iPhone Kenwood banners while inspecting both SDRs, restoring status/Stop, and production Host listening-band renders; viewing either band opens no radio session")
             finished = true
         }
         while !finished { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }

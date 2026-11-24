@@ -10,12 +10,14 @@ final class KenwoodSetupModel: ObservableObject {
     @Published private(set) var failed = false
     @Published private(set) var guidedMode: KenwoodTNCMode?
     private var worker: Task<KenwoodSettings, Error>?
+    private let recovery: @Sendable (KenwoodSettings, String) throws -> Void
     private let discover: @Sendable () -> [SerialPacketPort]
     private let connect: @Sendable (SerialPacketPort, Int) throws -> any SerialPacketTransport
 
     init(discover: @escaping @Sendable () -> [SerialPacketPort] = { SerialPacketPort.discover() },
-         connect: @escaping @Sendable (SerialPacketPort, Int) throws -> any SerialPacketTransport = { try SerialPacketConnection(port: $0, baud: $1, allowWrites: true) }) {
-        self.discover = discover; self.connect = connect
+         connect: @escaping @Sendable (SerialPacketPort, Int) throws -> any SerialPacketTransport = { try SerialPacketConnection(port: $0, baud: $1, allowWrites: true) },
+         recovery: @escaping @Sendable (KenwoodSettings, String) throws -> Void = { try RadioConfigurationStore.saveRecovery($0, radioID: $1) }) {
+        self.discover = discover; self.connect = connect; self.recovery = recovery
     }
 
     deinit { worker?.cancel() }
@@ -28,7 +30,8 @@ final class KenwoodSetupModel: ObservableObject {
 
     func selectBand(_ band: KenwoodBand) {
         draft.band = band
-        draft.frequencyMHz = settings?.bands[band]?.frequency.map(KenwoodSetupDraft.mhz) ?? ""
+        draft.allowVFOTransition = guidedMode != nil
+        draft.frequencyMHz = guidedMode == nil ? settings?.bands[band]?.frequency.map(KenwoodSetupDraft.mhz) ?? "" : "144.390000"
         draft.squelch = settings?.bands[band]?.squelch
     }
 
@@ -39,9 +42,10 @@ final class KenwoodSetupModel: ObservableObject {
         draft.mode = mode
         draft.speed = .baud1200
         draft.frequencyMHz = "144.390000"
+        draft.allowVFOTransition = true
     }
 
-    func useManualSetup() { guidedMode = nil }
+    func useManualSetup() { guidedMode = nil; draft.allowVFOTransition = false }
 
     var changes: [String] {
         guard let settings else { return [] }
@@ -83,12 +87,13 @@ final class KenwoodSetupModel: ObservableObject {
         status = apply ? "Applying settings and checking the radio’s read-back…" : "Reading radio settings; KISS may pause briefly…"
         let discover = discover, connect = connect, proposed = apply ? draft : nil
         let expected = apply ? settings : nil
+        let recovery = recovery
         let task = Task.detached(priority: .utility) {
             guard let port = discover().first(where: { $0.id == portID }), port.supportsKenwoodSetup else {
                 throw KenwoodControlError.message("The selected TH-D74 USB interface is not connected. Refresh the serial ports and select it again.")
             }
             let transport = try connect(port, baud)
-            return try await KenwoodControlSession(transport: transport).run(apply: proposed, expected: expected)
+            return try await KenwoodControlSession(transport: transport).run(apply: proposed, expected: expected, beforeApply: { try recovery($0, portID) })
         }
         worker = task
         defer { isBusy = false; worker = nil; KenwoodUseMonitor.shared.end(useID) }
@@ -96,6 +101,7 @@ final class KenwoodSetupModel: ObservableObject {
             let result = try await task.value
             settings = result; draft = result.draft()
             KenwoodBatteryMonitor.shared.record(result.battery, for: portID)
+            KenwoodBandMonitor.shared.record(result, for: portID)
             status = apply ? "Settings applied and verified. Skywave transmission remains disabled."
                            : "Settings read\(result.mode == .kiss && result.kissOnUSB ? "; KISS restored on USB" : "")."
             if result.mode == .kiss && !result.kissOnUSB {
@@ -104,8 +110,9 @@ final class KenwoodSetupModel: ObservableObject {
             SkywaveLog.event(.receiver, apply ? "Kenwood setup applied and verified." : "Kenwood setup read completed.")
             return result
         } catch {
+            KenwoodBandMonitor.shared.invalidate(portID)
             settings = nil; failed = true
-            status = "\(error.localizedDescription) Reception is stopped; read the radio again before continuing."
+            status = "\(error.localizedDescription) Reception is stopped. Resolve the reported issue, then Read Current Settings to review a fresh preview."
             SkywaveLog.failure(.receiver, "Kenwood setup failed.", error)
             return nil
         }

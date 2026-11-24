@@ -153,6 +153,16 @@ private struct RemoteRadioView: View {
                         }
                         Label(radio.receiver, systemImage: "antenna.radiowaves.left.and.right")
                             .font(.headline)
+                        if let band = radio.listeningBand {
+                            if client.kenwoodListeningSupported {
+                                Picker("Listening band", selection: Binding(get: { band }, set: client.selectKenwoodListeningBand)) {
+                                    Text("Band A").tag(0)
+                                    Text("Band B").tag(1)
+                                }.disabled(radio.running || !radio.canControl)
+                                Text(radio.running ? "Stop the receiver before changing bands." : "Band A: FM/NFM in supported VHF/UHF ranges. Band B: wider frequency and mode coverage. Selecting a band does not tune or change the packet data band.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            } else { LabeledContent("Listening band", value: band == 0 ? "Band A" : "Band B") }
+                        }
                         Text(String(format: "%.6f MHz", Double(radio.frequency) / 1_000_000))
                             .font(.system(.title2, design: .monospaced).bold())
                             .minimumScaleFactor(0.65).lineLimit(1)
@@ -161,6 +171,12 @@ private struct RemoteRadioView: View {
                             .foregroundStyle(radio.receiving ? .green : .secondary)
                         Text(radio.detail).font(.footnote).foregroundStyle(.secondary)
                     }
+                    if let connection = radio.packetConnection {
+                        Section("Kenwood packet connection") { RemoteAPRSPacketConnectionView(connection: connection) }
+                    }
+                    if let bands = radio.kenwoodBands, !bands.isEmpty {
+                        Section("Kenwood · Last-read settings") { RemoteKenwoodBandRows(bands: bands) }
+                    }
                     Section("Tune") {
                         TextField("Frequency in MHz", text: $frequency)
                             .keyboardType(.decimalPad).focused($editingFrequency)
@@ -168,7 +184,13 @@ private struct RemoteRadioView: View {
                         Picker("Mode", selection: $mode) {
                             ForEach(radio.modes, id: \.self) { Text($0).tag($0) }
                         }
-                        Button(radio.running ? "Tune" : "Start Receiver") { tune(radio) }
+                        if !radio.running, radio.listeningBand != nil, client.kenwoodListeningSupported {
+                            Button("Start Current Tuning") { client.startKenwoodListening() }
+                                .buttonStyle(.borderedProminent)
+                            Text("Listen at this band's current radio settings, including Call or memory. Start & Tune below applies the entered frequency/mode and selects VFO; saved channels stay intact. Stop restores the previous setup.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Button(radio.running ? "Tune" : radio.listeningBand != nil && client.kenwoodListeningSupported ? "Start & Tune" : "Start Receiver") { tune(radio) }
                             .buttonStyle(.borderedProminent)
                         HStack {
                             Button { step(-1, radio) } label: { Label("Down", systemImage: "minus") }
@@ -191,6 +213,9 @@ private struct RemoteRadioView: View {
                             .disabled(!radio.running || !radio.canControl)
                     }
                     Section("Pins · \(radio.profile)") {
+                        if let filter = radio.pinFilter {
+                            Text(filter.summary).font(.footnote).foregroundStyle(.secondary)
+                        }
                         ForEach(radio.pins) { pin in
                             Button {
                                 frequency = text(pin.frequency); mode = pin.mode
@@ -203,7 +228,11 @@ private struct RemoteRadioView: View {
                                 }
                             }.disabled(!radio.canControl)
                         }
-                        if radio.pins.isEmpty { Text("Pin stations on the Mac to see them here.").foregroundStyle(.secondary) }
+                        if radio.pins.isEmpty {
+                            Text((radio.pinFilter?.total ?? 0) > 0
+                                 ? "No pins in this profile work with the selected receiver and listening band. Choose another band or receiver."
+                                 : "Pin stations on the Mac to see them here.").foregroundStyle(.secondary)
+                        }
                         if radio.pinCount > radio.pins.count {
                             Text("Showing the first \(radio.pins.count) of \(radio.pinCount) pins. Select another profile on the Mac to browse its stations.")
                                 .font(.footnote).foregroundStyle(.secondary)
@@ -214,6 +243,7 @@ private struct RemoteRadioView: View {
                 .onChange(of: radio.frequency) { _, _ in if !editingFrequency { sync(radio) } }
                 .onChange(of: radio.mode) { _, _ in if !editingFrequency { sync(radio) } }
                 .onChange(of: radio.selectedReceiverID) { _, _ in editingFrequency = false; sync(radio) }
+                .onChange(of: radio.listeningBand) { _, _ in editingFrequency = false; sync(radio) }
                 .toolbar {
                     ToolbarItemGroup(placement: .keyboard) {
                         Spacer()
@@ -245,5 +275,25 @@ private struct RemoteRadioView: View {
         frequency = text(UInt32(next)); mode = radio.mode
         inputProblem = nil; editingFrequency = false
         client.tune(frequency: UInt32(next), mode: mode)
+    }
+}
+
+/// Read-only snapshots relayed by the Mac; this view never opens a radio connection.
+struct RemoteKenwoodBandRows: View {
+    let bands: [RemoteKenwoodBandStatus]
+    var body: some View {
+        ForEach(bands) { band in
+            VStack(alignment: .leading, spacing: 4) {
+                Text(band.title).font(.subheadline.bold())
+                Text(band.detail).font(.caption)
+                Text("Last read \(band.readAt.formatted(date: .abbreviated, time: .standard))")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        if let configuration = bands.first?.configuration { Text(configuration).font(.caption).foregroundStyle(.secondary) }
+        Text("Save, edit power, and restore configurations in Receiver Setup on the Mac.")
+            .font(.caption).foregroundStyle(.secondary)
+        Text("Cached settings may differ from the handheld. Configured power is not measured RF output.")
+            .font(.caption).foregroundStyle(.secondary)
     }
 }

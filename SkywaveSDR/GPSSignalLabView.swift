@@ -201,6 +201,7 @@ struct GPSSignalLabView: View {
                 Button("Refresh Ports", action: refreshKenwoodPorts)
             }
             .disabled(receiver.busy)
+            KenwoodBandStatusView(portID: kenwoodPortID)
             Text("Enable GPS (Menu 400), set USB function to COM + AF/IF Output (980) and GPS output to USB (981). Stop APRS listening on this Kenwood first. GNSS Lab holds its USB connection; KISS pauses until Stop restores the original mode. Both SDRs remain available.")
                 .font(.caption).foregroundStyle(.secondary)
         }

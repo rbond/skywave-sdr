@@ -9,6 +9,7 @@ struct APRSMessageView: View {
     let settingsLocked: Bool
     let transmitBlocker: String?
     let send: APRSPacketSender?
+    var connection: KenwoodPacketConnection? = nil
     @State private var recipient = ""
     @State private var draft = ""
     @State private var onlyMine = false
@@ -28,6 +29,7 @@ struct APRSMessageView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if let connection { APRSPacketConnectionView(connection: connection) }
             Text("\(source.label) · \(source.supportsTransmission ? "APRS message inbox" : "receive-only message inbox")")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
@@ -153,6 +155,7 @@ struct APRSBeaconView: View {
     let settingsLocked: Bool
     let transmitBlocker: String?
     let send: APRSPacketSender?
+    var connection: KenwoodPacketConnection? = nil
     var readRadioGPS: (() async -> KenwoodGPSFix?)? = nil
     var radioGPSStatus = ""
     @AppStorage("aprsBeaconLatitude") private var latitude = ""
@@ -182,6 +185,7 @@ struct APRSBeaconView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Position Beacon").font(.headline)
+                    if let connection { APRSPacketConnectionView(connection: connection) }
                     Text("Requires KISS TNC with transmit enabled.").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     APRSStationFields(callsign: $callsign, path: $path, locked: settingsLocked)
                     if let readRadioGPS {

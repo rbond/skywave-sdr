@@ -23,6 +23,7 @@ struct ReceiverSetupView: View {
     @StateObject private var kenwoodHardware: KenwoodSetupHardware
     @StateObject private var kenwoodSetup: KenwoodSetupModel
     @ObservedObject private var kenwoodUse = KenwoodUseMonitor.shared
+    @State private var configurationsPort: SerialPacketPort?
     @AppStorage("ReceiverSetupSource") private var source = ReceiverDeskSource.sdr
     @AppStorage("ReceiverSetupKenwoodPort") private var kenwoodPortID = ""
     @State private var setupPort: SerialPacketPort?
@@ -90,6 +91,7 @@ struct ReceiverSetupView: View {
                 read: { _ = await kenwoodSetup.execute(portID: port.id, baud: 9_600, apply: false) },
                 apply: { _ = await kenwoodSetup.execute(portID: port.id, baud: 9_600, apply: true) }, pausesReception: false)
         }
+        .sheet(item: $configurationsPort) { RadioConfigurationsView(port: $0) }
         .onChange(of: kenwoodPortID) { _, _ in kenwoodSetup.reset() }
         .onDisappear { kenwoodSetup.cancel() }
         .onReceive(Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()) { _ in
@@ -210,9 +212,10 @@ struct ReceiverSetupView: View {
             }
             Text("USB detection does not open the radio or verify reception. Serial control and audio are checked separately.")
                 .font(.caption).foregroundStyle(.secondary)
+            KenwoodBandStatusView(portID: kenwoodPortID, expanded: true)
             if let use = currentKenwoodUse {
                 HStack {
-                    Text("\(use.owner.rawValue) · \(use.phase.rawValue)").font(.callout.weight(.medium))
+                    Text("\(use.owner.rawValue)\(use.listeningBand.map { " · \($0.label)" } ?? "") · \(use.phase.rawValue)").font(.callout.weight(.medium))
                     Spacer()
                     if use.owner != .setup { Button("Open \(use.owner.rawValue)") { openWindow(id: use.owner.windowID) } }
                 }
@@ -221,6 +224,8 @@ struct ReceiverSetupView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            if let activity = session.usbAPRSActivity, activity.kenwoodPortID == kenwoodPortID,
+               let connection = activity.packetConnection { APRSPacketConnectionView(connection: connection) }
             if let settings = kenwoodSetup.settings {
                 Text("Verified: \(settings.model) · Firmware \(settings.firmware ?? "not reported") · \(settings.mode.label) · \(settings.band.label) · Last read")
                     .font(.callout)
@@ -232,6 +237,10 @@ struct ReceiverSetupView: View {
                 Button("Configure Radio…") { setupPort = kenwoodPort }.disabled(!canConfigureKenwood)
                 if kenwoodSetup.isBusy { ProgressView().controlSize(.small) }
             }
+            HStack {
+                Button("Save Current Radio Setup…") { configurationsPort = kenwoodPort }.disabled(kenwoodPort == nil)
+                Button("Saved Radio Configurations…") { configurationsPort = kenwoodPort }.disabled(kenwoodPort == nil)
+            }
             Text(kenwoodSetup.status).font(.caption).foregroundStyle(kenwoodSetup.failed ? Color.orange : Color.secondary)
         }
     }
@@ -240,7 +249,7 @@ struct ReceiverSetupView: View {
         GroupBox {
             VStack(alignment: .leading, spacing: 14) {
                 Label("2. Choose a Kenwood feature", systemImage: "radio").font(.headline)
-                kenwoodFeature("Receiver Desk", detail: "Listen and tune Band B using USB audio. Choose Kenwood TH-D74 in Listening receiver.", window: "receiver")
+                kenwoodFeature("Receiver Desk", detail: "Listen and tune Band A or B using USB AF audio. Choose the listening band beneath Kenwood TH-D74; stop before switching. Band A supports FM/NFM in its VHF/UHF ranges; Band B offers wider coverage.", window: "receiver")
                 kenwoodFeature("Local APRS Map", detail: "Choose Kenwood APRS output for reception, or KISS TNC for optional messaging and manual beacons. Menus 982/983 → USB; 580 → Raw Packets for APRS output.", window: "aprs-map")
                 kenwoodFeature("GNSS Lab", detail: "Choose Kenwood USB GPS. Enable GPS (400) and PC Output GPS → USB (981). A position requires a GPS fix.", window: "gps-lab")
                 kenwoodFeature("Digital Modes", detail: "Choose Kenwood USB audio for FT8 and other supported audio decoders. Menu 980 → COM + AF/IF Output.", window: "ft-activity")

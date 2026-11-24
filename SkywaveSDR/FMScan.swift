@@ -135,6 +135,7 @@ struct PinnedStation: Codable, Identifiable {
 final class RadioSession: ObservableObject {
     @Published var radio: any ScanRadio
     @Published var phoneReceiverSessions: [String: PhoneReceiverSession] = [:]
+    @Published var deskReceiverSessions: [String: DeskReceiverSession] = [:]
     @Published var phoneReceiverAudiences: [String: [PhoneReceiverAudience]] = [:]
     let independentRadioFactory: (@MainActor (Bool) -> any ScanRadio)?
     private let backgroundRadio: (any ScanRadio)?
@@ -296,8 +297,8 @@ final class RadioSession: ObservableObject {
         pinnedStations[index] = station
         pinError = nil
     }
-    @Published var volume=0.25 { didSet { radio.setAudio(volume:Float(volume),muted:muted) } }
-    @Published var muted=false { didSet { radio.setAudio(volume:Float(volume),muted:muted) } }
+    @Published var volume=0.25 { didSet { radio.setAudio(volume:Float(volume),muted:muted); updateDeskAudioState() } }
+    @Published var muted=false { didSet { radio.setAudio(volume:Float(volume),muted:muted); updateDeskAudioState() } }
     @Published var personalSquelch=0.0 { didSet {
         radio.setPersonalSquelch(Float(personalSquelch))
         backgroundRadio?.setPersonalSquelch(Float(personalSquelch))
@@ -376,6 +377,7 @@ final class RadioSession: ObservableObject {
         guard !scanning, !radio.snapshot().running else { return }
         preferences.set(Int(antenna.rawValue), forKey: "ReceiverAntenna")
         radio.setAntenna(antenna)
+        if let device = listeningReceiver { deskSession(for: device)?.antenna = antenna }
         objectWillChange.send()
     }
 
@@ -384,6 +386,7 @@ final class RadioSession: ObservableObject {
         var devices = detected
         var active = externalReceiverReservations.map(\.device)
         active += phoneReceiverSessions.values.map(\.device)
+        active += deskReceiverSessions.values.filter { $0.radio.snapshot().running }.map(\.device)
         if !phoneReceiverSessions.isEmpty, let selectedReceiverIdentity { active.append(selectedReceiverIdentity) }
         if let backgroundScanReceiver, primaryScanning { active.append(backgroundScanReceiver) }
         if let concurrentReception { active.append(concurrentReception.receiver) }
@@ -468,7 +471,8 @@ final class RadioSession: ObservableObject {
     func receiverForService(_ requestedID: UInt32?, compatible: (RadioDevice) -> Bool = { _ in true }) -> RadioDevice? {
         let listeningID = listeningReceiver?.id
         let candidates = receiverDevices.filter { device in
-            !phoneOwns(device) && (device.id == listeningID || backgroundRadio != nil) && compatible(device)
+            !phoneOwns(device) && !(device.id != listeningID && deskOwnsPlayback(device))
+                && (device.id == listeningID || backgroundRadio != nil) && compatible(device)
         }
         if let requestedID { return candidates.first { $0.id == requestedID } }
         return candidates.first { $0.id != listeningID } ?? candidates.first
@@ -497,6 +501,7 @@ final class RadioSession: ObservableObject {
     /// Read the stream already assigned to this physical receiver without changing tuner ownership.
     func snapshot(forReceiver id: UInt32) -> RadioSnapshot? {
         if let route = phoneReceiverSessions.values.first(where: { $0.device.id == id }) { return route.radio.snapshot() }
+        if let route = deskReceiverSessions.values.first(where: { $0.device.id == id }), deskOwnsPlayback(route.device) { return route.radio.snapshot() }
         guard availableReceivers.contains(where: { $0.id == id }),
               !externalReceiverReservations.contains(where: { $0.device.id == id }) else { return nil }
         if let band = receiverActivities.first(where: { assignedReceiver(for: $0)?.id == id }) { return snapshot(for: band) }
@@ -567,6 +572,7 @@ final class RadioSession: ObservableObject {
     }
 
     func selectReceiver(_ id: UInt32) {
+        if !deskReceiverSessions.isEmpty { _ = selectDeskReceiver(id); return }
         guard let device = receiverDevices.first(where: { $0.id == id }), prepareDeskSelection(device) else { return }
         selectedDevice = id
         selectedReceiverIdentity = device
@@ -574,6 +580,46 @@ final class RadioSession: ObservableObject {
         clearReceiverRequestError()
         preferences.set(device.identity, forKey: "ListeningReceiver")
         applyDeskSettings()
+    }
+
+    /// Selecting another free Desk radio retains the previous radio's USB stream,
+    /// playback and dial. Scans/decoders keep their assigned engine roles.
+    @discardableResult func selectDeskReceiver(_ id: UInt32) -> Bool {
+        guard !scanning, let device = receiverDevices.first(where: { $0.id == id }),
+              !externalReceiverReservations.contains(where: { $0.device.id == id }),
+              !receiverActivities.contains(where: { assignedReceiver(for: $0)?.id == id }),
+              phoneSession(for: device)?.closing != true, deskSession(for: device)?.closing != true else { return false }
+        if id == selectedDevice { return true }
+        let target = deskSession(for: device)
+        let engine: any ScanRadio
+        if let phone = phoneSession(for: device) { engine = phone.radio }
+        else if let target, target.device.id == id { engine = target.radio }
+        else if radio.snapshot().running {
+            guard let factory = independentRadioFactory else { return false }
+            engine = factory(true)
+        } else if phoneSharesDesk || deskReceiverSessions.values.contains(where: { $0.isUsing(radio) }) {
+            guard let factory = independentRadioFactory else { return false }
+            engine = factory(true)
+        } else { engine = radio }
+        if let current = listeningReceiver, radio.snapshot().running {
+            if !phoneSharesDesk || deskSession(for: current) != nil {
+                deskReceiverSessions[current.identity] = DeskReceiverSession(device: current, radio: radio, volume: volume, muted: muted, antenna: selectedAntenna)
+            } else {
+                radio.setAudio(volume: 0, muted: true); radio.setMonitoringAudio(false)
+            }
+        }
+        let antenna = target?.antenna ?? phoneSession(for: device)?.antenna ?? selectedAntenna
+        let nextVolume = target?.volume ?? 0.25, nextMuted = target?.muted ?? false
+        preferences.set(Int(antenna.rawValue), forKey: "ReceiverAntenna")
+        radio = engine
+        selectedDevice = id; selectedReceiverIdentity = device; hasSelectedReceiver = true
+        volume = nextVolume; muted = nextMuted
+        clearReceiverRequestError(); preferences.set(device.identity, forKey: "ListeningReceiver")
+        radio.setMonitoringAudio(true); radio.setAudio(volume: Float(volume), muted: muted)
+        if !radio.snapshot().running { radio.setAntenna(antenna) }
+        radio.discover(); applyDeskSettings()
+        SkywaveLog.event(.receiver, "Receiver Desk selected an independent \(device.family) tuning/playback engine.")
+        return true
     }
     @Published var tuneRequest: ReceiverTuneRequest?
     @Published var weatherSearchStatus = "Ready to search the US FM band for weather images."
@@ -1035,6 +1081,12 @@ final class RadioSession: ObservableObject {
 
     func receiverDeskClosed() {
         restoreDeskPlayback = false
+        for route in deskReceiverSessions.values where !route.isUsing(radio) {
+            if phoneSession(for: route.device)?.owners.isEmpty == false {
+                route.radio.setAudio(volume: 0, muted: true); route.radio.setMonitoringAudio(false)
+            } else { route.radio.stop() }
+        }
+        deskReceiverSessions.removeAll()
         if phoneSharesDesk { radio.setAudio(volume: 0, muted: true); return }
         if listeningBusy {
             restoreDeskPlayback = false
@@ -1050,6 +1102,10 @@ final class RadioSession: ObservableObject {
         tuneRequest = ReceiverTuneRequest(frequency:frequency,mode:mode)
         radio.tune(frequency,mode:mode)
         if !radio.snapshot().running { radio.start(device:selectedDevice,frequency:frequency) }
+        if let device = listeningReceiver {
+            for (key, route) in deskReceiverSessions where route.isUsing(radio) && key != device.identity { deskReceiverSessions[key] = nil }
+            deskReceiverSessions[device.identity] = DeskReceiverSession(device: device, radio: radio, volume: volume, muted: muted, antenna: selectedAntenna)
+        }
     }
 
     func channelReceiver(owner: String) -> RadioDevice? {

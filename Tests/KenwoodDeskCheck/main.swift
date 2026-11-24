@@ -9,12 +9,17 @@ final class DeskSamples: @unchecked Sendable {
  func read() -> KenwoodDeskState? { lock.withLock { state } }
  func count() -> Int { lock.withLock { updates } }
 }
+@MainActor private final class AudioPermissionGate {
+ var continuation: CheckedContinuation<Bool, Never>?
+ func wait() async -> Bool { await withCheckedContinuation { continuation = $0 } }
+}
 @main struct KenwoodDeskChecks {
  static func wait(_ condition: () -> Bool) async throws {
   for _ in 0..<1500 { if condition() { return }; try await Task.sleep(for: .milliseconds(5)) }
   preconditionFailure("Timed out waiting for radio state")
  }
  static func main() async throws {
+  if CommandLine.arguments.contains("--live-band-a-audio") { try await liveBandAAudio(); return }
   checkAudio()
   try await checkBattery()
   try await checkProtocol()
@@ -24,6 +29,9 @@ final class DeskSamples: @unchecked Sendable {
   try await checkModel()
   try await checkModeSelection()
   try await checkShutdown()
+  try await checkBandA()
+  try await checkRedundantOff()
+  try await checkPermissionCancellation()
   if CommandLine.arguments.contains("--live-read") {
    do { try await liveRead() } catch { print("LIVE RECEIVER FAILED:", error.localizedDescription); exit(1) }
   }
@@ -123,8 +131,9 @@ final class DeskSamples: @unchecked Sendable {
   let q = KenwoodDeskCommands(), s = DeskSamples()
   let t = Task.detached { try await memory.session().receiverDesk(commands: q) { s.update($0) } }
   try await wait { s.read() != nil }; q.send(.tune(145_010_000, .fm))
-  do { try await t.value; preconditionFailure("Memory channel tuning accepted") } catch {}
-  precondition(!memory.commands.contains { $0.hasPrefix("FQ 1,") } && memory.memories[1] == 1)
+  try await wait { s.read()?.frequency == 145_010_000 && s.read()?.memoryMode == 0 }
+  t.cancel(); do { try await t.value; preconditionFailure() } catch {}
+  precondition(memory.memories[1] == 1 && memory.frequencies[1] == 433_000_000 && memory.vfoFrequencies[1] == 146_520_000)
   let intermediate = TestKenwoodTransport(); intermediate.ifOutput = 1; intermediate.controlBand = 1; intermediate.dualBand = 1
   let ifSamples = DeskSamples(), ifCommands = KenwoodDeskCommands()
   let ifTask = Task.detached { try await intermediate.session().receiverDesk(commands: ifCommands) { ifSamples.update($0) } }
@@ -132,7 +141,74 @@ final class DeskSamples: @unchecked Sendable {
   precondition(intermediate.lock.withLock { intermediate.ifOutput == 0 })
   ifTask.cancel(); do { try await ifTask.value; preconditionFailure() } catch {}
   precondition(intermediate.ifOutput == 1 && intermediate.controlBand == 1 && intermediate.dualBand == 1 && intermediate.closed)
-  print("PASS: failed read-back restores the radio and memory-channel tuning is refused")
+  print("PASS: failed read-back restores the radio; explicit memory-channel tuning selects VFO and restores the original memory/hidden VFO")
+ }
+ static func checkBandA() async throws {
+  for source in [0, 1, 2] {
+   let radio = TestKenwoodTransport(); radio.mode = 2; radio.band = 1; radio.memories[0] = source
+   radio.frequencies[0] = 146_520_000; radio.vfoFrequencies[0] = 145_000_000; radio.vfoModulations[0] = 6
+   let original = try await radio.session().run()
+   let q = KenwoodDeskCommands(), samples = DeskSamples()
+   let task = Task.detached { try await radio.session().receiverDesk(commands: q, listeningBand: .a) { samples.update($0) } }
+   try await wait { samples.read() != nil }
+   precondition(samples.read()?.band == .a && samples.read()?.frequency == 146_520_000 && samples.read()?.memoryMode == source)
+   precondition(radio.controlBand == 0 && radio.dualBand == 1 && radio.mode == 0)
+   let before = radio.commands.count
+   q.send(.tune(145_025_000, .nfm)); q.send(.squelch(1))
+   try await wait { samples.read()?.frequency == 145_025_000 && samples.read()?.mode == 6 && samples.read()?.squelch == 1 }
+   precondition(radio.frequencies[1] == original.bands[.b]?.frequency && radio.powers[0] == original.bands[.a]?.power?.rawValue)
+   precondition(!radio.commands.dropFirst(before).contains { $0.hasPrefix("FQ 1,") || $0.hasPrefix("MD 1,") || $0.hasPrefix("PC ") })
+   task.cancel(); do { try await task.value; preconditionFailure() } catch is CancellationError {} catch { throw error }
+   let restored = try await radio.session().run(); precondition(restored == original)
+  }
+  for (frequency, mode) in [(UInt32(14_074_000), KenwoodReceiveMode.fm), (145_000_000, .usb), (200_000_000, .fm)] {
+   let radio = TestKenwoodTransport(); let original = try await radio.session().run()
+   let q = KenwoodDeskCommands()
+   do {
+    try await radio.session().receiverDesk(commands: q, initialFrequency: frequency, initialMode: mode, listeningBand: .a) { _ in preconditionFailure("Invalid Band A capture started") }
+    preconditionFailure()
+   } catch {}
+   let restored = try await radio.session().run(); precondition(restored == original)
+  }
+  let radio = TestKenwoodTransport(); radio.mode = 2; radio.memories[0] = 2; radio.ignoreNextSet = "FQ"
+  let original = try await radio.session().run()
+  do { try await radio.session().receiverDesk(commands: KenwoodDeskCommands(), initialFrequency: 145_025_000, initialMode: .fm, listeningBand: .a) { _ in preconditionFailure("Unverified Band A audio") }; preconditionFailure() } catch {}
+  let restored = try await radio.session().run(); precondition(restored == original)
+  let changed = TestKenwoodTransport(), samples = DeskSamples()
+  let baseline = try await changed.session().run()
+  let task = Task.detached { try await changed.session().receiverDesk(commands: KenwoodDeskCommands(), listeningBand: .a) { samples.update($0) } }
+  try await wait { samples.read() != nil }
+  changed.lock.withLock { changed.controlBand = 1 }
+  do { try await task.value; preconditionFailure("Band drift was ignored") } catch { precondition(error.localizedDescription.contains("listening band changed")) }
+  let final = try await changed.session().run(); precondition(final == baseline)
+  print("PASS: Band A unedited VFO/memory/Call listening, explicit NFM tune/squelch, other-band and power isolation, complete restore, range/mode rejection, failed tuning and band-drift cleanup")
+ }
+ static func checkRedundantOff() async throws {
+  for band in KenwoodBand.allCases {
+   let radio = TestKenwoodTransport(); radio.band = band.rawValue; radio.rejectsRedundantOff = true
+   let original = try await radio.session().run(), samples = DeskSamples()
+   let task = Task.detached { try await radio.session().receiverDesk(commands: KenwoodDeskCommands(), listeningBand: band) { samples.update($0) } }
+   try await wait { samples.read() != nil }
+   task.cancel(); do { try await task.value; preconditionFailure() } catch is CancellationError {} catch { throw error }
+   let restored = try await radio.session().run(); precondition(restored == original)
+   precondition(!radio.commands.contains("TN 0,\(band.rawValue)"))
+  }
+  print("PASS: firmware rejecting redundant TNC Off starts and restores both listening bands using matching read-back without a redundant write")
+ }
+ @MainActor static func checkPermissionCancellation() async throws {
+  let port = SerialPacketPort(id: "permission-cancel", name: "TH-D74", path: "/dev/test", isKenwood: true)
+  let device = KenwoodAudioDevice(id: "permission-cancel-audio", name: "QA", sampleRate: 48000)
+  let gate = AudioPermissionGate()
+  let model = KenwoodDeskModel(discover: { [port] }, audioDevices: { [device] },
+   connect: { _, _ in preconditionFailure("Cancelled permission opened USB") }, permission: { await gate.wait() }, monitorAudio: false)
+  let start = Task { await model.start(portID: port.id, audioID: device.id) }
+  for _ in 0..<500 where gate.continuation == nil { try await Task.sleep(for: .milliseconds(2)) }
+  precondition(model.authorizing && model.status.contains("permission") && model.receptionPhase == "Waiting for permission" && !model.receiving)
+  await model.stopAndWait()
+  precondition(!model.busy && !model.authorizing && model.receptionPhase == "Stopped" && KenwoodUseMonitor.shared.use(for: port.id) == nil)
+  gate.continuation!.resume(returning: true); await start.value
+  precondition(!model.busy && !model.listening)
+  print("PASS: permission-wait status is explicit; Stop releases ownership immediately and a late permission result never opens the radio")
  }
  static func checkReadbackRecovery() async throws {
   for command in ["IO", "FQ 1", "MD 1", "VM 1"] {
@@ -174,9 +250,12 @@ final class DeskSamples: @unchecked Sendable {
   await model.start(portID: port.id, audioID: device.id)
   for _ in 0..<1500 where !model.listening { try await Task.sleep(for: .milliseconds(5)) }
   precondition(model.listening && model.busy && input.deviceID == device.id)
+  precondition(!model.receiving && model.receptionPhase == "Starting")
   precondition(model.receiverState?.frequency == 433_000_000, "Unedited Start retuned the radio")
   precondition(KenwoodBatteryMonitor.shared.readings[port.id]?.level == .full)
-  model.refreshAudio(); precondition(model.audioState.frames > 0)
+  precondition(KenwoodBandMonitor.shared.readings[port.id]?.bands[.a]?.power == .low)
+  precondition(KenwoodBandMonitor.shared.readings[port.id]?.bands[.b]?.frequency == 433_000_000)
+  model.refreshAudio(); precondition(model.audioState.frames > 0 && model.receiving && model.receptionPhase == "Receiving")
   precondition(KenwoodUseMonitor.shared.use(for: port.id)?.owner == .receiverDesk && KenwoodUseMonitor.shared.use(for: port.id)?.phase == .receiving)
   model.tune(frequency: "145.025", mode: .nfm)
   for _ in 0..<1000 where model.receiverState?.frequency != 145_025_000 { try await Task.sleep(for: .milliseconds(5)) }
@@ -184,6 +263,7 @@ final class DeskSamples: @unchecked Sendable {
   await model.stopAndWait()
   precondition(KenwoodBatteryMonitor.shared.readings[port.id]?.level == .full, "Stop discarded the last-read battery status")
   precondition(KenwoodUseMonitor.shared.use(for: port.id) == nil)
+  precondition(KenwoodBandMonitor.shared.readings[port.id] == nil, "Temporary audio settings survived cleanup")
   precondition(!model.busy && !model.listening && input.stopped && radio.mode == 2 && radio.frequencies[1] == 433_000_000 && radio.closed)
   let denied = KenwoodDeskModel(discover: { [port] }, audioDevices: { [device] }, connect: { _, _ in preconditionFailure("Opened radio without audio permission") }, permission: { false }, monitorAudio: false)
   await denied.start(portID: port.id, audioID: device.id)
@@ -307,5 +387,33 @@ final class DeskSamples: @unchecked Sendable {
   await model.stopAndWait()
   guard frames > 0, !model.problem, let state else { throw KenwoodControlError.message(model.status) }
   print("LIVE RECEIVER: Band B \(KenwoodSetupDraft.mhz(state.frequency)) MHz, mode \(state.mode), USB audio frames=\(frames). Original radio settings restored; no tuning, RF transmission or recording requested.")
+ }
+ @MainActor static func liveBandAAudio() async throws {
+  guard let port = SerialPacketPort.discover().first(where: \.supportsKenwoodSetup) else { throw SerialPacketError.unavailable }
+  guard let device = KenwoodAudioDevice.discover().first, await KenwoodAudioDevice.requestPermission() else {
+   throw KenwoodControlError.message("Kenwood audio input or permission unavailable; radio unchanged.")
+  }
+  func read() async throws -> KenwoodSettings {
+   try await KenwoodControlSession(transport: SerialPacketConnection(port: port, baud: 9600, allowWrites: true)).run()
+  }
+  let original = try await read()
+  if let issue = original.configurationProblem { throw KenwoodControlError.message(issue) }
+  try RadioConfiguration(name: "Before Priority 4 Band A audio check", radioID: port.id, settings: original).encoded()
+   .write(to: URL(fileURLWithPath: ".build/priority4-hardware-baseline.json"), options: .atomic)
+  let model = KenwoodDeskModel(permission: { true }, monitorAudio: false)
+  await model.start(portID: port.id, audioID: device.id, listeningBand: .a)
+  for _ in 0..<300 where model.busy && !model.listening { try await Task.sleep(for: .milliseconds(100)) }
+  if model.listening { model.squelch(0) }
+  for _ in 0..<50 where model.busy {
+   try await Task.sleep(for: .milliseconds(100)); model.refreshAudio()
+  }
+  let state = model.receiverState, frames = model.audioState.frames, peak = model.audioState.level
+  let issue = model.problem ? model.status : nil
+  await model.stopAndWait()
+  let final = try await read()
+  guard final == original else { throw KenwoodControlError.message("Physical radio differs from the saved baseline after Band A cleanup.") }
+  print("LIVE RESTORE PASS: full A/B settings, hidden VFOs, Call/memory selection, power, display/routing and original TNC matched the saved baseline.")
+  guard issue == nil, state?.band == .a, frames > 0 else { throw KenwoodControlError.message(issue ?? "No verified Band A audio samples arrived.") }
+  print("LIVE BAND A AUDIO: \(frames) mono samples at 48 kHz; level \(peak); \(state!.frequency) Hz; mode \(state!.mode). Squelch opened temporarily. No audio played/saved, tuning or RF transmission requested.")
  }
 }

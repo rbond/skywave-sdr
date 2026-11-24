@@ -25,6 +25,8 @@ final class IPhoneRemoteServer: ObservableObject {
         var watchingDigital = false
         var lastDigitalState: RemoteDigitalState?
         var lastDigitalFrame: Date?
+        var kenwoodListeningCapable = false
+        var listeningBand = KenwoodBand.b
         var receiverCapable = false
         var receiverKey: String?
         var throughput = RemoteThroughput()
@@ -156,6 +158,7 @@ final class IPhoneRemoteServer: ObservableObject {
             let label = name.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
             peer.name = label.isEmpty ? "iPhone" : String(label.prefix(80))
             peer.digitalCapable = capabilities?.contains(SkywaveRemote.digitalCapability) == true
+            peer.kenwoodListeningCapable = capabilities?.contains(SkywaveRemote.kenwoodListeningCapability) == true
             peer.receiverCapable = capabilities?.contains(SkywaveRemote.receiverCapability) == true
             peer.receiverKey = receivers.defaultKey
             peer.spectrumCapable = capabilities?.contains(SkywaveRemote.spectrumCapability) == true
@@ -163,7 +166,7 @@ final class IPhoneRemoteServer: ObservableObject {
             peer.aprsControlCapable = capabilities?.contains(SkywaveRemote.aprsControlCapability) == true
             peers[id] = peer
             peer.connection.send(.hello(version: SkywaveRemote.version, name: Host.current().localizedName ?? "Skywave Mac",
-                capabilities: [SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.aprsControlCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability]))
+                capabilities: [SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.aprsControlCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability]))
             peer.connection.send(.status(radioStatus(peer)))
             updatePhones()
             updateAudioTap()
@@ -243,11 +246,29 @@ final class IPhoneRemoteServer: ObservableObject {
                 if peers[id]?.connection === connection { connection.send(.beaconResult(result)) }
                 broadcastAPRS()
             }
+        case .selectKenwoodListeningBand(let raw):
+            guard peer.kenwoodListeningCapable, receivers.isKenwood(peer.receiverKey), let band = KenwoodBand(rawValue: raw) else {
+                peer.connection.send(.failure("Choose a supported Kenwood listening band.")); return
+            }
+            guard !receivers.snapshot(peer.receiverKey).running, receivers.issue(peer.receiverKey) == nil else {
+                peer.connection.send(.failure("Stop the Kenwood session before changing its listening band.")); return
+            }
+            peers[id]?.listeningBand = band
+            broadcastStatus()
+        case .startKenwoodListening:
+            guard peer.kenwoodListeningCapable, receivers.isKenwood(peer.receiverKey) else { return }
+            Task { [weak self, weak connection = peer.connection] in
+                guard let self, let connection, peers[id]?.connection === connection,
+                      peers[id]?.receiverKey == peer.receiverKey, peers[id]?.listeningBand == peer.listeningBand else { return }
+                do { try await receivers.tune(peer.receiverKey, owner: id, frequency: 144_390_000, mode: "FM", band: peer.listeningBand, useCurrentTuning: true) }
+                catch { connection.send(.failure(error.localizedDescription)) }
+                broadcastStatus(); updateAudioTap()
+            }
         case .tune(let frequency, let rawMode):
             Task { [weak self, weak connection = peer.connection] in
                 guard let self, let connection, peers[id]?.receiverKey == peer.receiverKey,
-                      peers[id]?.connection === connection else { return }
-                do { try await receivers.tune(peer.receiverKey, owner: id, frequency: frequency, mode: rawMode) }
+                      peers[id]?.connection === connection, peers[id]?.listeningBand == peer.listeningBand else { return }
+                do { try await receivers.tune(peer.receiverKey, owner: id, frequency: frequency, mode: rawMode, band: peer.listeningBand) }
                 catch { connection.send(.failure(error.localizedDescription)) }
                 broadcastStatus(); updateAudioTap()
             }
@@ -262,11 +283,12 @@ final class IPhoneRemoteServer: ObservableObject {
     private func radioStatus(_ peer: Peer) -> RemoteRadioStatus {
         let key = peer.receiverKey
         let snapshot = receivers.snapshot(key)
-        let settings = receivers.settings(key)
-        let range = receivers.range(key)
-        let modes = receivers.modes(key)
-        let pins = session.pinnedStations.filter { modes.contains($0.mode.rawValue) }
-        let issue = receivers.issue(key)
+        let band = receivers.listeningBand(key) ?? peer.listeningBand
+        let settings = receivers.settings(key, band: band)
+        let range = receivers.range(key, band: band)
+        let modes = receivers.modes(key, band: band)
+        let pins = receivers.compatiblePins(session.pinnedStations, for: key, band: band)
+        let issue = receivers.issue(key) ?? (!peer.kenwoodListeningCapable && receivers.listeningBand(key) == .a ? "This Kenwood is listening on Band A. Update the iPhone app to control it." : nil)
         var choices = receivers.choices()
         if let key, !choices.contains(where: { $0.id == key }) {
             if choices.count >= 40 { choices.removeLast() }
@@ -281,9 +303,12 @@ final class IPhoneRemoteServer: ObservableObject {
             minimumFrequency: range.lowerBound, maximumFrequency: range.upperBound,
             step: ReceiverMode(rawValue: settings.mode).map { session.deskStep(for: $0) } ?? 5_000,
             modes: modes, profile: String((session.activeProfile?.name ?? "My Pins").prefix(160)),
-            pinCount: pins.count, pins: pins.prefix(200).map {
-                RemotePin(frequency: $0.frequency, mode: $0.mode.rawValue, name: String($0.name.prefix(160)))
-            }, receivers: peer.receiverCapable ? choices : nil, selectedReceiverID: peer.receiverCapable ? key : nil)
+            pinCount: pins.count, pins: Array(pins.prefix(200)), receivers: peer.receiverCapable ? choices : nil, selectedReceiverID: peer.receiverCapable ? key : nil,
+            kenwoodBands: receivers.kenwoodBands(key), packetConnection: receivers.packetConnection(key),
+            listeningBand: receivers.isKenwood(key) && receivers.packetConnection(key) == nil
+                && (issue == nil || receivers.listeningBand(key) != nil) ? band.rawValue : nil,
+            pinFilter: RemotePinFilter(total: session.pinnedStations.count, compatible: pins.count,
+                context: receivers.isKenwood(key) ? "Kenwood \(band.label) (frequency and mode)" : choice?.name ?? "this receiver"))
     }
 
     private func tick() {

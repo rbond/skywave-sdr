@@ -21,10 +21,47 @@ struct RemoteChecks {
         throughputChecks()
         spectrumChecks()
         try aprsChecks()
+        try kenwoodBandChecks()
         jitterChecks()
         try await transportChecks()
         try await audioThreadChecks()
         print("PASS: remote framing, PCM, pairing validation, TLS authentication, bidirectional commands/audio and disconnect cleanup")
+    }
+
+    static func kenwoodBandChecks() throws {
+        var row = RemoteKenwoodBandStatus(band: 0, frequency: 144_390_000, mode: 0, memoryMode: 0,
+            squelch: 2, power: 2, readAt: Date(), isDataBand: true)
+        row.configuration = "Last restored: Field setup · bands match last read"
+        row.memoryChannel = 12
+        precondition(row.valid && row.detail.contains("Configured TX power: Low"))
+        precondition(RemoteKenwoodBandStatus.validRows(nil))
+        precondition(!RemoteKenwoodBandStatus.validRows([row, row]))
+        let invalid = RemoteKenwoodBandStatus(band: 1, frequency: nil, mode: nil, memoryMode: nil,
+            squelch: nil, power: 99, readAt: Date(), isDataBand: false)
+        precondition(!invalid.valid)
+        var state = RemoteAPRSState(revision: 1, receiver: "TH-D74", status: "Connected", connected: true,
+            callsign: "N0TEST", path: "", beaconBlocker: nil, stations: [], packets: [])
+        let legacy = try JSONDecoder().decode(RemoteAPRSState.self, from: JSONEncoder().encode(state))
+        precondition(legacy.kenwoodBands == nil)
+        let connection = RemoteAPRSPacketConnection(id: UUID(), band: 0, frequency: 144_390_000,
+            bitsPerSecond: 1200, power: 2, verifiedAt: Date(), kiss: true)
+        state.packetConnection = connection
+        state.kenwoodBands = [row]
+        let decoded = try JSONDecoder().decode(RemoteAPRSState.self, from: JSONEncoder().encode(state))
+        precondition(decoded.valid && decoded.kenwoodBands == [row] && decoded.packetConnection == connection)
+        var object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(state)) as! [String: Any]
+        object.removeValue(forKey: "kenwoodBands")
+        object.removeValue(forKey: "packetConnection")
+        let old = try JSONDecoder().decode(RemoteAPRSState.self, from: JSONSerialization.data(withJSONObject: object))
+        precondition(old.valid && old.kenwoodBands == nil && old.packetConnection == nil)
+        precondition(!RemoteAPRSPacketConnection(id: UUID(), band: 2, frequency: 144_390_000, bitsPerSecond: 1200, power: nil, verifiedAt: Date(), kiss: true).valid)
+        precondition(!RemoteAPRSPacketConnection(id: UUID(), band: 0, frequency: 144_390_000, bitsPerSecond: 115200, power: nil, verifiedAt: Date(), kiss: true).valid)
+        let preview = RemoteBeaconPreview(id: UUID(), token: UUID(), tnc2: "N0TEST>APRS:Test", expiresAt: Date(), positionDescription: "Test", packetConnection: connection)
+        let decodedPreview = try JSONDecoder().decode(RemoteBeaconPreview.self, from: JSONEncoder().encode(preview))
+        precondition(decodedPreview.valid && decodedPreview.packetConnection == connection)
+        state.kenwoodBands = [invalid]
+        precondition(!state.valid)
+        print("PASS: optional Kenwood status round trip, legacy snapshots, duplicate bands and invalid power rejection")
     }
 
     static func protocolChecks() throws {
@@ -38,7 +75,7 @@ struct RemoteChecks {
         let messages: [RemoteMessage] = [
             .hello(version: 1, name: "Test iPhone"), .tune(frequency: 146_520_000, mode: "Amateur FM"),
             .stop, .listen(true), .ping, .failure("Receiver busy"), .watchSpectrum(true), .spectrum(nil),
-            .selectReceiver("sdr:rtl-unit-1"),
+            .selectReceiver("sdr:rtl-unit-1"), .selectKenwoodListeningBand(0), .startKenwoodListening,
             .status(RemoteRadioStatus(receiver: "Test SDR", detail: "Ready", running: true, receiving: true, canControl: false,
                 frequency: 146_520_000, mode: "Amateur FM", minimumFrequency: 500_000, maximumFrequency: 1_766_000_000,
                 step: 12_500, modes: ["Amateur FM"], profile: "Home", pinCount: 1,
@@ -57,6 +94,22 @@ struct RemoteChecks {
             let roundTrip = try encoder.encode(decoded)
             precondition(original == roundTrip)
         }
+        if case .status(var radio) = messages.last! {
+            let legacy = try JSONDecoder().decode(RemoteRadioStatus.self, from: JSONEncoder().encode(radio))
+            precondition(legacy.listeningBand == nil && legacy.pinFilter == nil)
+            radio.listeningBand = 0
+            radio.pinFilter = RemotePinFilter(total: 4, compatible: 1, context: "Kenwood Band A")
+            let roundTrip = try JSONDecoder().decode(RemoteRadioStatus.self, from: JSONEncoder().encode(radio))
+            precondition(roundTrip.listeningBand == 0 && roundTrip.pinFilter?.valid == true && roundTrip.pinFilter?.hidden == 3)
+            for filter in [RemotePinFilter(total: -1, compatible: 0, context: "A"),
+                           RemotePinFilter(total: 1, compatible: 2, context: "A"),
+                           RemotePinFilter(total: 1, compatible: -1, context: "A"),
+                           RemotePinFilter(total: 100_001, compatible: 0, context: "A"),
+                           RemotePinFilter(total: 1, compatible: 0, context: ""),
+                           RemotePinFilter(total: 1, compatible: 0, context: String(repeating: "x", count: 321))] {
+                precondition(!filter.valid)
+            }
+        } else { preconditionFailure() }
         let legacy = try JSONDecoder().decode(RemoteMessage.self, from: Data(#"{"hello":{"version":1,"name":"Original Mac"}}"#.utf8))
         guard case .hello(1, "Original Mac", nil) = legacy else { preconditionFailure("Legacy hello no longer decodes") }
         let extendedHello = try JSONEncoder().encode(RemoteMessage.hello(version: 1, name: "Updated Mac", capabilities: [SkywaveRemote.spectrumCapability]))

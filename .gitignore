@@ -2,6 +2,7 @@
 DerivedData/
 *.xcuserstate
 xcuserdata/
+/Config/MacSigning.local.xcconfig
 .DS_Store
 /Data/FCC/FCCNearby.sqlite
 /Data/FCC/l_LMpriv.zip

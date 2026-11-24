@@ -1,0 +1,2 @@
+# Unified diffs preserve upstream context prefixes, tabs and blank lines.
+Tools/patches/*.patch -whitespace

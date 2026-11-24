@@ -1,6 +1,13 @@
 import Foundation
 
 final class TestKenwoodTransport: SerialPacketTransport, @unchecked Sendable {
+    static func packetSettings(mode: KenwoodTNCMode, band: KenwoodBand = .b) -> KenwoodSettings {
+        KenwoodSettings(model: "TH-D74", firmware: "1.10", mode: mode, band: band, speed: .baud1200,
+            bands: [.a: KenwoodBandSettings(frequency: 144_390_000, memoryMode: 0, modulation: 0, squelch: 1, power: .low),
+                    .b: KenwoodBandSettings(frequency: 144_390_000, memoryMode: 0, modulation: 0, squelch: 1, power: .high)],
+            beaconControl: 0, kissOnUSB: mode == .kiss)
+    }
+
     static func nmea(_ body: String) -> String { "$" + body + String(format: "*%02X", body.utf8.reduce(UInt8(0), ^)) }
     static var currentGPSReports: String {
         let format = DateFormatter(); format.locale = Locale(identifier: "en_US_POSIX"); format.timeZone = TimeZone(secondsFromGMT: 0)
@@ -13,6 +20,9 @@ final class TestKenwoodTransport: SerialPacketTransport, @unchecked Sendable {
     }
     let lock = NSLock()
     var mode = 0
+    var rejectsRedundantOff = false
+    // Simulated prerequisite for exercising single-band handoff and recovery.
+    var requiresActivePacketBand = false
     var band = 0
     var speed = 0
     var frequencies = [0: UInt32(144_390_000), 1: UInt32(433_000_000)]
@@ -26,6 +36,9 @@ final class TestKenwoodTransport: SerialPacketTransport, @unchecked Sendable {
     var ignoreNextSet: String?
     var stall: Set<String> = []
     var closed = false
+    var allowPacketWrites = false
+    var packetWrites: [[UInt8]] = []
+    var failReads = false
     var settleAfterExit = Duration.zero
     var busyReplies: [String: Int] = [:]
     var dropReplies: [String: Int] = [:]
@@ -37,6 +50,11 @@ final class TestKenwoodTransport: SerialPacketTransport, @unchecked Sendable {
     var controlBand = 0
     var dualBand = 0
     var squelches = [0: 2, 1: 3]
+    var squelchWriteModes: [Int] = []
+    var powers = [0: 2, 1: 0]
+    var memoryChannels = [0: 12, 1: 34]
+    var channelFrequencies: [Int: UInt32] = [:]
+    var channelModulations: [Int: Int] = [:]
     var batteryLevel = 3
     var vfoFrequencies: [Int: UInt32] = [0: 145_000_000, 1: 146_520_000]
     var memoryFrequencies: [Int: UInt32] = [:]
@@ -56,12 +74,15 @@ final class TestKenwoodTransport: SerialPacketTransport, @unchecked Sendable {
                 }
                 return
             }
-            precondition(data.first != 0xC0, "Setup attempted to transmit a KISS data packet")
+            if data.first == 0xC0 {
+                precondition(allowPacketWrites, "Setup attempted to transmit a KISS data packet")
+                packetWrites.append(data); return
+            }
             precondition(data.last == 13)
             let command = String(decoding: data.dropLast(), as: UTF8.self)
             let parts = command.split(separator: " ", maxSplits: 1)
             let name = String(parts[0])
-            precondition(["ID", "FV", "TN", "AS", "FQ", "VM", "MD", "PT", "GP", "GS", "IO", "BC", "DL", "SQ", "BL"].contains(name), "Unexpected command \(command)")
+            precondition(["ID", "FV", "TN", "AS", "FQ", "VM", "MD", "PT", "GP", "GS", "IO", "BC", "DL", "SQ", "BL", "PC", "MR", "FO"].contains(name), "Unexpected command \(command)")
             commands.append(command)
             if mode == 2 && kissUSB { return }
             if ContinuousClock.now < readyAt { return }
@@ -76,6 +97,27 @@ final class TestKenwoodTransport: SerialPacketTransport, @unchecked Sendable {
             let ignore = ignoreNextSet == name && (["AS", "PT", "IO", "BC", "DL"].contains(name) ? values.count == 1 : values.count == 2)
             if ignore { ignoreNextSet = nil }
             switch name {
+            case "PC":
+                let b = Int(values[0])
+                if values.count == 2, !ignore { powers[b] = Int(values[1]) }
+                reply("PC \(b),\(powers[b] ?? 9)")
+            case "FO":
+                precondition(values.count == 1, "Configuration wrote an unvalidated raw VFO block")
+                let b = Int(values[0]); var fields = Array(repeating: "0", count: 21)
+                fields[0] = String(b)
+                fields[1] = String(memories[b] == 0 ? frequencies[b]! : vfoFrequencies[b]!)
+                fields[5] = String(memories[b] == 0 ? modulations[b]! : vfoModulations[b]!)
+                reply("FO " + fields.joined(separator: ","))
+            case "MR":
+                let b = Int(values[0])
+                guard memories[b] == 1 else { reply("N"); return }
+                if values.count == 2, !ignore {
+                    if let old = memoryChannels[b] { channelFrequencies[old] = frequencies[b]; channelModulations[old] = modulations[b] }
+                    let next = Int(values[1]); memoryChannels[b] = next
+                    frequencies[b] = channelFrequencies[next] ?? memoryFrequencies[b] ?? frequencies[b]
+                    modulations[b] = channelModulations[next] ?? memoryModulations[b] ?? modulations[b]
+                }
+                reply(String(format: "MR %03d", memoryChannels[b] ?? 0))
             case "BL":
                 precondition(parts.count == 1, "Battery query attempted a setting write")
                 reply("BL \(batteryLevel)")
@@ -90,7 +132,10 @@ final class TestKenwoodTransport: SerialPacketTransport, @unchecked Sendable {
                 reply("DL \(dualBand)")
             case "SQ":
                 guard let b = values.first.map(Int.init) else { reply("N"); return }
-                if values.count == 2, !ignore { squelches[b] = Int(values[1]) }
+                if values.count == 2 {
+                    squelchWriteModes.append(mode)
+                    if !ignore { squelches[b] = Int(values[1]) }
+                }
                 reply("SQ \(b),\(squelches[b] ?? 0)")
             case "GP":
                 if values.count == 2, !ignore { gpsMode = values.map(Int.init) }
@@ -101,6 +146,9 @@ final class TestKenwoodTransport: SerialPacketTransport, @unchecked Sendable {
             case "ID": reply("ID \(model)")
             case "FV": reply("FV 1.11")
             case "TN":
+                if rejectsRedundantOff, values.count == 2, mode == 0, values[0] == 0, Int(values[1]) == band { reply("N"); return }
+                if requiresActivePacketBand, dualBand == 1, values.count == 2, values[0] != 0,
+                   Int(values[1]) != controlBand { reply("N"); return }
                 if values.count == 2, !ignore { mode = Int(values[0]); band = Int(values[1]) }
                 reply("TN \(mode),\(band)")
             case "AS":
@@ -134,10 +182,12 @@ final class TestKenwoodTransport: SerialPacketTransport, @unchecked Sendable {
             }
         }
     }
+    func enqueuePacket(_ data: [UInt8]) { lock.withLock { bytes += data } }
     private func reply(_ text: String) { bytes += Array((text + "\r").utf8) }
     func read() throws -> [UInt8]? {
         Thread.sleep(forTimeInterval: 0.001)
-        return lock.withLock {
+        return try lock.withLock {
+            if failReads { throw SerialPacketError.unavailable }
             if bytes.isEmpty, mode != 2 || !kissUSB, gpsMode == [1, 1],
                gpsSentences[0] == 1 || gpsSentences[4] == 1, let gpsSentence {
                 bytes += Array((gpsSentence + "\r").utf8)

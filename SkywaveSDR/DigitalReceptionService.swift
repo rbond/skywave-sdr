@@ -118,7 +118,7 @@ final class DigitalReceptionService: ObservableObject {
             else if session.phoneOwns(device) { busy = "In use by iPhone Radio." }
             else if session.externalReceiverReservations.contains(where: { $0.device.identity == device.identity }) { busy = "In use by a Mac decoder." }
             else if session.receiverActivities.contains(where: { session.assignedReceiver(for: $0)?.identity == device.identity }) { busy = "In use by a decoder or scan." }
-            else if session.listeningReceiver?.identity == device.identity && session.radio.snapshot().running { busy = "Playing audio on the Mac. Stop Mac playback first." }
+            else if session.deskOwnsPlayback(device) || session.listeningReceiver?.identity == device.identity && session.radio.snapshot().running { busy = "Playing audio on the Mac. Stop Mac playback first." }
             else { busy = nil }
             let range = device.family == .sdrplay && session.selectedAntenna == .highZ ? 1_000...30_000_000 : device.family.frequencyRange
             return RemoteDigitalReceiver(id: IPhoneReceiverRouter.key(device), name: String(device.name.prefix(80)),

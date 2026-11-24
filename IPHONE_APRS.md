@@ -7,7 +7,7 @@ The iPhone connects to Skywave on your Mac over the existing paired local-networ
 ## One-time Mac setup
 
 1. **Open Local APRS Map.** Select the TH-D74 USB port and **KISS TNC (USB)**. The selected port and baud are saved.
-2. **Configure KISS on the radio.** Use **Configure radio for KISS**, inspect the proposed settings, and apply them. The phone starts the USB service using this setup; it does not retune the radio or switch its TNC mode.
+2. **Configure KISS on the radio.** Use **Configure radio for KISS**, choose packet data band A or B, inspect the proposed settings, and apply them. The phone starts the USB service using this setup; it does not retune the radio or switch its TNC mode.
 3. **Set your callsign/SSID and path.** Configure these in Messages or Beacon if you want to send beacons. A blank path means direct RF.
 4. **Enable iPhone Remote on the Mac.** Pair the phone as usual. Remote access starts off when Skywave launches.
 
@@ -22,6 +22,8 @@ The iPhone connects to Skywave on your Mac over the existing paired local-networ
 Leaving the iPhone app or closing the Mac APRS window leaves USB reception running. Phone disconnects discard pending beacon reviews. Quit Skywave or use Stop Listening/Stop Kenwood APRS to end the service. Opening the Mac window attaches to that same serial connection and shared inbox. Closing it still stops automatic schedules started in that window.
 
 Normal **Kenwood APRS output** remains available for receive-only use started on the Mac. Phone startup specifically uses the saved **KISS TNC (USB)** setup. Older Mac versions retain the build 4 APRS views but show an update notice for Start/Stop controls.
+
+With the Band A/B update, **Packet connection** on APRS and Radio shows the verified band, frequency, RF packet speed, reported power and verification time. Start checks these settings on the same USB connection used to receive packets. It sends no RF packet and does not poll settings during reception. The Start sheet's **Last read** hint is historical until verification succeeds. Change the packet band on the Mac using **Stop → Configure/Apply → Start**. A reconnect checks again and refuses changed settings until explicitly restarted. A connection change cancels an open beacon review; review a new packet before transmitting. Radio configuration remains Mac-only because the phone controls the shared packet service rather than the radio's configuration library. Optional protocol fields preserve older clients' existing APRS behavior.
 
 The phone shows up to 80 recent stations and 60 packets. A status packet retains the station’s previous position and its position-received time. Stopped reception is labeled. A new USB session clears phone history. SDR APRS, demonstration packets and generic KISS TNC sessions are not shared in this Kenwood view. The Mac inbox remains the place for outgoing messages and delivery tracking.
 
@@ -41,6 +43,8 @@ Automatic beacon schedules and outgoing messages remain on the Mac in this versi
 
 ## Testing and distribution
 
-The local tests use simulated USB and encrypted loopback connections. They check receive-only gating, exact beacon preview, retained positions/messages, normal reception during review, single-use transmission, changed settings, wrong peers and stopped connections. They never open a physical radio or transmit RF.
+Single-band active-band handoff is configured on the Mac: its preview shows the active-band change before Apply and keeps single-band display. The phone continues to show the packet band verified at Start through the existing shared connection model. Starting from the phone does not change the active band or retune the radio. No remote command or wire-format change is needed for this fix. Physical single-band handoff and iPhone screen validation remain owner checks.
+
+The default local tests use simulated USB and encrypted loopback connections. They check both packet bands, receive-only gating, exact beacon preview, retained positions/messages, normal reception during review, single-use transmission, changed settings, wrong peers and stopped connections. They never open a physical radio or transmit RF. The separate opt-in [Band A hardware check](Tests/KenwoodPacketCheck/README.md) saves/restores the Mac-connected radio and receives only. Physical iPhone and on-air TX validation remain separate owner checks.
 
 Install this update through the existing **Personal Testing** internal TestFlight group. Developer Mode is not needed for TestFlight. The first real Kenwood receive/GPS/RF check is performed by the owner after installation.

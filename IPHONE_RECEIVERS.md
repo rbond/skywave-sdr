@@ -11,7 +11,27 @@ Released November 22, 2026 as **0.1.0 (6)**. App Store Connect confirms **Testin
 3. Set frequency/mode, tap **Start Receiver**, then enable **Live Audio**.
 4. Use **Stop Selected Receiver** to stop that physical receiver. Turning off Live Audio only silences the phone.
 
-The picker includes busy receivers with a reason. A decoder or scan keeps its receiver allocation. Kenwood APRS/KISS, GPS, setup or another Kenwood feature blocks phone voice reception on that same USB port. Stop the owner explicitly before using the radio for voice. Kenwood voice uses the existing native Band B control and 48 kHz USB AF audio adapter, requires the correct Kenwood USB audio input (configure it in Mac Receiver Desk if needed), and restores temporary settings on Stop/disconnect. Initial Mac microphone permission may be required. No PTT or voice transmission is added.
+The picker includes busy receivers with a reason. A decoder or scan keeps its receiver allocation. Kenwood APRS/KISS, GPS, setup or another Kenwood feature blocks phone voice reception on that same USB port. Stop the owner explicitly before using the radio for voice. Kenwood voice defaults to Band B and uses the native 48 kHz USB AF audio adapter, requires the correct Kenwood USB audio input (configure it in Mac Receiver Desk if needed), and restores temporary settings on Stop/disconnect. Initial Mac microphone permission may be required. No PTT or voice transmission is added.
+
+## Kenwood listening bands — build 0.1.0 (12)
+
+Matching Mac/iPhone builds add **Listening band A / B** in Radio while the Kenwood is stopped. Selecting a band sends no radio configuration or tuning command. **Start Current Tuning** reads that band's current frequency and listens in its existing VFO/memory/Call source. **Start & Tune** explicitly applies the entered frequency/mode and selects VFO without programming saved channels. During reception the band is fixed; Stop waits for restoration before another band can start. Stop/disconnect restores affected settings and source selection.
+
+Band A offers FM/NFM within its supported VHF/UHF ranges; Band B retains wider coverage and modes. Status, mode choices and compatible pins follow the actual listening band. Incompatible frequencies/modes are rejected rather than silently moving reception. Mac Receiver Desk/Setup identify the band owned by iPhone audio. Packet-band status stays separate, and simultaneous A/B packet/audio (Priority 5) is deferred; existing session ownership is retained.
+
+The new commands are sent only when the Mac advertises `kenwood-listening-band-v1`; the optional `listeningBand` status field is bounded to A/B. Older app pairs retain Band B behavior. Default/legacy Band B tune requests cannot move an active Band A session. No new third-party runtime is added.
+
+Mac and iOS Simulator builds and native client TLS/lifecycle tests pass. Router tests cover Band A NFM tuning, untuned Call reception, other-band isolation and full restoration. The connected TH-D74 firmware 1.10 passed Band A USB AF sample flow with independently verified restoration. Physical iPhone UI/audio and actual voice listening remain owner checks; see [manual tests](Tests/KenwoodDeskCheck/README.md). Build **0.1.0 (12)** is available in the **Personal Testing** TestFlight group, with **Testing** confirmed in App Store Connect on November 23, 2026. Use the matching current Mac app.
+
+## iPhone-owned Kenwood activity and compatible pins
+
+Build **0.1.0 (13)** is available in **Personal Testing**, with Complete/Testing confirmed on November 23, 2026. Rebuild/relaunch the matching Mac app before retesting.
+
+The matching Mac update publishes iPhone-owned Kenwood audio in Receiver Desk’s top activity pane even while RTL-SDR or SDRplay is selected. The row shows the verified listening band, frequency/mode, connected/receiving/restoring state and phone audience, with Stop Kenwood routed to the existing owner. It remains visible with Live Audio off while the phone still owns radio reception, and disappears after restoration. Viewing the row opens no extra serial connection.
+
+The phone keeps only compatible pins for the selected receiver/band. Build 13 adds a count such as **Compatible pins: 1 of 4. 3 hidden for Kenwood Band A (frequency and mode).** An empty compatible list distinguishes hidden pins from an empty profile. Band B/SDR selection recomputes the list; pins remain saved on the Mac. Optional filter metadata preserves older app compatibility. Both updates require the matching Mac build; physical phone verification remains an owner check.
+
+Quick retest: stop Local APRS, choose Kenwood Band A in iPhone Radio, tune 145.520 MHz, then inspect the Mac activity pane while RTL-SDR and SDRplay are selected. Check the band/frequency, retune, and Stop; the row should show restoration then disappear without stopping either SDR. On the phone compare compatible/hidden pin counts for A, B and RTL-SDR.
 
 ## RTL-SDR on phone, SDRplay on Mac
 
@@ -29,7 +49,7 @@ SDR spectrum/waterfall data follows the phone’s selected SDR. Kenwood USB supp
 
 Every actively streaming SDR also has a persistent **iPhone Remote · [receiver name]** activity row alongside APRS and decoder rows, showing the iPhone name, frequency, mode and receiving state. It stays visible when Receiver Desk is showing another receiver—for example, Blog V4 on the iPhone while SDRplay is selected on the Mac. It disappears when streaming stops or the phone disconnects.
 
-Ordinary Mac SDR playback also has a persistent **Mac Audio · [receiver name]** row showing its own frequency, mode and receiving state. For example, SDRplay playing on the Mac stays listed alongside the phone's RTL-SDR stream and Kenwood APRS when you view RTL-SDR. It reports local mute/zero volume and disappears when Mac playback stops; scans and external decoders retain their existing owner-specific rows. This is a Mac-only status display change compatible with the current iPhone app.
+Ordinary Mac playback has independent **Mac Audio · [receiver name]** rows for RTL-SDR, SDRplay and Kenwood. The **Receiver activity** pane above the tuning controls uses a compact idle message, grows with active sessions up to three visible rows, and scrolls for additional activity. The receiver selector header stays fixed in height. Each SDR row shows its own frequency, mode, receiving/error state, mute and Stop action. Selecting another Desk receiver preserves each stream and restores its independent controls when selected again. For example, SDRplay playing on the Mac stays listed alongside the phone's RTL-SDR stream and Kenwood APRS when you view RTL-SDR. It reports local mute/zero volume and disappears when Mac playback stops; scans and external decoders retain their existing owner-specific rows. This is a Mac-only status display change compatible with the current iPhone app.
 
 The Mac’s top bar for the viewed receiver shows **Streaming to Bob’s iPhone** when that phone receives live audio or RF spectrum. With multiple streaming phones, it lists their names. **Selected on …** identifies a connected phone that has chosen the receiver without active streaming. Selecting a different receiver or disconnecting updates the label; remote access off clears it.
 
@@ -37,7 +57,7 @@ On iPhone build 7, the **top-right connection button → This iPhone → Name sh
 
 ## Implementation and checks
 
-The Mac owns physical receiver routing. The existing decoder/scan allocation remains protected. Phone session references and per-receiver bounded audio relays let the desk change its listening engine without moving or restarting a phone’s stream. Receiver selection is capability-negotiated; older apps retain their existing controls without receiving unknown command cases.
+The Mac owns physical receiver routing. Phones reuse retained Desk SDR engines instead of opening duplicate USB streams. Disconnecting the last phone preserves requested Mac playback; closing the Desk preserves phone reception. The existing decoder/scan allocation remains protected. Phone session references and per-receiver bounded audio relays let the desk change its listening engine without moving or restarting a phone’s stream. Receiver selection is capability-negotiated; older apps retain their existing controls without receiving unknown command cases.
 
 Local checks cover both phone/Mac start orders, shared-stream handoff/adoption, independent tuning, two phones sharing one SDR, desk close/disconnect behavior, decoder rejection, all three receiver types, APRS-busy Kenwood rejection, fake Kenwood USB audio/control/restoration, and phone-name formatting. The existing 728 independent receiver combinations, external-decoder isolation, native audio tap/mute/scan checks, encrypted loopback transport and jitter checks also pass. These tests use simulated hardware and do not open the owner’s physical receivers.
 

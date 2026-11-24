@@ -1,6 +1,51 @@
 import Combine
 import Foundation
 
+/// Device-specific, display-only readings. Observing this cache performs no I/O.
+@MainActor
+final class KenwoodBandMonitor: ObservableObject {
+    struct Reading: Equatable, Sendable {
+        let bands: [KenwoodBand: KenwoodBandSettings]
+        let readAt: Date
+        let dataBand: KenwoodBand?
+    }
+    static let shared = KenwoodBandMonitor()
+    @Published private(set) var readings: [String: Reading] = [:]
+
+    func record(_ settings: KenwoodSettings, for portID: String) {
+        record(settings.bands, readAt: settings.readAt,
+               dataBand: settings.mode == .off ? nil : settings.band, for: portID)
+    }
+
+    func record(_ bands: [KenwoodBand: KenwoodBandSettings], readAt: Date,
+                dataBand: KenwoodBand?, for portID: String) {
+        guard !portID.isEmpty else { return }
+        let reading = Reading(bands: bands, readAt: readAt, dataBand: dataBand)
+        if readings[portID] != reading { readings[portID] = reading }
+    }
+
+    struct Applied {
+        let name: String
+        let settings: KenwoodSettings
+    }
+    @Published private var applied: [String: Applied] = [:]
+    func markConfiguration(_ name: String, settings: KenwoodSettings, for portID: String) {
+        applied[portID] = Applied(name: name, settings: settings)
+    }
+    func configurationStatus(for portID: String) -> String? {
+        guard let value = applied[portID] else { return nil }
+        let state: String
+        if let reading = readings[portID] {
+            state = reading.bands == value.settings.bands ? "bands match last read" : "band settings differ at last read"
+        } else { state = "read settings to check current state" }
+        return String("Last restored: \(value.name) · \(state)".prefix(300))
+    }
+
+    // A session can restore or partially restore settings during cleanup. Its
+    // temporary settings must never be presented as the restored configuration.
+    func invalidate(_ portID: String) { readings[portID] = nil }
+}
+
 @MainActor
 final class KenwoodBatteryMonitor: ObservableObject {
     static let shared = KenwoodBatteryMonitor()
@@ -142,9 +187,11 @@ final class KenwoodGPSModel: ObservableObject {
             let result = try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() })
             status = result.note
             KenwoodBatteryMonitor.shared.record(result.settings.battery, for: portID)
+            KenwoodBandMonitor.shared.record(result.settings, for: portID)
             SkywaveLog.event(.receiver, result.fix == nil ? "Kenwood GPS read completed without a fix." : "Kenwood GPS fix read; original radio settings restored.")
             return result
         } catch {
+            KenwoodBandMonitor.shared.invalidate(portID)
             status = "\(error.localizedDescription) Beacon coordinates were left unchanged."
             SkywaveLog.failure(.receiver, "Kenwood GPS read failed.", error)
             return nil

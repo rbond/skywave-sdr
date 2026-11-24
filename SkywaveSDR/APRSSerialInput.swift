@@ -17,8 +17,9 @@ struct APRSSerialActivity: Equatable, Sendable {
     let packetCount: Int
     var lastReadFrequency: APRSRadioFrequency? = nil
     var kenwoodPortID: String? = nil
+    var packetConnection: KenwoodPacketConnection? = nil
 
-    var title: String { "APRS reception · \(receiverName) · \(source == .kiss ? "KISS" : "APRS output")" }
+    var title: String { "APRS reception · \(receiverName) · " + (packetConnection.map { "\($0.band.label) · \(source == .kiss ? "KISS" : "APRS output")" } ?? (source == .kiss ? "KISS" : "APRS output")) }
 }
 
 /// Owns a packet connection independently of RadioSession and its two SDR allocations.
@@ -32,10 +33,12 @@ final class APRSSerialInput: ObservableObject {
     @Published private(set) var lastPacketAt: Date?
     @Published private(set) var transmitEnabled = false
     @Published private(set) var transmittedPackets = 0
+    @Published private(set) var packetConnection: KenwoodPacketConnection?
     @Published private(set) var activity: APRSSerialActivity?
     var canTransmit: Bool { isRunning && isConnected && transmitEnabled }
     // A sender captured by a schedule/message belongs to exactly this USB connection.
     private var transmissionSession = UUID()
+    private var initialPacketConnection: KenwoodPacketConnection?
     var transmissionIdentity: UUID { transmissionSession }
     func packetSender() -> APRSPacketSender? {
         guard canTransmit else { return nil }
@@ -51,6 +54,7 @@ final class APRSSerialInput: ObservableObject {
     private var run: UUID?
     private let discover: @Sendable () -> [SerialPacketPort]
     private let connect: @Sendable (SerialPacketPort, Int, Bool) throws -> any SerialPacketTransport
+    private let verify: @Sendable (any SerialPacketTransport, APRSInputSource) async throws -> KenwoodSettings
     private let retryDelay: Duration
     private let maximumReconnects: Int
     private let transmissionLifetime: Duration
@@ -84,14 +88,18 @@ final class APRSSerialInput: ObservableObject {
         activity = APRSSerialActivity(receiverName: receiver.name, source: receiver.source,
                                      isConnected: isConnected, status: status, packetCount: packetCount,
                                      lastReadFrequency: receiver.supportsReadback ? frequencyReadbacks[receiver.id] : nil,
-                                     kenwoodPortID: receiver.supportsReadback ? receiver.id : nil)
+                                     kenwoodPortID: receiver.supportsReadback ? receiver.id : nil, packetConnection: packetConnection)
     }
 
     init(discover: @escaping @Sendable () -> [SerialPacketPort] = { SerialPacketPort.discover() },
          connect: @escaping @Sendable (SerialPacketPort, Int, Bool) throws -> any SerialPacketTransport = { try SerialPacketConnection(port: $0, baud: $1, allowWrites: $2) },
+         verify: @escaping @Sendable (any SerialPacketTransport, APRSInputSource) async throws -> KenwoodSettings = { transport, source in
+             try await KenwoodControlSession(transport: transport).verifyPacketInput(mode: source == .kiss ? .kiss : .aprs)
+         },
          retryDelay: Duration = .seconds(2), maximumReconnects: Int = 5, transmissionLifetime: Duration = .seconds(30)) {
         self.discover = discover
         self.connect = connect
+        self.verify = verify
         self.retryDelay = retryDelay
         self.maximumReconnects = maximumReconnects
         self.transmissionLifetime = transmissionLifetime
@@ -127,14 +135,19 @@ final class APRSSerialInput: ObservableObject {
         isRunning = true
         isConnected = false
         packetCount = 0
+        packetConnection = nil
+        initialPacketConnection = nil
         lastPacketAt = nil
         transmitEnabled = source == .kiss && allowTransmit
         transmittedPackets = 0
-        status = "Connecting to the USB radio…"
+        status = port.supportsKenwoodSetup ? "Verifying Kenwood data band and packet settings…" : "Connecting to the USB radio…"
         publishActivity()
         SkywaveLog.event(.receiver, "APRS USB input started (\(source.rawValue), \(transmitEnabled ? "KISS transmit enabled" : "receive only")).")
         let discover = discover, connect = connect, retryDelay = retryDelay, maximumReconnects = maximumReconnects
-        let writable = transmitEnabled
+        let verify = verify
+        // PC verification writes control queries, even on a receive-only session.
+        // RF packet writes remain separately gated by canTransmit.
+        let writable = transmitEnabled || port.supportsKenwoodSetup
         task = Task.detached(priority: .utility) { [weak self] in
             var failures = 0
             while !Task.isCancelled {
@@ -144,7 +157,9 @@ final class APRSSerialInput: ObservableObject {
                     let connection = try connect(port, baud, writable)
                     defer { connection.close() }
                     guard !Task.isCancelled else { return }
-                    await self?.connected(token: token)
+                    let settings = port.supportsKenwoodSetup ? try await verify(connection, source) : nil
+                    try Task.checkCancellation()
+                    try await self?.connected(token: token, settings: settings)
                     var parser = APRSPacketInput(source: source)
                     while !Task.isCancelled {
                         if let request = await self?.nextTransmission(token: token) {
@@ -170,9 +185,9 @@ final class APRSSerialInput: ObservableObject {
                     failures += 1
                     let detail = (error as? SerialPacketError)?.diagnostic ?? "connection error"
                     let message = error.localizedDescription
-                    let retry = failures <= maximumReconnects
+                    let retry = failures <= maximumReconnects && !(error is KenwoodPacketVerificationError)
                     await self?.failed(message: message, diagnostic: detail, attempt: failures,
-                                       retry: retry, token: token)
+                                       retry: retry, configuration: error is KenwoodPacketVerificationError, token: token)
                     guard retry else { return }
                     do { try await Task.sleep(for: retryDelay) } catch { return }
                 }
@@ -191,6 +206,7 @@ final class APRSSerialInput: ObservableObject {
         task = nil
         isRunning = false
         isConnected = false
+        packetConnection = nil
         transmitEnabled = false
         failOutgoing()
         onDisconnect?()
@@ -215,11 +231,21 @@ final class APRSSerialInput: ObservableObject {
         KenwoodUseMonitor.shared.end(useID)
     }
 
-    private func connected(token: UUID) {
+    private func connected(token: UUID, settings: KenwoodSettings?) throws {
         guard run == token else { return }
+        if let settings {
+            let verified = try KenwoodPacketConnection(settings: settings, expected: activityReceiver?.source == .kiss ? .kiss : .aprs)
+            if let initial = initialPacketConnection,
+               initial.band != verified.band || initial.frequency != verified.frequency || initial.speed != verified.speed || initial.power != verified.power || initial.mode != verified.mode {
+                throw KenwoodPacketVerificationError.configuration("The packet band or settings changed after disconnection. Stop, review the configuration, and start a new connection.")
+            }
+            packetConnection = verified
+            if initialPacketConnection == nil { initialPacketConnection = verified }
+            if let portID = activityReceiver?.id { KenwoodBandMonitor.shared.record(settings, for: portID) }
+        }
         transmissionSession = UUID()
         isConnected = true
-        status = "USB radio connected · waiting for APRS packets."
+        status = packetConnection.map { "\($0.summary) · waiting for APRS packets." } ?? "USB radio connected · waiting for APRS packets."
         publishActivity()
         SkywaveLog.event(.receiver, "APRS USB connection opened (\(transmitEnabled ? "KISS transmit enabled" : "receive only")).")
     }
@@ -229,18 +255,19 @@ final class APRSSerialInput: ObservableObject {
         guard run == token else { return }
         packetCount += packets.count
         lastPacketAt = packets.last?.time
-        status = "Receiving APRS packets over USB."
+        status = packetConnection.map { "Receiving APRS · \($0.summary)" } ?? "Receiving APRS packets over USB."
         publishActivity()
         for packet in packets { onPacket(packet) }
     }
 
-    private func failed(message: String, diagnostic: String, attempt: Int, retry: Bool, token: UUID) {
+    private func failed(message: String, diagnostic: String, attempt: Int, retry: Bool, configuration: Bool, token: UUID) {
         guard run == token else { return }
         isConnected = false
+        packetConnection = nil
         failOutgoing()
         onDisconnect?()
         SkywaveLog.event(.receiver, "APRS USB connection failed (\(diagnostic)); \(retry ? "reconnect \(attempt)/\(maximumReconnects)" : "retries exhausted").", level: .error)
-        status = retry ? "\(message) Reconnecting (\(attempt)/\(maximumReconnects))…" : "\(message) Reconnect attempts exhausted. Refresh ports and start again."
+        status = retry ? "\(message) Reconnecting (\(attempt)/\(maximumReconnects))…" : configuration ? message : "\(message) Reconnect attempts exhausted. Refresh ports and start again."
         if !retry {
             run = nil
             isRunning = false

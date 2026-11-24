@@ -15,6 +15,11 @@ final class RemoteAPRSModel: ObservableObject {
     private var token: UUID?
 
     func accept(_ state: RemoteAPRSState) {
+        if let preview, !state.connected || state.beaconBlocker != nil
+            || (preview.packetConnection != nil && preview.packetConnection?.id != state.packetConnection?.id) {
+            cancelReview()
+            result = "The packet connection changed. Review a new beacon."
+        }
         if self.state?.revision != state.revision { self.state = state }
     }
     func clear() {

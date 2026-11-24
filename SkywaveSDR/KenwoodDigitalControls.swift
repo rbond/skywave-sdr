@@ -25,6 +25,7 @@ struct KenwoodDigitalControls: View {
                 KenwoodBatteryIndicator(portID: input.active ? input.portID : portID, current: input.receiving)
             }
             .disabled(input.active)
+            KenwoodBandStatusView(portID: input.active ? input.portID : portID)
             if !input.active, let blocker = usage.startBlocker(for: portID) { Text(blocker).font(.callout).foregroundStyle(.orange) }
             Text("Uses Band B \(receiveMode.label) with USB \(output.label) output. Stop other Kenwood sessions first. Menu 980 must be COM + AF/IF Output. Stop restores the temporary tuning, VFO, mode, squelch and TNC settings. Both SDRs remain available.")
                 .font(.caption).foregroundStyle(.secondary)

@@ -2,6 +2,28 @@ import AppKit
 import Combine
 import Foundation
 
+extension KenwoodPacketConnection {
+    var remoteStatus: RemoteAPRSPacketConnection {
+        RemoteAPRSPacketConnection(id: id, band: band.rawValue, frequency: frequency,
+            bitsPerSecond: speed == .baud1200 ? 1200 : 9600, power: power?.rawValue,
+            verifiedAt: verifiedAt, kiss: mode == .kiss)
+    }
+}
+
+extension KenwoodBandMonitor {
+    func remoteStatus(for portID: String) -> [RemoteKenwoodBandStatus]? {
+        guard let reading = readings[portID] else { return nil }
+        return KenwoodBand.allCases.map { band in
+            let settings = reading.bands[band]
+            return RemoteKenwoodBandStatus(band: band.rawValue, frequency: settings?.frequency,
+                mode: settings?.modulation, memoryMode: settings?.memoryMode,
+                squelch: settings?.squelch, power: settings?.power?.rawValue,
+                readAt: reading.readAt, isDataBand: reading.dataBand == band,
+                memoryChannel: settings?.memoryChannel, configuration: configurationStatus(for: portID))
+        }.filter(\.valid)
+    }
+}
+
 /// Session-owned USB service shared by Mac windows and paired phones.
 @MainActor
 final class KenwoodRemoteAPRS {
@@ -19,6 +41,7 @@ final class KenwoodRemoteAPRS {
     private var context = UUID()
     private var signature = ""
     private var displaySignature = ""
+    private var bandStatus: [RemoteKenwoodBandStatus]?
     private var sourceIdentity = ""
     private var revision = 0
     private var approvals = RemoteBeaconApprovals()
@@ -97,7 +120,11 @@ final class KenwoodRemoteAPRS {
         else { issue = KenwoodUseMonitor.shared.startBlocker(for: port!.id) }
         return RemoteAPRSServiceState(running: activity != nil, canStart: issue == nil,
             canStop: activity != nil && !paused, portName: Self.bounded(activity?.receiverName ?? port?.name ?? "Kenwood TH-D74", 256),
-            startBlocker: issue.map { Self.bounded($0, 512) }, transmitEnabled: activity != nil && serial.transmitEnabled)
+            startBlocker: issue.map { Self.bounded($0, 512) }, transmitEnabled: activity != nil && serial.transmitEnabled,
+            configurationHint: port.flatMap { port in
+                guard let reading = KenwoodBandMonitor.shared.readings[port.id], let band = reading.dataBand else { return nil }
+                return Self.bounded("Last read \(band.label) · \(reading.bands[band]?.frequency.map(KenwoodSetupDraft.mhz) ?? "unknown") MHz. Start verifies the radio without retuning.", 512)
+            })
     }
 
     func setRemoteRunning(_ running: Bool, allowTransmit: Bool) throws -> String {
@@ -144,7 +171,7 @@ final class KenwoodRemoteAPRS {
                 sourceIdentity = identity; history = APRSStationHistory(); positionDates.removeAll(); revision += 1
             }
         }
-        let next = "\(sourceIdentity)|\(active != nil)|\(active?.isConnected ?? false)|\(serial.canTransmit)|\(callsign)|\(path)|\(beacon.isAutomatic)|\(beacon.isSending)|\(paused)"
+        let next = "\(sourceIdentity)|\(active != nil)|\(active?.isConnected ?? false)|\(serial.canTransmit)|\(callsign)|\(path)|\(beacon.isAutomatic)|\(beacon.isSending)|\(paused)|\(serial.packetConnection?.id.uuidString ?? "unverified")"
         if next != signature {
             signature = next; context = UUID(); approvals.clear(); prepared.removeAll(); revision += 1
         }
@@ -181,7 +208,9 @@ final class KenwoodRemoteAPRS {
     func snapshot() -> RemoteAPRSState {
         synchronize()
         let service = serviceState()
-        let serviceKey = "\(service.running)|\(service.canStart)|\(service.canStop)|\(service.portName)|\(service.startBlocker ?? "")|\(service.transmitEnabled)"
+        let bands = activity?.kenwoodPortID.flatMap { KenwoodBandMonitor.shared.remoteStatus(for: $0) }
+        if bandStatus != bands { bandStatus = bands; revision += 1 }
+        let serviceKey = "\(service.running)|\(service.canStart)|\(service.canStop)|\(service.portName)|\(service.startBlocker ?? "")|\(service.transmitEnabled)|\(service.configurationHint ?? "")"
         if serviceSignature != serviceKey { serviceSignature = serviceKey; revision += 1 }
         let stations = history.stations.values.sorted { $0.packet.time > $1.packet.time }.prefix(80).map { station in
             var weather: [String] = []
@@ -201,7 +230,8 @@ final class KenwoodRemoteAPRS {
         return RemoteAPRSState(revision: revision, receiver: Self.bounded(activity?.receiverName ?? "Kenwood APRS", 256),
             status: Self.bounded(activity?.status ?? (serial.activity == nil ? serial.status : "Kenwood APRS is stopped; another USB APRS source is active on the Mac."), 512),
             connected: activity?.isConnected == true, callsign: Self.bounded(callsign, 40), path: Self.bounded(path, 160), beaconBlocker: blocker.map { Self.bounded($0, 512) },
-            stations: stations, packets: packets, service: service)
+            stations: stations, packets: packets, service: service,
+            kenwoodBands: bands, packetConnection: serial.packetConnection?.remoteStatus)
     }
 
     func prepare(_ draft: RemoteBeaconDraft, owner: UUID) throws -> RemoteBeaconPreview {
@@ -214,7 +244,8 @@ final class KenwoodRemoteAPRS {
         let entry = approvals.prepare(owner: owner, request: draft.id, context: context)
         prepared[owner] = (entry.token, packet, sender)
         return RemoteBeaconPreview(id: draft.id, token: entry.token, tnc2: packet.tnc2,
-            expiresAt: entry.expiresAt, positionDescription: draft.positionDescription)
+            expiresAt: entry.expiresAt, positionDescription: draft.positionDescription,
+            packetConnection: serial.packetConnection?.remoteStatus)
     }
 
     func send(token: UUID, owner: UUID) async -> RemoteBeaconResult {

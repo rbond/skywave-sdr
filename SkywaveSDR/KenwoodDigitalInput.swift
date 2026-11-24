@@ -1,6 +1,29 @@
 import Combine
 import Foundation
 
+extension KenwoodReceiveMode {
+    static func matching(_ mode: ReceiverMode, frequency: UInt32) -> Self? {
+        if mode == .broadcastFM { return .wfm }
+        if mode.isAM { return .am }
+        if mode == .amateurUSB || mode == .aviationHF { return .usb }
+        if mode == .amateurLSB { return .lsb }
+        if mode == .weather { return .nfm }
+        if mode.isPersonalFM { return mode.narrowVoice(at: frequency) ? .nfm : .fm }
+        return nil
+    }
+    var pinMode: ReceiverMode? {
+        switch self {
+        case .fm: .amateurFM
+        case .nfm: .publicSafetyFM
+        case .am: .amateurAM
+        case .usb: .amateurUSB
+        case .lsb: .amateurLSB
+        case .wfm: .broadcastFM
+        case .cw, .reverseCW: nil
+        }
+    }
+}
+
 enum DigitalReceiverSource: String, CaseIterable, Identifiable {
     case sdr = "SDR receiver", kenwood = "Kenwood USB audio"
     var id: Self { self }
@@ -61,8 +84,11 @@ enum KenwoodDeskActivity: Equatable, Identifiable {
     }
     var audioActivity: KenwoodDigitalActivity? { if case .audio(let value) = self { value } else { nil } }
     var packetActivity: APRSSerialActivity? { if case .packets(let value) = self { value } else { nil } }
+    var listeningBand: KenwoodBand? {
+        switch self { case .audio: .b; case .packets: nil; case .other(let use): use.listeningBand }
+    }
     var title: String {
-        switch self { case .audio(let value): value.owner.title; case .packets(let value): value.source == .kiss ? "KISS APRS" : "APRS reception"; case .other(let value): value.owner.rawValue }
+        switch self { case .audio(let value): value.owner.title; case .packets(let value): (value.packetConnection.map { "\($0.band.label) · " } ?? "") + (value.source == .kiss ? "KISS APRS" : "APRS reception"); case .other(let value): (value.listeningBand.map { "\($0.label) · " } ?? "") + value.owner.rawValue }
     }
     var phase: String {
         switch self { case .audio(let value): value.phase; case .packets(let value): value.isConnected ? "Connected" : "Connecting"; case .other(let value): value.phase.rawValue }
@@ -186,7 +212,7 @@ final class KenwoodDigitalInput: ObservableObject {
             let attemptedStart = !stopping
             if attemptedStart {
                 await model.start(portID: portID, audioID: audioID, initialFrequency: requested,
-                                  initialMode: receiveMode, output: output, useOwner: owner.useOwner) { samples, time in
+                                  initialMode: receiveMode, listeningBand: .b, output: output, useOwner: owner.useOwner) { samples, time in
                     bridge.append(samples, endingAt: time)
                 }
             }

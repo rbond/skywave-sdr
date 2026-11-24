@@ -15,6 +15,16 @@
 		D00000000000000000000010 /* SkywaveLiveActivity.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = D00000000000000000000006 /* SkywaveLiveActivity.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
+/* Begin PBXContainerItemProxy section */
+		D00000000000000000000014 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A00000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = D00000000000000000000005;
+			remoteInfo = SkywaveLiveActivity;
+		};
+/* End PBXContainerItemProxy section */
+
 /* Begin PBXCopyFilesBuildPhase section */
 		B00000000000000000000001 /* Embed receiver runtime */ = {
 			isa = PBXCopyFilesBuildPhase;
@@ -30,14 +40,20 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		D00000000000000000000001 /* Embed App Extensions */ = {
-            isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647;
-            dstPath = ""; dstSubfolderSpec = 13;
-            files = (D00000000000000000000010 /* SkywaveLiveActivity.appex in Embed App Extensions */, );
-            name = "Embed App Extensions"; runOnlyForDeploymentPostprocessing = 0;
-        };
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				D00000000000000000000010 /* SkywaveLiveActivity.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		E1221423A9474604AB5FBB11 /* MacDebug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config/MacDebug.xcconfig; sourceTree = SOURCE_ROOT; };
 		A00000000000000000000006 /* SkywaveSDR.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SkywaveSDR.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B00000000000000000000020 /* Vendor/receiver-runtime/librtlsdr.0.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; path = "Vendor/receiver-runtime/librtlsdr.0.dylib"; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000021 /* Vendor/receiver-runtime/libusb-1.0.0.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; path = "Vendor/receiver-runtime/libusb-1.0.0.dylib"; sourceTree = SOURCE_ROOT; };
@@ -70,6 +86,7 @@
 		A00000000000000000000002 = {
 			isa = PBXGroup;
 			children = (
+				E1221423A9474604AB5FBB11 /* MacDebug.xcconfig */,
 				A00000000000000000000003 /* SkywaveSDR */,
 				C00000000000000000000003 /* SkywaveRemote */,
 				D00000000000000000000004 /* LiveActivityShared */,
@@ -150,8 +167,8 @@
 			);
 			fileSystemSynchronizedGroups = (
 				C00000000000000000000003 /* SkywaveRemote */,
-				D00000000000000000000004 /* LiveActivityShared */,
 				C00000000000000000000004 /* Shared */,
+				D00000000000000000000004 /* LiveActivityShared */,
 			);
 			name = SkywaveRemote;
 			productName = SkywaveRemote;
@@ -159,23 +176,26 @@
 			productType = "com.apple.product-type.application";
 		};
 		D00000000000000000000005 /* SkywaveLiveActivity */ = {
-            isa = PBXNativeTarget;
-            buildConfigurationList = D00000000000000000000009 /* Build configuration list for PBXNativeTarget "SkywaveLiveActivity" */;
-            buildPhases = (D00000000000000000000007 /* Sources */, D00000000000000000000008 /* Resources */, );
-            buildRules = (); dependencies = ();
-            fileSystemSynchronizedGroups = (D00000000000000000000003 /* SkywaveLiveActivity */, D00000000000000000000004 /* LiveActivityShared */, );
-            name = SkywaveLiveActivity; productName = SkywaveLiveActivity;
-            productReference = D00000000000000000000006 /* SkywaveLiveActivity.appex */;
-            productType = "com.apple.product-type.app-extension";
-        };
+			isa = PBXNativeTarget;
+			buildConfigurationList = D00000000000000000000009 /* Build configuration list for PBXNativeTarget "SkywaveLiveActivity" */;
+			buildPhases = (
+				D00000000000000000000007 /* Sources */,
+				D00000000000000000000008 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				D00000000000000000000003 /* SkywaveLiveActivity */,
+				D00000000000000000000004 /* LiveActivityShared */,
+			);
+			name = SkywaveLiveActivity;
+			productName = SkywaveLiveActivity;
+			productReference = D00000000000000000000006 /* SkywaveLiveActivity.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
-
-/* Begin PBXContainerItemProxy section */
-        D00000000000000000000014 /* PBXContainerItemProxy */ = {isa = PBXContainerItemProxy; containerPortal = A00000000000000000000001 /* Project object */; proxyType = 1; remoteGlobalIDString = D00000000000000000000005; remoteInfo = SkywaveLiveActivity; };
-/* End PBXContainerItemProxy section */
-/* Begin PBXTargetDependency section */
-        D00000000000000000000015 /* PBXTargetDependency */ = {isa = PBXTargetDependency; target = D00000000000000000000005 /* SkywaveLiveActivity */; targetProxy = D00000000000000000000014 /* PBXContainerItemProxy */; };
-/* End PBXTargetDependency section */
 
 /* Begin PBXProject section */
 		A00000000000000000000001 /* Project object */ = {
@@ -219,7 +239,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		D00000000000000000000008 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		D00000000000000000000008 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
@@ -258,8 +284,22 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		D00000000000000000000007 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		D00000000000000000000007 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		D00000000000000000000015 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = D00000000000000000000005 /* SkywaveLiveActivity */;
+			targetProxy = D00000000000000000000014 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		A00000000000000000000010 /* Debug */ = {
@@ -343,10 +383,10 @@
 		};
 		A00000000000000000000012 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = E1221423A9474604AB5FBB11 /* MacDebug.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_OBJC_WEAK = YES;
-				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Automatic;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_APP_SANDBOX = NO;
@@ -409,7 +449,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 11;
+				CURRENT_PROJECT_VERSION = 13;
 				DEVELOPMENT_TEAM = 44R8K53EEV;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = SkywaveRemoteInfo.plist;
@@ -437,7 +477,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 11;
+				CURRENT_PROJECT_VERSION = 13;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 44R8K53EEV;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -462,57 +502,65 @@
 			name = Release;
 		};
 		D00000000000000000000012 /* Debug */ = {
-            isa = XCBuildConfiguration;
-            buildSettings = {
-                APPLICATION_EXTENSION_API_ONLY = YES;
-                CODE_SIGN_STYLE = Automatic;
-                CURRENT_PROJECT_VERSION = 11;
-                DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
-                DEVELOPMENT_TEAM = 44R8K53EEV;
-                GENERATE_INFOPLIST_FILE = YES;
-                INFOPLIST_FILE = SkywaveLiveActivityInfo.plist;
-                INFOPLIST_KEY_CFBundleDisplayName = "Skywave Radio";
-                IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-                LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
-                MARKETING_VERSION = 0.1.0;
-                PRODUCT_BUNDLE_IDENTIFIER = com.skywave.sdr.remote.liveactivity;
-                PRODUCT_NAME = "$(TARGET_NAME)";
-                SDKROOT = iphoneos;
-                SKIP_INSTALL = YES;
-                SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
-                SUPPORTS_MACCATALYST = NO;
-                SWIFT_OPTIMIZATION_LEVEL = "-O";
-                SWIFT_VERSION = 5.0;
-                TARGETED_DEVICE_FAMILY = "1,2";
-            };
-            name = Debug;
-        };
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 13;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = 44R8K53EEV;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = SkywaveLiveActivityInfo.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Skywave Radio";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.skywave.sdr.remote.liveactivity;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
 		D00000000000000000000013 /* Release */ = {
-            isa = XCBuildConfiguration;
-            buildSettings = {
-                APPLICATION_EXTENSION_API_ONLY = YES;
-                CODE_SIGN_STYLE = Automatic;
-                CURRENT_PROJECT_VERSION = 11;
-                DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
-                DEVELOPMENT_TEAM = 44R8K53EEV;
-                GENERATE_INFOPLIST_FILE = YES;
-                INFOPLIST_FILE = SkywaveLiveActivityInfo.plist;
-                INFOPLIST_KEY_CFBundleDisplayName = "Skywave Radio";
-                IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-                LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
-                MARKETING_VERSION = 0.1.0;
-                PRODUCT_BUNDLE_IDENTIFIER = com.skywave.sdr.remote.liveactivity;
-                PRODUCT_NAME = "$(TARGET_NAME)";
-                SDKROOT = iphoneos;
-                SKIP_INSTALL = YES;
-                SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
-                SUPPORTS_MACCATALYST = NO;
-                SWIFT_OPTIMIZATION_LEVEL = "-O";
-                SWIFT_VERSION = 5.0;
-                TARGETED_DEVICE_FAMILY = "1,2";
-            };
-            name = Release;
-        };
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 13;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = 44R8K53EEV;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = SkywaveLiveActivityInfo.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Skywave Radio";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.skywave.sdr.remote.liveactivity;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -544,10 +592,14 @@
 			defaultConfigurationName = Release;
 		};
 		D00000000000000000000009 /* Build configuration list for PBXNativeTarget "SkywaveLiveActivity" */ = {
-            isa = XCConfigurationList;
-            buildConfigurations = (D00000000000000000000012 /* Debug */, D00000000000000000000013 /* Release */, );
-            defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;
-        };
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				D00000000000000000000012 /* Debug */,
+				D00000000000000000000013 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 	};
 	rootObject = A00000000000000000000001 /* Project object */;

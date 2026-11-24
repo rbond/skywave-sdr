@@ -4,13 +4,13 @@
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 out="$root/Vendor/receiver-runtime"
-rtl="${SKYWAVE_RTL_PREFIX:-/opt/homebrew/opt/librtlsdr}"
 usb="${SKYWAVE_USB_PREFIX:-/opt/homebrew/opt/libusb}"
 mkdir -p "$out"
-cp -L "$rtl/lib/librtlsdr.0.dylib" "$out/librtlsdr.0.dylib"
+# Keep the checked-in cancellation fix; copying an unpatched Homebrew driver
+# here would reintroduce the receiver Stop crash.
+sh "$root/Tools/build_rtl_runtime.sh"
 cp -L "$usb/lib/libusb-1.0.0.dylib" "$out/libusb-1.0.0.dylib"
 cp "$root/Vendor/hd-runtime/libskywavehd.dylib" "$out/libskywavehd.dylib"
-cp "$rtl/COPYING" "$out/COPYING-rtl-sdr"
 cp "$usb/COPYING" "$out/COPYING-libusb"
 chmod u+w "$out/"*.dylib
 

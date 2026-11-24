@@ -167,7 +167,7 @@ struct APRSMapView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Label("Local APRS Map", systemImage: "antenna.radiowaves.left.and.right").font(.title2.bold())
                     Text(inputSource == .sdr ? "144.390 MHz · North American VHF packet radio"
-                         : allowKISSTransmit ? "USB packet radio · KISS transmit enabled" : "USB packet radio · receive only")
+                         : serialInput.packetConnection?.summary ?? (allowKISSTransmit ? "USB packet radio · KISS transmit enabled" : "USB packet radio · receive only"))
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -249,11 +249,11 @@ struct APRSMapView: View {
                     case .messages:
                         APRSMessageView(inbox: inbox, callsign: $stationCallsign, path: $transmitPath,
                                         source: inputSource, settingsLocked: stationSettingsLocked,
-                                        transmitBlocker: transmitBlocker, send: packetSender)
+                                        transmitBlocker: transmitBlocker, send: packetSender, connection: serialInput.packetConnection)
                     case .beacon:
                         APRSBeaconView(beacon: beacon, callsign: $stationCallsign, path: $transmitPath,
                                        settingsLocked: stationSettingsLocked, transmitBlocker: transmitBlocker, send: packetSender,
-                                       readRadioGPS: selectedSerialPort?.supportsKenwoodSetup == true ? { await readBeaconGPS() } : nil,
+                                       connection: serialInput.packetConnection, readRadioGPS: selectedSerialPort?.supportsKenwoodSetup == true ? { await readBeaconGPS() } : nil,
                                        radioGPSStatus: kenwoodGPS.status)
                     case .packets:
                         if let selection, let station = stations[selection] { details(station) }
@@ -332,6 +332,10 @@ struct APRSMapView: View {
                 if serialInput.transmitEnabled { Text("\(serialInput.transmittedPackets) to TNC").monospacedDigit() }
             }
             .font(.caption).foregroundStyle(.secondary)
+            if let connection = serialInput.packetConnection { APRSPacketConnectionView(connection: connection) }
+            if selectedSerialPort?.supportsKenwoodSetup == true {
+                KenwoodBandStatusView(portID: serialPortID)
+            }
             if inputSource == .kiss {
                 HStack(spacing: 14) {
                     Toggle("Enable KISS transmit", isOn: $allowKISSTransmit)

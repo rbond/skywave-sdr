@@ -9,6 +9,7 @@ enum SkywaveRemote {
     static let aprsControlCapability = "kenwood-aprs-control-v1"
     static let receiverCapability = "receiver-choice-v1"
     static let digitalCapability = "digital-v1"
+    static let kenwoodListeningCapability = "kenwood-listening-band-v1"
 
     static func frame(_ message: RemoteMessage) throws -> Data {
         let payload = try JSONEncoder().encode(message)
@@ -57,6 +58,8 @@ enum RemoteMessage: Codable, Sendable {
     case setAPRSService(id: UUID, running: Bool, allowTransmit: Bool)
     case aprsServiceResult(RemoteBeaconResult)
     case selectReceiver(String)
+    case selectKenwoodListeningBand(Int)
+    case startKenwoodListening
     case watchDigital(Bool)
     case startDigital(RemoteDigitalRequest)
     case stopDigital(UUID)
@@ -90,6 +93,22 @@ struct RemoteRadioStatus: Codable, Sendable {
     var pins: [RemotePin]
     var receivers: [RemoteReceiverChoice]? = nil
     var selectedReceiverID: String? = nil
+    var kenwoodBands: [RemoteKenwoodBandStatus]? = nil
+    var packetConnection: RemoteAPRSPacketConnection? = nil
+    var listeningBand: Int? = nil
+    var pinFilter: RemotePinFilter? = nil
+}
+
+struct RemotePinFilter: Codable, Sendable {
+    let total: Int
+    let compatible: Int
+    let context: String
+    var hidden: Int { total - compatible }
+    var valid: Bool {
+        (0...100_000).contains(total) && (0...total).contains(compatible)
+            && !context.isEmpty && context.utf8.count <= 320
+    }
+    var summary: String { "Compatible pins: \(compatible) of \(total). \(hidden) hidden for \(context)." }
 }
 
 struct RemoteReceiverChoice: Codable, Identifiable, Sendable {

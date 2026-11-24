@@ -91,6 +91,12 @@ struct RemoteAPRSContent: View {
                             ForEach(APRSPhonePanel.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                         }.pickerStyle(.segmented).labelsHidden()
                     }
+                    if let connection = state.packetConnection {
+                        Section("Packet connection") { RemoteAPRSPacketConnectionView(connection: connection) }
+                    }
+                    if let bands = state.kenwoodBands, !bands.isEmpty {
+                        Section("Kenwood · Last-read settings") { RemoteKenwoodBandRows(bands: bands) }
+                    }
                     switch panel {
                     case .map: mapSection(state)
                     case .stations: stationSection(state)
@@ -108,6 +114,7 @@ struct RemoteAPRSContent: View {
                 Form {
                     Section("Review RF beacon") {
                         Text(preview.positionDescription)
+                        if let connection = preview.packetConnection { RemoteAPRSPacketConnectionView(connection: connection) }
                         Text(preview.tnc2).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
                         Text("The position belongs to the callsign in this packet. Your Mac sends it through its connected Kenwood radio.")
                             .font(.footnote).foregroundStyle(.secondary)
@@ -136,8 +143,9 @@ struct RemoteAPRSContent: View {
                 Form {
                     Section("Start Kenwood KISS APRS") {
                         Text(model.state?.service?.portName ?? "Kenwood TH-D74")
-                        Text("The radio must already be configured for KISS over USB. Skywave opens the saved USB connection on your Mac; the Mac APRS window can stay closed.")
+                        Text("The radio must already be configured for KISS over USB. Start verifies its data band, frequency and packet speed without retuning. Setup stays on the Mac.")
                             .font(.callout)
+                        if let hint = model.state?.service?.configurationHint { Text(hint).font(.caption).foregroundStyle(.secondary) }
                         Toggle("Enable reviewed beacons", isOn: $enableBeacons)
                         LabeledContent("Callsign", value: model.state?.callsign.isEmpty == false ? model.state!.callsign : "Set on Mac")
                         LabeledContent("Path", value: model.state?.path.isEmpty == false ? model.state!.path : "Direct RF")
@@ -279,6 +287,20 @@ private struct RemoteAPRSStationDetail: View {
             }
             if !station.weather.isEmpty { Text(station.weather) }
             Text(station.detail).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+        }
+    }
+}
+
+
+struct RemoteAPRSPacketConnectionView: View {
+    let connection: RemoteAPRSPacketConnection
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(connection.summary).font(.caption.weight(.semibold))
+            Text("Verified at connection start \(connection.verifiedAt.formatted(date: .abbreviated, time: .standard)); not polled during KISS.")
+                .font(.caption2).foregroundStyle(.secondary)
+            Text("Stop and configure the packet band on the Mac before starting another connection.")
+                .font(.caption2).foregroundStyle(.secondary)
         }
     }
 }

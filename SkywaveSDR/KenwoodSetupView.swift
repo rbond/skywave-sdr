@@ -10,6 +10,7 @@ struct KenwoodSetupView: View {
     var guidedMode: KenwoodTNCMode? = nil
     var pausesReception = true
     @State private var manual = false
+    @State private var showConfigurations = false
     @Environment(\.dismiss) private var dismiss
 
     private var busy: Bool { operationInProgress || model.isBusy }
@@ -36,11 +37,32 @@ struct KenwoodSetupView: View {
                         Text("\(current.model) · Firmware \(current.firmware ?? "not reported")").font(.headline)
                         Text("Current: \(current.mode.label) · \(current.band.label) · \(current.speed?.label ?? "packet speed not reported")")
                             .font(.callout).foregroundStyle(.secondary)
+                        KenwoodBandStatusView(portID: port.id, expanded: true)
+                        ForEach(KenwoodBand.allCases) { band in
+                            Picker("\(band.label) transmit power", selection: Binding(
+                                get: { model.draft.powers[band] },
+                                set: { model.draft.powers[band] = $0 })) {
+                                if current.bands[band]?.power == nil { Text("Not reported").tag(nil as KenwoodTransmitPower?) }
+                                ForEach(KenwoodTransmitPower.allCases, id: \.rawValue) { power in Text(power.label).tag(Optional(power)) }
+                            }.disabled(current.bands[band]?.power == nil)
+                        }
+                        if let issue = current.configurationProblem {
+                            Text("Recovery coverage: " + issue).font(.caption).foregroundStyle(.orange)
+                        }
+                        Text("A recovery snapshot is saved before applying changes. Power is a configured level, not measured wattage.")
+                            .font(.caption).foregroundStyle(.secondary)
                         if guided {
-                            Text("North American APRS: \(current.band.label) · 144.390 MHz · 1200 bps · FM")
+                            Picker("Packet data band", selection: Binding(get: { model.draft.band }, set: { model.selectBand($0) })) {
+                                ForEach(KenwoodBand.allCases) { Text($0.label).tag($0) }
+                            }
+                            Text("The selected band handles APRS/KISS. In single-band mode, Apply also makes it active and keeps single-band display. The other band's tuning is preserved. Stop reception before choosing another band.")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Text("North American APRS: \(model.draft.band.label) · 144.390 MHz · 1200 bps · FM")
                                 .font(.callout)
                             Text("Review the changes below, then apply them to the radio. You can adjust settings manually afterward.")
                                 .font(.callout).foregroundStyle(.secondary)
+                            Text("If tuning or FM requires leaving Call or memory, Apply switches the selected band to VFO after saving recovery. Saved channel contents stay intact; restore the saved configuration to return to the previous selection.")
+                                .font(.caption).foregroundStyle(.secondary)
                             Button("Adjust Manually") { manual = true; model.useManualSetup() }
                         } else {
                             Picker("TNC mode", selection: $model.draft.mode) {
@@ -69,7 +91,7 @@ struct KenwoodSetupView: View {
                             Text("Raise squelch just enough to silence background noise if a KISS beacon waits in STA. Higher levels can exclude weak packets. Applies to the selected data band after Apply to Radio.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
-                        if current.bands[model.draft.band]?.memoryMode != 0 {
+                        if !guided, current.bands[model.draft.band]?.memoryMode != 0 {
                             Text("Select VFO on the handheld to allow frequency changes. Memory channels are left intact.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
@@ -109,6 +131,7 @@ struct KenwoodSetupView: View {
             HStack {
                 Button("Read Current Settings") { Task { await readSettings() } }.disabled(busy)
                 Spacer()
+                Button("Radio Configurations…") { showConfigurations = true }.disabled(busy)
                 Button("Done") { dismiss() }.disabled(busy)
                 Button("Apply to Radio") { Task { await apply() } }
                     .buttonStyle(.borderedProminent)
@@ -118,6 +141,7 @@ struct KenwoodSetupView: View {
         .padding(20).frame(width: 560, height: 650)
         .interactiveDismissDisabled(busy)
         .task { if guided { await readSettings() } }
+        .sheet(isPresented: $showConfigurations) { RadioConfigurationsView(port: port) }
     }
 
     private func readSettings() async {

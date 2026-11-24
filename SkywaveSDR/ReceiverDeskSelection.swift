@@ -1,15 +1,67 @@
 import Foundation
 
+@MainActor final class DeskReceiverSession {
+    let device: RadioDevice
+    let radio: any ScanRadio
+    var volume: Double
+    var muted: Bool
+    var antenna: ReceiverAntenna
+    var requestedPlayback = true
+    var closing = false
+    init(device: RadioDevice, radio: any ScanRadio, volume: Double, muted: Bool, antenna: ReceiverAntenna) {
+        self.device = device; self.radio = radio; self.volume = volume; self.muted = muted; self.antenna = antenna
+    }
+    func isUsing(_ other: any ScanRadio) -> Bool { (radio as AnyObject) === (other as AnyObject) }
+}
+
 struct DeskReceiverActivity: Identifiable, Equatable {
     let device: RadioDevice
     let frequency: UInt32
     let mode: ReceiverMode
     let receiving: Bool
     let muted: Bool
+    var detail = ""
+    var failed = false
     var id: String { device.identity }
 }
 
 extension RadioSession {
+    func deskSession(for device: RadioDevice) -> DeskReceiverSession? { deskReceiverSessions[device.identity] }
+    func deskOwnsPlayback(_ device: RadioDevice) -> Bool {
+        guard let route = deskSession(for: device), route.requestedPlayback else { return false }
+        return !externalReceiverReservations.contains { $0.device.identity == device.identity }
+            && !receiverActivities.contains { assignedReceiver(for: $0)?.identity == device.identity }
+    }
+    func updateDeskAudioState() {
+        guard let route = deskReceiverSessions.values.first(where: { $0.isUsing(radio) }) else { return }
+        route.volume = volume; route.muted = muted
+    }
+    func stopDeskReceiver(_ device: RadioDevice) {
+        guard deskOwnsPlayback(device) else { return }
+        deskSession(for: device)?.requestedPlayback = false
+        if let route = deskSession(for: device) {
+            route.closing = true; route.radio.stop()
+            Task { [weak self, weak route] in
+                guard let route else { return }
+                await route.radio.waitUntilStopped()
+                guard let self, deskSession(for: device) === route else { return }
+                route.closing = false; objectWillChange.send()
+            }
+        }
+        objectWillChange.send()
+    }
+    var deskReceiverActivities: [DeskReceiverActivity] {
+        var rows = deskReceiverSessions.values.compactMap { route -> DeskReceiverActivity? in
+            guard keepsDeskPlayback, deskOwnsPlayback(route.device) else { return nil }
+            let snapshot = route.radio.snapshot(), settings = route.radio.settings()
+            return DeskReceiverActivity(device: route.device, frequency: snapshot.tunedFrequency > 0 ? snapshot.tunedFrequency : settings.frequency,
+                mode: snapshot.mode, receiving: snapshot.receiving,
+                muted: route.isUsing(radio) ? muted || volume == 0 : route.muted || route.volume == 0,
+                detail: snapshot.status, failed: !snapshot.running)
+        }
+        if let current = deskReceiverActivity, !rows.contains(where: { $0.id == current.id }) { rows.append(current) }
+        return rows.sorted { $0.id < $1.id }
+    }
     /// Mac playback remains active when the desk only changes the viewed receiver.
     /// Scans and external decoders already have their own activity rows.
     var deskReceiverActivity: DeskReceiverActivity? {
@@ -34,9 +86,9 @@ struct ReceiverDeskSelection {
     @MainActor @discardableResult mutating func select(_ id: UInt32, in session: RadioSession) -> Bool {
         guard session.receiverDevices.contains(where: { $0.id == id }) else { return false }
         receiverID = id
-        // Idle selection still prepares the receiver for normal desk tuning. During
-        // reception, only the view changes; selectReceiver's ownership guards remain.
-        if !session.scanning && (!session.radio.snapshot().running || session.phoneSharesDesk) { session.selectReceiver(id) }
+        // Free Desk receivers retain their own engine. Decoder/scan ownership
+        // continues to select inspection only, without reassigning those engines.
+        session.selectDeskReceiver(id)
         return true
     }
 }

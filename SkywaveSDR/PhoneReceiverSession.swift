@@ -63,6 +63,7 @@ extension RadioSession {
     var phoneSharesDesk: Bool { phoneReceiverSessions.values.contains { $0.isUsing(radio) && !$0.closing } }
 
     func phoneReceiverIssue(_ device: RadioDevice) -> String? {
+        if deskSession(for: device)?.closing == true { return "Waiting for this receiver's Desk playback to stop…" }
         if let route = phoneSession(for: device) { return route.closing ? "Waiting for this receiver to close…" : nil }
         if externalReceiverReservations.contains(where: { $0.device.identity == device.identity }) {
             return "In use by \(externalReceiverReservations.first { $0.device.identity == device.identity }!.name)."
@@ -80,12 +81,17 @@ extension RadioSession {
         if let route = phoneSession(for: device) { route.owners.insert(owner); return route }
         let engine: any ScanRadio
         if listeningReceiver?.identity == device.identity { engine = radio }
+        else if let desk = deskSession(for: device) {
+            engine = desk.radio
+            if !desk.requestedPlayback { engine.setMonitoringAudio(false) }
+        }
         else if let factory = independentRadioFactory { engine = factory(false) }
         else { throw RadioError.message("Independent receiver routing is unavailable.") }
-        engine.setAntenna(selectedAntenna)
+        let antenna = deskSession(for: device)?.antenna ?? selectedAntenna
+        if !engine.snapshot().running { engine.setAntenna(antenna) }
         engine.setDeskControls(gain: deskSettings.gainByReceiver[device.identity] ?? ReceiverGainSettings(),
             bandwidths: Dictionary(uniqueKeysWithValues: ReceiverMode.allCases.compactMap { mode in deskBandwidth(for: mode).map { (mode.rawValue, $0) } }))
-        let route = PhoneReceiverSession(device: device, radio: engine, antenna: selectedAntenna)
+        let route = PhoneReceiverSession(device: device, radio: engine, antenna: antenna)
         route.owners.insert(owner)
         phoneReceiverSessions[device.identity] = route
         return route
@@ -95,7 +101,7 @@ extension RadioSession {
         for route in Array(phoneReceiverSessions.values) where route.owners.remove(owner) != nil && route.owners.isEmpty {
             route.relay?.stop(); route.relay = nil
             (route.radio as? ReceiverRadio)?.setRemoteAudioTap(nil)
-            if route.isUsing(radio) && keepsDeskPlayback && radio.snapshot().running {
+            if keepsDeskPlayback && route.radio.snapshot().running && (route.isUsing(radio) || deskSession(for: route.device)?.isUsing(route.radio) == true) {
                 phoneReceiverSessions[route.device.identity] = nil; continue
             }
             route.closing = true

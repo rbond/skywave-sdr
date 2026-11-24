@@ -200,6 +200,7 @@ private final class Environment: @unchecked Sendable {
         let first = ScriptedConnection(), second = ScriptedConnection()
         environment.connections = [first, second]
         let input = APRSSerialInput(discover: { environment.discover() }, connect: { port, baud, _ in try environment.open(port, baud: baud) },
+                                    verify: { _, source in TestKenwoodTransport.packetSettings(mode: source == .kiss ? .kiss : .aprs) },
                                     retryDelay: .milliseconds(20), maximumReconnects: 2)
         input.refreshPorts()
         var received: [APRSPacket] = []
@@ -305,7 +306,7 @@ private final class Environment: @unchecked Sendable {
         let input = APRSSerialInput(discover: { environment.discover() }, connect: { port, baud, writes in
             if port.path == "/dev/test-one", !writes { precondition(environment.lock.withLock { environment.openedPaths.count } < 2) }
             return try environment.open(port, baud: baud)
-        }, retryDelay: .milliseconds(10), maximumReconnects: 2)
+        }, verify: { _, source in TestKenwoodTransport.packetSettings(mode: source == .kiss ? .kiss : .aprs) }, retryDelay: .milliseconds(10), maximumReconnects: 2)
         input.refreshPorts()
         let outbox = APRSMessageInbox(historyURL: nil, retryDelays: [.seconds(60)])
         let packet = try APRSOutboundPacket.message(from: "N0ME", to: "N0YOU", path: "", text: "Test", identifier: "1")
@@ -345,6 +346,7 @@ private final class Environment: @unchecked Sendable {
         let stalled = ScriptedConnection()
         stalled.readDelay = 0.08
         let expiring = APRSSerialInput(discover: { environment.discover() }, connect: { _, _, _ in stalled },
+                                       verify: { _, source in TestKenwoodTransport.packetSettings(mode: source == .kiss ? .kiss : .aprs) },
                                        transmissionLifetime: .milliseconds(5))
         expiring.refreshPorts()
         expiring.start(portID: "kenwood", source: .kiss, baud: 9_600, allowTransmit: true) { _ in }
@@ -530,6 +532,7 @@ private final class Environment: @unchecked Sendable {
         let first = ScriptedConnection(), replacement = ScriptedConnection()
         environment.connections = [first, replacement]
         let input = APRSSerialInput(discover: { environment.discover() }, connect: { port, baud, _ in try environment.open(port, baud: baud) },
+                                    verify: { _, source in TestKenwoodTransport.packetSettings(mode: source == .kiss ? .kiss : .aprs) },
                                     retryDelay: .milliseconds(10), maximumReconnects: 2)
         let beacon = APRSBeaconTransmitter(minuteDuration: .milliseconds(40))
         input.refreshPorts()

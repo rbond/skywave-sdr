@@ -4,6 +4,7 @@ import Foundation
 
 @MainActor
 final class KenwoodDeskModel: ObservableObject {
+    @Published private(set) var listeningBand = KenwoodBand.b
     @Published private(set) var busy = false
     @Published private(set) var authorizing = false
     @Published private(set) var listening = false
@@ -13,6 +14,13 @@ final class KenwoodDeskModel: ObservableObject {
     @Published private(set) var audioState = KenwoodDeskAudioState()
     @Published var volume = 0.25 { didSet { audio?.setAudio(volume: Float(volume), muted: muted) } }
     @Published var muted = false { didSet { audio?.setAudio(volume: Float(volume), muted: muted) } }
+    var receiving: Bool { listening && audioState.frames > 0 }
+    var receptionPhase: String {
+        if stopping { return "Restoring settings" }
+        if receiving { return "Receiving" }
+        if busy { return authorizing ? "Waiting for permission" : "Starting" }
+        return problem ? "Stopped · Error" : "Stopped"
+    }
     private let discover: @Sendable () -> [SerialPacketPort]
     private let audioDevices: @Sendable () -> [KenwoodAudioDevice]
     private let connect: @Sendable (SerialPacketPort, Int) throws -> any SerialPacketTransport
@@ -29,6 +37,7 @@ final class KenwoodDeskModel: ObservableObject {
     private var audio: KenwoodDeskAudio?
     private var audioFailure: String?
     private var pendingFrequency: UInt32?
+    private var authorizationID: UUID?
 
     init(discover: @escaping @Sendable () -> [SerialPacketPort] = { SerialPacketPort.discover() },
          audioDevices: @escaping @Sendable () -> [KenwoodAudioDevice] = { KenwoodAudioDevice.discover() },
@@ -41,9 +50,16 @@ final class KenwoodDeskModel: ObservableObject {
     }
 
     func start(portID: String, audioID: String, initialFrequency: UInt32? = nil,
-               initialMode: KenwoodReceiveMode = .usb, output: KenwoodAudioOutput = .af, useOwner: KenwoodUseOwner = .receiverDesk,
+               initialMode: KenwoodReceiveMode = .usb, listeningBand: KenwoodBand = .b, output: KenwoodAudioOutput = .af, useOwner: KenwoodUseOwner = .receiverDesk,
                receiveAudio: (@Sendable ([Float], Date) -> Void)? = nil) async {
         guard !busy else { return }
+        if let initialFrequency {
+            do { try listeningBand.validateListening(initialFrequency, mode: initialMode) }
+            catch { fail(error.localizedDescription); return }
+        }
+        guard listeningBand == .b || output == .af else {
+            fail("Band A supports USB AF listening; this decoder output requires Band B."); return
+        }
         guard let device = audioDevices().first(where: { $0.id == audioID }), device.sampleRate == 48_000 else {
             fail("Select the connected Kenwood 48 kHz USB audio input."); return
         }
@@ -54,10 +70,16 @@ final class KenwoodDeskModel: ObservableObject {
             fail(KenwoodUseMonitor.shared.startBlocker(for: portID) ?? "The Kenwood is unavailable.")
             return
         }
+        self.listeningBand = listeningBand
+        KenwoodUseMonitor.shared.setListeningBand(useID, listeningBand)
         busy = true; stopping = false; problem = false; audioFailure = nil
         receiverState = nil; audioState = KenwoodDeskAudioState(); pendingFrequency = nil; commands.clear()
+        let authorization = UUID(); authorizationID = authorization
         authorizing = true
+        status = "Checking macOS audio-input permission for Kenwood USB audio…"
         let allowed = await permission()
+        guard authorizationID == authorization else { return }
+        authorizationID = nil
         authorizing = false
         guard allowed, !stopping else {
             busy = false
@@ -65,7 +87,7 @@ final class KenwoodDeskModel: ObservableObject {
             if !allowed { fail("Allow audio input for Skywave in System Settings → Privacy & Security → Microphone to hear the Kenwood USB receiver.") }
             return
         }
-        status = "Opening Kenwood Band B; temporary receiver settings will be restored on Stop…"
+        status = "Opening Kenwood \(listeningBand.label); temporary receiver settings will be restored on Stop…"
         SkywaveLog.event(.receiver, "Kenwood \(useOwner.rawValue) opening native USB control and \(output.label) audio.")
         let run = UUID(); token = run
         let discover = discover, connect = connect, commands = commands
@@ -73,14 +95,18 @@ final class KenwoodDeskModel: ObservableObject {
             guard let port = discover().first(where: { $0.id == portID }), port.supportsKenwoodSetup else {
                 throw KenwoodControlError.message("The selected TH-D74 USB serial port is not connected.")
             }
-            try await KenwoodControlSession(transport: connect(port, 9_600)).receiverDesk(commands: commands, initialFrequency: initialFrequency, initialMode: initialMode, output: output) { [weak self] state in
+            try await KenwoodControlSession(transport: connect(port, 9_600)).receiverDesk(commands: commands, initialFrequency: initialFrequency, initialMode: initialMode, listeningBand: listeningBand, output: output) { [weak self] state in
                 Task { @MainActor [weak self] in
                     guard let self, self.token == run, !self.stopping else { return }
                     if self.receiverState != state { self.receiverState = state }
+                    KenwoodUseMonitor.shared.setListeningState(self.useID, state)
                     KenwoodBatteryMonitor.shared.record(state.battery, for: portID)
+                    if let bands = state.bandSettings, let readAt = state.bandSettingsReadAt {
+                        KenwoodBandMonitor.shared.record(bands, readAt: readAt, dataBand: nil, for: portID)
+                    }
                     if self.pendingFrequency == state.frequency {
                         self.pendingFrequency = nil
-                        self.status = "Receiving Band B · Kenwood USB \(output.label) · 48 kHz mono"
+                        self.status = "Receiving \(listeningBand.label) · Kenwood USB \(output.label) · 48 kHz mono"
                     }
                     if self.input == nil && self.audioFailure == nil {
                         do {
@@ -95,7 +121,7 @@ final class KenwoodDeskModel: ObservableObject {
                             }
                             self.input = input; self.listening = true
                             KenwoodUseMonitor.shared.update(self.useID, phase: .connected)
-                            self.status = "Receiving Band B · Kenwood USB \(output.label) · 48 kHz mono"
+                            self.status = "Receiving \(listeningBand.label) · Kenwood USB \(output.label) · 48 kHz mono"
                             SkywaveLog.event(.receiver, "Kenwood \(useOwner.rawValue) USB \(output.label) audio started (48 kHz mono).")
                         } catch {
                             self.audioFailure = error.localizedDescription
@@ -112,6 +138,7 @@ final class KenwoodDeskModel: ObservableObject {
                 commands.clear(); worker = nil; job = nil; token = nil
                 busy = false; stopping = false; listening = false
                 receiverState = nil
+                KenwoodBandMonitor.shared.invalidate(portID)
                 KenwoodUseMonitor.shared.end(useID); self.useID = nil
             }
             do { try await task.value }
@@ -132,17 +159,23 @@ final class KenwoodDeskModel: ObservableObject {
         }
     }
 
-    func start(portID: String, audioID: String, frequency: String, mode: KenwoodReceiveMode) async {
+    func start(portID: String, audioID: String, frequency: String, mode: KenwoodReceiveMode, listeningBand: KenwoodBand = .b) async {
         guard !busy else { return }
         var draft = KenwoodSetupDraft(); draft.frequencyMHz = frequency
         do {
             let value = try draft.frequency()
-            await start(portID: portID, audioID: audioID, initialFrequency: value, initialMode: mode)
+            await start(portID: portID, audioID: audioID, initialFrequency: value, initialMode: mode, listeningBand: listeningBand)
         } catch { fail(error.localizedDescription) }
     }
 
     func stop() {
         guard busy else { return }
+        if authorizing {
+            authorizationID = nil; authorizing = false; busy = false; stopping = false
+            KenwoodUseMonitor.shared.end(useID); useID = nil
+            status = "Stopped before opening the radio."
+            return
+        }
         KenwoodUseMonitor.shared.update(useID, phase: .stopping)
         stopping = true; token = nil; commands.clear()
         input?.stop(); input = nil; audio?.stop(); audio = nil; listening = false
@@ -158,7 +191,7 @@ final class KenwoodDeskModel: ObservableObject {
                 audioState = next
             }
             if !problem && pendingFrequency == nil {
-                let nextStatus = audioState.frames == 0 ? "USB audio connected · waiting for audio frames…" : "Receiving Band B · Kenwood USB AF audio · 48 kHz mono"
+                let nextStatus = audioState.frames == 0 ? "USB audio connected · waiting for audio frames…" : "Receiving \(listeningBand.label) · Kenwood USB AF audio · 48 kHz mono"
                 if status != nextStatus { status = nextStatus }
             }
         }
@@ -166,13 +199,14 @@ final class KenwoodDeskModel: ObservableObject {
     func replay(_ enabled: Bool) { audio?.replay(enabled) }
     func useVFO() { if listening { commands.send(.vfo) } }
     func tune(frequency: String, mode: KenwoodReceiveMode) {
-        guard listening, receiverState?.memoryMode == 0 else { fail("Select VFO before tuning. Memory channels are not programmed."); return }
+        guard listening else { return }
         var draft = KenwoodSetupDraft(); draft.frequencyMHz = frequency
-        do { let value = try draft.frequency(); problem = false; pendingFrequency = value; status = "Tuning and verifying the radio…"; commands.send(.tune(value, mode)) }
+        do { let value = try draft.frequency(); try listeningBand.validateListening(value, mode: mode); problem = false; pendingFrequency = value; status = "Tuning and verifying the radio…"; commands.send(.tune(value, mode)) }
         catch { fail(error.localizedDescription) }
     }
     func changeMode(_ mode: KenwoodReceiveMode) {
         guard listening, let state = receiverState else { return }
+        do { try listeningBand.validateListening(state.frequency, mode: mode) } catch { fail(error.localizedDescription); return }
         problem = false; pendingFrequency = state.frequency
         status = "Changing and verifying the radio mode…"
         commands.send(.mode(mode))

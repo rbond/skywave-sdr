@@ -41,7 +41,7 @@ import Network
             if case .hello = message {
                 handshaken.insert(peer.id)
                 peer.send(.hello(version: SkywaveRemote.version, name: name, capabilities:
-                    [SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability]))
+                    [SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability]))
                 peer.send(.status(status))
             }
         }
@@ -71,7 +71,32 @@ import Network
             try await Task.sleep(for: .milliseconds(20))
         }
     }
+    static func checkPacketReview() {
+        let connection = RemoteAPRSPacketConnection(id: UUID(), band: 0, frequency: 144_390_000, bitsPerSecond: 1200,
+            power: 2, verifiedAt: Date(), kiss: true)
+        let model = RemoteAPRSModel()
+        var state = RemoteAPRSState(revision: 1, receiver: "TH-D74", status: "Connected", connected: true,
+            callsign: "N0TEST", path: "", beaconBlocker: nil, stations: [], packets: [], packetConnection: connection)
+        model.accept(state)
+        let request = UUID(); model.begin(request)
+        let preview = RemoteBeaconPreview(id: request, token: UUID(), tnc2: "N0TEST>APRS:Test", expiresAt: Date().addingTimeInterval(60),
+            positionDescription: "Test", packetConnection: connection)
+        precondition(model.accept(preview))
+        state = RemoteAPRSState(revision: 2, receiver: "TH-D74", status: "Connected", connected: true,
+            callsign: "N0TEST", path: "", beaconBlocker: nil, stations: [], packets: [], packetConnection: connection)
+        model.accept(state)
+        precondition(model.preview != nil, "Unchanged packet context cancelled a review")
+        let replacement = RemoteAPRSPacketConnection(id: UUID(), band: 1, frequency: 144_390_000, bitsPerSecond: 1200,
+            power: 2, verifiedAt: Date(), kiss: true)
+        state = RemoteAPRSState(revision: 3, receiver: "TH-D74", status: "Connected", connected: true,
+            callsign: "N0TEST", path: "", beaconBlocker: nil, stations: [], packets: [], packetConnection: replacement)
+        model.accept(state)
+        precondition(model.preview == nil && model.confirm() == nil && model.result?.contains("connection changed") == true)
+        print("PASS: iPhone preserves same-connection reviews and cancels a review after packet-band/connection changes")
+    }
+
     static func main() async throws {
+        checkPacketReview()
         let key = try RemotePairing.newKey(), server = try TestMac(key: key), client = RemoteClient()
         let oldPreference = UserDefaults.standard.object(forKey: "showRadioLiveActivity")
         client.showLiveActivity = true
@@ -95,6 +120,30 @@ import Network
             FileHandle.standardError.write(Data(details.utf8))
             throw error
         }
+        precondition(client.kenwoodListeningSupported)
+        precondition(client.radio?.pinFilter == nil)
+        server.status.pinFilter = RemotePinFilter(total: 4, compatible: 0, context: "Kenwood Band A")
+        try await wait("compatible pin count") { client.radio?.pinFilter?.hidden == 4 }
+        precondition(client.radio?.pinFilter?.summary.contains("0 of 4") == true)
+        server.status.pinFilter = nil
+        try await wait("legacy pin status") { client.radio?.pinFilter == nil }
+        print("PASS: production client accepts optional compatible/hidden pin counts and legacy status without filter metadata")
+        server.messages = []
+        client.selectKenwoodListeningBand(0)
+        precondition(!server.messages.contains { if case .selectKenwoodListeningBand = $0 { true } else { false } }, "Band change sent during running reception")
+        let initialStatus = server.status
+        server.status.running = false; server.status.receiving = false; server.status.listeningBand = 1
+        try await wait("stopped band selector") { client.radio?.running == false && client.radio?.listeningBand == 1 }
+        client.selectKenwoodListeningBand(0)
+        try await wait("band selection command") { server.messages.contains { if case .selectKenwoodListeningBand(0) = $0 { true } else { false } } }
+        server.status.listeningBand = 0
+        try await wait("Band A status") { client.radio?.listeningBand == 0 }
+        client.startKenwoodListening()
+        try await wait("untuned listening command") { server.messages.contains { if case .startKenwoodListening = $0 { true } else { false } } }
+        precondition(!server.messages.contains { if case .tune = $0 { true } else { false } })
+        server.status = initialStatus
+        try await wait("restore lifecycle test status") { client.radio?.running == true && client.radio?.listeningBand == nil }
+        print("PASS: iPhone listening-band capability, stopped-only selection, Band A status and Start Current Tuning without a tune command")
         client.setListening(true)
         try await wait("initial live audio") { RemoteAudioPlayback.received > 2 }
         let activityID = client.liveActivity.sessionID!

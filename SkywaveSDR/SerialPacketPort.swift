@@ -30,6 +30,9 @@ struct KenwoodPortUse: Identifiable, Equatable {
     let portID: String
     let owner: KenwoodUseOwner
     var phase: Phase
+    var listeningBand: KenwoodBand? = nil
+    var listeningFrequency: UInt32? = nil
+    var listeningMode: Int? = nil
 }
 
 @MainActor final class KenwoodUseMonitor: ObservableObject {
@@ -55,10 +58,26 @@ struct KenwoodPortUse: Identifiable, Equatable {
     func end(_ id: UUID?) {
         if let id { stopActions[id] = nil; uses.removeAll { $0.id == id } }
     }
+    func setListeningBand(_ id: UUID, _ band: KenwoodBand) {
+        guard let index = uses.firstIndex(where: { $0.id == id }) else { return }
+        uses[index].listeningBand = band
+    }
+    /// Published by the existing audio owner after read-back; viewing a banner
+    /// never opens or polls a second radio connection.
+    func setListeningState(_ id: UUID?, _ state: KenwoodDeskState) {
+        guard let id, let index = uses.firstIndex(where: { $0.id == id }) else { return }
+        var next = uses[index]
+        next.listeningBand = state.band
+        next.listeningFrequency = state.frequency
+        next.listeningMode = state.mode
+        if next != uses[index] { uses[index] = next }
+    }
+    var phoneAudioUses: [KenwoodPortUse] { uses.filter { $0.owner == .iPhoneRemote } }
+    func stop(_ id: UUID) { stopActions[id]?() }
     func use(for portID: String) -> KenwoodPortUse? { uses.first { $0.portID == portID } }
     func startBlocker(for portID: String) -> String? {
         if isShuttingDown { return "Skywave is quitting; wait for radio restoration to finish." }
-        if let use = use(for: portID) { return "Kenwood is in use by \(use.owner.rawValue) · \(use.phase.rawValue). Stop that session in its window first." }
+        if let use = use(for: portID) { return "Kenwood is in use by \(use.owner.rawValue)\(use.listeningBand.map { " · \($0.label)" } ?? "") · \(use.phase.rawValue). Stop that session in its window first." }
         return nil
     }
 

@@ -1,11 +1,19 @@
 import Darwin
 import Foundation
 
+private final class SourceRecovery: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: KenwoodSettings?
+    var snapshot: KenwoodSettings? { lock.withLock { value } }
+    func save(_ settings: KenwoodSettings) { lock.withLock { value = settings } }
+}
+
 @main struct KenwoodChecks {
     static func main() async throws {
         checkFramer()
         try checkDrafts()
         try await checkQueries()
+        try await checkBandStatus()
         try await checkKISSTransitions()
         try await checkApply()
         try await checkSquelch()
@@ -13,9 +21,16 @@ import Foundation
         try await checkCancellation()
         try await checkModel()
         try await checkGuidedConfiguration()
+        try await checkGuidedPacketBand()
+        try await checkSingleBandPacketSetup()
+        try await checkGuidedSourceTransition()
         if CommandLine.arguments.contains("--live-read") {
             do { try await liveRead() }
             catch { print("LIVE READ FAILED:", error.localizedDescription); exit(1) }
+        }
+        if CommandLine.arguments.contains("--live-band-read") {
+            do { try await liveRead(allowKISSExit: true) }
+            catch { print("LIVE BAND READ FAILED:", error.localizedDescription); exit(1) }
         }
         if CommandLine.arguments.contains("--live-kiss-read") {
             do { try await liveKISSRead() }
@@ -59,6 +74,32 @@ import Foundation
         do { _ = try await readOnly.session().run(allowKISSExit: false); preconditionFailure("Read-only check changed KISS") } catch {}
         precondition(readOnly.mode == 2 && readOnly.commands == ["ID", "ID"] && readOnly.closed)
         print("PASS: Off/APRS/KISS settings reads, original-mode restoration and strict read-only probe")
+    }
+
+    @MainActor static func checkBandStatus() async throws {
+        let radio = TestKenwoodTransport()
+        let initial = try await radio.session().run(allowKISSExit: false)
+        precondition(initial.bands[.a]?.power == .low && initial.bands[.b]?.power == .high)
+        precondition(radio.commands.contains("PC 0") && radio.commands.contains("PC 1"))
+        precondition(!radio.commands.contains { $0.hasPrefix("PC 0,") || $0.hasPrefix("PC 1,") })
+        var later = initial; later.readAt = .distantPast
+        precondition(later == initial, "Snapshot time invalidated a settings preview")
+        let monitor = KenwoodBandMonitor()
+        monitor.record(initial, for: "radio-one")
+        precondition(monitor.readings["radio-two"] == nil)
+        let count = radio.commands.count
+        _ = monitor.readings["radio-one"]
+        precondition(radio.commands.count == count, "Observing cached status queried the radio")
+        radio.unsupported = ["PC 0"]; radio.powers[1] = 99
+        let partial = try await radio.session().run(allowKISSExit: false)
+        precondition(partial.bands[.a]?.power == nil && partial.bands[.b]?.power == nil)
+        monitor.record(partial, for: "radio-one")
+        precondition(monitor.readings["radio-one"]?.bands[.a]?.power == nil, "Unsupported power retained a stale value")
+        precondition(partial.bands[.a]?.frequency == initial.bands[.a]?.frequency && radio.closed)
+        monitor.record(initial, for: "radio-two")
+        monitor.invalidate("radio-one")
+        precondition(monitor.readings["radio-one"] == nil && monitor.readings["radio-two"] != nil)
+        print("PASS: per-band read-only power, unsupported/invalid replies, timestamp equality and isolated passive status cache")
     }
 
     static func checkApply() async throws {
@@ -123,7 +164,8 @@ import Foundation
                 precondition(radio.squelches[other.rawValue] == snapshot.bands[other]?.squelch)
                 precondition(!radio.commands.contains { $0.hasPrefix("FQ \(band.rawValue),") || $0.hasPrefix("VM \(band.rawValue),") || $0.hasPrefix("SQ \(other.rawValue),") })
                 let write = radio.commands.firstIndex(of: "SQ \(band.rawValue),\(draft.squelch!)")!
-                precondition(radio.commands[..<write].contains("TN 0,\(band.rawValue)"))
+                precondition(radio.squelchWriteModes.last == KenwoodTNCMode.off.rawValue,
+                             "Squelch changed before the TNC was off")
                 precondition(radio.commands[(write + 1)...].contains("SQ \(band.rawValue)"))
             }
         }
@@ -185,7 +227,7 @@ import Foundation
     @MainActor static func checkModel() async throws {
         let port = SerialPacketPort(id: "test", name: "TH-D74", path: "/dev/test", isKenwood: true)
         let radio = TestKenwoodTransport()
-        let model = KenwoodSetupModel(discover: { [port] }, connect: { _, _ in radio })
+        let model = KenwoodSetupModel(discover: { [port] }, connect: { _, _ in radio }, recovery: { _, _ in })
         let refused = await model.execute(portID: port.id, baud: 9_600, apply: true)
         precondition(refused == nil && model.failed && radio.commands.isEmpty)
         let read = await model.execute(portID: port.id, baud: 9_600, apply: false)
@@ -224,7 +266,7 @@ import Foundation
         for mode in [KenwoodTNCMode.aprs, .kiss] {
             let radio = TestKenwoodTransport()
             radio.band = 1; radio.speed = 1; radio.modulations[1] = 6; radio.beacon = 2
-            let model = KenwoodSetupModel(discover: { [port] }, connect: { _, _ in radio })
+            let model = KenwoodSetupModel(discover: { [port] }, connect: { _, _ in radio }, recovery: { _, _ in })
             _ = await model.execute(portID: port.id, baud: 9_600, apply: false)
             let before = radio.commands
             model.prepare(for: mode)
@@ -246,19 +288,20 @@ import Foundation
             precondition(adjusted?.bands[.b]?.squelch == 4 && radio.squelches[1] == 4)
         }
         let memory = TestKenwoodTransport(); memory.band = 1; memory.memories[1] = 1
-        let model = KenwoodSetupModel(discover: { [port] }, connect: { _, _ in memory })
+        let model = KenwoodSetupModel(discover: { [port] }, connect: { _, _ in memory }, recovery: { _, _ in })
         _ = await model.execute(portID: port.id, baud: 9_600, apply: false)
         model.prepare(for: .kiss)
-        precondition(model.problem?.contains("VFO") == true)
+        precondition(model.problem == nil && model.changes.contains { $0.contains("Memory 034 → VFO") })
         let before = memory.commands
+        model.useManualSetup()
+        precondition(model.problem?.contains("VFO") == true)
         let refused = await model.execute(portID: port.id, baud: 9_600, apply: true)
         precondition(refused == nil && memory.commands == before && memory.memories[1] == 1)
-        memory.memories[1] = 0
-        _ = await model.execute(portID: port.id, baud: 9_600, apply: false)
         model.prepare(for: .kiss)
-        precondition(model.problem == nil)
+        let accepted = await model.execute(portID: port.id, baud: 9_600, apply: true)
+        precondition(accepted?.bands[.b]?.memoryMode == 0 && accepted?.bands[.b]?.frequency == 144_390_000)
         let unsupported = TestKenwoodTransport(); unsupported.unsupported = ["AS", "MD 0"]
-        let partial = KenwoodSetupModel(discover: { [port] }, connect: { _, _ in unsupported })
+        let partial = KenwoodSetupModel(discover: { [port] }, connect: { _, _ in unsupported }, recovery: { _, _ in })
         _ = await partial.execute(portID: port.id, baud: 9_600, apply: false)
         partial.prepare(for: .aprs)
         precondition(partial.problem?.contains("all settings") == true)
@@ -270,21 +313,222 @@ import Foundation
         partial.reset()
         precondition(partial.guidedMode == nil && partial.settings == nil)
         let route = TestKenwoodTransport(); route.mode = 2; route.kissUSB = false
-        let routed = KenwoodSetupModel(discover: { [port] }, connect: { _, _ in route })
+        let routed = KenwoodSetupModel(discover: { [port] }, connect: { _, _ in route }, recovery: { _, _ in })
         _ = await routed.execute(portID: port.id, baud: 9_600, apply: false)
         routed.prepare(for: .kiss)
         precondition(routed.problem?.contains("983") == true, "KISS on another interface was shown as ready on USB")
-        print("PASS: guided APRS/KISS previews never write, verified presets retain the data band, manual overrides survive, and memory/unsupported settings block guided apply")
+        print("PASS: guided previews never write, memory-to-VFO is explicit, manual source protection remains, and unsupported settings block guided apply")
     }
 
-    static func liveRead() async throws {
+    @MainActor static func checkGuidedPacketBand() async throws {
+        for mode in [KenwoodTNCMode.aprs, .kiss] {
+            let radio = TestKenwoodTransport(); radio.band = 1; radio.frequencies[0] = 146_520_000
+            let port = SerialPacketPort(id: "guided-band-qa", name: "TH-D74", path: "/dev/qa", isKenwood: true)
+            let model = KenwoodSetupModel(discover: { [port] }, connect: { _, _ in radio }, recovery: { _, _ in })
+            let before = try await radio.session().run()
+            _ = await model.execute(portID: port.id, baud: 9600, apply: false)
+            model.prepare(for: mode); model.selectBand(.a)
+            precondition(model.draft.band == .a && model.draft.frequencyMHz == "144.390000" && model.draft.speed == .baud1200)
+            let result = await model.execute(portID: port.id, baud: 9600, apply: true)
+            precondition(result?.band == .a && result?.mode == mode && result?.bands[.a]?.frequency == 144_390_000)
+            precondition(result?.bands[.b] == before.bands[.b], "Band A preset changed Band B settings")
+            precondition(!radio.commands.contains { $0.hasPrefix("FQ 1,") || $0.hasPrefix("MD 1,") || $0.hasPrefix("PC 1,") })
+        }
+        print("PASS: guided Band A APRS/KISS presets use 144.390/1200/FM and preserve every Band B setting")
+    }
+
+    static func sourceRadio(_ band: KenwoodBand, source: Int, sameFrequency: Bool = false) -> TestKenwoodTransport {
+        let radio = TestKenwoodTransport(); radio.mode = 2; radio.band = 1 - band.rawValue
+        radio.memories[band.rawValue] = source
+        radio.frequencies[band.rawValue] = sameFrequency ? 144_390_000 : 146_520_000
+        radio.modulations[band.rawValue] = sameFrequency ? 2 : 0
+        radio.vfoFrequencies[band.rawValue] = 145_000_000
+        radio.vfoModulations[band.rawValue] = 2
+        return radio
+    }
+
+    static func checkSingleBandPacketSetup() async throws {
+        for target in KenwoodBand.allCases {
+            let other = 1 - target.rawValue
+            for display in [0, 1] {
+                for initial in [0, 1, 2] {
+                    for mode in [KenwoodTNCMode.aprs, .kiss] {
+                        let radio = TestKenwoodTransport()
+                        radio.requiresActivePacketBand = true; radio.rejectsRedundantOff = true
+                        radio.mode = initial; radio.band = other; radio.controlBand = other; radio.dualBand = display
+                        radio.frequencies[target.rawValue] = 144_390_000
+                        radio.memories[other] = 1
+                        let original = try await radio.session().run()
+                        var draft = original.draft(); draft.band = target; draft.mode = mode
+                        draft.frequencyMHz = "144.390000"; draft.squelch = original.bands[target]?.squelch
+                        let count = radio.commands.count
+                        let changes = try draft.changes(from: original)
+                        precondition(changes.contains { $0.hasPrefix("Active band:") } == (display == 1))
+                        precondition(radio.commands.count == count, "Preview changed the radio")
+                        let recovery = SourceRecovery()
+                        let result = try await radio.session().run(apply: draft, expected: original, beforeApply: {
+                            precondition(!radio.lock.withLock { radio.commands.dropFirst(count).contains("BC \(target.rawValue)") },
+                                         "Active band changed before recovery was saved")
+                            recovery.save($0)
+                        })
+                        precondition(recovery.snapshot == original)
+                        precondition(result.controlBand == (display == 1 ? target.rawValue : other) && result.dualBand == display)
+                        precondition(result.band == target && result.mode == mode && result.bands == original.bands)
+                        let writes = Array(radio.commands.dropFirst(count))
+                        precondition(!writes.contains { $0.hasPrefix("DL ") || $0.hasPrefix("FQ \(other),") || $0.hasPrefix("VM \(other),") || $0.hasPrefix("PC \(other),") || $0.hasPrefix("SQ \(other),") })
+                        if display == 1 {
+                            precondition(writes.firstIndex(of: "BC \(target.rawValue)")! < writes.firstIndex(of: "TN \(mode.rawValue),\(target.rawValue)")!)
+                        } else { precondition(!writes.contains { $0.hasPrefix("BC ") }) }
+                        let reread = try await radio.session().run(); precondition(reread == result)
+                        _ = try await radio.session().restoreConfiguration(original, expected: reread) { _ in }
+                        let restored = try await radio.session().run(); precondition(restored == original)
+                    }
+                }
+            }
+            for failure in ["BC", "TN", "route"] {
+                let radio = TestKenwoodTransport(); radio.requiresActivePacketBand = true
+                radio.band = other; radio.controlBand = other; radio.dualBand = 1
+                let original = try await radio.session().run()
+                var draft = original.draft(); draft.band = target; draft.mode = .kiss
+                draft.frequencyMHz = "144.390000"; draft.squelch = original.bands[target]?.squelch
+                if failure == "route" { radio.kissUSB = false } else { radio.ignoreNextSet = failure }
+                do {
+                    _ = try await radio.session().run(apply: draft, expected: original)
+                    preconditionFailure("Unverified single-band handoff succeeded")
+                } catch {
+                    if failure == "BC" { precondition(error.localizedDescription.contains("Could not activate \(target.label)")) }
+                    if failure == "TN" { precondition(error.localizedDescription.contains("did not accept KISS") && error.localizedDescription.contains("single-band")) }
+                }
+                let restored = try await radio.session().run(); precondition(restored == original, "Failed \(failure) did not restore both bands/TNC/display")
+            }
+            // Cancel after BC and Call/memory -> VFO changes: full rollback must
+            // restore the original active band and hidden VFO before original KISS.
+            let cancelled = sourceRadio(target, source: 1)
+            cancelled.requiresActivePacketBand = true; cancelled.dualBand = 1; cancelled.controlBand = other
+            let original = try await cancelled.session().run()
+            var draft = original.draft(); draft.band = target; draft.mode = .kiss
+            draft.frequencyMHz = "144.390000"; draft.allowVFOTransition = true
+            let proposed = draft, command = "TN 2,\(target.rawValue)"
+            let task = Task.detached {
+                try await cancelled.session().run(apply: proposed, expected: original, beforeApply: { _ in
+                    cancelled.lock.withLock { cancelled.stall = [command] }
+                })
+            }
+            for _ in 0..<1000 {
+                if cancelled.lock.withLock({ cancelled.commands.contains(command) }) { break }
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            precondition(cancelled.lock.withLock { cancelled.commands.contains(command) && cancelled.controlBand == target.rawValue })
+            task.cancel(); cancelled.lock.withLock { cancelled.stall = [] }
+            do { _ = try await task.value; preconditionFailure("Cancelled single-band apply succeeded") } catch {}
+            let restored = try await cancelled.session().run(); precondition(restored == original)
+        }
+        let radio = TestKenwoodTransport(); radio.dualBand = 1
+        let original = try await radio.session().run()
+        var draft = original.draft(); draft.mode = .kiss
+        let changes = try draft.changes(from: original)
+        precondition(!changes.contains { $0.hasPrefix("Active band:") })
+        _ = try await radio.session().run(apply: draft, expected: original)
+        precondition(!radio.commands.contains { $0.hasPrefix("BC ") }, "Already-active packet band rewrote BC")
+        var missing = original; missing.controlBand = nil
+        do { _ = try draft.changes(from: missing); preconditionFailure("Single-band setup accepted unknown active band") }
+        catch { precondition(error.localizedDescription.contains("did not report its active band")) }
+        draft.mode = .off; draft.band = .b; draft.frequencyMHz = "433.000000"
+        let offChanges = try draft.changes(from: missing)
+        precondition(!offChanges.contains { $0.hasPrefix("Active band:") })
+        missing.dualBand = nil; draft.mode = .kiss
+        _ = try draft.changes(from: missing) // Preserve optional-query compatibility.
+        print("PASS: single/dual A/B APRS/KISS handoff from Off/APRS/KISS, explicit preview, recovery-before-BC, both-band preservation, saved restore, BC/TN/USB failures and cancelled full rollback")
+    }
+
+    static func checkGuidedSourceTransition() async throws {
+        for band in KenwoodBand.allCases {
+            for source in [1, 2] {
+                for mode in [KenwoodTNCMode.aprs, .kiss] {
+                    let radio = sourceRadio(band, source: source, sameFrequency: mode == .aprs)
+                    let original = try await radio.session().run()
+                    var draft = original.draft(); draft.band = band; draft.mode = mode
+                    draft.frequencyMHz = "144.390000"; draft.squelch = original.bands[band]?.squelch
+                    draft.allowVFOTransition = true
+                    let before = radio.commands
+                    let changes = try draft.changes(from: original)
+                    precondition(changes.contains { $0.contains("→ VFO") } && before == radio.commands)
+                    let recovery = SourceRecovery()
+                    let result = try await radio.session().run(apply: draft, expected: original, beforeApply: { recovery.save($0) })
+                    precondition(recovery.snapshot == original)
+                    precondition(result.bands[band]?.memoryMode == 0 && result.bands[band]?.memoryChannel == nil)
+                    precondition(result.bands[band]?.frequency == 144_390_000 && result.bands[band]?.modulation == 0)
+                    let other: KenwoodBand = band == .a ? .b : .a
+                    precondition(result.bands[other] == original.bands[other])
+                    precondition(!radio.commands.dropFirst(before.count).contains { $0.hasPrefix("VM \(other.rawValue),") || $0.hasPrefix("FQ \(other.rawValue),") || $0.hasPrefix("MD \(other.rawValue),") })
+                    let reread = try await radio.session().run()
+                    precondition(result == reread, "Published applied settings differed from actual VFO state")
+                    _ = try await radio.session().restoreConfiguration(original, expected: reread) { _ in }
+                    let restored = try await radio.session().run()
+                    precondition(restored == original, "Call/memory or hidden VFO was not restored")
+                }
+            }
+        }
+        for rejectedCommand in ["VM", "FQ", "MD"] {
+            let radio = sourceRadio(.a, source: 2)
+            let original = try await radio.session().run()
+            var draft = original.draft(); draft.band = .a; draft.mode = .kiss
+            draft.frequencyMHz = "144.390000"; draft.allowVFOTransition = true
+            radio.ignoreNextSet = rejectedCommand
+            do { _ = try await radio.session().run(apply: draft, expected: original); preconditionFailure("Unverified VFO change succeeded") } catch {}
+            let restored = try await radio.session().run()
+            precondition(restored == original, "Failed \(rejectedCommand) left Call/hidden VFO changed")
+        }
+        let radio = sourceRadio(.a, source: 1)
+        let original = try await radio.session().run()
+        var draft = original.draft(); draft.band = .a; draft.frequencyMHz = "144.390000"; draft.allowVFOTransition = true
+        let commands = radio.commands.count
+        do {
+            _ = try await radio.session().run(apply: draft, expected: original, beforeApply: { _ in throw KenwoodControlError.message("Recovery unavailable") })
+            preconditionFailure("Switched sources without saving recovery")
+        } catch {}
+        precondition(!radio.commands.dropFirst(commands).contains("VM 0,0"))
+        let restored = try await radio.session().run(); precondition(restored == original)
+        var partial = original; partial.bands[.a]?.vfoFrequency = nil
+        do { _ = try draft.changes(from: partial); preconditionFailure("Missing hidden VFO accepted") } catch {}
+        let cancelled = sourceRadio(.a, source: 2)
+        let cancelOriginal = try await cancelled.session().run()
+        var cancelDraft = cancelOriginal.draft(); cancelDraft.band = .a
+        cancelDraft.frequencyMHz = "144.390000"; cancelDraft.allowVFOTransition = true
+        let proposed = cancelDraft
+        let task = Task.detached {
+            try await cancelled.session().run(apply: proposed, expected: cancelOriginal, beforeApply: { _ in
+                cancelled.lock.withLock { cancelled.stall = ["MD 0"] }
+            })
+        }
+        for _ in 0..<1000 {
+            if cancelled.lock.withLock({ cancelled.commands.contains("MD 0,0") }) { break }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        precondition(cancelled.lock.withLock { cancelled.commands.contains("MD 0,0") })
+        task.cancel()
+        cancelled.lock.withLock { cancelled.stall = [] }
+        do { _ = try await task.value; preconditionFailure("Cancelled source transition succeeded") } catch {}
+        let afterCancel = try await cancelled.session().run(); precondition(afterCancel == cancelOriginal)
+        print("PASS: A/B Call/memory → VFO preview/apply, unchanged channels/other band, saved recovery, full restore, VM/FQ/MD failure rollback and cancellation")
+    }
+
+    static func liveRead(allowKISSExit: Bool = false) async throws {
         guard let port = SerialPacketPort.discover().first(where: \.supportsKenwoodSetup) else { throw SerialPacketError.unavailable }
-        print("LIVE: querying \(port.name) on \(port.path); no KISS exit or setting writes.")
+        print("LIVE: querying \(port.name) on \(port.path); \(allowKISSExit ? "KISS exit/restoration allowed" : "no KISS exit"); no tuning, power or packet writes.")
         let connection = try SerialPacketConnection(port: port, baud: 9_600, allowWrites: true)
-        let state = try await KenwoodControlSession(transport: connection).run(allowKISSExit: false)
+        let state = try await KenwoodControlSession(transport: connection).run(allowKISSExit: allowKISSExit)
         print("LIVE: model=\(state.model), firmware=\(state.firmware ?? "unknown"), TNC=\(state.mode.label), data=\(state.band.label), speed=\(state.speed?.label ?? "unsupported")")
         for band in KenwoodBand.allCases {
-            print("LIVE: \(band.label) frequency=\(state.bands[band]?.frequency.map(KenwoodSetupDraft.mhz) ?? "unsupported") MHz, VFO=\(state.bands[band]?.memoryMode == 0), modulation=\(state.bands[band]?.modulation.map(String.init) ?? "unsupported")")
+            print("LIVE: \(band.label) frequency=\(state.bands[band]?.frequency.map(KenwoodSetupDraft.mhz) ?? "unsupported") MHz, VFO=\(state.bands[band]?.memoryMode == 0), modulation=\(state.bands[band]?.modulation.map(String.init) ?? "unsupported"), squelch=\(state.bands[band]?.squelch.map(String.init) ?? "unsupported"), power=\(state.bands[band]?.power?.label ?? "unsupported")")
+        }
+        print("LIVE: configuration coverage: \(state.configurationProblem ?? "Restorable operating settings captured")")
+        for band in KenwoodBand.allCases {
+            print("LIVE: \(band.label) source=\(state.bands[band]?.sourceDescription ?? "unknown"), underlying VFO=\(state.bands[band]?.vfoFrequency.map(KenwoodSetupDraft.mhz) ?? "unsupported") MHz")
+        }
+        if CommandLine.arguments.contains("--export-live-baseline") {
+            let value = RadioConfiguration(name: "Before Priority 2 hardware check", radioID: port.id, settings: state)
+            try value.encoded().write(to: URL(fileURLWithPath: ".build/priority2-live-baseline.json"), options: .atomic)
         }
         print("LIVE: beacon control=\(state.beaconControl.map(String.init) ?? "unsupported"). Read-only check complete.")
     }

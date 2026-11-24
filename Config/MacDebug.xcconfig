@@ -1,0 +1,5 @@
+// Portable default for contributors without an Apple development certificate.
+// A local certificate gives debug builds a stable privacy-permission identity.
+CODE_SIGN_IDENTITY = -
+DEVELOPMENT_TEAM =
+#include? "MacSigning.local.xcconfig"

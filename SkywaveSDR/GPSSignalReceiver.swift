@@ -186,6 +186,11 @@ final class GPSSignalReceiver: ObservableObject {
                     guard let self, self.kenwoodRun == token, !self.stopping else { return }
                     KenwoodBatteryMonitor.shared.record(reading, for: portID)
                 }
+            }, settingsUpdate: { [weak self] settings in
+                Task { @MainActor [weak self] in
+                    guard let self, self.kenwoodRun == token, !self.stopping else { return }
+                    KenwoodBandMonitor.shared.record(settings, for: portID)
+                }
             }) { [weak self] lines, fix in
                 Task { @MainActor [weak self] in
                     guard let self, self.kenwoodRun == token, !self.stopping else { return }
@@ -196,6 +201,7 @@ final class GPSSignalReceiver: ObservableObject {
         kenwoodTask = worker
         run = Task { [self] in
             defer {
+                KenwoodBandMonitor.shared.invalidate(portID)
                 KenwoodUseMonitor.shared.end(token)
                 kenwoodTask = nil; kenwoodRun = nil
                 busy = false; stopping = false; run = nil

@@ -55,6 +55,7 @@ struct ReceiverDeskHostView: View {
     @AppStorage("ReceiverDeskSource") private var source = ReceiverDeskSource.sdr
     @State private var switching = false
     @State private var selection = ReceiverDeskSelection()
+    @AppStorage("KenwoodDeskListeningBand") private var listeningBandRaw = 1
     @AppStorage("KenwoodDeskPort") private var portID = ""
 
     var body: some View {
@@ -71,6 +72,8 @@ struct ReceiverDeskHostView: View {
 
     private func makeReceiverPicker(compact: Bool) -> some View {
         HStack(spacing: 8) {
+        let activity = KenwoodDeskActivity.current(portID: portID, digital: session.kenwoodDigitalActivities,
+                                                   aprs: session.usbAPRSActivity, uses: kenwoodUse.uses)
         let picker = Picker("Listening receiver", selection: Binding(
             get: { source == .kenwood ? "kenwood" : "sdr:\(selection.device(in: session)?.id ?? session.selectedDevice)" },
             set: { value in Task { await select(value) } }
@@ -85,15 +88,49 @@ struct ReceiverDeskHostView: View {
         }
         .disabled(switching || kenwood.authorizing)
         .help("Select any receiver to view its current activity. Running sessions keep their receiver assignments.")
-        if compact { picker.labelsHidden().frame(maxWidth: 150) }
-        else { picker.fixedSize() }
+        VStack(alignment: .leading, spacing: 3) {
+            if compact { picker.labelsHidden().frame(maxWidth: 150) }
+            else { picker.fixedSize() }
+            if source == .kenwood {
+                if activity == nil {
+                    let bandPicker = Picker("Listening band", selection: Binding(get: { kenwood.busy ? kenwood.listeningBand.rawValue : listeningBandRaw }, set: { listeningBandRaw = $0 })) {
+                        Text("Band A").tag(0)
+                        Text("Band B").tag(1)
+                    }.pickerStyle(.segmented).disabled(kenwood.busy || switching)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .help("Listening band only; does not change the packet data band. Stop before switching bands.")
+                    if compact { bandPicker.labelsHidden() }
+                    else { bandPicker }
+                }
+                Text(bandLabel(activity))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help("Shows the band used by this Skywave session. This label does not switch bands or tune the radio. Packet settings are verified at connection start.")
+            }
+        }
+        .frame(maxWidth: compact ? 150 : nil, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
         if !compact, source == .kenwood {
-            let activity = KenwoodDeskActivity.current(portID: portID, digital: session.kenwoodDigitalActivities,
-                                                       aprs: session.usbAPRSActivity, uses: kenwoodUse.uses)
             KenwoodBatteryIndicator(portID: activity?.portID ?? portID, current: activity?.audioActivity?.receiving ?? kenwood.listening)
+                .frame(height: 16)
         }
         else if !compact, session.listeningReceiver != nil { ReceiverUSBPowerIndicator() }
         }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func bandLabel(_ activity: KenwoodDeskActivity?) -> String {
+        if let packet = activity?.packetActivity {
+            if let connection = packet.packetConnection {
+                return "\(connection.band.label) · \(connection.mode == .kiss ? "KISS" : "APRS") · Verified at Start"
+            }
+            return "Packet band · Awaiting verification"
+        }
+        if let band = activity?.listeningBand { return "\(band.label) · USB audio" }
+        if kenwood.busy { return "\(kenwood.listeningBand.label) · USB audio" }
+        if let activity { return "Band unavailable · \(activity.title)" }
+        return "\((KenwoodBand(rawValue: listeningBandRaw) ?? .b).label) · Desk audio on Start"
     }
 
     private func select(_ value: String) async {
@@ -109,34 +146,9 @@ struct ReceiverDeskHostView: View {
         guard next != source || (next == .sdr && id != selection.device(in: session)?.id) else { return }
         switching = true
         defer { switching = false }
-        if source == .kenwood { await kenwood.stopAndWait() }
-        else if next == .kenwood { session.receiverDeskClosed() }
         if let id { guard selection.select(id, in: session) else { return } }
         source = next
         if next == .sdr { session.receiverDeskOpened() }
-    }
-}
-
-extension KenwoodReceiveMode {
-    static func matching(_ mode: ReceiverMode, frequency: UInt32) -> Self? {
-        if mode == .broadcastFM { return .wfm }
-        if mode.isAM { return .am }
-        if mode == .amateurUSB || mode == .aviationHF { return .usb }
-        if mode == .amateurLSB { return .lsb }
-        if mode == .weather { return .nfm }
-        if mode.isPersonalFM { return mode.narrowVoice(at: frequency) ? .nfm : .fm }
-        return nil
-    }
-    var pinMode: ReceiverMode? {
-        switch self {
-        case .fm: .amateurFM
-        case .nfm: .publicSafetyFM
-        case .am: .amateurAM
-        case .usb: .amateurUSB
-        case .lsb: .amateurLSB
-        case .wfm: .broadcastFM
-        case .cw, .reverseCW: nil
-        }
     }
 }
 
@@ -148,6 +160,7 @@ struct KenwoodDeskView: View {
     @Binding var signalControlsExpanded: Bool
     var externalActivity: KenwoodDeskActivity? = nil
     var receiverSelector: AnyView = AnyView(EmptyView())
+    @AppStorage("KenwoodDeskListeningBand") private var listeningBandRaw = 1
     @AppStorage("KenwoodDeskPort") private var portID = ""
     @AppStorage("KenwoodDeskAudio") private var audioID = ""
     @AppStorage("ReceiverDeskSpectrumSmoothing") private var smoothing = SpectrumSmoothing.raw
@@ -163,6 +176,9 @@ struct KenwoodDeskView: View {
     @State private var lastFrames = 0
     @State private var expanded = true
     @State private var trace = ReceiverSpectrumTrace()
+    // SDR activity can redraw this view faster than 100 ms. Preserve the
+    // publisher so those redraws cannot restart its countdown and starve audio.
+    @State private var refreshTimer = Timer.publish(every: 0.1, on: .main, in: .common).autoconnect()
     @Environment(\.openWindow) private var openWindow
 
     private var displayedAudio: KenwoodDeskAudioState {
@@ -170,7 +186,8 @@ struct KenwoodDeskView: View {
         guard let activity = externalActivity.audioActivity else { return KenwoodDeskAudioState() }
         return sharedSignal.activityID == activity.id ? sharedSignal.audio : KenwoodDeskAudioState()
     }
-    private var canTune: Bool { externalActivity == nil && model.listening && model.receiverState?.memoryMode == 0 }
+    private var selectedBand: KenwoodBand { model.busy ? model.listeningBand : KenwoodBand(rawValue: listeningBandRaw) ?? .b }
+    private var canTune: Bool { externalActivity == nil && model.listening }
     private var canChangeMode: Bool { externalActivity == nil && (!model.busy || model.listening) }
     private var modeHelp: String {
         if let activity = externalActivity { return "Stop \(activity.title) in its window before changing the Kenwood mode here." }
@@ -186,7 +203,7 @@ struct KenwoodDeskView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            tuningControls
+            tuningControls.fixedSize(horizontal: false, vertical: true)
             if let activity = externalActivity, activity.audioActivity == nil {
                 HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading, spacing: 16) {
@@ -220,17 +237,21 @@ struct KenwoodDeskView: View {
                 GeometryReader { geometry in
                     if geometry.size.width >= 820 {
                         HStack(alignment: .top, spacing: 12) {
-                            signalDisplays()
+                            signalDisplays(compact: geometry.size.height < 180)
                             receiverControls.frame(width: 255)
                         }
                     } else {
                         VStack(spacing: 8) {
                             signalDisplays(compact: true)
-                            receiverControls.frame(height: 126)
+                            receiverControls.frame(height: min(126, max(0, geometry.size.height * 0.4)))
                         }
                     }
                 }
-            } else if expanded { signalDisplays() }
+            } else if expanded {
+                GeometryReader { geometry in
+                    signalDisplays(compact: geometry.size.height < 180)
+                }
+            }
             else { Spacer(minLength: 0) }
             }
         }
@@ -238,7 +259,13 @@ struct KenwoodDeskView: View {
             refresh()
             if portID.isEmpty || audioID.isEmpty { signalControlsExpanded = true }
             if let state = model.receiverState { updateTuning(state) }
+            else if !selectedBand.listeningModes.contains(mode) { mode = .fm }
             refreshDisplay()
+        }
+        .onChange(of: listeningBandRaw) { _, _ in
+            guard !model.busy else { return }
+            frequency = "146.520000"; mode = .fm; frequencyEdited = false; modeEdited = false
+            rows = []; trace = ReceiverSpectrumTrace(); lastFrames = 0
         }
         .onChange(of: model.receiverState?.frequency) { _, _ in
             if let state = model.receiverState { frequency = KenwoodSetupDraft.mhz(state.frequency); frequencyEdited = false }
@@ -252,7 +279,7 @@ struct KenwoodDeskView: View {
         }
         .onChange(of: sharedSignal.audio.frames) { _, _ in refreshDisplay() }
         .onChange(of: smoothing) { _, _ in trace = ReceiverSpectrumTrace() }
-        .onReceive(Timer.publish(every: 0.1, on: .main, in: .common).autoconnect()) { _ in
+        .onReceive(refreshTimer) { _ in
             model.refreshAudio()
             refreshDisplay()
         }
@@ -271,10 +298,10 @@ struct KenwoodDeskView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .bottom, spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(externalActivity?.packetActivity?.lastReadFrequency != nil ? "FREQUENCY · LAST READ" : "FREQUENCY")
+                    Text(externalActivity?.packetActivity?.packetConnection != nil ? "FREQUENCY · VERIFIED AT START" : externalActivity?.packetActivity?.lastReadFrequency != nil ? "FREQUENCY · LAST READ" : externalActivity == nil && !model.listening ? "FREQUENCY · DRAFT" : "FREQUENCY")
                         .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     TextField("Frequency in MHz", text: Binding(
-                        get: { externalActivity.map { ($0.audioActivity?.frequency ?? $0.packetActivity?.lastReadFrequency?.hertz).map(KenwoodSetupDraft.mhz) ?? "—" } ?? frequency },
+                        get: { externalActivity.map { ($0.audioActivity?.frequency ?? $0.packetActivity?.packetConnection?.frequency ?? $0.packetActivity?.lastReadFrequency?.hertz).map(KenwoodSetupDraft.mhz) ?? "—" } ?? frequency },
                         set: { frequency = $0; frequencyEdited = true }))
                         .disabled(externalActivity != nil)
                         .font(.system(size: 32, weight: .medium, design: .monospaced))
@@ -297,8 +324,8 @@ struct KenwoodDeskView: View {
                         let pendingTuning = frequencyEdited || modeEdited
                         let frequency = frequency, mode = mode
                         Task {
-                            if pendingTuning { await model.start(portID: portID, audioID: audioID, frequency: frequency, mode: mode) }
-                            else { await model.start(portID: portID, audioID: audioID) }
+                            if pendingTuning { await model.start(portID: portID, audioID: audioID, frequency: frequency, mode: mode, listeningBand: selectedBand) }
+                            else { await model.start(portID: portID, audioID: audioID, listeningBand: selectedBand) }
                         }
                     }
                 }
@@ -316,7 +343,7 @@ struct KenwoodDeskView: View {
                     if model.listening { model.changeMode(selected) }
                     else { modeEdited = true }
                 })) {
-                    ForEach(KenwoodReceiveMode.allCases) { Text($0.label).tag($0) }
+                    ForEach((externalActivity != nil ? KenwoodBand.b : selectedBand).listeningModes) { Text($0.label).tag($0) }
                 }.frame(width: 248).disabled(!canChangeMode).help(modeHelp)
                 }
                 Spacer()
@@ -335,17 +362,23 @@ struct KenwoodDeskView: View {
                      ? "\(activity.title) · \(activity.phase). USB \(activity.audioActivity?.output.label ?? "AF") shared from \(activity.title); tuning and playback stay in that window."
                      : "\(activity.title) · \(activity.phase). Manage this connection in its own window; stop it there before tuning here.")
                     .font(.caption).foregroundStyle(.secondary)
-                if let readback = activity.packetActivity?.lastReadFrequency {
+                if let connection = activity.packetActivity?.packetConnection {
+                    APRSPacketConnectionView(connection: connection)
+                } else if let readback = activity.packetActivity?.lastReadFrequency {
                     Text("\(readback.bandLabel) frequency · Last read \(readback.readAt.formatted(date: .abbreviated, time: .standard)); not monitored live.")
                         .font(.caption).foregroundStyle(.secondary)
                 } else if activity.audioActivity == nil {
                     Text("Tuned frequency is not reported by this connection.").font(.caption).foregroundStyle(.secondary)
                 }
             } else if let state = model.receiverState {
-                Text("Band B · Read-back: \(KenwoodSetupDraft.mhz(state.frequency)) MHz · \(KenwoodReceiveMode(rawValue: state.mode)?.label ?? "Radio mode \(state.mode)")\(state.memoryMode == 0 ? "" : " · Select VFO in Signal Controls to tune")")
+                Text("\(state.band.label) · Read-back: \(KenwoodSetupDraft.mhz(state.frequency)) MHz · \(KenwoodReceiveMode(rawValue: state.mode)?.label ?? "Radio mode \(state.mode)")\(state.memoryMode == 0 ? "" : " · Tune switches to VFO; saved channels stay intact")")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
-                Text("Choose a frequency or mode before Start to tune on connection. With no edits, Start reads the radio’s current tuning.")
+                Text("\(selectedBand.label): with no edits, Start reads this band’s current tuning. Explicit Tune or edited Start switches Call/memory to VFO without editing saved channels; Stop restores the previous setup.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if externalActivity == nil, selectedBand == .a {
+                Text("Band A: FM/NFM in supported VHF/UHF ranges. Stop and choose Band B for HF, broadcast radio, aviation AM, SSB/CW or incompatible pins.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if externalActivity == nil, model.problem { Text(model.status).font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
@@ -367,6 +400,7 @@ struct KenwoodDeskView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Receiver").font(.headline)
+                KenwoodBandStatusView(portID: externalActivity?.portID ?? portID)
                 if let activity = externalActivity {
                     LabeledContent("USB radio", value: ports.first(where: { $0.id == activity.portID })?.name ?? "Kenwood TH-D74")
                     LabeledContent("Activity", value: activity.title)
@@ -387,7 +421,7 @@ struct KenwoodDeskView: View {
                 }
                 Button("Refresh", action: refresh).disabled(model.busy || externalActivity != nil)
                 if externalActivity == nil || externalActivity?.audioActivity != nil {
-                Text("Band B · single-band \(externalActivity?.audioActivity?.output.label ?? "AF")").foregroundStyle(.secondary)
+                Text("\((externalActivity != nil ? KenwoodBand.b : selectedBand).label) · single-band \(externalActivity?.audioActivity?.output.label ?? "AF")").foregroundStyle(.secondary)
                 if let activity = externalActivity, activity.audioActivity != nil {
                     Text("\(activity.title) owns this receiver. Its live USB \(activity.audioActivity?.output.label ?? "AF") signal is displayed here.")
                         .font(.caption).foregroundStyle(.secondary)
