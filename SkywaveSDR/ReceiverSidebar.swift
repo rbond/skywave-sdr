@@ -45,6 +45,7 @@ struct ReceiverSidebar: View, Equatable {
                 }
 
                 sidebarSection("Positioning") {
+                    shortcut("Sat Pass Planner", icon: "satellite", window: "satellite-planner")
                     shortcut("Live Aircraft Map", icon: "airplane", window: "aircraft-map")
                     shortcut("ACARS Inbox", icon: "envelope", window: "acars-inbox")
                     shortcut("Live Ship Map", icon: "sailboat", window: "ais-map")
@@ -148,7 +149,20 @@ struct ReceiverSidebar: View, Equatable {
 
     private func shortcut(_ title: String, icon: String, window: String) -> some View {
         Button { openWindow(id: window) } label: {
-            Label(title, systemImage: icon)
+            Group {
+                if icon == "satellite" {
+                    Label {
+                        Text(title)
+                    } icon: {
+                        Image("SatelliteIcon")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 16, height: 16)
+                    }
+                }
+                else { Label(title, systemImage: icon) }
+            }
+                .labelStyle(.titleAndIcon)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
         }

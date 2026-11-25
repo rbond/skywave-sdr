@@ -27,10 +27,15 @@ final class RemoteClient: ObservableObject {
     @Published private(set) var listening = false
     @Published private(set) var spectrumSupported = false
     @Published private(set) var audioDiagnostics = ""
+    private let satelliteStore: SatellitePlannerStore
     let spectrum = RemoteSpectrumModel()
     let aprs = RemoteAPRSModel()
     let digital = RemoteDigitalModel()
     @Published private(set) var digitalSupported = false
+    @Published private(set) var satelliteSupported = false
+    @Published private(set) var satelliteDownloading = false
+    private var satelliteTransfer: SatelliteTransfer?
+    private var satelliteTimeout: Task<Void, Never>?
     private var digitalVisible = false
     private var digitalTimeout: Task<Void, Never>?
     private var lastDigitalFrame = Date.distantPast
@@ -55,6 +60,7 @@ final class RemoteClient: ObservableObject {
     private var pendingKey: String?
     private var observers: Set<AnyCancellable> = []
     private var foreground = true
+    private var discoveryRequested = false
     let liveActivity = RemoteLiveActivity()
     @Published var showLiveActivity = UserDefaults.standard.object(forKey: "showRadioLiveActivity") as? Bool ?? true {
         didSet {
@@ -63,7 +69,8 @@ final class RemoteClient: ObservableObject {
         }
     }
 
-    init() {
+    init(satelliteStore: SatellitePlannerStore? = nil) {
+        self.satelliteStore = satelliteStore ?? .shared
         RemoteActivityActions.pause = { [weak self] sessionID in
             guard let self, self.liveActivity.sessionID?.uuidString == sessionID else { return }
             self.setListening(false)
@@ -87,10 +94,12 @@ final class RemoteClient: ObservableObject {
             }.store(in: &observers)
     }
 
-    func activate() {
+    func activate(startDiscovery: Bool = true) {
         foreground = true
         refreshLiveActivity()
         updateDisplaySubscriptions()
+        if startDiscovery { discoveryRequested = true }
+        guard discoveryRequested || resumeMac != nil else { return }
         guard browser == nil else { return }
         let parameters = NWParameters.tcp
         parameters.prohibitedInterfaceTypes = [.cellular]
@@ -158,7 +167,7 @@ final class RemoteClient: ObservableObject {
             peer.onReady = { [weak peer] in
                 let label = (UserDefaults.standard.string(forKey: "remotePhoneName") ?? UIDevice.current.name).trimmingCharacters(in: .whitespacesAndNewlines)
                 peer?.send(.hello(version: SkywaveRemote.version, name: label.isEmpty ? "iPhone" : String(label.prefix(80)),
-                    capabilities: [SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.aprsControlCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability]))
+                    capabilities: [SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.aprsControlCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability, SkywaveRemote.satelliteCapability, SkywaveRemote.satelliteLocationsCapability]))
             }
             peer.setAudioReceiver { [playback] chunk in playback.receive(chunk) }
             peer.onMessage = { [weak self] message in self?.receive(message) }
@@ -188,6 +197,9 @@ final class RemoteClient: ObservableObject {
     }
 
     func disconnect() {
+        if satelliteDownloading { satelliteStore.message = "Download interrupted. Previously saved passes are still available offline." }
+        satelliteSupported = false; satelliteDownloading = false; satelliteTransfer = nil
+        satelliteTimeout?.cancel(); satelliteTimeout = nil
         timer?.cancel(); timer = nil
         setListening(false)
         connection?.onClose = nil
@@ -209,6 +221,26 @@ final class RemoteClient: ObservableObject {
         if selectedMac?.id == mac.id { disconnect() }
         do { try RemotePairing.forget(account: mac.account) }
         catch { problem = error.localizedDescription }
+    }
+
+    func downloadSatellites() {
+        guard connected, satelliteSupported, !satelliteDownloading else { return }
+        satelliteDownloading = true
+        satelliteTransfer = SatelliteTransfer(id: UUID())
+        satelliteStore.message = "Downloading satellite catalog, radio profiles and saved passes from the Mac…"
+        requestNextSatelliteChunk()
+    }
+
+    private func requestNextSatelliteChunk() {
+        guard let transfer = satelliteTransfer else { return }
+        connection?.send(.satelliteCatalogRequest(id: transfer.id, index: transfer.nextIndex))
+        satelliteTimeout?.cancel()
+        satelliteTimeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(30))
+            guard !Task.isCancelled, let self else { return }
+            satelliteTransfer = nil; satelliteDownloading = false
+            satelliteStore.message = "Satellite download timed out. Existing offline passes are unchanged."
+        }
     }
 
     func selectKenwoodListeningBand(_ band: Int) {
@@ -378,6 +410,7 @@ final class RemoteClient: ObservableObject {
             aprsSupported = capabilities?.contains(SkywaveRemote.aprsCapability) == true
             aprsControlSupported = capabilities?.contains(SkywaveRemote.aprsControlCapability) == true
             digitalSupported = capabilities?.contains(SkywaveRemote.digitalCapability) == true
+            satelliteSupported = capabilities?.contains(SkywaveRemote.satelliteCapability) == true
             kenwoodListeningSupported = capabilities?.contains(SkywaveRemote.kenwoodListeningCapability) == true
             dstarListeningSupported = capabilities?.contains(SkywaveRemote.dstarListeningCapability) == true
             receiverSelectionSupported = capabilities?.contains(SkywaveRemote.receiverCapability) == true
@@ -439,6 +472,22 @@ final class RemoteClient: ObservableObject {
             guard result.message.utf8.count <= 2048 else { connection?.close("Invalid Digital Modes command result."); return }
             digital.accept(result)
             if digital.pending == nil { digitalTimeout?.cancel(); digitalTimeout = nil }
+        case .satelliteCatalogChunk(let chunk):
+            guard connected, satelliteSupported, var transfer = satelliteTransfer else { return }
+            do {
+                try transfer.accept(chunk)
+                satelliteStore.message = transfer.progress
+                satelliteTransfer = transfer
+                if transfer.complete {
+                    satelliteTimeout?.cancel(); satelliteTimeout = nil
+                    try satelliteStore.merge(records: transfer.records, profiles: transfer.profiles, saved: transfer.saved, locations: transfer.locations)
+                    satelliteTransfer = nil; satelliteDownloading = false
+                } else { requestNextSatelliteChunk() }
+            } catch {
+                satelliteTimeout?.cancel(); satelliteTimeout = nil
+                satelliteTransfer = nil; satelliteDownloading = false
+                satelliteStore.message = error.localizedDescription
+            }
         case .failure(let reason): problem = reason
         case .aprs(let state):
             guard connected, foreground, aprsVisible, aprsSupported else { return }

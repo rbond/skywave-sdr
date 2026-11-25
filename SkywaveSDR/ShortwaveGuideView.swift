@@ -10,6 +10,10 @@ struct ShortwaveGuideView: View {
     @State private var search = ""
     @State private var scope = Scope.onAir
 
+    private static let utcClockFormat = Date.ISO8601FormatStyle(timeZone: TimeZone(secondsFromGMT: 0)!)
+        .time(includingFractionalSeconds: false)
+        .timeSeparator(.colon)
+
     private enum Scope: String, CaseIterable {
         case onAir = "On Air Now"
         case tuned = "Tuned Frequency"
@@ -100,6 +104,13 @@ struct ShortwaveGuideView: View {
                 Spacer()
                 if scope == .tuned, let tuned {
                     Text(String(format: "Tuned %.3f kHz", Double(tuned) / 1_000)).monospacedDigit()
+                }
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    Text("\(context.date.formatted(Self.utcClockFormat)) UTC")
+                        .monospacedDigit()
+                        .fixedSize()
+                        .accessibilityLabel("Current UTC time: \(context.date.formatted(Self.utcClockFormat))")
+                        .help("Current UTC time from your Mac’s clock.")
                 }
             }
             .font(.callout)

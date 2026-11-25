@@ -9,6 +9,9 @@ import Network
     var messages: [RemoteMessage] = []
     var connections = 0
     var disconnects = 0
+    var satelliteLibrary: SatelliteLibrary?
+    var satelliteLocationsSupported = false
+    var dropSatelliteRequests = false
     var timer: Task<Void, Never>?
     var status = RemoteRadioStatus(receiver: "Test SDR", detail: "Receiving", running: true, receiving: true,
         canControl: true, frequency: 94_900_000, mode: "Broadcast FM", minimumFrequency: 100_000,
@@ -41,8 +44,12 @@ import Network
             if case .hello = message {
                 handshaken.insert(peer.id)
                 peer.send(.hello(version: SkywaveRemote.version, name: name, capabilities:
-                    [SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability]))
+                    [SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability] + (satelliteLibrary == nil ? [] : [SkywaveRemote.satelliteCapability] + (satelliteLocationsSupported ? [SkywaveRemote.satelliteLocationsCapability] : []))))
                 peer.send(.status(status))
+            } else if case .satelliteCatalogRequest(let id, let index) = message,
+                      let satelliteLibrary, !dropSatelliteRequests {
+                let chunks = SatelliteTransfer.chunks(id: id, library: satelliteLibrary, includeLocations: satelliteLocationsSupported)
+                if chunks.indices.contains(index) { peer.send(.satelliteCatalogChunk(chunks[index])) }
             }
         }
         peer.onClose = { [weak self] _ in self?.disconnects += 1; self?.peers.removeValue(forKey: peer.id) }
@@ -97,7 +104,10 @@ import Network
 
     static func main() async throws {
         checkPacketReview()
-        let key = try RemotePairing.newKey(), server = try TestMac(key: key), client = RemoteClient()
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("Skywave-remote-satellite-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let satelliteStore = SatellitePlannerStore(directory: directory)
+        let key = try RemotePairing.newKey(), server = try TestMac(key: key), client = RemoteClient(satelliteStore: satelliteStore)
         let oldPreference = UserDefaults.standard.object(forKey: "showRadioLiveActivity")
         client.showLiveActivity = true
         var mac: RemoteMac?
@@ -106,6 +116,9 @@ import Network
             if let oldPreference { UserDefaults.standard.set(oldPreference, forKey: "showRadioLiveActivity") }
             else { UserDefaults.standard.removeObject(forKey: "showRadioLiveActivity") }
         }
+        client.activate(startDiscovery: false)
+        try await Task.sleep(for: .milliseconds(200))
+        precondition(client.macs.isEmpty && !client.connected, "Offline app startup should not start discovery")
         client.activate()
         try await wait("Bonjour discovery") { client.macs.contains { $0.name == server.name } }
         mac = client.macs.first { $0.name == server.name }!
@@ -121,6 +134,9 @@ import Network
             throw error
         }
         precondition(client.kenwoodListeningSupported)
+        precondition(!client.satelliteSupported, "Old Mac compatibility")
+        client.downloadSatellites()
+        precondition(!client.satelliteDownloading, "Old Mac must not receive new satellite messages")
         precondition(client.radio?.pinFilter == nil)
         server.status.pinFilter = RemotePinFilter(total: 4, compatible: 0, context: "Kenwood Band A")
         try await wait("compatible pin count") { client.radio?.pinFilter?.hidden == 4 }
@@ -239,5 +255,54 @@ import Network
         try await Task.sleep(for: .milliseconds(400))
         precondition(!client.connected && !client.listening)
         print("PASS: explicit Disconnect cancels automatic reconnection")
+
+        let elements = SatelliteElements(line1: "1 00005U 58002B   00179.78495062  .00000023  00000-0  28098-4 0  4753",
+                                         line2: "2 00005  34.2682 348.7242 1859667 331.7664  19.3264 10.82419157413667")
+        let observer = SatelliteObserver(name: "Offline field site", latitude: 37.5, longitude: -77.5)
+        let record = SatelliteRecord(id: 5, name: "Test satellite", category: "Amateur", elements: elements,
+            downlinks: [.init(id: "FM", name: "Test FM", frequencyHz: 435000000, mode: "FM", source: "Test", reportedStatus: "Test")], source: "Test", fetchedAt: elements.epoch!)
+        let pass = try SatellitePrediction(record: record, observer: observer).passes(satelliteID: 5, from: elements.epoch!, days: 1).first!
+        var library = SatelliteLibrary(); library.catalog = [record]; library.observer = observer
+        // Exercise >40 ordered chunks over the production transport, not just a tiny fixture.
+        func withCatalogID(_ line: String, id: Int) -> String {
+            var bytes = Array(line.utf8)
+            bytes.replaceSubrange(2..<7, with: Array(String(format: "%05d", id).utf8))
+            let sum = bytes.prefix(68).reduce(0) { $0 + ((48...57).contains($1) ? Int($1 - 48) : $1 == 45 ? 1 : 0) }
+            bytes[68] = UInt8(48 + sum % 10)
+            return String(decoding: bytes, as: UTF8.self)
+        }
+        library.catalog += (100..<300).map { id in
+            var copy = record; copy.id = id; copy.name = "Fixture \(id)"
+            copy.elements = .init(line1: withCatalogID(elements.line1, id: id), line2: withCatalogID(elements.line2, id: id))
+            return copy
+        }
+        library.saved = [.init(satellite: record, observer: observer, minimumElevation: 10, pass: pass)]
+        let namedSite = SatelliteSavedLocation(observer: .init(name: "Stoney Point", latitude: 30.6, longitude: -90.9, altitudeMeters: 26, timeZoneIdentifier: "America/Chicago"))
+        library.locations = [namedSite]
+        server.satelliteLibrary = library
+        client.connect(to: mac!, key: "")
+        try await wait("satellite capability") { client.connected && client.satelliteSupported }
+        server.messages = []
+        client.downloadSatellites()
+        try await wait("offline pass download") { !client.satelliteDownloading && satelliteStore.library.saved.count == 1 }
+        precondition(satelliteStore.library.catalog.count == 201)
+        precondition(satelliteStore.library.savedLocations.isEmpty, "Older Mac satellite capability still downloads passes without location frames")
+        client.disconnect()
+        server.satelliteLocationsSupported = true
+        client.connect(to: mac!, key: "")
+        try await wait("new satellite capability") { client.connected && client.satelliteSupported }
+        client.downloadSatellites()
+        try await wait("named location download") { !client.satelliteDownloading && satelliteStore.library.savedLocations == [namedSite] }
+        precondition(satelliteStore.library.observer == nil, "Download does not choose a planning site on the phone")
+        let durable = try Data(contentsOf: satelliteStore.fileURL)
+        precondition(SatellitePlannerStore(directory: directory).library.saved[0].pass.track == pass.track)
+        precondition(!server.messages.contains { switch $0 { case .tune, .stop, .selectReceiver, .listen(true): true; default: false } })
+        server.dropSatelliteRequests = true
+        client.downloadSatellites(); precondition(client.satelliteDownloading)
+        client.disconnect()
+        precondition(!client.satelliteDownloading && !client.satelliteSupported)
+        let afterInterruption = try Data(contentsOf: satelliteStore.fileURL)
+        precondition(afterInterruption == durable)
+        print("PASS: offline startup, legacy capability compatibility, production TLS satellite download, negotiated named locations, cold reopen and interrupted transfer preserve passes without touching receivers")
     }
 }

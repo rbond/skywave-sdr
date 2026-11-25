@@ -134,6 +134,15 @@ private struct RadioSoftwareGroup: Identifiable {
                       "https://www.boost.org/")
             ]),
             Self(name: "Weather, aviation, and navigation", entries: [
+                .init("SatelliteKit", "Satellite Pass Planner · iPhone offline satellite passes and Doppler worksheets",
+                      "Supplies the shared SGP4/SDP4 orbit propagation engine and approximate solar direction. Skywave calculates observer-relative pass times, antenna bearings, downlink Doppler, Earth-shadow illumination and geometric visual-viewing opportunities on both Mac and iPhone, including offline recalculation from downloaded orbital elements. MIT-licensed sources are pinned locally; no radio is controlled by the planner.",
+                      "https://github.com/gavineadie/SatelliteKit"),
+                .init("SatNOGS DB and AMSAT status", "Satellite Pass Planner · iPhone offline satellite catalog",
+                      "SatNOGS supplies orbital elements and transmitter frequencies/modes; AMSAT supplies amateur satellite identities, searchable alternate names and timestamped community operating reports. NORAD-based catalog matching includes established amateur satellites even when their SatNOGS transmitter service is Unknown. Downloaded records retain source and freshness information and do not establish reception at the observer's location.",
+                      "https://db.satnogs.org/"),
+                .init("Natural Earth", "Satellite Pass Planner · iPhone offline ground-track maps",
+                      "Public-domain 1:110m land outlines provide an offline map background without downloaded Apple map tiles.",
+                      "https://www.naturalearthdata.com/"),
                 .init("SatDump", "GOES Satellite Weather",
                       "Processes the GOES HRIT/EMWIN broadcast into weather imagery and other satellite products.",
                       "https://www.satdump.org/"),

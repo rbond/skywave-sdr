@@ -43,6 +43,10 @@ final class IPhoneRemoteServer: ObservableObject {
         var lastMessage = Date()
         var commandWindow = Date()
         var commandCount = 0
+        var satelliteCapable = false
+        var satelliteLocationsCapable = false
+        var satelliteTransfer: [SatelliteCatalogChunk]?
+        var nextSatelliteChunk = 0
     }
 
     init(session: RadioSession) { self.session = session; receivers = IPhoneReceiverRouter(session: session) }
@@ -151,7 +155,14 @@ final class IPhoneRemoteServer: ObservableObject {
         guard var peer = peers[id] else { return }
         let now = Date()
         if now.timeIntervalSince(peer.commandWindow) > 1 { peer.commandWindow = now; peer.commandCount = 0 }
-        peer.commandCount += 1
+        // A download is a pull of bounded ordered chunks, not a burst of radio commands.
+        // Exempt only the exact expected continuation of an existing frozen snapshot.
+        let continuingSatelliteDownload: Bool
+        if case .satelliteCatalogRequest(let request, let index) = message {
+            continuingSatelliteDownload = peer.satelliteCapable && index > 0 && index == peer.nextSatelliteChunk
+                && peer.satelliteTransfer?.first?.requestID == request
+        } else { continuingSatelliteDownload = false }
+        if !continuingSatelliteDownload { peer.commandCount += 1 }
         guard peer.commandCount <= 40 else { peer.connection.close("Too many remote commands."); return }
         peer.lastMessage = now
         if peer.name == nil {
@@ -161,6 +172,8 @@ final class IPhoneRemoteServer: ObservableObject {
             let label = name.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
             peer.name = label.isEmpty ? "iPhone" : String(label.prefix(80))
             peer.digitalCapable = capabilities?.contains(SkywaveRemote.digitalCapability) == true
+            peer.satelliteCapable = capabilities?.contains(SkywaveRemote.satelliteCapability) == true
+            peer.satelliteLocationsCapable = capabilities?.contains(SkywaveRemote.satelliteLocationsCapability) == true
             peer.kenwoodListeningCapable = capabilities?.contains(SkywaveRemote.kenwoodListeningCapability) == true
             peer.dstarListeningCapable = capabilities?.contains(SkywaveRemote.receiverCapability) == true
                 && capabilities?.contains(SkywaveRemote.dstarListeningCapability) == true
@@ -171,7 +184,7 @@ final class IPhoneRemoteServer: ObservableObject {
             peer.aprsControlCapable = capabilities?.contains(SkywaveRemote.aprsControlCapability) == true
             peers[id] = peer
             peer.connection.send(.hello(version: SkywaveRemote.version, name: Host.current().localizedName ?? "Skywave Mac",
-                capabilities: [SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.aprsControlCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability]))
+                capabilities: [SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.aprsControlCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability, SkywaveRemote.satelliteCapability, SkywaveRemote.satelliteLocationsCapability]))
             peer.connection.send(.status(radioStatus(peer)))
             updatePhones()
             updateAudioTap()
@@ -179,6 +192,17 @@ final class IPhoneRemoteServer: ObservableObject {
         }
         peers[id] = peer
         switch message {
+        case .satelliteCatalogRequest(let request, let index):
+            guard peer.satelliteCapable, (0..<2048).contains(index) else { return }
+            if index == 0 {
+                peers[id]?.satelliteTransfer = SatelliteTransfer.chunks(id: request, library: SatellitePlannerStore.shared.library, includeLocations: peer.satelliteLocationsCapable)
+                peers[id]?.nextSatelliteChunk = 0
+            }
+            guard let chunks = peers[id]?.satelliteTransfer, chunks.indices.contains(index),
+                  index == peers[id]?.nextSatelliteChunk, chunks[index].requestID == request else { return }
+            peer.connection.send(.satelliteCatalogChunk(chunks[index]))
+            peers[id]?.nextSatelliteChunk = index + 1
+            if index + 1 == chunks.count { peers[id]?.satelliteTransfer = nil }
         case .ping: break
         case .watchDigital(let enabled):
             guard peer.digitalCapable else { return }

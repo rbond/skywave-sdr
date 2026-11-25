@@ -118,6 +118,8 @@ struct SkywaveApp: App {
         Window("GNSS Lab", id: "gps-lab") { GPSSignalLabView(session: session) }
             .defaultSize(width: 1000, height: 740)
             .windowResizability(.contentMinSize)
+        Window("Satellite Pass Planner", id: "satellite-planner") { SatellitePlannerView(store: .shared) }
+            .defaultSize(width: 1150, height: 850)
         Window("Channel Activity Calendar", id: "activity-calendar") { ChannelActivityCalendarView(session: session) }
             .defaultSize(width: 1030, height: 710)
         Window("Scan My Pins", id: "scan-pins") { PinnedScanView(session: session) }.defaultSize(width: 660, height: 540)

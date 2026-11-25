@@ -1,0 +1,35 @@
+import SwiftUI
+
+extension SatelliteIllumination {
+    var color: Color {
+        switch self { case .sunlit: .yellow; case .penumbra: .orange; case .eclipsed: .purple }
+    }
+    var symbol: String {
+        switch self { case .sunlit: "sun.max.fill"; case .penumbra: "sun.haze.fill"; case .eclipsed: "moon.fill" }
+    }
+}
+
+struct SatelliteVisibilityIndicator: View {
+    let visibility: SatelliteVisibility
+    let minimumElevation: Double
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Label("Sunlight: \(visibility.illumination.rawValue)", systemImage: visibility.illumination.symbol)
+                .font(.headline).foregroundStyle(visibility.illumination.color)
+            Label(visibility.aboveHorizon ? "Above your horizon" : "Below your horizon",
+                  systemImage: visibility.aboveHorizon ? "arrow.up.right" : "arrow.down.right")
+            if visibility.aboveHorizon && visibility.elevation < minimumElevation {
+                Text("Below your \(Int(minimumElevation))° pass cutoff").font(.caption).foregroundStyle(.secondary)
+            }
+            Label("Visual spotting: \(visibility.visualDescription)", systemImage: "eye")
+            Text("Sun elevation at your location: \(visibility.sunElevation.formatted(.number.precision(.fractionLength(1))))°")
+                .font(.caption).foregroundStyle(.secondary)
+            Text("Approximate geometric prediction. Brightness, clouds and obstructions are not modeled; sunlight does not establish whether a radio transmitter is operating.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(visibility.illumination.color.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+    }
+}

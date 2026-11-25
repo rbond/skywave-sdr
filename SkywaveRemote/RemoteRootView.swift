@@ -3,14 +3,19 @@ import UIKit
 
 struct RemoteRootView: View {
     @ObservedObject var client: RemoteClient
-    @State private var tab = 1
+    @AppStorage("remoteSelectedTab") private var tab = 5
     @State private var showingConnection = false
-    @State private var presentedConnection = false
     @State private var pairingMac: RemoteMac?
     @State private var pairingKey = ""
     @AppStorage("remotePhoneName") private var phoneName = UIDevice.current.name
     var body: some View {
         TabView(selection: $tab) {
+            screen("Satellites") {
+                SatellitePlannerView(store: .shared, macConnected: client.connected,
+                    canDownload: client.satelliteSupported, downloading: client.satelliteDownloading,
+                    download: client.downloadSatellites)
+            }
+                .tabItem { Label("Satellites", image: "SatelliteIcon") }.tag(5)
             screen("Radio") { RemoteRadioView(client: client) }
                 .tabItem { Label("Radio", systemImage: "antenna.radiowaves.left.and.right") }.tag(1)
             screen("Spectrum") { RemoteSpectrumView(client: client) }
@@ -26,12 +31,7 @@ struct RemoteRootView: View {
                 tab = 1; showingConnection = false
             }
         }
-        .onAppear {
-            if !presentedConnection {
-                presentedConnection = true
-                showingConnection = !client.connected
-            }
-        }
+        .onChange(of: showingConnection) { _, showing in if showing { client.activate() } }
         .onChange(of: client.connected) { _, connected in
             if connected { showingConnection = false; pairingMac = nil }
         }
@@ -121,7 +121,7 @@ struct RemoteRootView: View {
                 }
             }
             Section {
-                Text("The Mac runs the radios. Your iPhone provides tuning, pinned stations and live audio through its speaker or AirPods. Live audio continues when you lock the phone or switch apps. Keep the Mac awake and connected; displays refresh when you return.")
+                Text("Satellite planning and saved passes work without a Mac. Connect to download the satellite catalog and Mac-saved passes. Live radio controls and audio require the Mac to stay awake and connected. Live audio continues when you lock the phone or switch apps.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }

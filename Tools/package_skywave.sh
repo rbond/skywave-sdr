@@ -3,6 +3,7 @@ set -euo pipefail
 
 usage() {
     echo "Usage: $0 [--both|--with-atsc|--without-atsc] [version] [build-number]"
+    echo "Developer ID signing is required. Notarization uses Xcode or SKYWAVE_NOTARY_PROFILE."
 }
 variant="${1:---both}"
 case "$variant" in
@@ -11,17 +12,34 @@ case "$variant" in
     *) usage >&2; exit 2 ;;
 esac
 version="${2:-0.6.0}"
-build="${3:-54}"
+build="${3:-56}"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build" =~ ^[0-9]+$ && $# -le 3 ]] || { usage >&2; exit 2; }
+skip_notarization="${SKYWAVE_SKIP_NOTARIZATION:-0}"
+[[ "$skip_notarization" == 0 || "$skip_notarization" == 1 ]] || { echo "SKYWAVE_SKIP_NOTARIZATION must be 0 or 1." >&2; exit 2; }
+if [[ "$skip_notarization" == 1 && "$variant" != --without-atsc ]]; then
+    echo "Skipping notarization is supported only with --without-atsc." >&2; exit 2
+fi
+if [[ "$skip_notarization" == 1 && -n "${SKYWAVE_NOTARIZED_APP:-}" ]]; then
+    echo "Do not combine notarized-app repackaging with skipped notarization." >&2; exit 2
+fi
 root="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$root"
 source_commit="$(git rev-parse HEAD)"
 work="$root/.build/installer-current"
-output="$root/.build/releases"
+output="$root/.build/releases/$version-build-$build"
+signing_identity="${SKYWAVE_SIGNING_IDENTITY:-Developer ID Application: Robert Bond (44R8K53EEV)}"
+signing_team="${SKYWAVE_SIGNING_TEAM:-44R8K53EEV}"
 source_tools="${SKYWAVE_DECODER_TOOLS:-$root/.build/m2-package/image/Skywave SDR.app/Contents/Resources/DecoderTools}"
 wsjtx="${SKYWAVE_WSJTX_APP:-$root/.build/tools/wsjt-x/wsjtx.app}"
+samples="${SKYWAVE_WSJTX_SAMPLES:-$root/.build/tools/wsjt-x/source/samples}"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 mkdir -p "$work" "$output"
+for sample in FT8/210703_133430.wav FT4/000000_000002.wav WSPR/150426_0918.wav; do
+    if [[ ! -s "$samples/$sample" ]]; then
+        echo "Set SKYWAVE_WSJTX_SAMPLES to the WSJT-X source samples directory (missing $sample)." >&2
+        exit 1
+    fi
+done
 if [[ ! -d "$source_tools" || ! -x "$wsjtx/Contents/MacOS/jt9" ]]; then
     echo "Set SKYWAVE_DECODER_TOOLS to the staged DecoderTools folder and SKYWAVE_WSJTX_APP to WSJT-X.app." >&2
     exit 1
@@ -38,7 +56,12 @@ if [[ ! -x "$acars_tools/bin/acarsdec" || ! -s "$acars_tools/source/acarsdec.tar
     exit 1
 fi
 stage="$(mktemp -d "$work/stage.XXXXXX")"
-trap 'rm -rf -- "$stage"' EXIT
+cleanup() {
+    local result=$?
+    if [[ "$result" == 0 ]]; then rm -rf -- "$stage";
+    else printf 'Packaging stopped; staged files retained at %s\n' "$stage" >&2; fi
+}
+trap cleanup EXIT
 
 # Keep jt9 and its linked libraries. The WSJT-X GUI and its plug-ins are unnecessary for receive decoding.
 python3 - "$wsjtx/Contents" "$stage/jt9-arm64" <<'PY'
@@ -85,6 +108,15 @@ package() {
     local image="$stage/$edition" app plist tools helper dmg
     local compile_condition=""
     if [[ "$edition" == without-ATSC ]]; then compile_condition="SKYWAVE_WITHOUT_ATSC"; fi
+    if [[ -n "${SKYWAVE_NOTARIZED_APP:-}" ]]; then
+        [[ "$variant" != --both ]] || { echo "Repackage a notarized app with one explicit edition." >&2; return 1; }
+        mkdir "$image"
+        app="$image/Skywave SDR.app"
+        ditto "$SKYWAVE_NOTARIZED_APP" "$app"
+        plist="$app/Contents/Info.plist"
+        tools="$app/Contents/Resources/DecoderTools"
+        dmg="$stage/$label.dmg"
+    else
     if [[ "${SKYWAVE_REUSE_BUILD:-0}" != 1 ]]; then
         if ! xcodebuild -project SkywaveSDR.xcodeproj -scheme SkywaveSDR -configuration Release \
             -destination 'platform=macOS,arch=arm64' -derivedDataPath "$derived" \
@@ -128,7 +160,15 @@ package() {
         /usr/libexec/PlistBuddy -c "Set CFBundleVersion $build" "$plist"
     /usr/libexec/PlistBuddy -c "Add SkywaveSourceCommit string $source_commit" "$plist" 2>/dev/null ||
         /usr/libexec/PlistBuddy -c "Set SkywaveSourceCommit $source_commit" "$plist"
+    fi
+    test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist")" = "$version"
+    test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$plist")" = "$build"
+    test "$(/usr/libexec/PlistBuddy -c 'Print SkywaveSourceCommit' "$plist")" = "$source_commit"
+    if [[ "$edition" == with-ATSC ]]; then test -d "$tools/broadcast-tv";
+    else test ! -e "$tools/broadcast-tv"; fi
     test -f "$app/Contents/Resources/AppIcon.icns"
+    test -f "$app/Contents/Resources/SatelliteOfflineLand.geojson"
+    test -f "$app/Contents/Resources/SatelliteKit-LICENSE.txt"
     test -f "$app/Contents/Frameworks/librtlsdr.0.dylib"
     test ! -e "$app/Contents/Resources/FCCNearby.sqlite"
     test "$(lipo -archs "$app/Contents/MacOS/SkywaveSDR")" = arm64
@@ -137,12 +177,31 @@ package() {
         # framework; catch the post-lock playback abort before shipping an image.
         otool -L "$app/Contents/MacOS/SkywaveSDR" | grep -F '/System/Library/Frameworks/AVKit.framework/' > /dev/null
     fi
-    codesign --force --sign - "$app"
-    codesign --verify --deep --strict "$app"
+    if [[ -n "${SKYWAVE_NOTARIZED_APP:-}" ]]; then
+        xcrun stapler validate "$app"
+        spctl --assess --type execute --verbose=2 "$app"
+    else
+    python3 "$root/Tools/sign_macos.py" "$app" --identity "$signing_identity" \
+        --team "$signing_team" --entitlements "$root/Config/MacRelease.entitlements"
+    python3 "$root/Tools/check_macos_decoders.py" "$app" "$edition" \
+        "$output/decoder-checks-$edition" "$samples"
+    if [[ "$skip_notarization" != 1 ]]; then
+        local notary_args=()
+        if [[ -n "${SKYWAVE_NOTARY_PROFILE:-}" ]]; then notary_args=(--profile "$SKYWAVE_NOTARY_PROFILE"); fi
+        python3 "$root/Tools/notarize_macos.py" "$app" --identity "$signing_identity" \
+            --team "$signing_team" --work "$output/notarization-$edition" ${notary_args[@]+"${notary_args[@]}"}
+    fi
+    fi
+    python3 "$root/Tools/sign_macos.py" "$app" --identity "$signing_identity" \
+        --team "$signing_team" --entitlements "$root/Config/MacRelease.entitlements" --verify-only
 
     ln -s /Applications "$image/Applications"
     cp "$root/Tools/install_skywave.sh" "$image/Install Skywave SDR.command"
     chmod +x "$image/Install Skywave SDR.command"
+    local signature_note="This app is signed with Robert Bond's Developer ID and notarized by Apple."
+    if [[ "$skip_notarization" == 1 ]]; then
+        signature_note="This app is signed with Robert Bond's Developer ID. Apple notarization was skipped for this edition."
+    fi
     cat > "$image/Install Skywave SDR.txt" <<INSTALL
 Skywave SDR $version ($build)
 Apple Silicon · macOS 27.2 · $edition
@@ -150,15 +209,15 @@ Source commit: $source_commit
 
 Drag Skywave SDR.app into Applications, then eject the image.
 Alternatively, run Install Skywave SDR.command from the mounted image.
-If macOS asks for approval after an attempted launch, use
-System Settings → Privacy & Security → Open Anyway for Skywave SDR.
+$signature_note
+macOS may ask you to confirm opening an app downloaded from the Internet.
 
 $receiver
 
 Digital Modes uses the bundled WSJT-X decoding helpers. The Nearby window can
-download FCC data after installation. This personal build is signed locally.
+download FCC data after installation.
 
-iPhone companion: install Skywave Remote 0.1.0 (13) or newer from TestFlight.
+iPhone companion: install Skywave Remote 0.1.0 (16) or newer from TestFlight.
 Open Workspace → iPhone Remote on this Mac and enable remote access after each
 launch. Allow Local Network/incoming connections if prompted, then pair from
 the phone's top-right connection button using this Mac's pairing key. Keep
@@ -169,15 +228,39 @@ For a Kenwood USB connection, select its serial/audio devices on this Mac.
 Audio-input permission is required for Kenwood voice/digital audio; configure
 the APRS port and callsign/path here before using phone APRS/beacons.
 
-This build adds Kenwood Band A/B listening and packet setup, saved operating
-configurations with verified restore, independent Receiver Desk sessions,
-iPhone Kenwood activity and compatible-pin counts, and an RTL-SDR shutdown fix.
-Radio Configurations is on the Mac. Simultaneous Kenwood packet/audio use
-remains deferred. Radtel support awaits firmware/protocol validation.
+Satellite Pass Planner includes offline pass maps, live predicted position,
+receive-Doppler worksheets, sunlight/eclipse indicators and named observing
+locations with automatic or manual site time zones. Refresh Satellite Catalog
+on the Mac, then Download from Mac in the iPhone Satellites tab. Saved locations
+and passes work offline; the ISS 437.800 MHz FM voice repeater is retained.
+
+This build also includes separate D-STAR listening and text/data windows, iPhone
+D-STAR audio, and Kenwood USB-control recovery after a data session. The Mac
+starts D-STAR reception. Restore the radio's USB control settings and acknowledge
+the recovery prompt before returning from D-STAR data to APRS or Receiver Setup.
 INSTALL
     hdiutil create -srcfolder "$image" -volname "Skywave SDR" -fs HFS+ -format UDZO -imagekey zlib-level=6 "$dmg"
     hdiutil verify "$dmg"
+    codesign --force --sign "$signing_identity" --timestamp "$dmg"
+    codesign --verify --strict "$dmg"
+    if [[ "$skip_notarization" != 1 && -n "${SKYWAVE_NOTARY_PROFILE:-}" ]]; then
+        xcrun notarytool submit "$dmg" --keychain-profile "$SKYWAVE_NOTARY_PROFILE" --wait \
+            --output-format json > "$output/notarization-$edition/dmg-submission.json"
+        python3 - "$output/notarization-$edition/dmg-submission.json" <<'PY'
+import json, sys
+result = json.load(open(sys.argv[1]))
+if result.get("status") != "Accepted":
+    raise SystemExit(f"Disk-image notarization failed: {result}")
+PY
+        xcrun stapler staple "$dmg"
+        xcrun stapler validate "$dmg"
+    fi
     mv -f -- "$dmg" "$output/$label.dmg"
+    local latest_dmg
+    latest_dmg="$(mktemp "$root/.build/releases/.$label.XXXXXX")"
+    ditto "$output/$label.dmg" "$latest_dmg"
+    mv -f -- "$latest_dmg" "$root/.build/releases/$label.dmg"
+    printf 'Latest installer: %s\n' "$root/.build/releases/$label.dmg"
     printf 'Installer: %s\n' "$output/$label.dmg"
 }
 

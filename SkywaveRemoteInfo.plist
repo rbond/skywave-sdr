@@ -10,7 +10,7 @@
     <key>UIBackgroundModes</key>
     <array><string>audio</string></array>
     <key>NSLocationWhenInUseUsageDescription</key>
-    <string>Use your iPhone’s position for an APRS beacon you review and send through the Kenwood radio connected to your Mac.</string>
+    <string>Use your iPhone’s position to predict satellite passes and downlink Doppler in the field, or for an APRS beacon you review and send through the Kenwood connected to your Mac.</string>
     <key>ITSAppUsesNonExemptEncryption</key>
     <false/>
     <key>NSLocalNetworkUsageDescription</key>
