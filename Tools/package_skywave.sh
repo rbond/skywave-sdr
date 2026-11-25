@@ -12,7 +12,7 @@ case "$variant" in
     *) usage >&2; exit 2 ;;
 esac
 version="${2:-0.6.0}"
-build="${3:-56}"
+build="${3:-57}"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build" =~ ^[0-9]+$ && $# -le 3 ]] || { usage >&2; exit 2; }
 skip_notarization="${SKYWAVE_SKIP_NOTARIZATION:-0}"
 [[ "$skip_notarization" == 0 || "$skip_notarization" == 1 ]] || { echo "SKYWAVE_SKIP_NOTARIZATION must be 0 or 1." >&2; exit 2; }
@@ -233,6 +233,12 @@ receive-Doppler worksheets, sunlight/eclipse indicators and named observing
 locations with automatic or manual site time zones. Refresh Satellite Catalog
 on the Mac, then Download from Mac in the iPhone Satellites tab. Saved locations
 and passes work offline; the ISS 437.800 MHz FM voice repeater is retained.
+
+Emcom -> AUXFOG Field Guide downloads CISA's June 2016 Version 1.1 PDF for
+offline reading on the Mac. The reader includes search with highlighting,
+contents links, named bookmarks, remembered page, zoom, and PDF import/export.
+Download the guide once before heading offline. Imported editions are labeled
+separately. This Mac-only addition needs no new iPhone build.
 
 This build also includes separate D-STAR listening and text/data windows, iPhone
 D-STAR audio, and Kenwood USB-control recovery after a data session. The Mac

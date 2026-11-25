@@ -133,6 +133,11 @@ private struct RadioSoftwareGroup: Identifiable {
                       "Supplies C++ support libraries used by the packaged jt9 and SatDump tools.",
                       "https://www.boost.org/")
             ]),
+            Self(name: "Emergency communications references", entries: [
+                .init("CISA AUXFOG", "Emcom → AUXFOG Field Guide (Mac)",
+                      "Provides the original Auxiliary Communications Field Operations Guide PDF for explicit download and offline reading, search, contents and page bookmarks. The built-in source is the June 2016 edition; user-imported PDFs are labeled separately. The guide is reference material, not a live frequency feed. PDF display uses Apple’s PDFKit, already used by Skywave’s spectrum charts.",
+                      "https://www.cisa.gov/safecom/eauxfog-mobile-app")
+            ]),
             Self(name: "Weather, aviation, and navigation", entries: [
                 .init("SatelliteKit", "Satellite Pass Planner · iPhone offline satellite passes and Doppler worksheets",
                       "Supplies the shared SGP4/SDP4 orbit propagation engine and approximate solar direction. Skywave calculates observer-relative pass times, antenna bearings, downlink Doppler, Earth-shadow illumination and geometric visual-viewing opportunities on both Mac and iPhone, including offline recalculation from downloaded orbital elements. MIT-licensed sources are pinned locally; no radio is controlled by the planner.",

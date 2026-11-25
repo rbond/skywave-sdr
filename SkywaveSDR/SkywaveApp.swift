@@ -181,6 +181,9 @@ struct SkywaveApp: App {
             .defaultSize(width:760,height:570)
         Window("Emergency Frequencies", id: "emergency-frequencies") { EmergencyFrequenciesView() }
             .defaultSize(width: 940, height: 740)
+        Window("AUXFOG Field Guide", id: "auxfog-guide") { AuxiliaryGuideView(store: .shared) }
+            .defaultSize(width: 1100, height: 850)
+            .windowResizability(.contentMinSize)
         Window("FCC Daily Digest", id: "fcc-news") { RadioNewsView(source: .fcc) }
             .defaultSize(width: 700, height: 660)
         Window("ARRL News", id: "arrl-news") { RadioNewsView(source: .arrl) }

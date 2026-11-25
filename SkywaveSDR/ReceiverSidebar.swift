@@ -99,6 +99,7 @@ struct ReceiverSidebar: View, Equatable {
 
                 sidebarSection("Emcom") {
                     shortcut("Emergency Frequencies", icon: "cross.case", window: "emergency-frequencies")
+                    shortcut("AUXFOG Field Guide", icon: "book.closed", window: "auxfog-guide")
                 }
 
                 sidebarSection("FCC and Radio News") {
