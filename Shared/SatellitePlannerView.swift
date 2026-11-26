@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 struct SatellitePlannerView: View {
     @ObservedObject var store: SatellitePlannerStore
+    @ObservedObject private var passAlerts = SatellitePassAlerts.shared
     var macConnected = false
     var canDownload = false
     var downloading = false
@@ -17,6 +18,10 @@ struct SatellitePlannerView: View {
     @State private var compatibleOnly = false
     @State private var locationSheet = false
     @State private var profileSheet = false
+    @State private var reminderSheet = false
+    @State private var showNotifiedPass = false
+    @State private var notifiedPassID: UUID?
+    @State private var handledNotification: UUID?
     @State private var selectedID: String?
     private var records: [SatelliteRecord] {
         store.library.catalog.filter { record in
@@ -52,11 +57,22 @@ struct SatellitePlannerView: View {
         }
         .sheet(isPresented: $locationSheet) { SatelliteLocationsView(store: store) }
         .sheet(isPresented: $profileSheet) { SatelliteProfilesView(store: store) }
+        .sheet(isPresented: $reminderSheet) { SatellitePassAlertSettings(alerts: passAlerts) }
+        .onAppear { openNotifiedPass(passAlerts.route) }
+        .onChange(of: passAlerts.route) { _, route in openNotifiedPass(route) }
         .task(id: store.library.observer) { await store.resolveTimeZoneIfNeeded(for: store.library.observer) }
         #else
         plannerList
             .sheet(isPresented: $locationSheet) { SatelliteLocationsView(store: store) }
             .sheet(isPresented: $profileSheet) { SatelliteProfilesView(store: store) }
+            .sheet(isPresented: $reminderSheet) { SatellitePassAlertSettings(alerts: passAlerts) }
+            .navigationDestination(isPresented: $showNotifiedPass) {
+                if let saved = store.library.saved.first(where: { $0.id == notifiedPassID }) {
+                    SatellitePassView(satellite: saved.satellite, observer: saved.observer, pass: saved.pass, minimumElevation: saved.minimumElevation, store: store).id(saved.id)
+                }
+            }
+            .onAppear { openNotifiedPass(passAlerts.route) }
+            .onChange(of: passAlerts.route) { _, route in openNotifiedPass(route) }
             .task(id: store.library.observer) { await store.resolveTimeZoneIfNeeded(for: store.library.observer) }
         #endif
     }
@@ -68,6 +84,7 @@ struct SatellitePlannerView: View {
                     Label(store.library.observer?.name ?? "Set observing location", systemImage: "location")
                 }
                 Button("Radio Profiles", systemImage: "radio") { profileSheet = true }
+                Button("Pass Notifications", systemImage: "bell") { reminderSheet = true }
                 #if os(macOS)
                 Button("Refresh Satellite Catalog", systemImage: "arrow.clockwise") { Task { await store.refresh() } }
                     .disabled(store.busy)
@@ -137,6 +154,21 @@ struct SatellitePlannerView: View {
         .navigationTitle("Satellites")
     }
 
+    private func openNotifiedPass(_ route: SatellitePassAlertRoute?) {
+        guard let route, route.event != handledNotification else { return }
+        handledNotification = route.event
+        locationSheet = false; profileSheet = false; reminderSheet = false
+        savedOnly = true; query = ""
+        if let id = route.savedPassID, store.library.saved.contains(where: { $0.id == id }) {
+            selectedID = "saved:\(id)"; notifiedPassID = id
+            #if os(iOS)
+            showNotifiedPass = true
+            #endif
+        } else {
+            selectedID = nil; notifiedPassID = nil; showNotifiedPass = false
+        }
+    }
+
     private func satelliteLabel(_ record: SatelliteRecord) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
@@ -156,6 +188,10 @@ struct SatellitePlannerView: View {
             Text(saved.satellite.name).font(.headline)
             Text(store.observerForDisplay(saved.observer).format(saved.pass.start, time: .shortened)).font(.subheadline)
             Text(store.observerForDisplay(saved.observer).timeZoneLabel).font(.caption).foregroundStyle(.secondary)
+            if passAlerts.reminderSelected(for: saved.id) {
+                Label(passAlerts.scheduledIDs.contains(saved.id) ? "1-hour reminder scheduled" : "1-hour reminder selected", systemImage: "bell")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Text("\(saved.observer.name) · \(Int(saved.pass.maximumElevation))° maximum · \(saved.pass.end < Date() ? "Past pass" : "Saved offline")")
                 .font(.caption).foregroundStyle(.secondary)
         }

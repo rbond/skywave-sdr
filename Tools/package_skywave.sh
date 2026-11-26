@@ -262,11 +262,6 @@ PY
         xcrun stapler validate "$dmg"
     fi
     mv -f -- "$dmg" "$output/$label.dmg"
-    local latest_dmg
-    latest_dmg="$(mktemp "$root/.build/releases/.$label.XXXXXX")"
-    ditto "$output/$label.dmg" "$latest_dmg"
-    mv -f -- "$latest_dmg" "$root/.build/releases/$label.dmg"
-    printf 'Latest installer: %s\n' "$root/.build/releases/$label.dmg"
     printf 'Installer: %s\n' "$output/$label.dmg"
 }
 

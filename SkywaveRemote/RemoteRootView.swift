@@ -3,6 +3,7 @@ import UIKit
 
 struct RemoteRootView: View {
     @ObservedObject var client: RemoteClient
+    @ObservedObject private var passAlerts = SatellitePassAlerts.shared
     @AppStorage("remoteSelectedTab") private var tab = 5
     @State private var showingConnection = false
     @State private var pairingMac: RemoteMac?
@@ -15,6 +16,7 @@ struct RemoteRootView: View {
                     canDownload: client.satelliteSupported, downloading: client.satelliteDownloading,
                     download: client.downloadSatellites)
             }
+                .id(passAlerts.route?.event)
                 .tabItem { Label("Satellites", image: "SatelliteIcon") }.tag(5)
             screen("Radio") { RemoteRadioView(client: client) }
                 .tabItem { Label("Radio", systemImage: "antenna.radiowaves.left.and.right") }.tag(1)
@@ -31,6 +33,10 @@ struct RemoteRootView: View {
                 tab = 1; showingConnection = false
             }
         }
+        .onChange(of: passAlerts.route) { _, route in
+            if route != nil { tab = 5; showingConnection = false; pairingMac = nil }
+        }
+        .onAppear { if passAlerts.route != nil { tab = 5 } }
         .onChange(of: showingConnection) { _, showing in if showing { client.activate() } }
         .onChange(of: client.connected) { _, connected in
             if connected { showingConnection = false; pairingMac = nil }

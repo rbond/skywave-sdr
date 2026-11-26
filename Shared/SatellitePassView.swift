@@ -17,6 +17,7 @@ struct SatellitePassView: View {
     let pass: SatellitePass
     let minimumElevation: Double
     @ObservedObject var store: SatellitePlannerStore
+    @ObservedObject private var passAlerts = SatellitePassAlerts.shared
     @State private var profileID: UUID?
     @State private var downlinkID = ""
     @State private var frequencyText = ""
@@ -167,6 +168,11 @@ struct SatellitePassView: View {
                 Button("Save for Offline Use", systemImage: "arrow.down.circle") {
                     store.save(.init(satellite: satellite, observer: observer, minimumElevation: minimumElevation, pass: pass))
                 }.buttonStyle(.borderedProminent)
+                if let saved = store.library.saved.first(where: { $0.pass.id == pass.id && $0.observer.sameSite(as: observer) }) {
+                    SatellitePassReminderControl(saved: saved, alerts: passAlerts)
+                } else {
+                    Text("Save this pass offline to enable its one-hour reminder.").font(.caption).foregroundStyle(.secondary)
+                }
                 if let newObserver = store.library.observer, !newObserver.sameSite(as: observer) {
                     NavigationLink("Plan this satellite at \(newObserver.name)") { SatelliteDetailView(record: satellite, store: store) }
                     Text("This saved pass keeps its original location. Recalculate before using its antenna bearings or radio settings at a different site.")

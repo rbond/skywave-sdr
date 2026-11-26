@@ -27,6 +27,7 @@ final class SkywaveAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         spaceWeatherAlerts.start()
+        SatellitePassAlerts.shared.start(store: .shared)
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
         SkywaveLog.event(.app, "Skywave launched (version \(version), build \(build)).")
@@ -417,6 +418,10 @@ struct ReceiverView: View {
         .onAppear {
             session.receiverDeskOpened()
             spaceWeatherAlerts.setOpenDashboard { [openWindow] in openWindow(id: "space-weather") }
+            SatellitePassAlerts.shared.setOpenPlanner { [openWindow] in
+                NSApplication.shared.activate()
+                openWindow(id: "satellite-planner")
+            }
             radio.discover()
             refreshTuningReadout()
             if !hasOpenedReceiverSetup {

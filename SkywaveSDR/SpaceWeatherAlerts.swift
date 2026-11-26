@@ -264,12 +264,19 @@ final class SpaceWeatherAlerts: NSObject, ObservableObject, UNUserNotificationCe
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification)
         async -> UNNotificationPresentationOptions {
-        [.banner, .list]
+        if notification.request.content.categoryIdentifier == SatellitePassReminder.category {
+            await SatellitePassAlerts.shared.refresh()
+            return [.banner, .list, .sound]
+        }
+        return [.banner, .list]
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
-              response.notification.request.content.categoryIdentifier == Self.category else { return }
-        await showDashboard()
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+        if response.notification.request.content.categoryIdentifier == SatellitePassReminder.category {
+            await SatellitePassAlerts.shared.openNotification(savedPassID: response.notification.request.content.userInfo["savedPassID"] as? String)
+        } else if response.notification.request.content.categoryIdentifier == Self.category {
+            await showDashboard()
+        }
     }
 }

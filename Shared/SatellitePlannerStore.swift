@@ -111,8 +111,11 @@ final class SatellitePlannerStore: ObservableObject {
     }
     func save(_ pass: SatelliteSavedPass) {
         var next = library
-        if let index = next.saved.firstIndex(where: { $0.pass.id == pass.pass.id && $0.observer == pass.observer }) {
-            next.saved[index] = pass
+        if let index = next.saved.firstIndex(where: { $0.pass.id == pass.pass.id && $0.observer.sameSite(as: pass.observer) }) {
+            var updated = pass
+            updated.id = next.saved[index].id
+            if updated.observer.timeZoneIdentifier == nil { updated.observer.timeZoneIdentifier = next.saved[index].observer.timeZoneIdentifier }
+            next.saved[index] = updated
         } else { next.saved.append(pass) }
         do { try commit(next); message = "Saved for offline use, including the map, orbital data and Doppler predictions." }
         catch { message = error.localizedDescription }
