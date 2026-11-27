@@ -27,6 +27,17 @@ struct SatelliteObserver: Codable, Equatable, Hashable, Sendable {
         (timeZoneIdentifier.map { $0.utf8.count <= 100 && TimeZone(identifier: $0) != nil } ?? true)
     }
 
+    /// Four-character Maidenhead locator for this observing site's coordinates.
+    var gridSquare: String? {
+        guard latitude.isFinite, longitude.isFinite,
+              (-90...90).contains(latitude), (-180...180).contains(longitude) else { return nil }
+        // Include the north/east endpoints in the last cell instead of producing a nineteenth field.
+        let lon = Int(min(longitude + 180, 360.0.nextDown))
+        let lat = Int(min(latitude + 90, 180.0.nextDown))
+        let letters = Array("ABCDEFGHIJKLMNOPQR")
+        return "\(letters[lon / 20])\(letters[lat / 10])\((lon % 20) / 2)\(lat % 10)"
+    }
+
     static func maidenhead(_ text: String) -> Self? {
         let b = Array(text.uppercased().trimmingCharacters(in: .whitespacesAndNewlines).utf8)
         guard [4, 6, 8].contains(b.count), (65...82).contains(b[0]), (65...82).contains(b[1]),

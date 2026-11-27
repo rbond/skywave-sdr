@@ -161,6 +161,16 @@ import Darwin
         require(SatelliteObserver.maidenhead("FN31pr")?.valid == true, "Maidenhead six character")
         require(SatelliteObserver.maidenhead("FN31pr20")?.valid == true, "Maidenhead eight character")
         require(SatelliteObserver.maidenhead("ZZ99") == nil, "Reject invalid locator")
+        require(SatelliteObserver(name: "Marietta", latitude: 33.9526, longitude: -84.5499).gridSquare == "EM73", "Marietta grid square")
+        require(SatelliteObserver(latitude: 51.5074, longitude: -0.1278).gridSquare == "IO91", "London grid square")
+        require(SatelliteObserver(latitude: 0, longitude: 0).gridSquare == "JJ00", "Grid boundary belongs to north/east cell")
+        require(SatelliteObserver(latitude: -90, longitude: -180).gridSquare == "AA00", "South/west coordinate endpoints")
+        require(SatelliteObserver(latitude: 90, longitude: 180).gridSquare == "RR99", "North/east coordinate endpoints")
+        require(SatelliteObserver(latitude: .nan, longitude: 0).gridSquare == nil, "Reject nonfinite grid coordinate")
+        require(SatelliteObserver(latitude: 0, longitude: 181).gridSquare == nil, "Reject out-of-range grid coordinate")
+        for grid in ["EM73", "IO91", "AA00", "RR99", "FN31"] {
+            require(SatelliteObserver.maidenhead(grid)?.gridSquare == grid, "Grid square round trip: \(grid)")
+        }
 
         var profile = SatelliteRadioProfile(name: "Future radio", bands: [.init(minimumMHz: 430, maximumMHz: 440, modes: "FM", stepHz: 5000)])
         let rows = SatelliteTuning.rows(pass: selected, nominal: link.frequencyHz, mode: "FM", profile: profile)

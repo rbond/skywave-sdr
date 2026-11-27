@@ -1,5 +1,7 @@
 # Satellite planner checks
 
+Grid-square checks cover Marietta (EM73), London (IO91), cell boundaries, global coordinate endpoints, invalid coordinates and locator round trips. Both apps derive the display from the pass observer without changing saved data or remote frames.
+
 Run from the repository root:
 
 ```sh

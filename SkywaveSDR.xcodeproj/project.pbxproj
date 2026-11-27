@@ -388,6 +388,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_OBJC_WEAK = YES;
 				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 58;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = NO;
@@ -404,6 +405,7 @@
 				INFOPLIST_KEY_NSLocationUsageDescription = "Skywave uses location permission to find nearby airports and licensed radio transmitters, or show Wi-Fi network details when you scan.";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Skywave uses location permission to find nearby airports and licensed radio transmitters, or show Wi-Fi network details when you scan.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Skywave captures the selected Kenwood USB receiver audio for listening and audio spectrum displays.";
+				MARKETING_VERSION = 0.6.0;
 				OTHER_LDFLAGS = "-lsqlite3";
 				PRODUCT_BUNDLE_IDENTIFIER = com.skywave.sdr;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -416,12 +418,15 @@
 		A00000000000000000000013 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ARCHS = arm64;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_OBJC_WEAK = YES;
 				CODE_SIGN_ENTITLEMENTS = Config/MacRelease.entitlements;
 				CODE_SIGN_IDENTITY = "Developer ID Application";
 				CODE_SIGN_STYLE = Manual;
+				CURRENT_PROJECT_VERSION = 58;
 				DEAD_CODE_STRIPPING = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 44R8K53EEV;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -434,10 +439,12 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = SkywaveReleaseInfo.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Skywave SDR";
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Skywave uses Bluetooth to show nearby advertising devices and signal strength when you scan.";
 				INFOPLIST_KEY_NSLocationUsageDescription = "Skywave uses location permission to find nearby airports and licensed radio transmitters, or show Wi-Fi network details when you scan.";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Skywave uses location permission to find nearby airports and licensed radio transmitters, or show Wi-Fi network details when you scan.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Skywave captures the selected Kenwood USB receiver audio for listening and audio spectrum displays.";
+				MARKETING_VERSION = 0.6.0;
 				OTHER_LDFLAGS = "-lsqlite3";
 				PRODUCT_BUNDLE_IDENTIFIER = com.skywave.sdr;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -451,7 +458,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 18;
 				DEVELOPMENT_TEAM = 44R8K53EEV;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = SkywaveRemoteInfo.plist;
@@ -479,7 +486,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 18;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 44R8K53EEV;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -508,7 +515,7 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 18;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 44R8K53EEV;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -538,7 +545,7 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 18;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 44R8K53EEV;
 				GENERATE_INFOPLIST_FILE = YES;

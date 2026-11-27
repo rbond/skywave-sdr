@@ -56,7 +56,7 @@ struct SatellitePassView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(satellite.name).font(.title2.bold())
                     Text("\(clockObserver.format(pass.start)) – \(clockObserver.format(pass.end, date: .omitted))")
-                    Text("\(observer.name) · \(observer.latitude.formatted(.number.precision(.fractionLength(4)))), \(observer.longitude.formatted(.number.precision(.fractionLength(4)))) · \(Int(observer.altitudeMeters)) m")
+                    Text("\(observer.name)\(observer.gridSquare.map { " · \($0)" } ?? "") · \(observer.latitude.formatted(.number.precision(.fractionLength(4)))), \(observer.longitude.formatted(.number.precision(.fractionLength(4)))) · \(Int(observer.altitudeMeters)) m")
                         .font(.caption).foregroundStyle(.secondary)
                     Text("Times: \(clockObserver.timeZoneLabel) · Maximum elevation \(pass.maximumElevation.formatted(.number.precision(.fractionLength(1))))° · Cutoff \(Int(minimumElevation))°")
                         .font(.caption).foregroundStyle(.secondary)
