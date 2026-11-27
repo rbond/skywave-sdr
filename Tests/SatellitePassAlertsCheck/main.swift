@@ -152,6 +152,15 @@ import Darwin
         require(opened == 2 && phone.route?.event != event, "Repeated notification taps have distinct navigation events")
         phone.openNotification(savedPassID: UUID().uuidString)
         require(phone.route?.savedPassID == nil && store.message.contains("no longer"), "Deleted-pass notification opens the planner with an honest message")
+        phone.openSavedPass(first.id, source: "widget")
+        require(phone.route?.savedPassID == first.id, "Widget opens the correct offline saved pass without notification permission changes")
+        let widgetEvent = phone.route?.event
+        phone.openSavedPass(first.id, source: "widget")
+        require(phone.route?.event != widgetEvent, "Repeated widget taps reset the navigation destination")
+        phone.openSavedPass(UUID(), source: "widget")
+        require(phone.route?.savedPassID == nil && store.message.contains("widget"), "Stale widget link never opens a different pass")
+        phone.openSavedPass(nil, source: "widget")
+        require(phone.route?.savedPassID == nil, "Empty widget opens saved-pass browsing")
 
         let queueDefaults = UserDefaults(suiteName: suite + ".queue")!
         defer { queueDefaults.removePersistentDomain(forName: suite + ".queue") }

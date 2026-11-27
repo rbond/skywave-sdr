@@ -3,10 +3,48 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
 import plistlib
+import shutil
 import struct
 import subprocess
+import tempfile
+
+
+def weather_profile(app, team, identifier, explicit=None):
+    """Use a Developer ID profile, never a machine-limited development profile."""
+    embedded = app / "Contents/embedded.provisionprofile"
+    candidates = [explicit] if explicit else [embedded]
+    if not explicit:
+        for directory in (Path.home() / "Library/Developer/Xcode/UserData/Provisioning Profiles",
+                          Path.home() / "Library/MobileDevice/Provisioning Profiles"):
+            candidates.extend(directory.glob("*.provisionprofile"))
+    matches = []
+    for path in candidates:
+        if not path or not path.is_file():
+            continue
+        result = subprocess.run(["/usr/bin/security", "cms", "-D", "-i", str(path)], capture_output=True)
+        if result.returncode:
+            continue
+        try:
+            profile = plistlib.loads(result.stdout)
+            grants = profile["Entitlements"]
+            expiration = profile["ExpirationDate"].replace(tzinfo=timezone.utc)
+            if (profile.get("ProvisionsAllDevices") is True and not profile.get("ProvisionedDevices") and
+                    team in profile.get("TeamIdentifier", []) and expiration > datetime.now(timezone.utc) and
+                    grants.get("com.apple.application-identifier") == f"{team}.{identifier}" and
+                    grants.get("com.apple.developer.team-identifier") == team and
+                    grants.get("com.apple.developer.weatherkit") is True and not grants.get("get-task-allow") and
+                    not grants.get("com.apple.security.get-task-allow")):
+                matches.append((expiration, path))
+        except (ValueError, KeyError, TypeError):
+            continue
+    if not matches:
+        raise SystemExit("WeatherKit requires an unexpired Developer ID provisioning profile for this app/team. "
+                         "Export a WeatherKit-enabled Mac archive using Xcode’s Developer ID distribution "
+                         "with automatic signing, or supply --provisioning-profile. A development profile cannot be distributed.")
+    return max(matches, key=lambda item: item[0])[1]
 
 
 def executable(path):
@@ -51,6 +89,7 @@ def main():
     parser.add_argument("--identity", required=True)
     parser.add_argument("--team", required=True)
     parser.add_argument("--entitlements", required=True, type=Path)
+    parser.add_argument("--provisioning-profile", type=Path, help="Developer ID profile authorizing WeatherKit")
     parser.add_argument("--verify-only", action="store_true")
     args = parser.parse_args()
     app = args.app.resolve(strict=True)
@@ -61,6 +100,19 @@ def main():
     entitlements = plistlib.loads(args.entitlements.read_bytes())
     if entitlements.get("com.apple.security.get-task-allow"):
         raise SystemExit("Distribution entitlements must not allow debugging.")
+    if entitlements.get("com.apple.developer.weatherkit"):
+        # WeatherKit is a restricted entitlement. Both its Apple-issued profile
+        # and application/team identifiers must survive our inside-out signing.
+        embedded = app / "Contents/embedded.provisionprofile"
+        profile = weather_profile(app, args.team, app_info["CFBundleIdentifier"],
+                                  embedded if args.verify_only else args.provisioning_profile)
+        if not args.verify_only and profile.resolve() != embedded.resolve():
+            shutil.copyfile(profile, embedded)
+        entitlements["com.apple.application-identifier"] = f"{args.team}.{app_info['CFBundleIdentifier']}"
+        entitlements["com.apple.developer.team-identifier"] = args.team
+    effective_entitlements = tempfile.TemporaryDirectory(prefix="skywave-signing-")
+    entitlement_file = Path(effective_entitlements.name) / "release.plist"
+    entitlement_file.write_bytes(plistlib.dumps(entitlements))
     files = []
     bundles = []
     for path in app.rglob("*"):
@@ -86,7 +138,7 @@ def main():
         if is_executable:
             command += ["--options", "runtime"]
         if path == app:
-            command += ["--entitlements", str(args.entitlements)]
+            command += ["--entitlements", str(entitlement_file)]
         elif path == jt9:
             command += ["--entitlements", str(decoder_entitlements)]
         run(*command, str(path))
@@ -127,12 +179,21 @@ def main():
                 plistlib.loads(decoder_entitlements.read_bytes()) if path == jt9 else {})
             exceptions = set(key for key in actual if key.startswith("com.apple.security.cs."))
             for key in exceptions | set(expected):
-                if bool(actual.get(key)) != bool(expected.get(key)):
+                if actual.get(key) != expected.get(key):
                     raise RuntimeError(f"Unexpected or missing entitlement {key}: {path}")
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(verify, files + [(app, True)]))
     run("/usr/bin/codesign", "--verify", "--deep", "--strict", str(app))
+    if entitlements.get("com.apple.developer.weatherkit"):
+        profile = plistlib.loads(subprocess.run(
+            ["/usr/bin/security", "cms", "-D", "-i", str(app / "Contents/embedded.provisionprofile")],
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout)
+        certificate_prefix = Path(effective_entitlements.name) / "signer-"
+        run("/usr/bin/codesign", "--display", f"--extract-certificates={certificate_prefix}", str(app))
+        certificate = Path(str(certificate_prefix) + "0").read_bytes()
+        if certificate not in profile.get("DeveloperCertificates", []):
+            raise RuntimeError("The embedded WeatherKit profile does not authorize this app’s signing certificate.")
     print(f"Verified Developer ID signatures: {len(files)} native files, {len(bundles)} nested bundles; Hardened Runtime on all executables.", flush=True)
 
 

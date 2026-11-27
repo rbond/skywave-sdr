@@ -5,7 +5,10 @@ import WidgetKit
 
 @main
 struct SkywaveLiveActivityBundle: WidgetBundle {
-    var body: some Widget { SkywaveRadioWidget() }
+    var body: some Widget {
+        SkywaveRadioWidget()
+        SatelliteSavedPassesWidget()
+    }
 }
 
 struct SkywaveRadioWidget: Widget {

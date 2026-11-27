@@ -20,6 +20,7 @@ The Mac and iPhone compile the same prediction, profile, persistence and display
 - Public-domain 1:110m land outlines in `Shared/SatelliteOfflineLand.geojson` are bundled in both apps.
 - Bundled GeoJSON SHA-256: `9e0729ee253ca7d7a5c4ae9395fb1902264c5377c52e224d13dd85010e2835d9`.
 - These outlines are available without internet. Optional detailed Apple maps may require network access. There is no dependency on previously cached map tiles.
+- The same GeoJSON resource is bundled explicitly in the iPhone widget extension for its large next-pass ground-track map. Widgets use at most 64 sampled track coordinates per saved pass plus its observing site, with no orbit propagation, map-tile request or new dependency.
 
 ## Catalog services
 
@@ -30,6 +31,13 @@ The Mac and iPhone compile the same prediction, profile, persistence and display
 - The phone downloads a capability-negotiated frozen snapshot from the paired Mac in bounded, ordered chunks. Saved tracks are regenerated locally from lightweight bookmarks. The existing offline library is retained until the whole download validates and commits atomically.
 
 Run `sh Tests/SatellitePlannerCheck/run.sh` for numerical and offline-library regression checks.
+
+## Planning weather and Emcom briefing
+
+- Native Apple WeatherKit: https://developer.apple.com/weatherkit/. Both apps use the observing coordinates and absolute pass time to choose an hourly forecast; the large iPhone widget may refresh weather independently with its own WeatherKit entitlement. Apple’s official combined mark for dark appearance and returned legal-attribution link accompany forecasts. Temperature, rain probability, cloud cover, wind and gusts provide ground-weather context; they do not change pass rankings or geometric visibility/reception predictions.
+- Forecast caching is bounded to eight locations and expires at the earlier of provider expiry or 15 minutes after fetching. It is a temporary performance cache, separate from saved-pass storage and remote downloads. Missing/expired weather does not prevent offline tracking or maps. The widget advances its saved schedule offline; network weather refresh timing belongs to WidgetKit.
+- Mac **Emcom → NWS Location Weather** uses https://www.weather.gov/documentation/services-web-api directly for U.S. point forecasts, nearby station observations and official alerts. It uses native URLSession with an identifying User-Agent, preserves official alert wording and links, distinguishes unavailable alert checks from successful no-alert results, and retains timestamps when showing a previous in-memory briefing after a failed refresh. Site selection does not change satellite planning. No weather notifications or background alert monitor are added.
+- Emcom uses NWS rather than WeatherKit because Apple’s WeatherKit terms exclude emergency/life-saving application uses. No new third-party code or radio runtime is introduced. Both sources are inventoried in Behind the Signal.
 
 ## Illumination and visual geometry
 

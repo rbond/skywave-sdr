@@ -31,6 +31,12 @@ struct RemoteRootView: View {
         .onOpenURL { url in
             if url.scheme == "skywave-remote", url.host == "radio" {
                 tab = 1; showingConnection = false
+            } else if let destination = SatelliteWidgetLink.parse(url) {
+                tab = 5; showingConnection = false; pairingMac = nil
+                switch destination {
+                case .savedPass(let id): SatellitePassAlerts.shared.openSavedPass(id, source: "widget")
+                case .savedPasses: SatellitePassAlerts.shared.openSavedPass(nil, source: "widget")
+                }
             }
         }
         .onChange(of: passAlerts.route) { _, route in

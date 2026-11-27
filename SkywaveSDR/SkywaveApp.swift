@@ -182,6 +182,8 @@ struct SkywaveApp: App {
             .defaultSize(width:760,height:570)
         Window("Emergency Frequencies", id: "emergency-frequencies") { EmergencyFrequenciesView() }
             .defaultSize(width: 940, height: 740)
+        Window("NWS Location Weather", id: "nws-location-weather") { NWSLocationWeatherView() }
+            .defaultSize(width: 940, height: 800)
         Window("AUXFOG Field Guide", id: "auxfog-guide") { AuxiliaryGuideView(store: .shared) }
             .defaultSize(width: 1100, height: 850)
             .windowResizability(.contentMinSize)

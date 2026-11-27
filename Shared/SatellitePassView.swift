@@ -79,6 +79,7 @@ struct SatellitePassView: View {
                     Label("Live Tracking Dashboard", systemImage: "antenna.radiowaves.left.and.right")
                     #endif
                 }.buttonStyle(.borderedProminent).controlSize(.large)
+                SatellitePassWeatherView(observer: clockObserver, pass: pass)
                 if let epoch = satellite.elements.epoch {
                     Text("Orbit epoch: \(clockObserver.format(epoch, time: .shortened)) · Downloaded \(clockObserver.format(satellite.fetchedAt, time: .shortened))")
                         .font(.caption).foregroundStyle(.secondary)

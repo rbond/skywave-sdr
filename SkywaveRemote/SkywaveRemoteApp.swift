@@ -6,6 +6,7 @@ import UserNotifications
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
         SatellitePassAlerts.shared.start(store: .shared)
+        SatelliteWidgetPublisher.shared.start(store: .shared)
         return true
     }
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
@@ -29,7 +30,10 @@ struct SkywaveRemoteApp: App {
             RemoteRootView(client: client)
                 .task { client.activate(startDiscovery: false) }
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active { client.activate(startDiscovery: false); SatellitePassAlerts.shared.refresh() }
+                    if phase == .active {
+                        client.activate(startDiscovery: false); SatellitePassAlerts.shared.refresh()
+                        SatelliteWidgetPublisher.shared.refresh()
+                    }
                     if phase == .background { client.suspend() }
                 }
         }

@@ -234,9 +234,12 @@ struct SatellitePassAlertRoute: Equatable {
     }
     func openNotification(savedPassID: String?) {
         let id = savedPassID.flatMap(UUID.init(uuidString:))
+        openSavedPass(id, source: "notification")
+    }
+    func openSavedPass(_ id: UUID?, source: String) {
         let validID = id.flatMap { id in store?.library.saved.contains { $0.id == id } == true ? id : nil }
         route = .init(savedPassID: validID)
-        if id != nil && validID == nil { store?.message = "This notification’s saved pass is no longer in the offline library." }
+        if id != nil && validID == nil { store?.message = "This \(source)’s saved pass is no longer in the offline library." }
         openPlanner?()
     }
     private static var permissionMessage: String {

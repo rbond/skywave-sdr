@@ -19,6 +19,7 @@ struct SatellitePlannerView: View {
     @State private var locationSheet = false
     @State private var profileSheet = false
     @State private var reminderSheet = false
+    @State private var widgetSheet = false
     @State private var showNotifiedPass = false
     @State private var notifiedPassID: UUID?
     @State private var handledNotification: UUID?
@@ -65,6 +66,7 @@ struct SatellitePlannerView: View {
         .task(id: store.library.observer) { await store.resolveTimeZoneIfNeeded(for: store.library.observer) }
         #else
         plannerList
+            .sheet(isPresented: $widgetSheet) { SatelliteWidgetHelpView() }
             .sheet(isPresented: $locationSheet) { SatelliteLocationsView(store: store) }
             .sheet(isPresented: $profileSheet) { SatelliteProfilesView(store: store) }
             .sheet(isPresented: $reminderSheet) { SatellitePassAlertSettings(alerts: passAlerts) }
@@ -91,6 +93,7 @@ struct SatellitePlannerView: View {
                 Button("Refresh Satellite Catalog", systemImage: "arrow.clockwise") { Task { await store.refresh() } }
                     .disabled(store.busy)
                 #else
+                Button("Home Screen Widget", systemImage: "square.grid.2x2") { widgetSheet = true }
                 Button(downloading ? "Downloading…" : "Download from Mac", systemImage: "arrow.down.circle") { download?() }
                     .disabled(!macConnected || !canDownload || downloading)
                 if !macConnected {
@@ -159,7 +162,7 @@ struct SatellitePlannerView: View {
             }
             Section {
                 Link("Satellite data: SatNOGS DB", destination: URL(string: "https://db.satnogs.org/")!)
-                Link("Operating reports: AMSAT", destination: URL(string: "https://www.amsat.org/satellite-status/")!)
+                Link("Operating reports: AMSAT", destination: URL(string: "https://status.amsat.org/")!)
                 Link("Orbits: SatelliteKit", destination: URL(string: "https://github.com/gavineadie/SatelliteKit")!)
                 Text("Offline land outlines: Natural Earth, public domain. Predictions and receive worksheets do not control or program a radio.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -172,7 +175,7 @@ struct SatellitePlannerView: View {
     private func openNotifiedPass(_ route: SatellitePassAlertRoute?) {
         guard let route, route.event != handledNotification else { return }
         handledNotification = route.event
-        locationSheet = false; profileSheet = false; reminderSheet = false
+        locationSheet = false; profileSheet = false; reminderSheet = false; widgetSheet = false
         savedOnly = true; query = ""
         if let id = route.savedPassID, store.library.saved.contains(where: { $0.id == id }) {
             selectedID = "saved:\(id)"; notifiedPassID = id

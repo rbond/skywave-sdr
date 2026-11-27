@@ -17,6 +17,24 @@ def run(*args):
     subprocess.run([str(arg) for arg in args], check=True)
 
 
+def export_options(app, identifier, identity, team):
+    options = dict(method="developer-id", destination="upload", signingStyle="manual",
+                   signingCertificate=identity, teamID=team,
+                   manageAppVersionAndBuildNumber=False, stripSwiftSymbols=False)
+    embedded = app / "Contents/embedded.provisionprofile"
+    if embedded.is_file():
+        profile = plistlib.loads(subprocess.run(
+            ["/usr/bin/security", "cms", "-D", "-i", str(embedded)],
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout)
+        if profile["Entitlements"].get("com.apple.application-identifier") != f"{team}.{identifier}":
+            raise SystemExit("The embedded distribution profile does not match this app/team.")
+        # WeatherKit's Xcode-managed distribution profile cannot be used with
+        # manual export. Let Xcode retain/refresh the required provisioning.
+        options["signingStyle"] = "automatic"
+        options.pop("signingCertificate")
+    return options
+
+
 def export_notarized(archive, exported):
     deadline = time.monotonic() + 3600
     while True:
@@ -82,12 +100,9 @@ def main():
                 SigningIdentity=args.identity, Team=args.team))
         (archive / "Info.plist").write_bytes(plistlib.dumps(metadata))
         options = work / "ExportOptions.plist"
-        options.write_bytes(plistlib.dumps(dict(
-            method="developer-id", destination="upload", signingStyle="manual",
-            signingCertificate=args.identity, teamID=args.team,
-            manageAppVersionAndBuildNumber=False, stripSwiftSymbols=False)))
+        options.write_bytes(plistlib.dumps(export_options(app, info["CFBundleIdentifier"], args.identity, args.team)))
         run("xcodebuild", "-exportArchive", "-archivePath", archive,
-            "-exportOptionsPlist", options, "-exportPath", work / "Upload")
+            "-exportOptionsPlist", options, "-exportPath", work / "Upload", "-allowProvisioningUpdates")
     if not args.profile:
         archive = args.resume_archive.resolve() if args.resume_archive else work / "SkywaveSDR.xcarchive"
         # Xcode may re-sign nested code during export. Distribute the notarized

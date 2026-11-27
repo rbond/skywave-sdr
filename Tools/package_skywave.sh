@@ -12,7 +12,7 @@ case "$variant" in
     *) usage >&2; exit 2 ;;
 esac
 version="${2:-0.6.0}"
-build="${3:-57}"
+build="${3:-58}"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build" =~ ^[0-9]+$ && $# -le 3 ]] || { usage >&2; exit 2; }
 skip_notarization="${SKYWAVE_SKIP_NOTARIZATION:-0}"
 [[ "$skip_notarization" == 0 || "$skip_notarization" == 1 ]] || { echo "SKYWAVE_SKIP_NOTARIZATION must be 0 or 1." >&2; exit 2; }
@@ -233,6 +233,21 @@ receive-Doppler worksheets, sunlight/eclipse indicators and named observing
 locations with automatic or manual site time zones. Refresh Satellite Catalog
 on the Mac, then Download from Mac in the iPhone Satellites tab. Saved locations
 and passes work offline; the ISS 437.800 MHz FM voice repeater is retained.
+Ranked passes, What Can I Work Tonight?, native one-hour saved-pass reminders
+and a live tracking dashboard help prepare and work an upcoming pass.
+
+Weather at pass time uses Apple WeatherKit for hourly temperature, rain chance,
+wind/gusts and cloud cover at the saved observing site. Weather refresh needs
+internet; its short-lived cache expires separately from offline pass tracking.
+The embedded Developer ID WeatherKit profile covers other Macs without device
+registration. Skywave Remote 0.1.0 (22) adds phone pass weather and compact
+weather next to the large Home Screen widget's offline map.
+
+Emcom -> NWS Location Weather provides nearby station observations, the next
+24 forecast hours and original official NWS alert text for supported U.S.
+locations. Choose the planning site or a saved location and Refresh online.
+This Mac-only window shows observation/update times; it does not monitor alerts
+or send weather notifications while closed.
 
 Emcom -> AUXFOG Field Guide downloads CISA's June 2016 Version 1.1 PDF for
 offline reading on the Mac. The reader includes search with highlighting,
