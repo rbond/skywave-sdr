@@ -19,7 +19,9 @@ struct SatelliteVisibilityIndicator: View {
                 .font(.headline).foregroundStyle(visibility.illumination.color)
             Label(visibility.aboveHorizon ? "Above your horizon" : "Below your horizon",
                   systemImage: visibility.aboveHorizon ? "arrow.up.right" : "arrow.down.right")
-            if visibility.aboveHorizon && visibility.elevation < minimumElevation {
+            // Pass-boundary refinement is accurate to 0.1 seconds; avoid a false
+            // below-cutoff warning for a few thousandths of a degree at acquisition.
+            if visibility.aboveHorizon && visibility.elevation + 0.01 < minimumElevation {
                 Text("Below your \(Int(minimumElevation))° pass cutoff").font(.caption).foregroundStyle(.secondary)
             }
             Label("Visual spotting: \(visibility.visualDescription)", systemImage: "eye")

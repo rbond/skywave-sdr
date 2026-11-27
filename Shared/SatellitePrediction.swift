@@ -70,10 +70,18 @@ struct SatellitePrediction: Sendable {
     }
 
     func passes(satelliteID: Int, from start: Date, days: Int = 2, minimumElevation: Double = 10) throws -> [SatellitePass] {
-        guard (1...7).contains(days), (0...80).contains(minimumElevation), minimumElevation.isFinite else {
+        guard (1...7).contains(days) else {
             throw SatellitePlannerError.invalid("Choose 1–7 days and a minimum elevation from 0–80°.")
         }
-        let end = start.addingTimeInterval(Double(days) * 86400)
+        return try passes(satelliteID: satelliteID, from: start, until: start.addingTimeInterval(Double(days) * 86400), minimumElevation: minimumElevation)
+    }
+
+    /// Exact planning windows avoid calculating an extra day for an evening outing.
+    func passes(satelliteID: Int, from start: Date, until end: Date, minimumElevation: Double = 10) throws -> [SatellitePass] {
+        guard start < end, end.timeIntervalSince(start) <= 7 * 86400,
+              (0...80).contains(minimumElevation), minimumElevation.isFinite else {
+            throw SatellitePlannerError.invalid("Choose a planning window of up to seven days and an elevation from 0–80°.")
+        }
         var cursor = start, previous = try point(at: start), began: Date? = previous.elevation >= minimumElevation ? start : nil
         var result: [SatellitePass] = []
         while cursor < end {

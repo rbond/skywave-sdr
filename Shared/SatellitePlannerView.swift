@@ -42,8 +42,10 @@ struct SatellitePlannerView: View {
             plannerList.navigationSplitViewColumnWidth(min: 290, ideal: 330)
         } detail: {
             NavigationStack {
-                if let selectedID, selectedID.hasPrefix("saved:"), let saved = store.library.saved.first(where: { "saved:\($0.id)" == selectedID }) {
-                    SatellitePassView(satellite: saved.satellite, observer: saved.observer, pass: saved.pass, minimumElevation: saved.minimumElevation, store: store)
+                if selectedID == "ranked:tonight" || selectedID == "ranked:all" {
+                    SatelliteRecommendationsView(store: store, tonight: selectedID == "ranked:tonight").id(selectedID)
+                } else if let selectedID, selectedID.hasPrefix("saved:"), let saved = store.library.saved.first(where: { "saved:\($0.id)" == selectedID }) {
+                    SatellitePassView(satellite: saved.satellite, observer: saved.observer, pass: saved.pass, minimumElevation: saved.minimumElevation, store: store).id(saved.id)
                 } else if let record = records.first(where: { "sat:\($0.id)" == selectedID }) {
                     SatelliteDetailView(record: record, store: store).id(record.id)
                 } else {
@@ -100,6 +102,19 @@ struct SatellitePlannerView: View {
                 #endif
                 if store.busy || downloading { ProgressView() }
                 Text(store.message).font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
+                #if os(macOS)
+                Label("What Can I Work Tonight?", systemImage: "moon.stars").tag("ranked:tonight")
+                Label("Ranked Passes", systemImage: "list.number").tag("ranked:all")
+                #else
+                NavigationLink { SatelliteRecommendationsView(store: store, tonight: true) } label: {
+                    Label("What Can I Work Tonight?", systemImage: "moon.stars")
+                }
+                NavigationLink { SatelliteRecommendationsView(store: store) } label: {
+                    Label("Ranked Passes", systemImage: "list.number")
+                }
+                #endif
             }
             Section {
                 Picker("Browse", selection: $savedOnly) {

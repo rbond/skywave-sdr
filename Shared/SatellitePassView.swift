@@ -17,6 +17,9 @@ struct SatellitePassView: View {
     let pass: SatellitePass
     let minimumElevation: Double
     @ObservedObject var store: SatellitePlannerStore
+    var initialProfileID: UUID? = nil
+    var initialDownlinkID: String? = nil
+    var initialNominalHz: Double? = nil
     @ObservedObject private var passAlerts = SatellitePassAlerts.shared
     @State private var profileID: UUID?
     @State private var downlinkID = ""
@@ -28,6 +31,8 @@ struct SatellitePassView: View {
     @State private var exporting = false
     @State private var exportDocument = SatelliteCSVDocument(text: "")
     @State private var problem: String?
+    @State private var operating = false
+    @State private var initialized = false
     private let clock = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
     private var downlink: SatelliteDownlink? { satellite.downlinks.first { $0.id == downlinkID } ?? satellite.downlinks.first }
     private var nominal: Double? {
@@ -65,6 +70,15 @@ struct SatellitePassView: View {
                             .font(.caption).foregroundStyle(.orange)
                     }
                 }
+                Button {
+                    operating = true
+                } label: {
+                    #if os(iOS)
+                    Label("Work This Pass", systemImage: "antenna.radiowaves.left.and.right")
+                    #else
+                    Label("Live Tracking Dashboard", systemImage: "antenna.radiowaves.left.and.right")
+                    #endif
+                }.buttonStyle(.borderedProminent).controlSize(.large)
                 if let epoch = satellite.elements.epoch {
                     Text("Orbit epoch: \(clockObserver.format(epoch, time: .shortened)) · Downloaded \(clockObserver.format(satellite.fetchedAt, time: .shortened))")
                         .font(.caption).foregroundStyle(.secondary)
@@ -183,13 +197,26 @@ struct SatellitePassView: View {
             }.padding()
         }
         .navigationTitle("Selected Pass")
+        #if os(iOS)
+        .fullScreenCover(isPresented: $operating) { operatingView }
+        #else
+        .sheet(isPresented: $operating) { operatingView.frame(minWidth: 760, minHeight: 680) }
+        #endif
         .task(id: observer) { await store.resolveTimeZoneIfNeeded(for: observer) }
         .onAppear {
-            profileID = store.library.profiles.first?.id; selectDownlink()
+            guard !initialized else { return }
+            initialized = true
+            profileID = initialProfileID ?? store.library.profiles.first?.id
+            downlinkID = initialDownlinkID ?? ""; selectDownlink()
+            if let initialNominalHz { frequencyText = Self.mhz(initialNominalHz) }
             now = Date(); followNow = now >= pass.start && now <= pass.end
             if followNow { offset = now.timeIntervalSince(pass.start) }
         }
-        .onChange(of: downlinkID) { _, _ in selectDownlink() }
+        .onChange(of: downlinkID) { old, next in
+            if old.isEmpty, next == initialDownlinkID, let initialNominalHz {
+                frequencyText = Self.mhz(initialNominalHz)
+            } else { selectDownlink() }
+        }
         .onReceive(clock) { tick in
             now = tick
             if followNow { offset = max(0, min(pass.duration, tick.timeIntervalSince(pass.start))) }
@@ -198,6 +225,12 @@ struct SatellitePassView: View {
                       defaultFilename: "Satellite-\(satellite.id)-Receive") { result in
             if case .failure(let error) = result { problem = error.localizedDescription }
         }
+    }
+
+    private var operatingView: some View {
+        SatelliteOperatingView(satellite: satellite, observer: observer, pass: pass,
+            minimumElevation: minimumElevation, store: store, profileID: $profileID,
+            downlinkID: $downlinkID, frequencyText: $frequencyText)
     }
 
     private var worksheet: String {

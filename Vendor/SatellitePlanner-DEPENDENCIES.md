@@ -11,6 +11,7 @@ The Mac and iPhone compile the same prediction, profile, persistence and display
 - The fifteen upstream Swift files are copied into `Shared` with an `OrbitVendor` filename prefix, retaining their contents and notices. No package download is needed to build either app.
 - Skywave uses the validated numerical Elements initializer and SGP4/SDP4 propagators. It does not use the vendor's legacy unvalidated TLE/JSON string parsers or its observer geometry helpers.
 - Observer geometry uses WGS-84 geodetic coordinates, TEME-to-Earth rotation, true-north azimuth, range rate including Earth's rotation, and first-order one-way receive Doppler. This is a receive planning worksheet, not a transmitter or radio programmer.
+- The same predictions power ranked receive passes, site-local tonight windows, the iPhone Work This Pass screen and Mac live tracking dashboard. Rankings combine geometry, useful duration and editable receive-profile coverage; they do not establish transmit compatibility or repeater activity. iPhone foreground speech/haptics use Apple frameworks; no new third-party runtime or remote data schema is required.
 
 ## Natural Earth
 
