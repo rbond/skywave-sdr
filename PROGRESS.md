@@ -1,8 +1,15 @@
 # Checkpoint — November 6, 2026
 
-## Mac build 58 release preparation — November 27, 2026
+## Mac build 58 installers and Git push — November 27, 2026
 
-The owner requested Git commit/push and both Mac installers after TestFlight 22 upload. Preparing **0.6.0 (58)** for M1/RSP2pro with ATSC (Developer ID signed and notarized) and M2/RTL-SDR without ATSC (Developer ID signed; using the owner’s previously allowed skip-notarization shortcut). Output remains under the individual version/build directory, with no extra DMG copies in the releases root. Installer instructions now include pass weather, NWS Emcom, ranked/tonight planning, live tracking and saved-pass reminders. WeatherKit distribution profiles cover all Macs rather than registered development machines. The notarization helper uses automatic Developer ID export for the embedded Xcode-managed WeatherKit profile; Xcode rejects that profile under manual export. Release validation/results will be recorded after packaging completes; the iOS build remains TestFlight 22 and external beta invitations/review remain deferred.
+Committed and pushed the widget/weather/NWS features, tests, deferred antenna-guidance bookmark and distribution-signing updates as **`3ada90c950e340324d1e6b3cd84c5612c2bec12f`**. Both Mac **0.6.0 (58)** installers were built from that source commit and are retained only under `.build/releases/0.6.0-build-58/`:
+
+- `Skywave-SDR-M1-RSP2pro-with-ATSC.dmg`: Developer ID signed; the contained app was approved by Apple, stapled, validated and accepted by Gatekeeper as **Notarized Developer ID**.
+- `Skywave-SDR-M2-RTL-SDR-without-ATSC.dmg`: Developer ID signed, using the owner's previously approved shortcut that skips Apple notarization. This edition is not labeled notarized.
+
+Both optimized release builds, nested signature/Hardened Runtime checks, FT8/FT4/WSPR signed sample checks and disk-image checksums passed. The ATSC signed runtime checks passed as well. Read-only mounted-image verification checks build/version/source commit, all native signatures, certificate/profile binding and the embedded **all-Mac WeatherKit profile**; M1 additionally checks the stapled ticket and Gatekeeper. Verification JSON, checksums and packaging/decoder logs are beside the installers. M1 notarization initially required Xcode account reauthentication; after the owner signed in, the existing archive was uploaded and its approved app retrieved without recompilation or duplicate submission. Xcode-managed WeatherKit profiles use automatic Developer ID export; the release signer preserves profile/app/team entitlements and verifies certificate authorization.
+
+Installer notes now cover pass weather, Mac NWS Emcom, ranked/tonight planning, live tracking and saved-pass reminders. Both editions include the new Mac weather features. No App Store release or external beta review/invitation link was created. iPhone remains TestFlight **0.1.0 (22)** with signed archive/provisioning, live Mac WeatherKit access and shared tests validated; actual iPhone/widget weather behavior and installation on the other M2 remain owner device checks. The final documentation-only commit records these results without changing the installers' source identity. Mounted-antenna guidance remains deferred below.
 
 ## Planning weather and Emcom NWS briefing — November 27, 2026
 
