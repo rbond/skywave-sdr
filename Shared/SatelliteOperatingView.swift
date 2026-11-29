@@ -43,7 +43,9 @@ struct SatelliteOperatingView: View {
     @State private var keepAwake = false
     @State private var previousIdleTimerDisabled: Bool?
     #endif
-    private let clock = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+    // The pass detail refreshes every second. Retain this publisher across those
+    // parent updates so its subscription isn't restarted before it can fire.
+    @State private var clock = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
     private var clockObserver: SatelliteObserver { store.observerForDisplay(observer) }
     private var date: Date { rehearsal ? pass.start.addingTimeInterval(offset) : now }
     private var downlink: SatelliteDownlink? { satellite.downlinks.first { $0.id == downlinkID } ?? satellite.downlinks.first }
@@ -82,7 +84,10 @@ struct SatelliteOperatingView: View {
             }
         }
         .onReceive(clock) { tick in
+            #if os(iOS)
             guard scenePhase == .active else { return }
+            #endif
+            // Mac sheets can report an inactive scene while still visible.
             now = tick
             #if os(iOS)
             sendGuidance()
@@ -101,12 +106,12 @@ struct SatelliteOperatingView: View {
             feedback.stop()
             #endif
         }
+        .onAppear { now = Date() }
         #if os(iOS)
         .onChange(of: keepAwake) { _, _ in updateIdleTimer() }
         .onChange(of: spoken) { _, enabled in if !enabled { feedback.stop() } }
         .onAppear {
             previousIdleTimerDisabled = UIApplication.shared.isIdleTimerDisabled
-            now = Date()
         }
         .onDisappear {
             feedback.stop()
