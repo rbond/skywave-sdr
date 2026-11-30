@@ -54,6 +54,7 @@ struct SkywaveApp: App {
     @StateObject private var fccRefresh = FCCIndexRefreshController()
     @StateObject private var repeaterDirectory = AmateurRepeaterDirectory()
     @State private var noaaChannel = WeatherChannel.all[0]
+    @Environment(\.openWindow) private var openWindow
     init() {
         let session = RadioSession()
         _session = State(initialValue: session)
@@ -70,11 +71,17 @@ struct SkywaveApp: App {
                     Button("About Skywave SDR", action: showAboutPanel)
                 }
                 CommandGroup(after: .help) {
+                    Button("Diagnostics & Support…") {
+                        MacDiagnosticsContext.shared.selectTarget(nil)
+                        openWindow(id: "radio-diagnostics")
+                    }
                     Button("Open Logs Folder", action: openLogsFolder)
                 }
             }
         Window("Receiver Setup", id: "receiver-setup") { ReceiverSetupView(session: session) }
             .defaultSize(width: 760, height: 660)
+        Window("Diagnostics & Support", id: "radio-diagnostics") { MacRadioDiagnosticsView(session: session) }
+            .defaultSize(width: 760, height: 720)
         Window("iPhone Remote", id: "iphone-remote") { IPhoneRemoteView(remote: iPhoneRemote) }
             .defaultSize(width: 560, height: 580)
         Window("Local Listening Guide", id: "listening-guide") { LocalListeningGuideView(session: session, refresh: fccRefresh) }
@@ -448,7 +455,20 @@ struct ReceiverView: View {
             if event != nil { NSApplication.shared.activate(); showAPRSMessage = true }
         }
         .sheet(isPresented: $showAPRSMessage, onDismiss: { aprsMessageRoute.clear() }) {
-            APRSDirectToolsView(link: session.kenwoodBluetoothAPRS.link, panel: .messages, recipient: aprsMessageRoute.source)
+            Group {
+                if aprsMessageRoute.origin == .bluetooth {
+                    APRSDirectToolsView(link: session.kenwoodBluetoothAPRS.link,
+                        panel: aprsMessageRoute.destination == .stations ? .stations : .messages,
+                        recipient: aprsMessageRoute.destination == .messages ? aprsMessageRoute.source : "",
+                        initialStationID: aprsMessageRoute.destination == .stations ? aprsMessageRoute.source : nil,
+                        onDiagnostics: { MacDiagnosticsContext.shared.selectTarget("kenwood-bluetooth") })
+                } else {
+                    APRSLocalToolsView(session: session, source: aprsMessageRoute.origin == .sdr ? .sdr : session.kenwoodRemoteAPRS.serial.activity?.source ?? .kiss,
+                        panel: aprsMessageRoute.destination == .stations ? .stations : .messages,
+                        initialStationID: aprsMessageRoute.destination == .stations ? aprsMessageRoute.source : nil,
+                        initialRecipient: aprsMessageRoute.destination == .messages ? aprsMessageRoute.source : "")
+                }
+            }.id(aprsMessageRoute.event)
         }
         .onChange(of: usesKenwood) { _, _ in
             rows.removeAll()

@@ -146,13 +146,19 @@ import Network
             throw error
         }
         precondition(client.kenwoodListeningSupported)
+        let heard = APRSPacket(tnc2: "N0PEER>APRS,N0DIGI*,WIDE2-1:>Relay inspection QA")!
+        let heardHeader = APRSReceptionHeader(packet: heard)
         let relay = RemoteAPRSState(revision: -1, receiver: "TH-D74 · Bluetooth", status: "Connected · read-only relay", connected: true,
-            callsign: "N0TEST", path: "", beaconBlocker: "Review transmissions on the Mac", stations: [], packets: [],
+            callsign: "N0TEST", path: "", beaconBlocker: "Review transmissions on the Mac",
+            stations: [RemoteAPRSStation(id: "N0PEER", source: "N0PEER", heardAt: heard.time, latitude: nil, longitude: nil, positionAt: nil,
+                detail: heard.body, weather: "", reception: heardHeader)],
+            packets: [RemoteAPRSPacket(id: heard.id, time: heard.time, source: heard.source, line: "N0PEER>APRS,N0DIGI*,WIDE2-1:>Relay inspection QA", message: nil, reception: heardHeader)],
             service: RemoteAPRSServiceState(running: true, canStart: false, canStop: false, portName: "Kenwood Bluetooth", startBlocker: "Read-only", transmitEnabled: false),
             origin: "kenwoodBluetooth", packetsPerMinute: 3)
         for peer in server.peers.values { peer.send(.aprs(relay)) }
         try await wait("authenticated Bluetooth APRS relay") { client.aprs.state?.origin == "kenwoodBluetooth" }
         precondition(client.aprs.state?.connected == true && client.aprs.state?.service?.canStop == false && client.aprs.state?.beaconBlocker != nil)
+        precondition(client.aprs.state?.stations.first?.reception == heardHeader && client.aprs.state?.packets.first?.reception == heardHeader)
         print("PASS: production encrypted connection/client receives native Bluetooth APRS status with read-only controls")
         precondition(!client.satelliteSupported, "Old Mac compatibility")
         client.downloadSatellites()

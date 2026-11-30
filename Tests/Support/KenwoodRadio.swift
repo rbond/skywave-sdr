@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(SkywaveSDR)
+@testable import SkywaveSDR
+#endif
 
 final class TestKenwoodTransport: SerialPacketTransport, @unchecked Sendable {
     static func packetSettings(mode: KenwoodTNCMode, band: KenwoodBand = .b) -> KenwoodSettings {

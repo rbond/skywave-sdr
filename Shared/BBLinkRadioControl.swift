@@ -3,6 +3,7 @@ import Foundation
 /// One exclusive serial-command transaction over the existing BLE connection.
 /// The only binary frame it sends is KISS Exit. ASCII is never sent before Exit.
 @MainActor final class BBLinkRadioControl {
+    private(set) var diagnosticCommand: String?
     private struct ReplyTimeout: LocalizedError {
         let prefix: String
         let connectionName: String
@@ -50,6 +51,7 @@ import Foundation
               text.utf8.allSatisfy({ (32...126).contains($0) }), text.utf8.count <= 32, pending == nil else {
             throw APRSOperationError.invalid("Invalid or overlapping packet setup command.")
         }
+        diagnosticCommand = prefix
         let id = UUID()
         return try await withCheckedThrowingContinuation { continuation in
             pending = (id, prefix, continuation)

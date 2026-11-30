@@ -63,6 +63,11 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
     @State var panel: APRSDirectTool = .stations
     @State var recipient = ""
     var initialStationID: String? = nil
+    var onDiagnostics: (() -> Void)? = nil
+    @State private var showDiagnostics = false
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    #endif
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         NavigationStack {
@@ -70,6 +75,15 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
                 Picker("APRS tools", selection: $panel) {
                     ForEach(APRSDirectTool.allCases) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.segmented).padding()
+                Button("Diagnostics & Support", systemImage: "stethoscope") {
+                    #if os(macOS)
+                    onDiagnostics?()
+                    openWindow(id: "radio-diagnostics")
+                    #else
+                    showDiagnostics = true
+                    #endif
+                }.padding(.bottom, 8)
+                APRSDataToolsButtons(link: link).padding(.bottom, 8)
                 switch panel {
                 case .history: APRSDirectHistoryView(link: link)
                 case .stations:
@@ -81,6 +95,9 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
             .navigationTitle("APRS Tools")
             .formStyle(.grouped)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .sheet(isPresented: $showDiagnostics) {
+                RadioDiagnosticsView(targets: [.init(id: "bb-link", title: "Kenwood · B.B. Link", capture: { link.diagnosticSnapshot() })], showsDone: true)
+            }
         }
         #if os(macOS)
         .frame(minWidth: 620, idealWidth: 680, minHeight: 620)
@@ -88,12 +105,13 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
     }
 }
 
-@MainActor struct APRSDirectHistoryView: View {
-    @ObservedObject var link: BBLinkAPRSSession
+@MainActor struct APRSDirectHistoryView<Source: APRSStationToolsSource>: View {
+    @ObservedObject var link: Source
     @State private var export = false
     @State private var csv = false
     @State private var clear = false
     @State private var exportError: String?
+    @State private var reception: APRSReceptionRecord?
     var body: some View {
         Form {
             Section("Saved on this device") {
@@ -114,6 +132,9 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack { Text(packet.source).bold(); Spacer(); Text(packet.time, style: .time).font(.caption) }
                         Text(packet.body).font(.caption.monospaced()).textSelection(.enabled)
+                        Button("Inspect Reception", systemImage: "arrow.triangle.branch") {
+                            reception = .init(packet: packet, recent: link.history.recent)
+                        }.font(.caption).buttonStyle(.borderless).accessibilityLabel("Inspect reception for \(packet.source)")
                     }
                 }
             }
@@ -125,12 +146,14 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
         .confirmationDialog("Clear saved stations, trails and packets?", isPresented: $clear, titleVisibility: .visible) {
             Button("Clear History", role: .destructive) { link.clearSavedHistory() }
         } message: { Text("Reception continues. Favorites and message conversations are kept.") }
+        .sheet(item: $reception) { APRSReceptionInspectorView(record: $0) }
     }
 }
 
-@MainActor struct APRSDirectStationsView: View {
-    @ObservedObject var link: BBLinkAPRSSession
+@MainActor struct APRSDirectStationsView<Source: APRSStationToolsSource>: View {
+    @ObservedObject var link: Source
     var initialStationID: String? = nil
+    var canCompose = true
     var compose: (String) -> Void
     @State private var filter = APRSStationFilter.recent
     @State private var search = ""
@@ -144,6 +167,7 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
                     .fixedSize()
             }.padding(.horizontal)
             HStack { Button("Use My Location") { location.request() }; Text(location.status).font(.caption).foregroundStyle(.secondary); Spacer() }.padding(.horizontal)
+            HStack { APRSWatchlistButton(watchlist: link.watchlist); Spacer() }.padding(.horizontal)
             TimelineView(.periodic(from: .now, by: 15)) { timeline in
                 let stations = link.stations(filter: filter, search: search, at: timeline.date)
                 List(stations) { station in
@@ -170,7 +194,7 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
         }
         .sheet(item: $selected) { station in
             NavigationStack {
-                APRSDirectStationDetail(link: link, station: station, origin: location.position) {
+                APRSDirectStationDetail(link: link, station: station, origin: location.position, canCompose: canCompose) {
                     selected = nil; compose(station.packet.source)
                 }
             }
@@ -179,15 +203,22 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
             #endif
         }
         .onDisappear { location.cancel() }
-        .onAppear { if let initialStationID { selected = link.history.stations[initialStationID] } }
+        .onAppear {
+            if let initialStationID {
+                selected = link.history.stations[initialStationID] ?? link.history.stations.values
+                    .filter { $0.packet.source == initialStationID }.max { $0.packet.time < $1.packet.time }
+            }
+        }
     }
 }
 
-@MainActor struct APRSDirectStationDetail: View {
-    @ObservedObject var link: BBLinkAPRSSession
+@MainActor struct APRSDirectStationDetail<Source: APRSStationToolsSource>: View {
+    @ObservedObject var link: Source
     let station: APRSStationHistory.Station
     var origin: APRSPosition?
+    var canCompose = true
     var compose: () -> Void
+    @State private var reception: APRSReceptionRecord?
     @Environment(\.dismiss) private var dismiss
     private var current: APRSStationHistory.Station { link.history.stations[station.id] ?? station }
     var body: some View {
@@ -210,10 +241,15 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
                 LabeledContent("Last heard", value: current.packet.time.formatted())
                 if !current.weatherSummary.isEmpty { Text(current.weatherSummary) }
                 Button(link.favorites.contains(station.id) ? "Remove Favorite" : "Add Favorite") { link.toggleFavorite(station.id) }
-                Button("Message \(current.packet.source)") { compose() }
+                APRSWatchStationButton(watchlist: link.watchlist, callsign: current.packet.source)
+                Button(canCompose ? "Message \(current.packet.source)" : "View heard messages from \(current.packet.source)") { compose() }
                     .disabled((try? APRSAddress(current.packet.source)) == nil)
             }
             Section("Latest packet") {
+                APRSReceptionBadge(header: .init(packet: current.packet))
+                Button("Inspect Reception…", systemImage: "arrow.triangle.branch") {
+                    reception = .init(packet: current.packet, recent: link.history.recent)
+                }
                 Text(current.packet.body).font(.callout.monospaced()).textSelection(.enabled)
                 Text(current.packet.path.isEmpty ? "No relay path reported" : current.packet.path.joined(separator: " → "))
                     .font(.caption.monospaced()).textSelection(.enabled)
@@ -221,6 +257,7 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
         }
         .navigationTitle(station.id)
         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        .sheet(item: $reception) { APRSReceptionInspectorView(record: $0) }
     }
 }
 
@@ -228,11 +265,14 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
     @ObservedObject var link: BBLinkAPRSSession
     @ObservedObject private var inbox: APRSMessageInbox
     @Binding var recipient: String
+    private let library: APRSMessageLibrary
     @State private var draft = ""
     @State private var error: String?
-    @State private var review = false
+    @State private var review: APRSMessageDraft?
     @State private var mine = true
-    init(link: BBLinkAPRSSession, recipient: Binding<String>) { self.link = link; inbox = link.inbox; _recipient = recipient }
+    init(link: BBLinkAPRSSession, recipient: Binding<String>, library: APRSMessageLibrary? = nil) {
+        self.link = link; inbox = link.inbox; _recipient = recipient; self.library = library ?? .shared
+    }
     private var local: String? { try? APRSAddress(link.callsign).text }
     private var partner: String? { try? APRSAddress(recipient).text }
     private var shown: [APRSMessageRecord] {
@@ -255,12 +295,16 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Send a message") {
+                APRSMessageAidsView(library: library, recipient: $recipient, text: $draft)
                 TextField("Recipient callsign / SSID", text: $recipient).autocorrectionDisabled()
                 TextField("Message · up to 67 ASCII characters", text: $draft, axis: .vertical).lineLimit(2...4)
                 Text("\(draft.utf8.count)/67 · \(link.callsign) · \(link.path.isEmpty ? "Direct RF" : link.path)").font(.caption)
                 if let blocker = link.beaconBlocker { Text(blocker).font(.caption).foregroundStyle(.orange) }
                 if let validation, !draft.isEmpty { Text(validation).font(.caption).foregroundStyle(.secondary) }
-                Button("Review Message…") { review = true }.disabled(link.beaconBlocker != nil || validation != nil)
+                Button("Review Message…") {
+                    do { review = try APRSMessageDraft(recipient: recipient, text: draft); error = nil }
+                    catch { self.error = error.localizedDescription }
+                }.disabled(link.beaconBlocker != nil || validation != nil)
                 Text("One submission attempt. Acknowledged means the recipient's APRS station replied; submitted alone does not confirm RF reception. Changing connection or leaving the foreground cancels pending attempts.")
                     .font(.caption).foregroundStyle(.secondary)
                 if let error { Text(error).font(.caption).foregroundStyle(.orange) }
@@ -285,15 +329,17 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
                 if let issue = inbox.storageError { Text(issue).font(.caption).foregroundStyle(.orange) }
             }
         }
-        .sheet(isPresented: $review) {
-            APRSDirectMessageReview(link: link, recipient: recipient, text: draft) {
-                do { try link.sendMessage(to: recipient, text: draft); draft = ""; error = nil }
+        .sheet(item: $review) { reviewed in
+            APRSDirectMessageReview(link: link, recipient: reviewed.recipient, text: reviewed.text) {
+                do { try link.sendMessage(to: reviewed.recipient, text: reviewed.text); draft = ""; error = nil }
                 catch { self.error = error.localizedDescription }
-                review = false
+                review = nil
             }
         }
-        .onChange(of: link.foreground) { _, foreground in if !foreground { review = false } }
-        .onChange(of: link.activitySessionID) { _, _ in review = false }
+        .onChange(of: recipient) { _, _ in review = nil }
+        .onChange(of: draft) { _, _ in review = nil }
+        .onChange(of: link.foreground) { _, foreground in if !foreground { review = nil } }
+        .onChange(of: link.activitySessionID) { _, _ in review = nil }
     }
 }
 
@@ -316,7 +362,11 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
                     Text(text).textSelection(.enabled)
                     Text(link.path.isEmpty ? "Direct RF" : link.path).font(.caption)
                     TimelineView(.periodic(from: .now, by: 1)) { timeline in
-                        Button("Send Message Once") { guard !consumed else { return }; consumed = true; submit() }
+                        Button("Send Message Once") {
+                            guard !consumed, connection == link.activitySessionID, station == link.callsign, path == link.path,
+                                  Date().timeIntervalSince(created) < 60, link.beaconBlocker == nil else { return }
+                            consumed = true; submit()
+                        }
                             .disabled(consumed || connection != link.activitySessionID || station != link.callsign || path != link.path
                                       || timeline.date.timeIntervalSince(created) >= 60 || link.beaconBlocker != nil)
                     }

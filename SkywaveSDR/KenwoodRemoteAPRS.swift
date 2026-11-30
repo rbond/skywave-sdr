@@ -31,7 +31,8 @@ final class KenwoodRemoteAPRS {
     let beacon: APRSBeaconTransmitter
     let inbox: APRSMessageInbox
     let packets = PassthroughSubject<APRSPacket, Never>()
-    private(set) var usbHistory = APRSStationHistory()
+    let tools: APRSLocalToolsStore
+    var usbHistory: APRSStationHistory { tools.history }
     var onActivity: (@MainActor (APRSSerialActivity?) -> Void)?
     private let preferences: UserDefaults
     private var observers: Set<AnyCancellable> = []
@@ -51,16 +52,22 @@ final class KenwoodRemoteAPRS {
     private var lastAttempt = Date.distantPast
     private var lastPortRefresh = Date.distantPast
     private var serviceSignature = ""
+    private var lastPacketRate = -1
 
     init(serial: APRSSerialInput? = nil, beacon: APRSBeaconTransmitter? = nil,
-         inbox: APRSMessageInbox? = nil, preferences: UserDefaults = .standard) {
+         inbox: APRSMessageInbox? = nil, preferences: UserDefaults = .standard, watchlist: APRSWatchlist? = nil) {
         self.serial = serial ?? APRSSerialInput()
         self.beacon = beacon ?? APRSBeaconTransmitter()
         self.inbox = inbox ?? APRSMessageInbox()
         self.preferences = preferences
+        self.tools = APRSLocalToolsStore(origin: .usb, inbox: self.inbox, preferences: preferences, watchlist: watchlist)
+        self.tools.onClearHistory = { [weak self] in
+            self?.history = APRSStationHistory(); self?.positionDates.removeAll(); self?.revision += 1
+        }
         self.serial.$activity.sink { [weak self] activity in self?.onActivity?(activity) }.store(in: &observers)
         self.serial.$isRunning.sink { [weak self] running in
             if !running {
+                self?.tools.endSession()
                 self?.beacon.stop(reason: "Beaconing stopped with APRS reception.")
                 self?.inbox.cancelPending()
                 self?.cancelApprovals()
@@ -77,7 +84,6 @@ final class KenwoodRemoteAPRS {
     func start(portID: String, source: APRSInputSource, baud: Int, allowTransmit: Bool, acknowledge: Bool) {
         guard !serial.isRunning, !KenwoodUseMonitor.shared.isShuttingDown else { return }
         acknowledgeMessages = acknowledge
-        usbHistory = APRSStationHistory()
         serial.start(portID: portID, source: source, baud: baud, allowTransmit: allowTransmit,
                      onDisconnect: { [weak self] in
                          self?.inbox.cancelPending(reason: "USB disconnected; further transmissions cancelled.")
@@ -87,6 +93,7 @@ final class KenwoodRemoteAPRS {
             guard let self else { return }
             receive(packet, from: serial)
         }
+        if serial.isRunning { tools.beginSession() }
         synchronize()
     }
 
@@ -181,7 +188,7 @@ final class KenwoodRemoteAPRS {
 
     func receive(_ packet: APRSPacket, from input: APRSSerialInput) {
         guard input === serial, serial.isRunning else { return }
-        usbHistory.receive(packet)
+        tools.receive(packet)
         inbox.receive(packet, localCallsign: callsign, path: path, acknowledge: acknowledgeMessages, send: serial.packetSender())
         packets.send(packet)
         guard activity != nil else { return }
@@ -207,6 +214,8 @@ final class KenwoodRemoteAPRS {
 
     func snapshot() -> RemoteAPRSState {
         synchronize()
+        let rate = tools.packetsPerMinute(at: .now)
+        if rate != lastPacketRate { lastPacketRate = rate; revision += 1 }
         let service = serviceState()
         let bands = activity?.kenwoodPortID.flatMap { KenwoodBandMonitor.shared.remoteStatus(for: $0) }
         if bandStatus != bands { bandStatus = bands; revision += 1 }
@@ -219,19 +228,22 @@ final class KenwoodRemoteAPRS {
             if let value = station.weather?.windMPH { weather.append("Wind \(value) mph") }
             return RemoteAPRSStation(id: station.packet.station, source: station.packet.source, heardAt: station.packet.time,
                 latitude: station.position?.latitude, longitude: station.position?.longitude, positionAt: positionDates[station.packet.station],
-                detail: Self.bounded(station.packet.body, 256), weather: weather.joined(separator: " · "))
+                detail: Self.bounded(station.packet.body, 256), weather: weather.joined(separator: " · "),
+                trail: station.trail.suffix(8).map { .init(latitude: $0.position.latitude, longitude: $0.position.longitude, time: $0.time) },
+                reception: APRSReceptionHeader(packet: station.packet).portable)
         }.filter(\.valid)
         let packets = history.recent.prefix(60).map { packet in
             let message = APRSMessage.parse(packet).map { "\($0.source) → \($0.addressee): \($0.text)" }
             return RemoteAPRSPacket(id: packet.id, time: packet.time, source: Self.bounded(packet.source, 40),
                 line: Self.bounded("\(packet.source)>\(packet.destination)\(packet.path.map { "," + $0 }.joined()):\(packet.body)", 512),
-                message: message.map { Self.bounded($0, 256) })
+                message: message.map { Self.bounded($0, 256) }, reception: APRSReceptionHeader(packet: packet).portable,
+                dataBody: APRSDataDecoder.portableBody(packet))
         }
         return RemoteAPRSState(revision: revision, receiver: Self.bounded(activity?.receiverName ?? "Kenwood APRS", 256),
             status: Self.bounded(activity?.status ?? (serial.activity == nil ? serial.status : "Kenwood APRS is stopped; another USB APRS source is active on the Mac."), 512),
             connected: activity?.isConnected == true, callsign: Self.bounded(callsign, 40), path: Self.bounded(path, 160), beaconBlocker: blocker.map { Self.bounded($0, 512) },
             stations: stations, packets: packets, service: service,
-            kenwoodBands: bands, packetConnection: serial.packetConnection?.remoteStatus)
+            kenwoodBands: bands, packetConnection: serial.packetConnection?.remoteStatus, origin: "usb", packetsPerMinute: rate).boundingReceptionMetadata()
     }
 
     func prepare(_ draft: RemoteBeaconDraft, owner: UUID) throws -> RemoteBeaconPreview {

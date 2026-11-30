@@ -7,6 +7,34 @@ enum APRSStationFilter: String, CaseIterable, Identifiable {
     var id: Self { self }
 }
 
+/// Receive-side tools are independent of transport and transmit capabilities.
+@MainActor protocol APRSStationToolsSource: ObservableObject {
+    var history: APRSStationHistory { get }
+    var packetCount: Int { get }
+    var lastPacketAt: Date? { get }
+    var favorites: Set<String> { get }
+    var storageError: String? { get }
+    var watchlist: APRSWatchlist { get }
+    func toggleFavorite(_ station: String)
+    func clearSavedHistory()
+    func stations(filter: APRSStationFilter, search: String, at date: Date) -> [APRSStationHistory.Station]
+}
+
+extension APRSStationHistory {
+    func filteredStations(_ filter: APRSStationFilter, favorites: Set<String>, search: String, at date: Date) -> [Station] {
+        stations.values.filter { station in
+            (search.isEmpty || station.id.localizedCaseInsensitiveContains(search)) && {
+                switch filter {
+                case .recent: true
+                case .today: Calendar.current.isDate(station.packet.time, inSameDayAs: date)
+                case .moving: station.moving(at: date)
+                case .favorites: favorites.contains(station.id)
+                }
+            }()
+        }.sorted { $0.packet.time > $1.packet.time }
+    }
+}
+
 struct APRSDirectArchive: Codable {
     let version: Int
     let history: APRSStationHistory
@@ -47,30 +75,37 @@ extension APRSStationHistory {
     }
 }
 
+enum APRSMessageOrigin: String, Sendable {
+    case bluetooth, usb, sdr
+}
+
 enum APRSMessageNotifications {
     static let category = "skywave.aprs.message"
     static func requestPermission() async -> Bool {
         (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
     }
-    static func post(_ record: APRSMessageRecord) {
+    static func post(_ record: APRSMessageRecord, origin: APRSMessageOrigin = .bluetooth) {
         let content = UNMutableNotificationContent()
         content.title = "APRS · \(record.source)"
         content.body = record.text
         content.sound = .default
         content.categoryIdentifier = category
-        content.userInfo = ["aprsSource": record.source]
-        let request = UNNotificationRequest(identifier: "aprs-\(record.id)", content: content, trigger: nil)
+        content.userInfo = ["aprsSource": record.source, "aprsOrigin": origin.rawValue]
+        let request = UNNotificationRequest(identifier: "aprs-\(origin.rawValue)-\(record.id)", content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request) { _ in }
     }
 }
 
 @MainActor final class APRSMessageRoute: ObservableObject {
+    enum Destination { case messages, stations }
     static let shared = APRSMessageRoute()
     @Published private(set) var event: UUID?
     private(set) var source = ""
-    func open(_ source: String) {
+    private(set) var origin = APRSMessageOrigin.bluetooth
+    private(set) var destination = Destination.messages
+    func open(_ source: String, origin: APRSMessageOrigin = .bluetooth, destination: Destination = .messages) {
         guard let address = try? APRSAddress(source) else { return }
-        self.source = address.text; event = UUID()
+        self.source = address.text; self.origin = origin; self.destination = destination; event = UUID()
     }
     func clear() { event = nil }
 }

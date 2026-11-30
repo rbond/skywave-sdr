@@ -163,14 +163,20 @@ final class RadioSession: ObservableObject {
          transmissionFolder: URL? = nil, channelActivityURL: URL? = nil, backgroundRadio: (any ScanRadio)? = nil,
          sdrplayRecovery: SDRplayRecoveryPolicy = SDRplayRecoveryPolicy(),
          independentRadioFactory: (@MainActor (Bool) -> any ScanRadio)? = nil,
-         kenwoodBluetoothAPRS: MacKenwoodBluetoothAPRS? = nil) {
+         kenwoodBluetoothAPRS: MacKenwoodBluetoothAPRS? = nil,
+         kenwoodRemoteAPRS: KenwoodRemoteAPRS? = nil) {
         self.radio = radio
         self.independentRadioFactory = independentRadioFactory ?? (radio as? ReceiverRadio).map { source in
             { monitor in source.independentReceiver(monitorAudio: monitor) }
         }
         self.backgroundRadio = backgroundRadio ?? (radio as? ReceiverRadio)?.independentReceiver()
         self.preferences = preferences
-        self.kenwoodBluetoothAPRS = kenwoodBluetoothAPRS ?? MacKenwoodBluetoothAPRS(preferences: preferences)
+        let watchlist = kenwoodRemoteAPRS?.tools.watchlist ?? kenwoodBluetoothAPRS?.link.watchlist ?? APRSWatchlist(preferences: preferences)
+        self.kenwoodRemoteAPRS = kenwoodRemoteAPRS ?? KenwoodRemoteAPRS(preferences: preferences, watchlist: watchlist)
+        self.sdrAPRSTools = APRSLocalToolsStore(origin: .sdr,
+            inbox: APRSMessageInbox(historyURL: nil, preferences: preferences, preferenceKey: "localAPRSMessages.sdr"),
+            preferences: preferences, watchlist: watchlist)
+        self.kenwoodBluetoothAPRS = kenwoodBluetoothAPRS ?? MacKenwoodBluetoothAPRS(preferences: preferences, watchlist: watchlist)
         self.sdrplayRecovery = sdrplayRecovery
         if let data = preferences.data(forKey: "HFAviationReceiverGains"),
            let saved = try? JSONDecoder().decode([String: ReceiverGainSettings].self, from: data) {
@@ -196,7 +202,7 @@ final class RadioSession: ObservableObject {
         transmissionInbox = TransmissionInbox(folder: transmissionFolder)
         channelActivity = ChannelActivityLog(url: channelActivityURL,
                                              inMemory: pinDatabaseURL != nil && channelActivityURL == nil)
-        kenwoodRemoteAPRS.onActivity = { [weak self] activity in self?.updateUSBAPRSActivity(activity) }
+        self.kenwoodRemoteAPRS.onActivity = { [weak self] activity in self?.updateUSBAPRSActivity(activity) }
         self.kenwoodBluetoothAPRS.onActivity = { [weak self] activity in
             guard let self, self.kenwoodBluetoothActivity != activity else { return }
             self.kenwoodBluetoothActivity = activity
@@ -345,7 +351,9 @@ final class RadioSession: ObservableObject {
     // Status from the Local APRS Map's independent USB input. Keep it outside the
     // SDR activities so displaying a Kenwood/TNC never changes receiver allocation.
     @Published private(set) var usbAPRSActivity: APRSSerialActivity?
-    let kenwoodRemoteAPRS = KenwoodRemoteAPRS()
+    let kenwoodRemoteAPRS: KenwoodRemoteAPRS
+    let sdrAPRSTools: APRSLocalToolsStore
+    private var localAPRSRun: UUID?
     let kenwoodBluetoothAPRS: MacKenwoodBluetoothAPRS
     @Published private(set) var kenwoodBluetoothActivity: MacKenwoodBluetoothActivity?
     func updateUSBAPRSActivity(_ activity: APRSSerialActivity?) {
@@ -775,7 +783,30 @@ final class RadioSession: ObservableObject {
                               antenna: antenna, onAudio: onAudio)
     }
 
+    /// SDR packets have no transmit path, even while an independent USB KISS
+    /// radio is connected. Late decoder callbacks belong to one reception run.
+    func startLocalSDRAPRS(receiverID: UInt32? = nil, antenna: ReceiverAntenna? = nil) -> Bool {
+        guard !sdrAPRSTools.isReceiving else { return false }
+        let token = UUID()
+        let decoder = APRSDecoder { [weak self] packet in
+            Task { @MainActor [weak self] in
+                guard let self, self.localAPRSRun == token, self.sdrAPRSTools.isReceiving,
+                      self.receiverActivities.contains(.aprs) else { return }
+                self.sdrAPRSTools.receive(packet)
+                self.sdrAPRSTools.inbox.receive(packet,
+                    localCallsign: self.preferences.string(forKey: "aprsStationCallsign") ?? "",
+                    path: "", acknowledge: false, send: nil)
+            }
+        }
+        guard startAPRSListening(receiverID: receiverID, antenna: antenna,
+            onAudio: { samples, time in decoder.append(samples, endingAt: time) }) else { return false }
+        localAPRSRun = token; sdrAPRSTools.beginSession()
+        return true
+    }
+
     func stopAPRSListening() {
+        localAPRSRun = nil
+        sdrAPRSTools.endSession()
         stopReception(.aprs)
     }
 

@@ -123,15 +123,24 @@ struct APRSOutboundPacket: Sendable {
         return nil
     }
 
-    static func message(from: String, to: String, path: String, text: String, identifier: String) throws -> Self {
-        let recipient = try APRSAddress(to)
+    static func messageRecipient(_ text: String) throws -> APRSAddress {
+        let recipient = try APRSAddress(text)
         guard !["ALL", "QST", "CQ"].contains(recipient.call), !recipient.call.hasPrefix("BLN") else {
             throw APRSOperationError.invalid("Address a message to an individual station, not a bulletin or group.")
         }
+        return recipient
+    }
+
+    static func validateMessageText(_ text: String) throws {
         guard !text.trimmingCharacters(in: .whitespaces).isEmpty, text.utf8.count <= 67,
               text.utf8.allSatisfy({ (32...126).contains($0) && ![123, 124, 126].contains($0) }) else {
             throw APRSOperationError.invalid("Use 1–67 printable ASCII characters, excluding {, | and ~.")
         }
+    }
+
+    static func message(from: String, to: String, path: String, text: String, identifier: String) throws -> Self {
+        let recipient = try messageRecipient(to)
+        try validateMessageText(text)
         guard APRSMessage.validIdentifier(identifier) else { throw APRSOperationError.invalid("Invalid APRS message identifier.") }
         return try Self(source: APRSAddress(from), path: route(path),
                         body: ":\(recipient.text.padding(toLength: 9, withPad: " ", startingAt: 0)):\(text){\(identifier)")

@@ -1,5 +1,47 @@
 # Kenwood APRS on iPhone
 
+**Latest distribution:** **0.1.0 (29)** uploaded to internal TestFlight on November 30, 2026; Apple reports processing. This includes the telemetry/bulletin views, watchlist alerts, contacts/quick messages, reception inspector and diagnostics described below. The sections' development-validation notes record their implementation checks; physical iPhone testing remains pending. Direct B.B. Link needs no Mac; new optional Through Mac data requires the matching current Mac app. See [release history](TESTFLIGHT_SETUP.md) and [build-29 test notes](.build/TestFlight/what-to-test-29.txt).
+
+## Telemetry and bulletins · development update
+
+In direct **B.B. Link → APRS Tools**, use **Telemetry** or **Bulletins** below the existing tabs. Telemetry shows T# reports, heard channel names/units/scaling, digital bits and polarity, project/sequence/reception time, and a selectable raw-channel observation plot. Tap a station for a retained snapshot; reopen details for newer reports. Missing channels or metadata stay unavailable. Definitions must be self-addressed to the exact source/SSID and apply to later readings, so definitions received after a report do not retroactively rescale it. The views use the latest 400 retained packets, with up to 120 plotted reports per station. Saved history can span connections/frequencies and repeated packets can appear as repeated observations. Base-91 comment and Mic-E telemetry are outside this initial decoder; T# numeric/MIC-sequence reports are supported.
+
+Bulletins separates BLN general lines, groups and announcements. Search source/group/text or filter type, inspect the source packet, and hide a line until another copy arrives. The latest retained version replaces older text at the same source/line; counts and last-heard times describe that text version. These are received notices, with possible missing lines; they are not verified current warnings. No bulletin sending, new notification policy or automatic acknowledgements are added.
+
+With an updated Mac, **Through Mac → Packets → Telemetry / Bulletins** offers the same decoder using complete relevant bodies and matching original header facts from the last 60 relayed entries. It does not use truncated packet previews, and older Macs or over-budget snapshots may omit those fields. Definitions outside that window are unavailable; direct-phone and Mac input histories do not mix. The optional field preserves legacy commands/protocol compatibility. An embedded third-party origin is labeled separately from the outer source, with one wrapper supported.
+
+Shared iOS Simulator builds and simulated receive/wire checks pass. Physical iPhone charts, scrolling, keyboard/search, independent row actions, nested inspection sheets, VoiceOver/Dynamic Type and mixed-version hardware relay remain manual checks in TestFlight build 29. These views are not in build 28.
+
+## Station watchlist alerts · development update
+
+Open **B.B. Link → APRS Tools → Stations → Watchlist**. Add an exact callsign/SSID manually or From Contacts, or use **Watch** in a station's details. Contacts/favorites do not automatically become watches. Enable Watchlist Alerts and grant notification permission; alerts start off. A watched source's first live packet alerts, and another alert requires 5/15/30/60 minutes of quiet followed by a new packet (default 30). Every packet from that callsign extends the quiet baseline. Nonzero SSIDs are separate; `-0` is the bare callsign.
+
+Alerts can come from relayed packets, so they do not establish direct RF reach. Only the outer source matches; path entries, object names and embedded third-party origins do not. Tapping an alert opens the corresponding station in direct APRS Tools without connecting or transmitting. Notifications contain the callsign, receiving source and heard/quiet status, with no message text or position.
+
+Reception must be running. Packets delivered in the background can alert using the existing B.B. Link receive path; iOS controls scheduling/presentation, and force-quitting stops reception. Saved history, samples and remote snapshots do not alert. Watches/settings persist locally, but last-heard evidence and recent attempts reset after an app restart; off/on also resets evidence. Quiet can include disconnected time and never creates an offline alarm. The Mac shares its own list across Bluetooth/USB/SDR; **Through Mac alerts stay on the Mac**, with no list or event synchronization.
+
+Shared iOS Simulator builds and simulated foreground/background packet checks pass. Physical iPhone notification permission, banner/sound, lock-screen delivery, tap navigation, keyboard and accessibility remain checks in TestFlight build 29. This feature is not in build 28.
+
+## Contacts and quick messages · development update
+
+In **B.B. Link → APRS Tools → Messages**, use **Contacts** to save/select a name and exact callsign/SSID, or **Quick Message** for reusable text. Manage Contacts / Manage Quick Messages opens a searchable library with add, edit and delete actions, favorite contacts, and five starter texts. Save This Callsign and Save Current Text start an editor from the current draft. Different nonzero SSIDs remain separate contacts; `-0` is saved as the bare callsign. Names and titles are local labels, never outgoing packet fields.
+
+Selections fill the draft and never send automatically. Replacing a nonempty body asks for confirmation. Text uses the existing 67-character ASCII rules; sending retains transmit opt-in, verified setup, foreground requirements and a 60-second, single-use review. The reviewed recipient/body stay fixed if the library later changes. Contact/template edits do not change radio settings, queue messages or enable adapter debug logging.
+
+The library is APRS-only and stored on this device, with up to 200 contacts and 100 quick messages. It does not access system Contacts or synchronize with the Mac. **Through Mac → Packets → Contacts & Quick Messages** lets you manage the phone's library; that connection still sends messages on the Mac. No remote protocol changes. Simulator builds pass, but native phone editing, pickers, replacement/cancel dialogs and accessibility remain manual checks in TestFlight build 29. This feature is not in build 28.
+
+## Direct / relay Reception Inspector · development update
+
+On direct B.B. Link, use **Inspect Reception** in Packets, APRS Tools → History, or station details. The phone shares the Mac's read-only path analysis, alias/used-marker explanation, Internet/third-party header handling and bounded matching-copy window. Likely direct is an inference, and matching copies are retained observations rather than proven RF duplicates or antenna-range measurements. The inspector freezes the selected record and leaves reception/settings/transmit controls unchanged.
+
+With an updated Mac, **Through Mac** station and packet views can inspect optional original header facts for USB or native Bluetooth. Matching-copy counts stay on the Mac because relay packet previews can be truncated. Older Mac snapshots, or snapshots where optional header data is omitted for the wire budget, show metadata as unavailable rather than guessing a direct path. No new remote commands or protocol version. Shared iOS builds are validated; physical iPhone presentation and on-air examples remain manual checks, and this feature is included in TestFlight build 29.
+
+## Diagnostics & Support
+
+Open **APRS → APRS Tools → Diagnostics & Support** while using the direct B.B. Link source. Select a concern and run checks to inspect Bluetooth permission, adapter/radio connection, current-session packets, last verified settings and recovery state. Diagnostics does not connect, change the radio or send RF; a settings read remains an explicit Packet Setup action. Quiet channels and unsupported audio/GNSS streams are distinguished from connection problems. Restored station history does not count as live reception.
+
+Preview the support report before exporting its text to Files. It includes app/OS versions, typed check results and recent payload-free events, with the last failed packet command name such as TN when available. Callsigns, coordinates, device identifiers, packet/message contents and credentials are excluded; no raw app logs or automatic uploads. Event history is bounded, in memory, and grouped by connection type. This report describes the direct phone connection; it does not remotely diagnose SDRs or a Mac's sessions, and adds no remote protocol changes. iPhone builds pass; the new diagnostics UI and native export still need physical-phone verification.
+
 ## Direct B.B. Link APRS · Packet Setup
 
 Direct Bluetooth reception, foreground beacons, background reception and APRS cards have been confirmed by the owner on the iPhone. The owner also confirmed build-25 phone-to-radio Packet Setup after manually selecting Band B VFO. Build 26 adds the explicitly reviewed Call/memory-to-VFO switch described below and was uploaded to internal-only TestFlight on November 29, 2026; Xcode reported processing. The owner subsequently confirmed that build 26 switched Band B from memory to VFO and resumed station reception on the real setup. Call-mode switching and failure recovery have simulated coverage but remain separate hardware checks. See [distribution history](TESTFLIGHT_SETUP.md).
@@ -36,6 +78,8 @@ Initial configuration support is **TH-D74 only**, and requires all supported fie
 Run `zsh Tests/BBLinkPacketSetupCheck/run.sh` for simulated setup/read-back/recovery checks, `zsh Tests/BBLinkCheck/run.sh` for packet/background tests, `zsh Tests/APRSActivityCheck/run.sh` for production-view layout renders, and `zsh Tests/KenwoodPacketCheck/run.sh` for existing USB/APRS compatibility. These do not access a physical adapter or transmit RF.
 
 ## APRS tools · development update
+
+**November 30 local-input update:** Mac Local APRS Map now also offers the common History/Stations/Messages/Health tools for USB and SDR reception. The shared station/history UI is reused by B.B. Link without changing phone persistence keys or connection behavior. USB Through Mac snapshots now include bounded trails and packet rate using existing optional protocol fields; the phone already displays these. New Mac persistent history does not populate a fresh phone USB session as live traffic. Local SDR tools/inboxes remain Mac-only, and SDR packets are not routed through the USB service or transmitted/acknowledged. This update is not yet in a new TestFlight build; physical iPhone regression checks remain pending.
 
 Both direct transports now include **APRS Tools** with History, Stations, Messages and Health. These additions are included in **Skywave Remote 0.1.0 (27)**, uploaded to internal-only TestFlight on November 29, 2026. Xcode confirmed Apple processing; Personal Testing availability has not been independently verified. Use the matching current Mac development app for native Through Mac relay.
 

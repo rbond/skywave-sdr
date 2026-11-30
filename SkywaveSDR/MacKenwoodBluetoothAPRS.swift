@@ -39,10 +39,10 @@ struct MacKenwoodBluetoothActivity: Equatable {
     private var remoteRate = -1
 
     init(link: BBLinkAPRSSession? = nil, preferences: UserDefaults = .standard,
-         ownership: KenwoodUseMonitor? = nil, observesSleep: Bool = true) {
+         ownership: KenwoodUseMonitor? = nil, observesSleep: Bool = true, watchlist: APRSWatchlist? = nil) {
         self.link = link ?? BBLinkAPRSSession(transport: KenwoodBluetoothTransport(diagnostic: {
             SkywaveLog.event(.receiver, $0)
-        }), preferences: preferences)
+        }), preferences: preferences, watchlist: watchlist)
         self.ownership = ownership ?? .shared
         self.preferences = preferences
         if preferences.string(forKey: "KenwoodDeskConnection") == "B.B. Link Bluetooth" {
@@ -132,12 +132,14 @@ struct MacKenwoodBluetoothActivity: Equatable {
             RemoteAPRSStation(id: bound(station.id, 80), source: bound(station.packet.source, 40), heardAt: station.packet.time,
                 latitude: station.position?.latitude, longitude: station.position?.longitude, positionAt: station.positionAt,
                 detail: bound(station.packet.body, 256), weather: bound(station.weatherSummary, 160),
-                trail: station.trail.suffix(8).map { .init(latitude: $0.position.latitude, longitude: $0.position.longitude, time: $0.time) })
+                trail: station.trail.suffix(8).map { .init(latitude: $0.position.latitude, longitude: $0.position.longitude, time: $0.time) },
+                reception: APRSReceptionHeader(packet: station.packet).portable)
         }.filter(\.valid)
         let packets = link.history.recent.prefix(60).map { packet in
             RemoteAPRSPacket(id: packet.id, time: packet.time, source: bound(packet.source, 40),
                 line: bound("\(packet.source)>\(packet.destination)\(packet.path.map { "," + $0 }.joined()):\(packet.body)", 512),
-                message: APRSMessage.parse(packet).map { bound("\($0.source) → \($0.addressee): \($0.text)", 256) })
+                message: APRSMessage.parse(packet).map { bound("\($0.source) → \($0.addressee): \($0.text)", 256) },
+                reception: APRSReceptionHeader(packet: packet).portable, dataBody: APRSDataDecoder.portableBody(packet))
         }
         let service = RemoteAPRSServiceState(running: active, canStart: false, canStop: false, portName: "Kenwood Bluetooth · Mac",
             startBlocker: "This phone views the Mac's Bluetooth session. Connect, stop and transmit on the Mac.", transmitEnabled: false)
@@ -149,7 +151,7 @@ struct MacKenwoodBluetoothActivity: Equatable {
         return RemoteAPRSState(revision: -(remoteRevision + 1), receiver: "Kenwood Bluetooth · Through Mac",
             status: bound(link.status, 512), connected: link.radioConnected, callsign: bound(link.callsign, 40), path: bound(link.path, 160),
             beaconBlocker: "Bluetooth relay is read-only. Review transmissions on the Mac.", stations: stations, packets: packets,
-            service: service, packetConnection: connection, origin: "kenwoodBluetooth", packetsPerMinute: rate)
+            service: service, packetConnection: connection, origin: "kenwoodBluetooth", packetsPerMinute: rate).boundingReceptionMetadata()
     }
     var relaySelected: Bool { active || preferences.string(forKey: "aprsInputSource") == APRSInputSource.kenwoodBluetooth.rawValue }
 }

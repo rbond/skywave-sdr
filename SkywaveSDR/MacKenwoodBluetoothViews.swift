@@ -58,7 +58,9 @@ import SwiftUI
         .textFieldStyle(.roundedBorder)
         .fixedSize(horizontal: false, vertical: true)
         .sheet(isPresented: $showSetup) { BBLinkPacketSetupView(session: link) }
-        .sheet(isPresented: $showTools) { APRSDirectToolsView(link: link) }
+        .sheet(isPresented: $showTools) {
+            APRSDirectToolsView(link: link, onDiagnostics: { MacDiagnosticsContext.shared.selectTarget("kenwood-bluetooth") })
+        }
     }
 }
 

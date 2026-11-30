@@ -141,6 +141,15 @@ func bbLinkMacCheckMain() -> Int32 {
             let relay = session.remoteAPRSSnapshot()
             check(relay.valid && relay.connected && relay.origin == "kenwoodBluetooth" && relay.stations.count == 1 && relay.packets.count == 1,
                   "Native Bluetooth relay carries real stations and packets over the shared remote models")
+            check(relay.stations.first?.reception?.outer.source == "N0RX-7" && relay.packets.first?.reception?.outer.path.isEmpty == true,
+                  "Native Bluetooth relays original header facts instead of inferring paths from truncated previews")
+            let directRecord = APRSReceptionRecord(packet: link.history.recent[0], recent: link.history.recent)
+            await render(APRSReceptionInspectorView(record: directRecord), name: "reception-direct", width: 680, height: 720)
+            let relayed = APRSPacket(tnc2: "N0RX-7>APRS,N0DIG1,N0DIG2*,WIDE2-1:>Path QA")!
+            let alternate = APRSPacket(tnc2: "N0RX-7>APRS:>Path QA", time: relayed.time.addingTimeInterval(-2))!
+            await render(APRSReceptionInspectorView(record: .init(packet: relayed, recent: [relayed, alternate])), name: "reception-relayed", width: 680, height: 720)
+            let gated = APRSPacket(tnc2: "IGATE>APRS:}N0ORIG>APRS,TCPIP,IGATE*:>Gateway QA")!
+            await render(APRSReceptionInspectorView(record: .init(packet: gated, recent: [gated])), name: "reception-third-party", width: 680, height: 720)
             check(relay.revision < 0 && relay.service?.canStart == false && relay.service?.canStop == false
                   && relay.service?.transmitEnabled == false && relay.beaconBlocker != nil,
                   "Read-only relay never offers phone-side radio takeover or RF controls, including to older clients")
@@ -148,12 +157,28 @@ func bbLinkMacCheckMain() -> Int32 {
                   "Native relay is encodable within the production encrypted transport frame limit")
             let setupPeer = KenwoodBluetoothPeer(name: "TH-D74 QA", address: "01:02:03:04:05:06")!
             let setupHardware = KenwoodSetupHardware(serialDiscovery: { [] }, audioDiscovery: { [] }, bluetoothDiscovery: { [setupPeer] })
+            let noPermissionHardware = KenwoodSetupHardware(serialDiscovery: { [] }, audioDiscovery: { [] },
+                bluetoothDiscovery: { preconditionFailure("Diagnostics requested Bluetooth discovery without permission") })
+            noPermissionHardware.refresh(includeBluetooth: false)
+            check(noPermissionHardware.bluetooth.isEmpty, "Diagnostics skips permission-triggering Bluetooth discovery until access is granted")
             let setupModel = KenwoodSetupModel(discover: { [] }, connect: { _, _ in preconditionFailure("Receiver Setup opened USB while inspecting Bluetooth") })
             setupHardware.refresh()
             check(setupHardware.bluetooth == [setupPeer] && setupHardware.ports.isEmpty && setupHardware.audio.isEmpty,
                   "Receiver Setup identifies paired Bluetooth metadata without requiring USB audio/serial")
             await render(ReceiverSetupView(session: session, kenwoodHardware: setupHardware, kenwoodSetup: setupModel),
                 name: "receiver-setup-connected", width: 790, height: 760)
+            await render(MacRadioDiagnosticsView(session: session, hardware: setupHardware),
+                name: "diagnostics-connected", width: 760, height: 720)
+            let routing = MacDiagnosticsContext()
+            routing.selectTarget("kenwood-bluetooth"); let firstRequest = routing.requestRevision
+            routing.selectTarget("kenwood-bluetooth")
+            check(routing.requestRevision != firstRequest && routing.preferredTargetID == "kenwood-bluetooth",
+                  "Opening the same feature shortcut again reselects its connection after manual browsing")
+            let diagnosticReport = RadioDiagnosticReport(snapshot: link.diagnosticSnapshot(), symptom: .overview,
+                events: RadioDiagnosticEvents.shared.recent(for: .kenwoodBluetooth))
+            check(diagnosticReport.checks.contains { $0.id == "audio" && $0.state == .unavailable },
+                  "Diagnostics explains native Bluetooth audio limits without taking over the connection")
+            await render(DiagnosticReportPreview(text: diagnosticReport.text()), name: "support-report-preview", width: 760, height: 720)
             check(link.running && radio.commands.count == commands && radio.dataPackets == 0 && fakeSDR.starts == 0 && !desk.busy,
                   "Opening/closing Desk, Map and Setup neither opens another connection nor sends RF or starts an SDR")
             check(uiPrefs.string(forKey: "KenwoodDeskPort") == "remembered-usb"

@@ -9,6 +9,9 @@ struct SkywaveLiveActivityBundle: WidgetBundle {
         SkywaveRadioWidget()
         SkywaveAPRSWidget()
         SatelliteSavedPassesWidget()
+        if #available(iOS 18.0, *) {
+            OpenSkywaveControl()
+        }
     }
 }
 

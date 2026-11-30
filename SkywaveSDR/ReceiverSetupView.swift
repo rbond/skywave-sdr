@@ -15,10 +15,10 @@ import SwiftUI
         self.serialDiscovery = serialDiscovery; self.audioDiscovery = audioDiscovery
         self.bluetoothDiscovery = bluetoothDiscovery
     }
-    func refresh() {
+    func refresh(includeBluetooth: Bool = true) {
         ports = serialDiscovery().filter(\.supportsKenwoodSetup)
         audio = audioDiscovery()
-        bluetooth = bluetoothDiscovery()
+        bluetooth = includeBluetooth ? bluetoothDiscovery() : []
     }
 }
 
@@ -71,7 +71,16 @@ struct ReceiverSetupView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                Label("Receiver Setup", systemImage: "cable.connector").font(.largeTitle.bold())
+                HStack {
+                    Label("Receiver Setup", systemImage: "cable.connector").font(.largeTitle.bold())
+                    Spacer()
+                    Button("Diagnostics & Support…", systemImage: "stethoscope") {
+                        MacDiagnosticsContext.shared.selectTarget(usesKenwood
+                            ? inspectingBluetooth ? "kenwood-bluetooth" : kenwoodPortID.isEmpty ? "kenwood-usb" : "kenwood-usb:\(kenwoodPortID)"
+                            : inspectedSDR.map { "sdr:\($0.id)" })
+                        openWindow(id: "radio-diagnostics")
+                    }
+                }
                 Text("Connect your receiver and choose how you want to use it.")
                     .foregroundStyle(.secondary)
                 hardware

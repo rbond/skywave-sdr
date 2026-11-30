@@ -91,6 +91,7 @@ final class KenwoodSetupModel: ObservableObject {
             return nil
         }
         isBusy = true; failed = false
+        RadioDiagnosticEvents.shared.record(.settingsStarted, for: .kenwoodUSB)
         if !apply { guidedMode = nil }
         status = apply ? "Applying settings and checking the radio’s read-back…" : "Reading radio settings; KISS may pause briefly…"
         let discover = discover, connect = connect, proposed = apply ? draft : nil
@@ -110,6 +111,7 @@ final class KenwoodSetupModel: ObservableObject {
             settings = result; draft = result.draft()
             KenwoodBatteryMonitor.shared.record(result.battery, for: portID)
             KenwoodBandMonitor.shared.record(result, for: portID)
+            RadioDiagnosticEvents.shared.record(.settingsSucceeded, for: .kenwoodUSB)
             status = apply ? "Settings applied and verified. Skywave transmission remains disabled."
                            : "Settings read\(result.mode == .kiss && result.kissOnUSB ? "; KISS restored on USB" : "")."
             if result.mode == .kiss && !result.kissOnUSB {
@@ -118,6 +120,7 @@ final class KenwoodSetupModel: ObservableObject {
             SkywaveLog.event(.receiver, apply ? "Kenwood setup applied and verified." : "Kenwood setup read completed.")
             return result
         } catch {
+            RadioDiagnosticEvents.shared.record(.settingsFailed, for: .kenwoodUSB)
             KenwoodBandMonitor.shared.invalidate(portID)
             settings = nil; failed = true
             status = "\(error.localizedDescription) Reception is stopped. Resolve the reported issue, then Read Current Settings to review a fresh preview."

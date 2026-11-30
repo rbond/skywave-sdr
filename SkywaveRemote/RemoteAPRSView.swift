@@ -51,6 +51,9 @@ struct RemoteAPRSContent: View {
     @State private var enableBeacons = false
     @State private var panel = APRSPhonePanel.map
     @State private var messagesOnly = false
+    @State private var reception: APRSReceptionRecord?
+    @State private var showMessageLibrary = false
+    @State private var dataPanel: APRSDataPanel?
     @State private var selected: String?
     @State private var camera: MapCameraPosition = .automatic
     @StateObject private var location = RemoteBeaconLocation()
@@ -236,6 +239,18 @@ struct RemoteAPRSContent: View {
             Toggle("Messages only", isOn: $messagesOnly)
             Text("Received packets and messages from this Kenwood session. Message sending is available on the Mac.")
                 .font(.caption).foregroundStyle(.secondary)
+            Button("Contacts & Quick Messages…", systemImage: "person.crop.rectangle") { showMessageLibrary = true }
+            HStack {
+                Button("Telemetry", systemImage: "gauge.with.dots.needle.50percent") { dataPanel = .telemetry }
+                Button("Bulletins", systemImage: "list.bullet.rectangle") { dataPanel = .bulletins }
+            }.buttonStyle(.borderless)
+            Text("Station watchlist alerts for this connection run on the Mac. Direct B.B. Link has a separate phone watchlist in APRS Tools → Stations.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .sheet(isPresented: $showMessageLibrary) { APRSMessageLibraryView(library: .shared) }
+        .sheet(item: $dataPanel) { panel in
+            APRSDataView(packets: state.packets.compactMap(\.dataPacket), panel: panel,
+                context: "Through Mac · complete relevant packets from the last 60 relayed entries only. Older Macs or snapshots without full data/header fields cannot supply these views; truncated previews are never decoded. Definitions outside this window are unavailable.")
         }
         Section("Latest packets · up to 60") {
             let packets = state.packets.filter { !messagesOnly || $0.message != nil }
@@ -244,10 +259,16 @@ struct RemoteAPRSContent: View {
                     HStack { Text(packet.source).font(.headline); Spacer(); Text(packet.time, style: .time).font(.caption) }
                     Text(messagesOnly ? packet.message ?? packet.line : packet.line)
                         .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    if let header = packet.reception {
+                        Button("Inspect Reception", systemImage: "arrow.triangle.branch") {
+                            reception = .init(id: packet.id, header: header, recordedAt: packet.time)
+                        }.font(.caption)
+                    }
                 }
             }
             if packets.isEmpty { Text(messagesOnly ? "No messages received yet." : "No packets received yet.").foregroundStyle(.secondary) }
         }
+        .sheet(item: $reception) { APRSReceptionInspectorView(record: $0) }
     }
 
     @ViewBuilder private func beaconSection(_ state: RemoteAPRSState) -> some View {
@@ -306,6 +327,7 @@ private extension View {
 
 private struct RemoteAPRSStationDetail: View {
     let station: RemoteAPRSStation
+    @State private var reception: APRSReceptionRecord?
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(station.id).font(.headline)
@@ -316,7 +338,16 @@ private struct RemoteAPRSStationDetail: View {
             }
             if !station.weather.isEmpty { Text(station.weather) }
             Text(station.detail).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+            if let header = station.reception {
+                APRSReceptionBadge(header: header)
+                Button("Inspect Reception", systemImage: "arrow.triangle.branch") {
+                    reception = .init(header: header, recordedAt: station.heardAt)
+                }.font(.caption)
+            } else {
+                Text("Reception header not included in this Mac snapshot.").font(.caption).foregroundStyle(.secondary)
+            }
         }
+        .sheet(item: $reception) { APRSReceptionInspectorView(record: $0) }
     }
 }
 

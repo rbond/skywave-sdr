@@ -1,0 +1,9 @@
+# Local APRS Tools validation
+
+Build SkywaveSDR into `.build/DerivedData`, then run `zsh Tests/APRSLocalToolsCheck/run.sh`. Set `SKYWAVE_DERIVED_DATA` for a different build folder. This links the native app module and uses isolated preferences, simulated USB and fake RTL-SDR/SDRplay receivers. No hardware or RF is used; notification callbacks are injected, with actual OS notifications disabled for the decoder tests.
+
+Checks exercise persistence across store recreation, USB/SDR archive and inbox separation, favorites/search/movement filters, export content, retained trails, live versus restored counts, clear/corruption recovery and exact-call duplicate notification suppression/routing. The actual USB KISS parser supplies the USB archive and bounded optional phone trails/rate. Simulated Bell 202 audio passes through the production AFSK decoder for both SDR families, including messages addressed to the local callsign while a separate USB radio is explicitly transmit-enabled. The SDR path must send no RF acknowledgement through that USB connection. Late decoder callbacks after Stop/window close cannot append packets.
+
+Native renders cover every USB/SDR tools panel and both SDR Map variants, verify window bounds and check that opening tools does not start another receiver, stop USB or submit packets. Screenshots are under `.build/aprs-local-tools-check`. Native control colors/text in offscreen captures may need a visible-app check; these renders do not validate the full interactive OS export, permission or notification UI.
+
+Also run Bluetooth feature/layout checks, KenwoodPacketCheck and RemoteLifecycleCheck to preserve the other paths, and build SkywaveRemote. Actual USB/RF/SDR reception, GPS permission/location accuracy, native export dialogs, notification clicks and physical iPhone relay behavior remain manual checks. The iPhone direct B.B. Link experience is preserved; local SDR tools remain Mac-only.

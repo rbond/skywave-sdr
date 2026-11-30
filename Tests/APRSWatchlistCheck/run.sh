@@ -1,0 +1,11 @@
+#!/bin/zsh
+set -euo pipefail
+cd "${0:A:h}/../.."
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+mkdir -p .build/watchlist-check .build/module-cache
+xcrun swiftc -parse-as-library -swift-version 6 -module-cache-path .build/module-cache \
+  Shared/APRSPacket.swift Shared/APRSMessaging.swift Shared/BBLinkProtocol.swift Shared/PacketRadioSetup.swift \
+  Shared/BBLinkBluetoothTransport.swift Shared/APRSDirectFeatures.swift Shared/APRSWatchlist.swift Shared/APRSMessageInbox.swift \
+  Shared/RadioDiagnostics.swift Shared/BBLinkAPRSSession.swift Shared/BBLinkRadioControl.swift Shared/BBLinkPacketSetupModel.swift \
+  Tests/Support/BBLinkRadio.swift Tests/APRSWatchlistCheck/main.swift -o .build/watchlist-check/check
+.build/watchlist-check/check

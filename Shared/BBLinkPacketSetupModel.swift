@@ -108,6 +108,7 @@ import Foundation
         } catch {
             let failure = error.localizedDescription
             guard generation == token, session.activitySessionID == connection else { return }
+            session.recordDiagnosticSettingsFailure(command: control.diagnosticCommand.flatMap(DiagnosticControlCommand.init(rawValue:)))
             do {
                 if wroteSettings, let baseline, let preset { try await control.restore(baseline, changedBand: preset.band) }
                 else if let restoreBand { try await control.recoverKISS(band: restoreBand) }

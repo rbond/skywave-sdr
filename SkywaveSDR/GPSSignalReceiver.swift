@@ -121,6 +121,8 @@ final class GPSSignalReceiver: ObservableObject {
     @Published private(set) var source: Source?
     @Published private(set) var constellation: GNSSConstellation = .gps
     @Published private(set) var inputTelemetry: IQPipeTelemetry?
+    private(set) var diagnosticFixAt: Date?
+    private(set) var diagnosticNMEACount = 0
 
     private var parsed = GPSSignalData()
     private var process: Process?
@@ -248,6 +250,8 @@ final class GPSSignalReceiver: ObservableObject {
     }
 
     private func updateKenwood(lines: [String], fix current: KenwoodGPSFix?) {
+        diagnosticNMEACount = min(1_000_000_000, diagnosticNMEACount + lines.count)
+        diagnosticFixAt = current?.timestamp
         KenwoodUseMonitor.shared.update(kenwoodRun, phase: .connected)
         for line in lines { parsed.ingestNMEA(line) }
         satellites = parsed.satellites(live: true).map { satellite in
@@ -517,6 +521,8 @@ final class GPSSignalReceiver: ObservableObject {
     }
 
     private func reset(source: Source?, constellation: GNSSConstellation) {
+        diagnosticFixAt = nil
+        diagnosticNMEACount = 0
         self.source = source
         self.constellation = constellation
         parsed = GPSSignalData(constellation: constellation)
@@ -533,7 +539,10 @@ final class GPSSignalReceiver: ObservableObject {
         let updated = parsed.satellites(live: live)
         if updated != satellites { satellites = updated }
         let updatedFix = parsed.currentFix(live: live)
-        if updatedFix != fix { fix = updatedFix }
+        if updatedFix != fix {
+            fix = updatedFix
+            diagnosticFixAt = live && updatedFix != nil ? .now : nil
+        }
         if parsed.navigation != navigation { navigation = parsed.navigation }
         let time = parsed.currentBroadcastTime(live: live)
         if broadcastTime != time { broadcastTime = time }

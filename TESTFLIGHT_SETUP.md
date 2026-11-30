@@ -1,5 +1,45 @@
 # Skywave Remote: from idea to TestFlight
 
+## Open Skywave icon fix — build 30 · November 30, 2026
+
+**Skywave Remote 0.1.0 (30)** was archived, validated and uploaded at the owner's
+request with the existing **TestFlight Internal Only** settings. At **1:17 PM
+Eastern**, Xcode confirmed **Upload succeeded**, **EXPORT SUCCEEDED** and
+**Uploaded package is processing**. Personal Testing availability has not been
+independently verified; its existing automatic distribution remains configured.
+
+This build replaces the blank custom Open Skywave control icon with Apple's
+monochrome `antenna.radiowaves.left.and.right` SF Symbol. It retains the same
+control identity and authenticated app-opening action. App/widget deployment
+remains iOS 17, with the control available on iOS 18+. The signed app and embedded
+extension passed matching build/version, launch/Pause metadata, App Group and
+WeatherKit signing/provisioning, identical offline map resources, matching dSYM
+UUIDs and strict nested signature checks. The source checkpoint and binary hashes
+are recorded in `release-30.json` and `source-30.json` under `.build/TestFlight`.
+
+The icon still needs a physical iPhone check in both the controls gallery and
+after placement. After updating, remove and re-add the control if iOS retains the
+old appearance. No Mac update, remote-protocol change, Git commit/push or public
+App Store/external-testing release was made. Artifacts: `SkywaveRemote-0.1.0-30.xcarchive`,
+`archive-30.log`, `preflight-30.log`, `codesign-30.log`, `upload-30.log` and
+`what-to-test-30.txt` under `.build/TestFlight`.
+
+## APRS tools and Lock Screen launcher — build 29 · November 30, 2026
+
+**Owner follow-up:** The owner reports that the iOS features check out on the iPhone. This confirms general device acceptance of the additions; individual edge cases were not enumerated. The upload/processing status below records what Xcode reported at submission, rather than a later App Store Connect UI check. The USB-associated Packet Setup timeout/workaround is tracked separately in `PROGRESS.md`.
+
+**Skywave Remote 0.1.0 (29)** was archived, validated and uploaded using the existing **TestFlight Internal Only** settings. Xcode confirmed **Upload succeeded**, **EXPORT SUCCEEDED** and **Uploaded package is processing** at 12:24 PM Eastern on November 30. The existing Personal Testing group has automatic distribution enabled; processing completion, group availability and phone installation have not been independently verified. No public App Store, external-testing or Mac upload was made.
+
+This release includes Guided Diagnostics & Support with preview/export, Direct/relay Reception Inspector, local Contacts and Quick Messages, Station Watchlist Alerts, and dedicated Telemetry/Bulletins sheets. Direct B.B. Link works without a Mac. New optional Through Mac packet/header/data views require the matching current Mac development app and remain compatible with older core snapshots when optional fields are absent. Contacts/watchlists do not sync; Through Mac watchlist notifications remain on the Mac. Existing Packet Setup/VFO switching, message/beacon reviews, Bluetooth/background reception, Live Activities, Radio audio, satellite widgets/maps and weather are retained.
+
+The current **Open Skywave** Lock Screen/Control Center launcher is also packaged for iOS 18+, while app/widget deployment remains iOS 17. The custom symbol and authenticated foreground OpenIntent are included in both bundles; existing Pause stays background-only. Physical placement/authentication and new phone UI/notification/chart interactions remain owner checks. See [test notes](.build/TestFlight/what-to-test-29.txt), [APRS workflow](IPHONE_APRS.md) and [launcher setup](IPHONE_LIVE_ACTIVITY.md).
+
+**Post-upload icon report:** the owner confirmed that the launcher opens the app, but its custom icon is blank in the gallery and after placement. Build 30 replaces it with Apple's built-in monochrome radio-tower SF Symbol and removes the unused custom asset. The fix was uploaded as recorded above; actual phone icon visibility still needs a check after updating. Archive metadata checks do not establish control appearance.
+
+Distribution validation passed: signed iOS device Release archive, matching host/widget build 29, packaged launcher metadata/symbol and OS availability, Bluetooth/background audio purpose/modes, App Group and WeatherKit signing/provisioning, identical offline map resources, Siri metadata, host/widget dSYMs and deep strict nested signatures. Packet Setup's 146 assertions and existing Radio Live Activity checks were rerun; feature-specific decoder/store/receive/wire/layout and USB/TLS regressions passed during implementation. No physical radio/RF work or direct phone installation was performed for submission.
+
+Artifacts: `.build/TestFlight/SkywaveRemote-0.1.0-29.xcarchive`, `archive-29.log`, `preflight-29.log`, `codesign-29.log`, `upload-29.log`, `release-29.json` and `what-to-test-29.txt`. The release record stores the uncommitted source checkpoint and binary checksums. The Mac remains build 59; its existing installers were not replaced.
+
 ## Native Mac TestFlight attempt, deferred — November 26, 2026
 
 The owner deferred native Mac TestFlight distribution because of the current internet connection and chose to continue using signed Mac apps/installers. No further Mac upload should be started for this grid-square update. The iPhone TestFlight workflow remains available as before.

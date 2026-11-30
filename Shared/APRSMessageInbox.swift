@@ -47,6 +47,7 @@ final class APRSMessageInbox: ObservableObject {
     private var lastAcknowledged: [String: Date] = [:]
     private let historyURL: URL?
     private let preferences: UserDefaults?
+    private let preferenceKey: String
     private let retryDelays: [Duration]
     private var nextIdentifier = UInt32.random(in: 0..<60_466_176)
 
@@ -55,11 +56,13 @@ final class APRSMessageInbox: ObservableObject {
     }
 
     init(historyURL: URL? = APRSMessageInbox.defaultHistoryURL, preferences: UserDefaults? = nil,
+         preferenceKey: String = "directAPRSMessages",
          retryDelays: [Duration] = [.seconds(30), .seconds(60), .seconds(120), .seconds(120)]) {
         self.historyURL = historyURL
         self.preferences = preferences
+        self.preferenceKey = preferenceKey
         self.retryDelays = retryDelays.isEmpty ? [.seconds(30)] : retryDelays
-        if let data = preferences?.data(forKey: "directAPRSMessages"), data.count <= 2_000_000 {
+        if let data = preferences?.data(forKey: preferenceKey), data.count <= 2_000_000 {
             records = Array(((try? JSONDecoder().decode([APRSMessageRecord].self, from: data)) ?? []).prefix(500))
         } else if let historyURL, FileManager.default.fileExists(atPath: historyURL.path) {
             do {
@@ -226,7 +229,7 @@ final class APRSMessageInbox: ObservableObject {
     private func trimAndSave() {
         while records.count > 500, let index = records.lastIndex(where: { $0.delivery != .waiting }) { records.remove(at: index) }
         if let preferences {
-            do { preferences.set(try JSONEncoder().encode(records), forKey: "directAPRSMessages"); storageError = nil }
+            do { preferences.set(try JSONEncoder().encode(records), forKey: preferenceKey); storageError = nil }
             catch { storageError = "Could not save APRS messages." }
             return
         }

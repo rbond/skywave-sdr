@@ -106,3 +106,52 @@ Run `zsh Tests/APRSActivityCheck/run.sh` for actual SwiftUI card/compact renders
 Packet Setup adds optional verified tuning to the separate APRS activity. After a successful TH-D74 settings read or reviewed preset apply, the Lock Screen and expanded Dynamic Island show **Last read · A/B · frequency MHz · 1200/9600 bps**, with the read age. Compact presentation favors the exact last-read frequency and MHz unit, falling back to the band in narrow regions. Before any successful read, it retains the station-count presentation. During command setup, the activity says **SETUP** and hides old tuning.
 
 These are historical reads on the current connection; the radio is not polled for tuning while receiving packets. Reconnect clears tuning, and successful retuning resets current-connection counters while the saved station/packet archive is retained. No position, message body or pairing credentials are added. Optional display fields preserve the existing Radio activity. Production-view Mac renders cover verified tuning, maximum precision and setup state; actual ActivityKit presentation and Bluetooth command compatibility remain physical iPhone checks.
+
+## Open Skywave Lock Screen control
+
+On iOS 18 or later, **Open Skywave** adds a monochrome radio-tower launcher
+to either bottom corner of the Lock Screen, in place of the flashlight or camera.
+After installing a build containing this feature, touch and hold the Lock Screen,
+choose **Customize → Lock Screen**, remove one of the bottom controls, then tap
+**+ → Skywave Remote → Open Skywave** and **Done**. Touch and hold the tower
+to open Skywave Remote; iOS requires device authentication before opening the
+app. It resumes the app's normal screen and existing foreground connection
+behavior. The launcher itself sends no radio commands. It also appears in the
+Control Center controls gallery.
+
+The control uses Apple's `ControlWidgetButton` and `OpenIntent`, with the intent
+compiled into both the app and extension. Current source uses the system
+`antenna.radiowaves.left.and.right` symbol instead of a bundled custom symbol.
+The existing app and Live Activities still support iOS 17; only
+this control is gated to iOS 18. It requires no Mac update, shared remote-protocol
+change, third-party software or new entitlement.
+
+Original validation: the full iOS Simulator app and embedded extension built for arm64
+and x86_64 with a 17.0 deployment target. Generated metadata in both bundles
+confirms an authenticated foreground launch intent introduced in iOS 18; the
+existing Pause action remained background-only. Both catalogs contained the custom
+symbol, which also loaded and rendered in a Mac-hosted control-sized preview.
+No Simulator runtimes are installed on this host. Actual Lock Screen placement,
+press-and-hold launch and Face ID/passcode behavior require a physical iPhone
+check. The original launcher is included in **0.1.0 (29)**, uploaded to internal TestFlight
+on November 30, 2026; Apple reports processing. The signed release archive passed
+matching host/widget version, authentication/foreground intent, iOS availability,
+packaged symbol, provisioning and strict signature checks. Testing-group availability
+was not independently verified at upload time.
+
+### Blank control icon — TestFlight build 30
+
+The owner confirmed that the control opens the app, but its icon is an empty
+circle in both the gallery and after placement. The custom symbol's catalog
+presence and Mac render did not validate actual iPhone control rendering.
+Build 30 replaces the custom asset with Apple's built-in radio-tower
+symbol in a standard system-image label, explicitly using monochrome rendering.
+The control kind and launch intent stay the same. The unused custom catalog was
+removed; archive preflight now checks launch metadata without claiming it verifies
+icon appearance. Gallery and placed-control visibility still need confirmation
+on a physical iPhone after installing **0.1.0 (30)**. The signed archive passed
+host/widget metadata, provisioning, signature and matching crash-symbol checks.
+On November 30, 2026 at 1:17 PM Eastern, Xcode confirmed successful internal-only
+TestFlight upload and reported Apple processing. Testing-group availability has
+not been independently verified. If the old appearance persists after updating,
+remove and re-add Open Skywave before checking the icon again.

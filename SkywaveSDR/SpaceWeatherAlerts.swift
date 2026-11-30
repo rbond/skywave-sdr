@@ -264,7 +264,7 @@ final class SpaceWeatherAlerts: NSObject, ObservableObject, UNUserNotificationCe
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification)
         async -> UNNotificationPresentationOptions {
-        if notification.request.content.categoryIdentifier == APRSMessageNotifications.category { return [.banner, .list, .sound] }
+        if [APRSMessageNotifications.category, APRSWatchNotifications.category].contains(notification.request.content.categoryIdentifier) { return [.banner, .list, .sound] }
         if notification.request.content.categoryIdentifier == SatellitePassReminder.category {
             await SatellitePassAlerts.shared.refresh()
             return [.banner, .list, .sound]
@@ -274,9 +274,11 @@ final class SpaceWeatherAlerts: NSObject, ObservableObject, UNUserNotificationCe
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
-        if response.notification.request.content.categoryIdentifier == APRSMessageNotifications.category,
+        if [APRSMessageNotifications.category, APRSWatchNotifications.category].contains(response.notification.request.content.categoryIdentifier),
            let source = response.notification.request.content.userInfo["aprsSource"] as? String {
-            await APRSMessageRoute.shared.open(source)
+            let origin = (response.notification.request.content.userInfo["aprsOrigin"] as? String).flatMap(APRSMessageOrigin.init(rawValue:)) ?? .bluetooth
+            let station = response.notification.request.content.categoryIdentifier == APRSWatchNotifications.category
+            await APRSMessageRoute.shared.open(source, origin: origin, destination: station ? .stations : .messages)
         } else if response.notification.request.content.categoryIdentifier == SatellitePassReminder.category {
             await SatellitePassAlerts.shared.openNotification(savedPassID: response.notification.request.content.userInfo["savedPassID"] as? String)
         } else if response.notification.request.content.categoryIdentifier == Self.category {

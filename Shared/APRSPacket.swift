@@ -58,9 +58,9 @@ struct APRSPacket: Identifiable, Codable, Sendable {
                   body: String(decoding: ax25[(offset + 2)...], as: UTF8.self), time: time)
     }
 
-    private init?(source: String, destination: String, path: [String], body: String, time: Date) {
+    init?(source: String, destination: String, path: [String], body: String, time: Date, id: UUID = UUID()) {
         guard !source.isEmpty, !destination.isEmpty, !body.isEmpty else { return nil }
-        id = UUID()
+        self.id = id
         self.source = source
         self.destination = destination
         self.path = path

@@ -4,6 +4,7 @@ import SwiftUI
 
 @MainActor
 struct GPSSignalLabView: View {
+    @Environment(\.openWindow) private var openWindow
     @State private var receiverChoice = ServiceReceiverChoice()
     @State private var antenna = ReceiverAntenna.a
     @State private var biasT = false
@@ -162,6 +163,13 @@ struct GPSSignalLabView: View {
                     .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
             }
             Spacer()
+            Button("Diagnostics & Support…", systemImage: "stethoscope") {
+                let input = receiver
+                let connection: DiagnosticConnection = usesBluetooth ? .kenwoodBluetooth : usesKenwood ? .kenwoodUSB : usesSDRplay ? .sdrplay : .rtlSDR
+                MacDiagnosticsContext.shared.gpsSnapshot = { [weak input] in input?.diagnosticSnapshot(fallback: connection) }
+                MacDiagnosticsContext.shared.selectTarget("gnss-current")
+                openWindow(id: "radio-diagnostics")
+            }.labelStyle(.iconOnly).help("Diagnostics & Support")
             if !usesKenwood {
                 Picker("Constellation", selection: Binding(get: { constellation }, set: { receiver.select($0) })) {
                 ForEach(GNSSConstellation.allCases) { system in Text(system.rawValue).tag(system) }

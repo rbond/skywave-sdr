@@ -63,12 +63,14 @@ import Foundation
         framer = KenwoodReplyFramer(); decoder = KenwoodGPSDecoder()
         pending = []; lastSentenceAt = nil; sentenceCount = 0
         active = true; stopping = false; connected = false; failed = false
+        RadioDiagnosticEvents.shared.record(.gpsStarted, for: .kenwoodBluetooth, at: now())
         status = "Opening Kenwood Bluetooth GPS…"; onState?()
         transport.connect(id)
     }
 
     func stop(reason: String = "Kenwood Bluetooth GPS stopped. Radio settings were left unchanged.", failure: Bool = false) {
         guard active, !stopping else { return }
+        RadioDiagnosticEvents.shared.record(failure ? .connectionLost : .stopped, for: .kenwoodBluetooth, at: now())
         stopping = true; connected = false; failed = failure
         timer?.cancel(); timer = nil
         ownership.update(reservation, phase: .stopping)
@@ -91,6 +93,7 @@ import Foundation
         case .radioOpened:
             guard active, !stopping else { return }
             connected = true; ownership.update(reservation, phase: .connected)
+            RadioDiagnosticEvents.shared.record(.transportOpened, for: .kenwoodBluetooth, at: now())
             tick()
             timer = Task { [weak self] in
                 while !Task.isCancelled {
@@ -101,6 +104,7 @@ import Foundation
         case .bytes(let bytes):
             guard active, connected, !stopping else { return }
             for line in framer.append(bytes) where Self.isNMEA(line) {
+                if sentenceCount == 0 { RadioDiagnosticEvents.shared.record(.gpsData, for: .kenwoodBluetooth, at: now()) }
                 decoder.consume(line, now: now())
                 pending.append(line)
                 if pending.count > 64 { pending.removeFirst() }

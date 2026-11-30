@@ -80,12 +80,14 @@ struct RemoteAPRSStation: Codable, Identifiable, Sendable {
     let detail: String
     let weather: String
     var trail: [RemoteAPRSTrailPoint]? = nil
+    var reception: APRSReceptionHeader? = nil
     var valid: Bool {
         id.utf8.count <= 80 && source.utf8.count <= 40 && detail.utf8.count <= 256 && weather.utf8.count <= 160
             && heardAt.timeIntervalSince1970.isFinite
             && (positionAt?.timeIntervalSince1970.isFinite ?? true)
             && ((latitude == nil && longitude == nil) || RemoteBeaconDraft.validPosition(latitude, longitude))
             && (trail.map { $0.count <= 8 && $0.allSatisfy(\.valid) } ?? true)
+            && (reception.map { $0.valid && $0.outer.source == source } ?? true)
     }
 }
 
@@ -95,9 +97,20 @@ struct RemoteAPRSPacket: Codable, Identifiable, Sendable {
     let source: String
     let line: String
     let message: String?
+    var reception: APRSReceptionHeader? = nil
+    /// Complete relevant body only, never reconstructed from a truncated line.
+    var dataBody: String? = nil
+    var dataPacket: APRSPacket? {
+        guard valid, let body = dataBody, let header = reception,
+              let packet = APRSPacket(source: header.outer.source, destination: header.outer.destination,
+                path: header.outer.path, body: body, time: time, id: id), APRSReceptionHeader(packet: packet) == header else { return nil }
+        return packet
+    }
     var valid: Bool {
         time.timeIntervalSince1970.isFinite && source.utf8.count <= 40 && line.utf8.count <= 512
             && (message?.utf8.count ?? 0) <= 256
+            && (dataBody?.utf8.count ?? 0) <= 512
+            && (reception.map { $0.valid && $0.outer.source == source } ?? true)
     }
 }
 
@@ -128,6 +141,21 @@ struct RemoteAPRSState: Codable, Sendable {
             && (packetConnection?.valid ?? true)
             && (origin == nil || origin == "usb" || origin == "kenwoodBluetooth")
             && (packetsPerMinute.map { (0...6_000).contains($0) } ?? true)
+    }
+}
+
+extension RemoteAPRSState {
+    /// Header/data inspection is optional enrichment. Preserve legacy history/control
+    /// fields if a full snapshot would exceed the existing 256 KiB wire budget.
+    func boundingReceptionMetadata() -> Self {
+        guard stations.contains(where: { $0.reception != nil }) || packets.contains(where: { $0.reception != nil || $0.dataBody != nil }),
+              (try? SkywaveRemote.frame(.aprs(self))) == nil else { return self }
+        let leanStations = stations.map { item in var copy = item; copy.reception = nil; return copy }
+        let leanPackets = packets.map { item in var copy = item; copy.reception = nil; copy.dataBody = nil; return copy }
+        return Self(revision: revision, receiver: receiver, status: status, connected: connected,
+            callsign: callsign, path: path, beaconBlocker: beaconBlocker, stations: leanStations, packets: leanPackets,
+            service: service, kenwoodBands: kenwoodBands, packetConnection: packetConnection,
+            origin: origin, packetsPerMinute: packetsPerMinute)
     }
 }
 

@@ -31,6 +31,11 @@ final class APRSSerialInput: ObservableObject {
     @Published private(set) var status = "Connect a USB radio and select its serial port."
     @Published private(set) var packetCount = 0
     @Published private(set) var lastPacketAt: Date?
+    // Health polls these counters once per second; byte fragments must not
+    // trigger a full Map/Desk redraw on every serial read.
+    private(set) var lastBytesAt: Date?
+    private(set) var receivedByteCount = 0
+    @Published private(set) var reconnectAttempt = 0
     @Published private(set) var transmitEnabled = false
     @Published private(set) var transmittedPackets = 0
     @Published private(set) var packetConnection: KenwoodPacketConnection?
@@ -135,6 +140,7 @@ final class APRSSerialInput: ObservableObject {
         isRunning = true
         isConnected = false
         packetCount = 0
+        receivedByteCount = 0; lastBytesAt = nil; reconnectAttempt = 0
         packetConnection = nil
         initialPacketConnection = nil
         lastPacketAt = nil
@@ -175,6 +181,7 @@ final class APRSSerialInput: ObservableObject {
                         }
                         if let bytes = try connection.read() {
                             failures = 0
+                            await self?.recordBytes(bytes.count, token: token)
                             let packets = parser.append(bytes, at: .now)
                             if !packets.isEmpty { await self?.deliver(packets, token: token, onPacket: onPacket) }
                         }
@@ -244,6 +251,7 @@ final class APRSSerialInput: ObservableObject {
             if let portID = activityReceiver?.id { KenwoodBandMonitor.shared.record(settings, for: portID) }
         }
         transmissionSession = UUID()
+        reconnectAttempt = 0
         isConnected = true
         status = packetConnection.map { "\($0.summary) · waiting for APRS packets." } ?? "USB radio connected · waiting for APRS packets."
         publishActivity()
@@ -260,8 +268,15 @@ final class APRSSerialInput: ObservableObject {
         for packet in packets { onPacket(packet) }
     }
 
+    private func recordBytes(_ count: Int, token: UUID) {
+        guard run == token, count > 0 else { return }
+        lastBytesAt = .now
+        receivedByteCount = min(1_000_000_000, receivedByteCount + count)
+    }
+
     private func failed(message: String, diagnostic: String, attempt: Int, retry: Bool, configuration: Bool, token: UUID) {
         guard run == token else { return }
+        reconnectAttempt = attempt
         isConnected = false
         packetConnection = nil
         failOutgoing()

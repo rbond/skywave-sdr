@@ -10,8 +10,9 @@ struct BBLinkBeaconPreview: Identifiable {
 
 /// One direct packet service per app, independent of the Mac remote protocol.
 @MainActor
-final class BBLinkAPRSSession: ObservableObject {
+final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
     static let shared = BBLinkAPRSSession(transport: BBLinkBluetoothTransport())
+    let watchlist: APRSWatchlist
 
     @Published private(set) var devices: [BBLinkDevice] = []
     @Published private(set) var scanning = false
@@ -45,6 +46,8 @@ final class BBLinkAPRSSession: ObservableObject {
     @Published private(set) var sessionPacketCount = 0
     @Published private(set) var undecodedFrames = 0
     @Published private(set) var lastDisconnect: String?
+    private(set) var diagnosticSettingsFailed = false
+    private(set) var diagnosticFailedCommand: DiagnosticControlCommand?
     let inbox: APRSMessageInbox
     lazy var packetSetup = BBLinkPacketSetupModel(session: self, preferences: preferences, now: now)
     private var setupControl: BBLinkRadioControl?
@@ -74,8 +77,9 @@ final class BBLinkAPRSSession: ObservableObject {
     private let reconnectDelay: Duration
     init(transport: any BBLinkTransport, preferences: UserDefaults = .standard,
          startTimers: Bool = true, setupSettle: Duration = .milliseconds(500), setupTimeout: Duration = .seconds(3),
-         reconnectDelay: Duration = .seconds(2), now: @escaping () -> Date = { .now }) {
+         reconnectDelay: Duration = .seconds(2), now: @escaping () -> Date = { .now }, watchlist: APRSWatchlist? = nil) {
         self.transport = transport; self.preferences = preferences; self.startTimers = startTimers; self.now = now
+        self.watchlist = watchlist ?? APRSWatchlist(preferences: preferences, now: now)
         self.setupSettle = setupSettle; self.setupTimeout = setupTimeout
         self.reconnectDelay = reconnectDelay
         inbox = APRSMessageInbox(historyURL: nil, preferences: preferences, retryDelays: [.seconds(120)])
@@ -106,6 +110,7 @@ final class BBLinkAPRSSession: ObservableObject {
 
     var activitySessionID: UUID { context }
     var usesAdapterStatus: Bool { transport.usesAdapterStatus }
+    var diagnosticConnection: DiagnosticConnection { usesAdapterStatus ? .bbLink : .kenwoodBluetooth }
 
     var beaconBlocker: String? {
         transmissionBlocker(allowBackground: false)
@@ -143,11 +148,12 @@ final class BBLinkAPRSSession: ObservableObject {
         }
         cancelReview(); context = UUID(); decoder = KISSStreamDecoder()
         pairedAddress = nil; lastRadioReply = nil; openedAt = nil; packetSettings = nil; radioQueryPending = false
-        result = nil; automaticAcknowledgements = false
+        result = nil; automaticAcknowledgements = false; diagnosticSettingsFailed = false; diagnosticFailedCommand = nil
         startedAt = now(); lastBytesAt = nil; sessionPacketCount = 0; undecodedFrames = 0; packetTimes = []; checkingRadio = true
         running = true; scanning = false; adapterConnected = false; radioConnected = false
         transmitEnabled = allowTransmit; adapterName = device.name
         status = "Connecting to \(device.name)…"
+        RadioDiagnosticEvents.shared.record(.connectRequested, for: diagnosticConnection, at: now())
         transport.connect(device.id)
     }
 
@@ -155,6 +161,7 @@ final class BBLinkAPRSSession: ObservableObject {
         stopSession(reason: reason, recover: false)
     }
     private func stopSession(reason: String, recover: Bool) {
+        if running { RadioDiagnosticEvents.shared.record(.stopped, for: diagnosticConnection, at: now()) }
         recoveryTask?.cancel(); recoveryTask = nil
         reconnecting = recover
         if !recover { desiredDevice = nil; expectedRadio = nil; reconnectAttempt = 0 }
@@ -180,6 +187,7 @@ final class BBLinkAPRSSession: ObservableObject {
     }
 
     private func connectionLost(_ reason: String) {
+        RadioDiagnosticEvents.shared.record(.connectionLost, for: diagnosticConnection, at: now())
         lastDisconnect = reason
         let recover = autoReconnect && desiredDevice != nil && reconnectAttempt < 5 && !configuringRadio && !packetSetup.needsManualRecovery
         stopSession(reason: recover ? "\(reason) Listening recovery pending; transmissions are disabled." : reason, recover: recover)
@@ -280,6 +288,7 @@ final class BBLinkAPRSSession: ObservableObject {
             guard usesAdapterStatus else { return }
             guard running, !adapterConnected else { return }
             adapterConnected = true; adapterName = name; openedAt = now()
+            RadioDiagnosticEvents.shared.record(.transportOpened, for: diagnosticConnection, at: now())
             status = "Adapter connected · checking its paired Kenwood radio…"
             checkRadio(allowBackground: reconnecting)
             startMonitor()
@@ -290,12 +299,14 @@ final class BBLinkAPRSSession: ObservableObject {
             }
             guard expectedRadio == nil || expectedRadio == address else { stop(reason: "The radio identity changed. Connect explicitly to use the new radio."); return }
             expectedRadio = address; didRecover()
+            RadioDiagnosticEvents.shared.record(.transportOpened, for: diagnosticConnection, at: now())
             adapterConnected = true; radioConnected = true; checkingRadio = false
             adapterName = name; pairedAddress = address; openedAt = now()
             status = "Kenwood Bluetooth connected · \(transmitEnabled ? "reviewed beacons enabled" : "receive only"). Keep the radio in KISS 12/96; Read Packet Settings verifies tuning."
         case .closed(let message): connectionLost(message)
         case .bytes(let bytes):
             guard running, adapterConnected else { return }
+            if lastBytesAt == nil { RadioDiagnosticEvents.shared.record(.firstData, for: diagnosticConnection, at: now()) }
             lastBytesAt = now()
             if let setupControl { setupControl.receive(bytes); return }
             for frame in decoder.append(bytes) {
@@ -304,8 +315,10 @@ final class BBLinkAPRSSession: ObservableObject {
                 } else if frame.command & 0x0F == 0, radioConnected,
                           let packet = APRSPacket(ax25: frame.payload, time: now()) {
                     history.receive(packet); packetCount = min(1_000_000_000, packetCount + 1)
+                    if sessionPacketCount == 0 { RadioDiagnosticEvents.shared.record(.firstPacket, for: diagnosticConnection, at: now()) }
                     sessionPacketCount += 1; packetTimes.append(packet.time); packetTimes = Array(packetTimes.filter { now().timeIntervalSince($0) < 60 }.suffix(6_000))
                     lastPacketAt = packet.time; lastSource = packet.source
+                    watchlist.receive(packet, origin: .bluetooth)
                     inbox.receive(packet, localCallsign: callsign, path: path, acknowledge: automaticAcknowledgements,
                                   send: automaticAcknowledgements ? packetSender(allowBackground: true) : nil)
                     saveHistorySoon()
@@ -337,6 +350,7 @@ final class BBLinkAPRSSession: ObservableObject {
             status = "Adapter connected · paired radio disconnected. Wake the Kenwood and check its Bluetooth connection."
         } else {
             didRecover()
+            if !radioConnected { RadioDiagnosticEvents.shared.record(.radioConfirmed, for: diagnosticConnection, at: now()) }
             radioConnected = true
             status = "Kenwood packet link connected · \(transmitEnabled ? "reviewed beacons enabled" : "receive only"). Packet band and frequency are set on the radio."
         }
@@ -371,6 +385,9 @@ final class BBLinkAPRSSession: ObservableObject {
               !configuringRadio, let pairedAddress else {
             throw APRSOperationError.invalid("Connect the Kenwood and wait for the current operation before reading packet settings.")
         }
+        diagnosticSettingsFailed = false
+        diagnosticFailedCommand = nil
+        RadioDiagnosticEvents.shared.record(.settingsStarted, for: diagnosticConnection, at: now())
         monitor?.cancel(); monitor = nil; cancelReview(); transmitEnabled = false
         automaticAcknowledgements = false; inbox.cancelPending(reason: "Message attempts cancelled for radio setup.")
         let connection = context
@@ -386,6 +403,9 @@ final class BBLinkAPRSSession: ObservableObject {
     }
 
     func completePacketSetup(settings: PacketRadioSettings?, retuned: Bool) {
+        if settings != nil, !diagnosticSettingsFailed {
+            RadioDiagnosticEvents.shared.record(.settingsSucceeded, for: diagnosticConnection, at: now())
+        }
         setupControl = nil; configuringRadio = false; packetSettings = settings
         decoder = KISSStreamDecoder(); lastRadioReply = nil; openedAt = now(); checkingRadio = foreground && usesAdapterStatus; radioQueryPending = false
         if retuned {
@@ -393,6 +413,12 @@ final class BBLinkAPRSSession: ObservableObject {
         }
         status = "KISS reception resumed · receive only · packet settings \(settings == nil ? "unverified" : "last read on this connection")."
         checkRadio(); startMonitor()
+    }
+
+    func recordDiagnosticSettingsFailure(command: DiagnosticControlCommand?) {
+        diagnosticSettingsFailed = true
+        diagnosticFailedCommand = command
+        RadioDiagnosticEvents.shared.record(.settingsFailed, for: diagnosticConnection, at: now(), command: command)
     }
 
     func setBeaconAccess(_ enabled: Bool) {
@@ -451,16 +477,7 @@ final class BBLinkAPRSSession: ObservableObject {
         preferences.set(favorites.sorted(), forKey: "directAPRSFavorites")
     }
     func stations(filter: APRSStationFilter, search: String = "", at date: Date = .now) -> [APRSStationHistory.Station] {
-        history.stations.values.filter { station in
-            (search.isEmpty || station.id.localizedCaseInsensitiveContains(search)) && {
-                switch filter {
-                case .recent: true
-                case .today: Calendar.current.isDate(station.packet.time, inSameDayAs: date)
-                case .moving: station.moving(at: date)
-                case .favorites: favorites.contains(station.id)
-                }
-            }()
-        }.sorted { $0.packet.time > $1.packet.time }
+        history.filteredStations(filter, favorites: favorites, search: search, at: date)
     }
     func packetsPerMinute(at date: Date) -> Int { packetTimes.filter { date.timeIntervalSince($0) >= 0 && date.timeIntervalSince($0) < 60 }.count }
     func clearSavedHistory() {

@@ -20,6 +20,7 @@ import Foundation
     var exits = 0
     var droppedExits = 0
     var dataPackets = 0
+    var dataFrames: [[UInt8]] = []
     var dropped: Set<String> = []
     var ignored: Set<String> = []
     var rejected: Set<String> = []
@@ -48,7 +49,7 @@ import Foundation
             completion(.success(()))
             onEvent?(.bytes([0xC0, 6, 0xF1, 1, 1, 2, 3, 4, 5, 6] + Array("TH-D74".utf8) + [0xC0])); return
         }
-        if bytes.first == 0xC0 { dataPackets += 1; completion(.success(())); return }
+        if bytes.first == 0xC0 { dataPackets += 1; dataFrames.append(bytes); completion(.success(())); return }
         precondition(bytes.last == 13)
         let command = String(decoding: bytes.dropLast(), as: UTF8.self)
         if mode == 2 {

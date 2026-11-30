@@ -10,14 +10,21 @@ struct APRSMessageView: View {
     let transmitBlocker: String?
     let send: APRSPacketSender?
     var connection: KenwoodPacketConnection? = nil
+    var initialRecipient = ""
+    var library: APRSMessageLibrary? = nil
     @State private var recipient = ""
     @State private var draft = ""
     @State private var onlyMine = false
+    @State private var conversation = ""
     @State private var sendError: String?
 
     private var shown: [APRSMessageRecord] {
         let local = (try? APRSAddress(callsign))?.text
-        return inbox.records.filter { !onlyMine || $0.direction == .sent || $0.addressee == local || ["ALL", "CQ", "QST"].contains($0.addressee) }
+        let partner = (try? APRSAddress(conversation))?.text
+        return inbox.records.filter {
+            (!onlyMine || $0.direction == .sent || $0.addressee == local || ["ALL", "CQ", "QST"].contains($0.addressee))
+                && (conversation.isEmpty || $0.source == partner || $0.addressee == partner)
+        }
     }
 
     private var validation: String? {
@@ -40,7 +47,11 @@ struct APRSMessageView: View {
             Toggle("To my callsign and groups", isOn: $onlyMine)
                 .font(.caption).disabled((try? APRSAddress(callsign)) == nil)
             if !source.supportsTransmission {
-                TextField("My callsign (optional inbox filter)", text: $callsign).textFieldStyle(.roundedBorder)
+                TextField("My callsign (optional inbox filter)", text: $callsign).textFieldStyle(.roundedBorder).disabled(settingsLocked)
+                APRSMessageAidsView(library: library ?? .shared, recipient: $conversation, text: .constant(""), mode: .filter)
+            }
+            if !conversation.isEmpty {
+                HStack { Text("Conversation · \(conversation)").font(.caption); Spacer(); Button("Show All") { conversation = "" } }
             }
             List(shown) { record in
                 VStack(alignment: .leading, spacing: 4) {
@@ -60,7 +71,7 @@ struct APRSMessageView: View {
                     HStack {
                         if source.supportsTransmission, record.direction == .received, record.kind == .text,
                            (try? APRSAddress(record.source)) != nil {
-                            Button("Reply") { recipient = record.source }
+                            Button("Reply") { recipient = record.source; conversation = record.source }
                         }
                         if record.delivery == .waiting { Button("Cancel retries") { inbox.cancel(record.id) } }
                     }
@@ -78,6 +89,8 @@ struct APRSMessageView: View {
                     VStack(alignment: .leading, spacing: 9) {
                         Text("Send and automatic acknowledgements: KISS TNC required")
                             .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        APRSMessageAidsView(library: library ?? .shared,
+                            recipient: Binding(get: { recipient }, set: { recipient = $0; conversation = $0 }), text: $draft)
                         TextField("Recipient callsign / SSID", text: $recipient)
                         TextField("Message (up to 67 ASCII characters)", text: $draft, axis: .vertical)
                             .lineLimit(2...4)
@@ -116,6 +129,8 @@ struct APRSMessageView: View {
             }
             if let error = inbox.storageError { Text(error).font(.caption).foregroundStyle(.red) }
         }
+        .onAppear { recipient = initialRecipient; conversation = initialRecipient }
+        .onChange(of: initialRecipient) { _, value in recipient = value; conversation = value }
     }
 
     private func sendMessage() {

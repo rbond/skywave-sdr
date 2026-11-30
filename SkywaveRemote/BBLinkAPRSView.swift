@@ -8,6 +8,7 @@ struct BBLinkAPRSView: View {
     @ObservedObject var model: BBLinkAPRSSession
     @ObservedObject private var liveActivity = RemoteAPRSLiveActivity.shared
     @State private var showPacketSetup = false
+    @State private var reception: APRSReceptionRecord?
     @State private var showTools = false
     @State private var toolsPanel = APRSDirectTool.stations
     @State private var toolsStation: String?
@@ -63,8 +64,10 @@ struct BBLinkAPRSView: View {
         }
         .listStyle(.inset)
         .sheet(isPresented: $showPacketSetup) { BBLinkPacketSetupView(session: model) }
+        .sheet(item: $reception) { APRSReceptionInspectorView(record: $0) }
         .sheet(isPresented: $showTools, onDismiss: { messageRoute.clear() }) {
             APRSDirectToolsView(link: model, panel: toolsPanel, recipient: toolsRecipient, initialStationID: toolsStation)
+                .id(messageRoute.event)
         }
         .onChange(of: messageRoute.event) { _, event in if event != nil { openMessageNotification() } }
         .onAppear { if messageRoute.event != nil { openMessageNotification() } }
@@ -146,7 +149,10 @@ struct BBLinkAPRSView: View {
     }
 
     private func openMessageNotification() {
-        toolsPanel = .messages; toolsStation = nil; toolsRecipient = messageRoute.source; showTools = true
+        toolsPanel = messageRoute.destination == .stations ? .stations : .messages
+        toolsStation = messageRoute.destination == .stations ? messageRoute.source : nil
+        toolsRecipient = messageRoute.destination == .messages ? messageRoute.source : ""
+        showTools = true
     }
 
     private var mapSection: some View {
@@ -200,6 +206,9 @@ struct BBLinkAPRSView: View {
                     HStack { Text(packet.source).font(.headline); Spacer(); Text(packet.time, style: .time).font(.caption) }
                     Text("\(packet.source)>\(packet.destination)\(packet.path.map { "," + $0 }.joined()):\(packet.body)")
                         .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    Button("Inspect Reception", systemImage: "arrow.triangle.branch") {
+                        reception = .init(packet: packet, recent: model.history.recent)
+                    }.font(.caption)
                 }
             }
             if packets.isEmpty { Text("No matching packets received yet.").foregroundStyle(.secondary) }
