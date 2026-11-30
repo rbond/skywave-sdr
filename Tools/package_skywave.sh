@@ -16,8 +16,8 @@ build="${3:-59}"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build" =~ ^[0-9]+$ && $# -le 3 ]] || { usage >&2; exit 2; }
 skip_notarization="${SKYWAVE_SKIP_NOTARIZATION:-0}"
 [[ "$skip_notarization" == 0 || "$skip_notarization" == 1 ]] || { echo "SKYWAVE_SKIP_NOTARIZATION must be 0 or 1." >&2; exit 2; }
-if [[ "$skip_notarization" == 1 && "$variant" != --without-atsc ]]; then
-    echo "Skipping notarization is supported only with --without-atsc." >&2; exit 2
+if [[ "$skip_notarization" == 1 && "$variant" == --both ]]; then
+    echo "Choose one explicit edition when skipping notarization." >&2; exit 2
 fi
 if [[ "$skip_notarization" == 1 && -n "${SKYWAVE_NOTARIZED_APP:-}" ]]; then
     echo "Do not combine notarized-app repackaging with skipped notarization." >&2; exit 2
@@ -217,7 +217,8 @@ $receiver
 Digital Modes uses the bundled WSJT-X decoding helpers. The Nearby window can
 download FCC data after installation.
 
-iPhone companion: install Skywave Remote 0.1.0 (28) or newer from TestFlight.
+iPhone companion: install Skywave Remote 0.1.0 (30) or newer from TestFlight
+for all current APRS tools. Older builds retain their existing core features.
 Open Workspace → iPhone Remote on this Mac and enable remote access after each
 launch. Allow Local Network/incoming connections if prompted, then pair from
 the phone's top-right connection button using this Mac's pairing key. Keep
@@ -234,6 +235,14 @@ adds saved history/export, station favorites/trails, reviewed messages, optional
 message notifications, listening recovery and connection health. Through Mac
 can display the Mac Bluetooth APRS session on the phone. Stop another Kenwood
 session before changing features; USB and Bluetooth share ownership protection.
+
+Current APRS Tools also include Diagnostics & Support, Reception Inspector,
+Contacts/Quick Messages, Station Watchlist Alerts, Telemetry and Bulletins.
+USB packet inputs and SDR reception share receive-side station/history tools;
+SDR inputs remain receive-only. Phone Through Mac telemetry/bulletin views use
+complete relevant packets from the latest 60 relayed entries when available.
+Contacts/watchlists are local to each device. Diagnostics exports a previewed,
+payload-free report and does not enable adapter debug logging or operate a radio.
 
 GNSS Lab offers Kenwood USB GPS and Kenwood Bluetooth GPS. Bluetooth GPS is
 receive-only: stop APRS and leave KISS, enable GPS (400) and PC output (405),

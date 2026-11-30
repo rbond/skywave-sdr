@@ -1,5 +1,11 @@
 # Checkpoint — November 6, 2026
 
+## Pre-Radtel checkpoint and build 60 installer preparation — November 30, 2026
+
+The owner approved tagging the current Kenwood/APRS baseline, preserving runnable Mac/iPhone artifacts and creating `codex/radtel-foundation` before radio-identity/Radtel implementation. Annotated tag `checkpoint/pre-radtel-2026-11-30` points to pushed commit `e51099ed859a5003fb8a1723b076514507b24b92`. Baseline copies are being preserved under `~/Documents/Misc/Skywave Baselines/pre-radtel-2026-11-30`, separate from build cleanup. The iPhone build-30 source manifest matches all 104 files at that checkpoint; its original signed archive and TestFlight upload remain intact.
+
+The owner additionally requested fresh installers from this code, explicitly reversing the previous notarization selection: **M2/RTL-SDR without ATSC notarized; M1/RSP2pro with ATSC signed only**. Bumped only the Mac app to **0.6.0 (60)**, retained iPhone **0.1.0 (30)**, allowed an explicit single-edition signed-only package for either edition, and updated installer feature/testing notes. Both-edition packaging still defaults to notarization. No radio/runtime dependency or shared app interface changes are needed; iOS behavior is unchanged. Packaging, decoder checks, M2 notarization and final branch setup must complete before recording the checkpoint work as finished.
+
 ## Blank Open Skywave control icon — November 30, 2026
 
 The owner reported an empty circle in the control gallery and after placement,
