@@ -4,19 +4,37 @@ import SwiftUI
 
 struct RemoteAPRSView: View {
     @ObservedObject var client: RemoteClient
+    @ObservedObject private var direct = BBLinkAPRSSession.shared
+    @AppStorage("remoteAPRSDirect") private var useDirect = false
     var body: some View {
-        Group {
-            if !client.connected {
-                ContentUnavailableView("Connect to your Mac", systemImage: "wifi", description: Text("Use the connection button at the top right to pair with Skywave to view Kenwood APRS."))
-            } else if !client.aprsSupported {
-                ContentUnavailableView("Update Skywave on the Mac", systemImage: "desktopcomputer", description: Text("This Mac version does not support the iPhone APRS view."))
+        VStack(spacing: 0) {
+            Picker("APRS connection", selection: $useDirect) {
+                Text("Through Mac").tag(false)
+                Text("B.B. Link").tag(true)
+            }
+            .pickerStyle(.segmented).padding(.horizontal).padding(.bottom, 8)
+            .disabled(direct.running || direct.stopping || direct.reconnecting)
+            if useDirect {
+                BBLinkAPRSView(model: direct)
             } else {
-                RemoteAPRSContent(model: client.aprs, prepare: client.prepareBeacon, transmit: client.sendBeacon,
-                    controlSupported: client.aprsControlSupported, setService: client.setAPRSService)
+                Group {
+                    if !client.connected {
+                        ContentUnavailableView("Connect to your Mac", systemImage: "wifi", description: Text("Use the connection button at the top right to pair with Skywave to view Kenwood APRS."))
+                    } else if !client.aprsSupported {
+                        ContentUnavailableView("Update Skywave on the Mac", systemImage: "desktopcomputer", description: Text("This Mac version does not support the iPhone APRS view."))
+                    } else {
+                        RemoteAPRSContent(model: client.aprs, prepare: client.prepareBeacon, transmit: client.sendBeacon,
+                            controlSupported: client.aprsControlSupported, setService: client.setAPRSService)
+                    }
+                }
             }
         }
-        .onAppear { client.setAPRSVisible(true) }
-        .onDisappear { client.setAPRSVisible(false) }
+        .onAppear { client.setAPRSVisible(!useDirect) }
+        .onChange(of: useDirect) { _, value in
+            client.aprs.cancelReview(); direct.cancelReview()
+            client.setAPRSVisible(!value)
+        }
+        .onDisappear { client.setAPRSVisible(false); direct.cancelReview() }
     }
 }
 
@@ -65,7 +83,11 @@ struct RemoteAPRSContent: View {
                         Label(state.receiver, systemImage: state.connected ? "antenna.radiowaves.left.and.right" : "cable.connector.slash")
                             .font(.headline)
                         Text(state.status).font(.caption).foregroundStyle(.secondary)
-                        if controlSupported, let service = state.service {
+                        if state.origin == "kenwoodBluetooth" {
+                            Label("Viewing the Mac's direct Bluetooth session", systemImage: "desktopcomputer")
+                            Text("Connect, stop and transmit on the Mac. Your iPhone does not need B.B. Link for this view.").font(.caption).foregroundStyle(.secondary)
+                            if let rate = state.packetsPerMinute { Text("\(rate) packets in the last minute").font(.caption) }
+                        } else if controlSupported, let service = state.service {
                             Button(service.running ? "Stop Kenwood APRS" : "Start Kenwood APRS",
                                    systemImage: service.running ? "stop.fill" : "play.fill") {
                                 if service.running { showStop = true }
@@ -85,7 +107,7 @@ struct RemoteAPRSContent: View {
                         }
                         if let result = model.serviceResult { Text(result).font(.caption).foregroundStyle(.secondary) }
                         if !state.connected, !state.stations.isEmpty {
-                            Text("History from the last USB session. Reception is stopped.").font(.caption).foregroundStyle(.orange)
+                            Text("Saved session history. Reception is stopped.").font(.caption).foregroundStyle(.orange)
                         }
                         Picker("APRS view", selection: $panel) {
                             ForEach(APRSPhonePanel.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -172,6 +194,9 @@ struct RemoteAPRSContent: View {
         Section("Heard stations · last 80") {
             Map(position: $camera, selection: $selected) {
                 ForEach(state.stations) { station in
+                    if let trail = station.trail, trail.count > 1 {
+                        MapPolyline(coordinates: trail.map { .init(latitude: $0.latitude, longitude: $0.longitude) }).stroke(.cyan.opacity(0.65), lineWidth: 2)
+                    }
                     if let lat = station.latitude, let lon = station.longitude {
                         Marker(station.id, systemImage: station.weather.isEmpty ? "antenna.radiowaves.left.and.right" : "cloud.sun.fill",
                             coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon))
@@ -183,7 +208,7 @@ struct RemoteAPRSContent: View {
             if let station = state.stations.first(where: { $0.id == selected }) {
                 RemoteAPRSStationDetail(station: station)
             } else {
-                Text(state.stations.contains(where: { $0.latitude != nil }) ? "Tap a station for details." : "Waiting for position packets from the Kenwood USB connection.")
+                Text(state.stations.contains(where: { $0.latitude != nil }) ? "Tap a station for details." : "Waiting for position packets from the Kenwood connection.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -202,7 +227,7 @@ struct RemoteAPRSContent: View {
                     }
                 }
             }
-            if state.stations.isEmpty { Text("No stations heard in this USB session yet.").foregroundStyle(.secondary) }
+            if state.stations.isEmpty { Text("No saved stations from this session yet.").foregroundStyle(.secondary) }
         }
     }
 
@@ -226,6 +251,9 @@ struct RemoteAPRSContent: View {
     }
 
     @ViewBuilder private func beaconSection(_ state: RemoteAPRSState) -> some View {
+        if state.origin == "kenwoodBluetooth" {
+            Section("Bluetooth · Through Mac") { Text("This relay is read-only. Use the Mac's Beacon or Messages controls to review a transmission.") }
+        } else {
         Section("Station configured on Mac") {
             LabeledContent("Callsign", value: state.callsign.isEmpty ? "Set on Mac" : state.callsign)
             LabeledContent("Path", value: state.path.isEmpty ? "Direct RF" : state.path)
@@ -261,6 +289,7 @@ struct RemoteAPRSContent: View {
             if draft == nil { Text("Enter valid coordinates and a comment of at most 43 printable ASCII characters.").font(.caption).foregroundStyle(.secondary) }
             Text("Each transmission needs a preview and confirmation. Automatic beaconing stays on the Mac.")
                 .font(.caption).foregroundStyle(.secondary)
+        }
         }
     }
 }

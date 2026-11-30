@@ -4,6 +4,7 @@ import UIKit
 struct RemoteRootView: View {
     @ObservedObject var client: RemoteClient
     @ObservedObject private var passAlerts = SatellitePassAlerts.shared
+    @ObservedObject private var aprsRoute = APRSMessageRoute.shared
     @AppStorage("remoteSelectedTab") private var tab = 5
     @State private var showingConnection = false
     @State private var pairingMac: RemoteMac?
@@ -31,6 +32,9 @@ struct RemoteRootView: View {
         .onOpenURL { url in
             if url.scheme == "skywave-remote", url.host == "radio" {
                 tab = 1; showingConnection = false
+            } else if url.scheme == "skywave-remote", url.host == "aprs" {
+                UserDefaults.standard.set(true, forKey: "remoteAPRSDirect")
+                tab = 3; showingConnection = false; pairingMac = nil
             } else if let destination = SatelliteWidgetLink.parse(url) {
                 tab = 5; showingConnection = false; pairingMac = nil
                 switch destination {
@@ -42,7 +46,13 @@ struct RemoteRootView: View {
         .onChange(of: passAlerts.route) { _, route in
             if route != nil { tab = 5; showingConnection = false; pairingMac = nil }
         }
-        .onAppear { if passAlerts.route != nil { tab = 5 } }
+        .onChange(of: aprsRoute.event) { _, event in
+            if event != nil { UserDefaults.standard.set(true, forKey: "remoteAPRSDirect"); tab = 3; showingConnection = false; pairingMac = nil }
+        }
+        .onAppear {
+            if aprsRoute.event != nil { UserDefaults.standard.set(true, forKey: "remoteAPRSDirect"); tab = 3 }
+            else if passAlerts.route != nil { tab = 5 }
+        }
         .onChange(of: showingConnection) { _, showing in if showing { client.activate() } }
         .onChange(of: client.connected) { _, connected in
             if connected { showingConnection = false; pairingMac = nil }
@@ -133,7 +143,7 @@ struct RemoteRootView: View {
                 }
             }
             Section {
-                Text("Satellite planning and saved passes work without a Mac. Connect to download the satellite catalog and Mac-saved passes. Live radio controls and audio require the Mac to stay awake and connected. Live audio continues when you lock the phone or switch apps.")
+                Text("Satellite planning, saved passes and direct B.B. Link APRS work without a Mac. Choose B.B. Link in APRS to connect to your paired Kenwood. Connect to the Mac for satellite downloads, receiver controls and live audio. Mac audio and direct APRS reception continue while locked or using another app. APRS beacon transmission requires the foreground.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }

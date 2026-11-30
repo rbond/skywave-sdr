@@ -12,7 +12,7 @@ case "$variant" in
     *) usage >&2; exit 2 ;;
 esac
 version="${2:-0.6.0}"
-build="${3:-58}"
+build="${3:-59}"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build" =~ ^[0-9]+$ && $# -le 3 ]] || { usage >&2; exit 2; }
 skip_notarization="${SKYWAVE_SKIP_NOTARIZATION:-0}"
 [[ "$skip_notarization" == 0 || "$skip_notarization" == 1 ]] || { echo "SKYWAVE_SKIP_NOTARIZATION must be 0 or 1." >&2; exit 2; }
@@ -217,7 +217,7 @@ $receiver
 Digital Modes uses the bundled WSJT-X decoding helpers. The Nearby window can
 download FCC data after installation.
 
-iPhone companion: install Skywave Remote 0.1.0 (16) or newer from TestFlight.
+iPhone companion: install Skywave Remote 0.1.0 (28) or newer from TestFlight.
 Open Workspace → iPhone Remote on this Mac and enable remote access after each
 launch. Allow Local Network/incoming connections if prompted, then pair from
 the phone's top-right connection button using this Mac's pairing key. Keep
@@ -227,6 +227,18 @@ on the Mac; no separate WSJT-X installation is needed.
 For a Kenwood USB connection, select its serial/audio devices on this Mac.
 Audio-input permission is required for Kenwood voice/digital audio; configure
 the APRS port and callsign/path here before using phone APRS/beacons.
+
+Kenwood Bluetooth connects directly to an already-paired TH-D74 for APRS and
+reviewed Packet Setup. B.B. Link remains the direct iPhone transport. APRS Tools
+adds saved history/export, station favorites/trails, reviewed messages, optional
+message notifications, listening recovery and connection health. Through Mac
+can display the Mac Bluetooth APRS session on the phone. Stop another Kenwood
+session before changing features; USB and Bluetooth share ownership protection.
+
+GNSS Lab offers Kenwood USB GPS and Kenwood Bluetooth GPS. Bluetooth GPS is
+receive-only: stop APRS and leave KISS, enable GPS (400) and PC output (405),
+and set GPS output (981) to Bluetooth. Enable RMC/GGA and GSA/GSV in Menu 406.
+WSPR/digital-mode audio continues using USB. Receiver Desk layouts are preserved.
 
 Satellite Pass Planner includes offline pass maps, live predicted position,
 receive-Doppler worksheets, sunlight/eclipse indicators and named observing

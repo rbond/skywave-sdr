@@ -390,7 +390,7 @@ final class IPhoneRemoteServer: ObservableObject {
     private func broadcastAPRS() {
         let watchers = peers.filter { $0.value.name != nil && $0.value.watchingAPRS }
         guard !watchers.isEmpty else { return }
-        let snapshot = session.kenwoodRemoteAPRS.snapshot()
+        let snapshot = session.remoteAPRSSnapshot()
         for (id, peer) in watchers where peer.lastAPRSRevision != snapshot.revision || Date().timeIntervalSince(peer.lastAPRSAt) > 3 {
             if peer.connection.send(.aprs(snapshot), droppingIfBusy: true) {
                 peers[id]?.lastAPRSRevision = snapshot.revision

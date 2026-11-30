@@ -162,13 +162,15 @@ final class RadioSession: ObservableObject {
     init(radio: any ScanRadio = ReceiverRadio(), preferences: UserDefaults = .standard, pinDatabaseURL: URL? = nil,
          transmissionFolder: URL? = nil, channelActivityURL: URL? = nil, backgroundRadio: (any ScanRadio)? = nil,
          sdrplayRecovery: SDRplayRecoveryPolicy = SDRplayRecoveryPolicy(),
-         independentRadioFactory: (@MainActor (Bool) -> any ScanRadio)? = nil) {
+         independentRadioFactory: (@MainActor (Bool) -> any ScanRadio)? = nil,
+         kenwoodBluetoothAPRS: MacKenwoodBluetoothAPRS? = nil) {
         self.radio = radio
         self.independentRadioFactory = independentRadioFactory ?? (radio as? ReceiverRadio).map { source in
             { monitor in source.independentReceiver(monitorAudio: monitor) }
         }
         self.backgroundRadio = backgroundRadio ?? (radio as? ReceiverRadio)?.independentReceiver()
         self.preferences = preferences
+        self.kenwoodBluetoothAPRS = kenwoodBluetoothAPRS ?? MacKenwoodBluetoothAPRS(preferences: preferences)
         self.sdrplayRecovery = sdrplayRecovery
         if let data = preferences.data(forKey: "HFAviationReceiverGains"),
            let saved = try? JSONDecoder().decode([String: ReceiverGainSettings].self, from: data) {
@@ -195,6 +197,10 @@ final class RadioSession: ObservableObject {
         channelActivity = ChannelActivityLog(url: channelActivityURL,
                                              inMemory: pinDatabaseURL != nil && channelActivityURL == nil)
         kenwoodRemoteAPRS.onActivity = { [weak self] activity in self?.updateUSBAPRSActivity(activity) }
+        self.kenwoodBluetoothAPRS.onActivity = { [weak self] activity in
+            guard let self, self.kenwoodBluetoothActivity != activity else { return }
+            self.kenwoodBluetoothActivity = activity
+        }
         do {
             let url = try pinDatabaseURL ?? PinnedStationDatabase.defaultURL()
             let database = try PinnedStationDatabase(url: url, legacyData: preferences.data(forKey: "PinnedStations"))
@@ -340,6 +346,8 @@ final class RadioSession: ObservableObject {
     // SDR activities so displaying a Kenwood/TNC never changes receiver allocation.
     @Published private(set) var usbAPRSActivity: APRSSerialActivity?
     let kenwoodRemoteAPRS = KenwoodRemoteAPRS()
+    let kenwoodBluetoothAPRS: MacKenwoodBluetoothAPRS
+    @Published private(set) var kenwoodBluetoothActivity: MacKenwoodBluetoothActivity?
     func updateUSBAPRSActivity(_ activity: APRSSerialActivity?) {
         if usbAPRSActivity != activity { usbAPRSActivity = activity }
     }

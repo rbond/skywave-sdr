@@ -99,6 +99,18 @@ import Network
             callsign: "N0TEST", path: "", beaconBlocker: nil, stations: [], packets: [], packetConnection: replacement)
         model.accept(state)
         precondition(model.preview == nil && model.confirm() == nil && model.result?.contains("connection changed") == true)
+        var native = state
+        native.origin = "kenwoodBluetooth"
+        native.packetsPerMinute = 4
+        native.service = RemoteAPRSServiceState(running: true, canStart: false, canStop: false,
+            portName: "Kenwood Bluetooth", startBlocker: "Read-only relay", transmitEnabled: false)
+        model.accept(native)
+        precondition(model.state?.origin == "kenwoodBluetooth", "A transport change must update even when revisions coincide")
+        let bytes = try! JSONEncoder().encode(native)
+        var legacyJSON = try! JSONSerialization.jsonObject(with: bytes) as! [String: Any]
+        legacyJSON.removeValue(forKey: "origin"); legacyJSON.removeValue(forKey: "packetsPerMinute")
+        let legacy = try! JSONDecoder().decode(RemoteAPRSState.self, from: JSONSerialization.data(withJSONObject: legacyJSON))
+        precondition(legacy.valid && legacy.origin == nil, "Legacy USB states remain valid without Bluetooth metadata")
         print("PASS: iPhone preserves same-connection reviews and cancels a review after packet-band/connection changes")
     }
 
@@ -134,6 +146,14 @@ import Network
             throw error
         }
         precondition(client.kenwoodListeningSupported)
+        let relay = RemoteAPRSState(revision: -1, receiver: "TH-D74 · Bluetooth", status: "Connected · read-only relay", connected: true,
+            callsign: "N0TEST", path: "", beaconBlocker: "Review transmissions on the Mac", stations: [], packets: [],
+            service: RemoteAPRSServiceState(running: true, canStart: false, canStop: false, portName: "Kenwood Bluetooth", startBlocker: "Read-only", transmitEnabled: false),
+            origin: "kenwoodBluetooth", packetsPerMinute: 3)
+        for peer in server.peers.values { peer.send(.aprs(relay)) }
+        try await wait("authenticated Bluetooth APRS relay") { client.aprs.state?.origin == "kenwoodBluetooth" }
+        precondition(client.aprs.state?.connected == true && client.aprs.state?.service?.canStop == false && client.aprs.state?.beaconBlocker != nil)
+        print("PASS: production encrypted connection/client receives native Bluetooth APRS status with read-only controls")
         precondition(!client.satelliteSupported, "Old Mac compatibility")
         client.downloadSatellites()
         precondition(!client.satelliteDownloading, "Old Mac must not receive new satellite messages")

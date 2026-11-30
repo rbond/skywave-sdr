@@ -6,7 +6,7 @@ import IOKit
 /// Ownership and shutdown coordination. Discovery never takes over a live USB session.
 enum KenwoodUseOwner: String {
     case receiverDesk = "Receiver Desk", digitalModes = "Digital Modes", wspr = "WSPR", noaaWeather = "NOAA Weather Radio", aviationWeather = "Aviation WX",
-         hfAviation = "HF Aviation", dstar = "D-STAR Listening", dstarData = "D-STAR Text/Data", ais = "Live Ship Map", aprs = "APRS output", kiss = "KISS APRS", gnss = "GNSS Lab", beaconGPS = "Beacon GPS", setup = "Radio settings", iPhoneRemote = "iPhone Remote"
+         hfAviation = "HF Aviation", dstar = "D-STAR Listening", dstarData = "D-STAR Text/Data", ais = "Live Ship Map", aprs = "APRS output", kiss = "KISS APRS", bluetoothAPRS = "Kenwood Bluetooth APRS", gnss = "GNSS Lab", bluetoothGNSS = "GNSS Lab Bluetooth", beaconGPS = "Beacon GPS", setup = "Radio settings", iPhoneRemote = "iPhone Remote"
     var windowID: String {
         switch self {
         case .receiverDesk: "receiver"
@@ -18,8 +18,8 @@ enum KenwoodUseOwner: String {
         case .dstar: "dstar-listening"
         case .dstarData: "dstar-data"
         case .ais: "ais-map"
-        case .aprs, .kiss, .beaconGPS: "aprs-map"
-        case .gnss: "gps-lab"
+        case .aprs, .kiss, .bluetoothAPRS, .beaconGPS: "aprs-map"
+        case .gnss, .bluetoothGNSS: "gps-lab"
         case .setup: "receiver-setup"
         case .iPhoneRemote: "iphone-remote"
         }
@@ -74,6 +74,10 @@ struct KenwoodPortUse: Identifiable, Equatable {
         // group, preventing another owner from sending CAT/KISS bytes as RF data.
         guard owner != .dstarData || uses.isEmpty else { return false }
         guard !uses.contains(where: { $0.owner == .dstarData }) else { return false }
+        // BLE and USB identities cannot yet be matched to one handheld. Reserve
+        // Kenwood control as a group while direct Bluetooth owns the radio.
+        guard ![.bluetoothAPRS, .bluetoothGNSS].contains(owner) || uses.isEmpty else { return false }
+        guard !uses.contains(where: { [.bluetoothAPRS, .bluetoothGNSS].contains($0.owner) }) else { return false }
         guard !uses.contains(where: { $0.portID == portID }) else { return false }
         stopActions[id] = stop
         uses.append(.init(id: id, portID: portID, owner: owner, phase: .starting))
@@ -108,7 +112,7 @@ struct KenwoodPortUse: Identifiable, Equatable {
     var phoneAudioUses: [KenwoodPortUse] { uses.filter { $0.owner == .iPhoneRemote } }
     func stop(_ id: UUID) { stopActions[id]?() }
     func use(for portID: String) -> KenwoodPortUse? {
-        uses.first { $0.owner == .dstarData } ?? uses.first { $0.portID == portID }
+        uses.first { [.dstarData, .bluetoothAPRS, .bluetoothGNSS].contains($0.owner) } ?? uses.first { $0.portID == portID }
     }
     func startBlocker(for portID: String) -> String? {
         if isShuttingDown { return "Skywave is quitting; wait for radio restoration to finish." }

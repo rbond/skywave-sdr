@@ -1,0 +1,9 @@
+# Shared direct APRS feature checks
+
+Run `zsh Tests/APRSDirectFeaturesCheck/run.sh` with Xcode. The Swift 6 check uses fake native/B.B. Link transports and isolated preferences; it never opens Bluetooth, requests notification permission, or transmits RF.
+
+The 33 assertions cover archive identities/counts and bounds, position trails/timestamps, Today/Moving/Favorites/search, geographic distance/bearing, TNC2 and spreadsheet-safe CSV export, conversations and duplicate handling, exact ACK endpoint/identifier matching, explicit rate-limited ACK access, background receive/reply behavior, persisted delivery state, receive-only reconnect after physical-close completion, a five-attempt budget, changed-radio rejection, Stop cancellation, and background B.B. Link recovery with one non-RF identity query. Restore never resumes outgoing work.
+
+`Tests/KenwoodBluetoothMacCheck` renders all four tool sheets alongside the unchanged Desk/Map/Setup sizes and validates production relay snapshots. `Tests/RemoteLifecycleCheck` sends native Bluetooth APRS state through the real encrypted connection/client and accepts legacy USB snapshots without new fields. Existing packet, setup and USB checks remain required.
+
+On November 29, 2026, a receive-only production-code hardware check connected to the owner's TH-D74, decoded a packet, restored that packet with the same identity from the saved archive, and verified immediate Stop during an RFCOMM open. Every outgoing radio data write was blocked by the diagnostic. The final app then received live packets and retained four stations/twelve packets across an explicit disconnect/reconnect. OS notification presentation, iPhone background recovery timing, physical phone relay, and Bluetooth message/ACK RF behavior remain owner checks. The additions were subsequently uploaded as internal-only TestFlight build 27; Apple processing was confirmed.

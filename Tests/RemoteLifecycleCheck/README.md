@@ -16,7 +16,7 @@ audio unsubscribe, or reconnect; hidden display subscriptions pause and resume.
 Silent background sessions release their connection and use the saved key on
 foreground return. Background network loss and explicit Disconnect are covered.
 
-The iOS archive must also contain `UIBackgroundModes = [audio]`. A real iPhone
+The iOS archive must also contain `audio` in `UIBackgroundModes` (direct APRS also declares `bluetooth-central`). A real iPhone
 running the TestFlight update is required to verify locked-screen playback and
 iOS audio interruptions; a macOS host cannot simulate iOS background scheduling.
 

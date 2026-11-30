@@ -216,6 +216,8 @@ struct SkywaveApp: App {
     }
 }
 struct ReceiverView: View {
+    @ObservedObject private var aprsMessageRoute = APRSMessageRoute.shared
+    @State private var showAPRSMessage = false
     @ObservedObject var session: RadioSession
     @ObservedObject private var externalTelemetry: ExternalReceiverTelemetry
     let spaceWeatherAlerts: SpaceWeatherAlerts
@@ -287,6 +289,7 @@ struct ReceiverView: View {
     @State private var mode = ReceiverMode.broadcastFM
     @AppStorage("PinnedStationsExpanded") private var pinsExpanded = true
     @AppStorage("ReceiverDeskSignalControlsExpanded") private var signalControlsExpanded = false
+    @AppStorage("KenwoodDeskConnection") private var deskConnection = KenwoodDeskConnection.usb
     @AppStorage("HasOpenedReceiverSetup") private var hasOpenedReceiverSetup = false
     @State private var pinToEdit: PinnedStation?
     @State private var pinToRemove: PinnedStation?
@@ -308,11 +311,12 @@ struct ReceiverView: View {
     }
 
     private enum ActivityBanner: Identifiable {
-        case sdr(ScanBand), aprs(APRSSerialActivity), kenwood(KenwoodDigitalActivity), external(String), phone(PhoneReceiverActivity), desk(DeskReceiverActivity), deskKenwood, phoneKenwood(KenwoodPortUse), kenwoodData(KenwoodPortUse)
+        case sdr(ScanBand), aprs(APRSSerialActivity), kenwoodBluetooth(MacKenwoodBluetoothActivity), kenwood(KenwoodDigitalActivity), external(String), phone(PhoneReceiverActivity), desk(DeskReceiverActivity), deskKenwood, phoneKenwood(KenwoodPortUse), kenwoodData(KenwoodPortUse)
         var id: String {
             switch self {
             case .sdr(let band): "sdr:\(band)"
             case .aprs: "usb-aprs"
+            case .kenwoodBluetooth: "kenwood-bluetooth-aprs"
             case .kenwood(let activity): activity.id.uuidString
             case .external(let name): "external:\(name)"
             case .phone(let activity): "phone:\(activity.id)"
@@ -326,6 +330,7 @@ struct ReceiverView: View {
     private var activityBanners: [ActivityBanner] {
         var banners = session.receiverActivities.map(ActivityBanner.sdr)
         if let activity = session.usbAPRSActivity { banners.append(.aprs(activity)) }
+        if let activity = session.kenwoodBluetoothActivity { banners.append(.kenwoodBluetooth(activity)) }
         banners += session.kenwoodDigitalActivities.map(ActivityBanner.kenwood)
         banners += session.externalReceiverReservations.map { .external($0.name) }
         banners += session.phoneReceiverActivities.map(ActivityBanner.phone)
@@ -337,6 +342,7 @@ struct ReceiverView: View {
             switch banner {
             case .kenwood: usesKenwood
             case .aprs(let activity): usesKenwood && activity.kenwoodPortID != nil
+            case .kenwoodBluetooth: usesKenwood
             case .sdr(let band): !usesKenwood && session.assignedReceiver(for: band)?.id == viewedReceiverID
             case .external(let name): !usesKenwood && session.externalReceiver(for: name)?.id == viewedReceiverID
             case .phone(let activity): !usesKenwood && activity.device.id == viewedReceiverID
@@ -352,6 +358,10 @@ struct ReceiverView: View {
     private var kenwoodDeskActivity: KenwoodDeskActivity? {
         KenwoodDeskActivity.current(portID: kenwoodPortID, digital: session.kenwoodDigitalActivities,
                                     aprs: session.usbAPRSActivity, uses: kenwoodUse.uses)
+    }
+
+    private var bluetoothDeskSelected: Bool {
+        session.kenwoodBluetoothAPRS.active || (deskConnection == .bluetooth && kenwoodDeskActivity == nil && !kenwood.busy)
     }
 
     private var viewedReceiverID: UInt32 { inspectedReceiverID ?? session.selectedDevice }
@@ -395,7 +405,8 @@ struct ReceiverView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
             Divider()
-            if usesKenwood { kenwoodStatusBar }
+            if usesKenwood, bluetoothDeskSelected { MacKenwoodBluetoothStatusBar(link: session.kenwoodBluetoothAPRS.link) }
+            else if usesKenwood { kenwoodStatusBar }
             else { receiverStatusBar(activity: activity) }
         }
         .frame(minWidth: 900, minHeight: signalControlsExpanded && (usesKenwood || (liveBandExpanded && spectrumDisplay == .live)) ? 750 : 680)
@@ -419,6 +430,7 @@ struct ReceiverView: View {
         }
         .onAppear {
             session.receiverDeskOpened()
+            if aprsMessageRoute.event != nil { showAPRSMessage = true }
             spaceWeatherAlerts.setOpenDashboard { [openWindow] in openWindow(id: "space-weather") }
             SatellitePassAlerts.shared.setOpenPlanner { [openWindow] in
                 NSApplication.shared.activate()
@@ -432,6 +444,12 @@ struct ReceiverView: View {
             }
         }
         .onDisappear { session.receiverDeskClosed() }
+        .onChange(of: aprsMessageRoute.event) { _, event in
+            if event != nil { NSApplication.shared.activate(); showAPRSMessage = true }
+        }
+        .sheet(isPresented: $showAPRSMessage, onDismiss: { aprsMessageRoute.clear() }) {
+            APRSDirectToolsView(link: session.kenwoodBluetoothAPRS.link, panel: .messages, recipient: aprsMessageRoute.source)
+        }
         .onChange(of: usesKenwood) { _, _ in
             rows.removeAll()
             spectrumTrace = ReceiverSpectrumTrace()
@@ -490,6 +508,7 @@ struct ReceiverView: View {
                             switch banner {
                             case .sdr(let band): scanBanner(band)
                             case .aprs(let activity): usbAPRSBanner(activity)
+                            case .kenwoodBluetooth(let activity): kenwoodBluetoothBanner(activity)
                             case .kenwood(let activity): kenwoodDigitalBanner(activity)
                             case .external(let name): externalReceiverBanner(name)
                             case .phone(let activity): phoneReceiverBanner(activity)
@@ -1113,6 +1132,23 @@ struct ReceiverView: View {
         .background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
     }
 
+    private func kenwoodBluetoothBanner(_ activity: MacKenwoodBluetoothActivity) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("APRS · Kenwood Bluetooth").font(.headline)
+                Text(activity.status).font(.caption).lineLimit(1).help(activity.status)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            Text("\(activity.stations) stations · \(activity.packets) packets").font(.caption.monospacedDigit())
+            Label(activity.phase, systemImage: "circle.fill").font(.caption)
+                .foregroundStyle(activity.connected ? Color.green : .orange).fixedSize()
+            Button("Stop") { session.kenwoodBluetoothAPRS.stop() }.disabled(activity.phase == "Stopping")
+            Button("Open APRS Map") {
+                UserDefaults.standard.set(APRSInputSource.kenwoodBluetooth.rawValue, forKey: "aprsInputSource")
+                openWindow(id: "aprs-map")
+            }
+        }.padding(9).background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
+    }
+
     private func externalReceiverBanner(_ name: String) -> some View {
         let reservation = session.externalReservation(for: name)
         let activity = reservation?.activity
@@ -1576,7 +1612,8 @@ struct ReceiverView: View {
         let issue = inspectingSDR ? nil : inputError ?? session.receiverRequestError
         let external = usesKenwood ? nil : viewedExternal
         let detail: String
-        if usesKenwood { detail = kenwoodDeskActivity.map { "\($0.title) · \($0.status)" } ?? kenwood.status }
+        if usesKenwood, bluetoothDeskSelected { detail = session.kenwoodBluetoothAPRS.link.status }
+        else if usesKenwood { detail = kenwoodDeskActivity.map { "\($0.title) · \($0.status)" } ?? kenwood.status }
         else if let external { detail = "\(external.name) · \(external.activity?.detail ?? "Opening receiver…")" }
         else if let activity {
             let (title, status, _) = scanPresentation(activity.band)
@@ -1585,11 +1622,11 @@ struct ReceiverView: View {
         } else {
             detail = issue ?? viewedSnapshot.status
         }
-        let receiving = usesKenwood ? (kenwoodDeskActivity?.connected ?? kenwood.receiving)
+        let receiving = usesKenwood ? (bluetoothDeskSelected ? session.kenwoodBluetoothActivity?.connected == true : (kenwoodDeskActivity?.connected ?? kenwood.receiving))
             : external != nil ? external?.activity?.state.isReceiving == true : activity?.receiving ?? viewedSnapshot.receiving
         let receptionStatus: String
         if usesKenwood {
-            receptionStatus = kenwoodDeskActivity?.phase ?? kenwood.receptionPhase
+            receptionStatus = bluetoothDeskSelected ? session.kenwoodBluetoothActivity?.phase ?? "Stopped" : kenwoodDeskActivity?.phase ?? kenwood.receptionPhase
         } else if let external {
             receptionStatus = external.activity?.state.label ?? "In use"
         } else if activity?.band == .ftDigital {
@@ -1673,6 +1710,7 @@ struct ReceiverView: View {
 
     private func canTunePreset(_ value: UInt32, mode: ReceiverMode) -> Bool {
         if usesKenwood {
+            guard !bluetoothDeskSelected else { return false }
             let band = kenwood.busy ? kenwood.listeningBand : KenwoodBand(rawValue: kenwoodListeningBandRaw) ?? .b
             guard let receiveMode = KenwoodReceiveMode.matching(mode, frequency: value),
                   (try? band.validateListening(value, mode: receiveMode)) != nil,

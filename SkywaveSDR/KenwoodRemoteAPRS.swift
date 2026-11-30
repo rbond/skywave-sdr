@@ -276,7 +276,7 @@ final class KenwoodRemoteAPRS {
     func forget(_ owner: UUID) { approvals.remove(owner); prepared[owner] = nil }
     func cancelApprovals() { approvals.clear(); prepared.removeAll() }
 
-    private static func bounded(_ text: String, _ limit: Int) -> String {
+    static func bounded(_ text: String, _ limit: Int) -> String {
         var result = "", count = 0
         for scalar in text.unicodeScalars {
             if scalar.value < 32 || scalar.value == 127 {

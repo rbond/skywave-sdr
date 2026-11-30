@@ -22,7 +22,13 @@ struct GPSSignalLabView: View {
     @AppStorage("gnssLiveSource") private var liveSource = GNSSLiveSource.sdr
     @AppStorage("gnssKenwoodPortID") private var kenwoodPortID = ""
     @State private var kenwoodPorts: [SerialPacketPort] = []
-    private var usesKenwood: Bool { liveSource == .kenwood }
+    @AppStorage("gnssKenwoodBluetoothID") private var kenwoodBluetoothID = ""
+    private var usesBluetooth: Bool { liveSource == .kenwoodBluetooth }
+    private var usesKenwood: Bool { liveSource.isKenwood }
+    private var bluetoothDevice: BBLinkDevice? { receiver.bluetoothGPS.devices.first { $0.id.uuidString == kenwoodBluetoothID } }
+    private var kenwoodBlocker: String? {
+        usesBluetooth ? receiver.bluetoothGPS.startBlocker : kenwoodUse.startBlocker(for: kenwoodPortID)
+    }
 
     init(session: RadioSession, receiver: GPSSignalReceiver? = nil) {
         self.session = session
@@ -67,7 +73,8 @@ struct GPSSignalLabView: View {
                     Picker("Source", selection: Binding(get: { liveSource }, set: { source in
                         liveSource = source
                         selected = nil
-                        receiver.select(source == .kenwood ? .gps : constellation)
+                        receiver.select(source.isKenwood ? .gps : constellation)
+                        if source == .kenwoodBluetooth { refreshKenwoodBluetooth() }
                     })) {
                         ForEach(GNSSLiveSource.allCases) { Text($0.rawValue).tag($0) }
                     }
@@ -90,7 +97,7 @@ struct GPSSignalLabView: View {
                 }
                 if usesKenwood {
                     kenwoodControls
-                    if !receiver.busy, let blocker = kenwoodUse.startBlocker(for: kenwoodPortID) { Text(blocker).font(.callout).foregroundStyle(.orange) }
+                    if !receiver.busy, let blocker = kenwoodBlocker { Text(blocker).font(.callout).foregroundStyle(.orange) }
                 }
                 status
                 if !usesKenwood, usesSDRplay { sdrplayGainControls }
@@ -126,6 +133,7 @@ struct GPSSignalLabView: View {
         .onAppear {
             antenna = session.selectedAntenna == .highZ ? .a : session.selectedAntenna
             refreshKenwoodPorts()
+            if usesBluetooth { refreshKenwoodBluetooth() }
             if usesKenwood { receiver.select(.gps) }
         }
         .onChange(of: antenna) { _, input in
@@ -172,7 +180,8 @@ struct GPSSignalLabView: View {
                 if receiver.busy { receiver.stop() }
                 else if usesKenwood {
                     selected = nil
-                    receiver.startKenwood(portID: kenwoodPortID)
+                    if usesBluetooth, let bluetoothDevice { receiver.startKenwoodBluetooth(bluetoothDevice.id) }
+                    else { receiver.startKenwood(portID: kenwoodPortID) }
                 }
                 else if let executable, let device {
                     let input = antenna
@@ -186,24 +195,44 @@ struct GPSSignalLabView: View {
                 }
             }
             .buttonStyle(.borderedProminent)
-            .disabled(!receiver.busy && (usesKenwood ? (!kenwoodPorts.contains(where: { $0.id == kenwoodPortID }) || kenwoodUse.startBlocker(for: kenwoodPortID) != nil) : executable == nil || device == nil))
+            .disabled(!receiver.busy && (usesKenwood ? (kenwoodBlocker != nil || (usesBluetooth ? bluetoothDevice == nil : !kenwoodPorts.contains(where: { $0.id == kenwoodPortID }))) : executable == nil || device == nil))
         }
     }
 
     private var kenwoodControls: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Picker("USB radio", selection: $kenwoodPortID) {
-                    Text("Select TH-D74").tag("")
-                    ForEach(kenwoodPorts) { Text("\($0.name) · \(URL(fileURLWithPath: $0.path).lastPathComponent)").tag($0.id) }
+            if usesBluetooth {
+                HStack {
+                    Picker("Bluetooth radio", selection: $kenwoodBluetoothID) {
+                        Text("Select TH-D74").tag("")
+                        ForEach(receiver.bluetoothGPS.devices) { Text($0.name).tag($0.id.uuidString) }
+                    }
+                    Button("Refresh Paired Radios", action: refreshKenwoodBluetooth)
+                }.disabled(receiver.busy)
+                Text("Pair the TH-D74 in macOS Bluetooth settings and power off B.B. Link. Stop APRS on this radio and leave KISS mode on the handheld. Enable built-in GPS (400), GPS PC output (405), and set PC Output GPS (981) to Bluetooth. Enable RMC/GGA for positions and GSA/GSV for satellite details in Menu 406. This connection only reads GPS reports; radio settings stay as you set them. Stop releases Bluetooth before APRS can reconnect.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if !receiver.busy { Text(receiver.bluetoothGPS.status).font(.caption).foregroundStyle(.secondary) }
+            } else {
+                HStack {
+                    Picker("USB radio", selection: $kenwoodPortID) {
+                        Text("Select TH-D74").tag("")
+                        ForEach(kenwoodPorts) { Text("\($0.name) · \(URL(fileURLWithPath: $0.path).lastPathComponent)").tag($0.id) }
+                    }
+                    KenwoodBatteryIndicator(portID: kenwoodPortID)
+                    Button("Refresh Ports", action: refreshKenwoodPorts)
                 }
-                KenwoodBatteryIndicator(portID: kenwoodPortID)
-                Button("Refresh Ports", action: refreshKenwoodPorts)
+                .disabled(receiver.busy)
+                KenwoodBandStatusView(portID: kenwoodPortID)
+                Text("Enable GPS (Menu 400), set USB function to COM + AF/IF Output (980) and GPS output to USB (981). Stop APRS listening on this Kenwood first. GNSS Lab holds its USB connection; KISS pauses until Stop restores the original mode. Both SDRs remain available.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            .disabled(receiver.busy)
-            KenwoodBandStatusView(portID: kenwoodPortID)
-            Text("Enable GPS (Menu 400), set USB function to COM + AF/IF Output (980) and GPS output to USB (981). Stop APRS listening on this Kenwood first. GNSS Lab holds its USB connection; KISS pauses until Stop restores the original mode. Both SDRs remain available.")
-                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func refreshKenwoodBluetooth() {
+        receiver.bluetoothGPS.refresh()
+        if !receiver.bluetoothGPS.devices.contains(where: { $0.id.uuidString == kenwoodBluetoothID }) {
+            kenwoodBluetoothID = receiver.bluetoothGPS.devices.first?.id.uuidString ?? ""
         }
     }
 
@@ -239,7 +268,7 @@ struct GPSSignalLabView: View {
                 Image(systemName: receiver.problem ? "exclamationmark.circle" : "antenna.radiowaves.left.and.right")
                     .foregroundStyle(receiver.problem ? Color.orange : Color.secondary)
             }
-            Text(usesKenwood && receiver.source == nil ? "Ready to read GPS from the selected TH-D74 USB port."
+            Text(usesKenwood && receiver.source == nil ? (usesBluetooth ? "Ready to read GPS from the paired TH-D74 over Bluetooth." : "Ready to read GPS from the selected TH-D74 USB port.")
                  : constellation == .glonass && device == nil && receiver.source == nil && !receiver.problem
                  ? "Connect an SDRplay receiver for the full GLONASS L1 band, or open an I/Q recording."
                  : receiver.status)

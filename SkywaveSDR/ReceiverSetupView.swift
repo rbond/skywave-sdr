@@ -1,19 +1,24 @@
 import Combine
 import SwiftUI
 
-/// Metadata discovery only: never opens serial control, captures audio or requests microphone access.
+/// Metadata discovery only: never connects a radio, opens serial control or captures audio.
 @MainActor final class KenwoodSetupHardware: ObservableObject {
     @Published private(set) var ports: [SerialPacketPort] = []
     @Published private(set) var audio: [KenwoodAudioDevice] = []
+    @Published private(set) var bluetooth: [KenwoodBluetoothPeer] = []
     private let serialDiscovery: () -> [SerialPacketPort]
     private let audioDiscovery: () -> [KenwoodAudioDevice]
+    private let bluetoothDiscovery: @MainActor () -> [KenwoodBluetoothPeer]
     init(serialDiscovery: @escaping () -> [SerialPacketPort] = { SerialPacketPort.discover() },
-         audioDiscovery: @escaping () -> [KenwoodAudioDevice] = { KenwoodAudioDevice.discover() }) {
+         audioDiscovery: @escaping () -> [KenwoodAudioDevice] = { KenwoodAudioDevice.discover() },
+         bluetoothDiscovery: @escaping @MainActor () -> [KenwoodBluetoothPeer] = { (try? NativeKenwoodRFCOMMDriver().pairedRadios()) ?? [] }) {
         self.serialDiscovery = serialDiscovery; self.audioDiscovery = audioDiscovery
+        self.bluetoothDiscovery = bluetoothDiscovery
     }
     func refresh() {
         ports = serialDiscovery().filter(\.supportsKenwoodSetup)
         audio = audioDiscovery()
+        bluetooth = bluetoothDiscovery()
     }
 }
 
@@ -28,6 +33,7 @@ struct ReceiverSetupView: View {
     @AppStorage("ReceiverSetupKenwoodPort") private var kenwoodPortID = ""
     @State private var setupPort: SerialPacketPort?
     @State private var inspectedSDRID: UInt32?
+    @State private var inspectingBluetooth = false
 
     init(session: RadioSession, kenwoodHardware: KenwoodSetupHardware? = nil, kenwoodSetup: KenwoodSetupModel? = nil) {
         self.session = session
@@ -82,7 +88,11 @@ struct ReceiverSetupView: View {
             receiver.devices = session.receiverDevices
             inspectedSDRID = session.selectedDevice
             refreshKenwood()
-            if receiver.devices.isEmpty && !kenwoodHardware.ports.isEmpty { source = .kenwood }
+            if session.kenwoodBluetoothActivity != nil {
+                if usesKenwood { inspectingBluetooth = true }
+            } else if receiver.devices.isEmpty && kenwoodHardware.ports.isEmpty && !kenwoodHardware.bluetooth.isEmpty {
+                source = .kenwood; inspectingBluetooth = true
+            } else if receiver.devices.isEmpty && !kenwoodHardware.ports.isEmpty { source = .kenwood }
             if !receiver.running && receiver.devices.isEmpty { checkHardware() }
         }
         .sheet(item: $setupPort) { port in
@@ -171,11 +181,13 @@ struct ReceiverSetupView: View {
     }
 
     private var receiverPicker: some View {
-        Picker("USB receiver", selection: Binding(
-            get: { usesKenwood ? "kenwood:\(kenwoodPortID)" : "sdr:\(inspectedSDR?.id ?? session.selectedDevice)" },
+        Picker("Receiver", selection: Binding(
+            get: { usesKenwood ? (inspectingBluetooth ? "kenwood-bluetooth" : "kenwood:\(kenwoodPortID)") : "sdr:\(inspectedSDR?.id ?? session.selectedDevice)" },
             set: { value in
-                if value.hasPrefix("kenwood:") {
-                    kenwoodPortID = String(value.dropFirst(8)); source = .kenwood
+                if value == "kenwood-bluetooth" {
+                    inspectingBluetooth = true; source = .kenwood
+                } else if value.hasPrefix("kenwood:") {
+                    kenwoodPortID = String(value.dropFirst(8)); inspectingBluetooth = false; source = .kenwood
                 } else if value.hasPrefix("sdr:"), let id = UInt32(value.dropFirst(4)),
                           receiver.devices.contains(where: { $0.id == id }) {
                     inspectedSDRID = id
@@ -186,14 +198,55 @@ struct ReceiverSetupView: View {
                 ForEach(receiver.devices) { device in
                     Text(device.name).tag("sdr:\(device.id)")
                 }
-                if kenwoodHardware.ports.isEmpty { Text("Kenwood TH-D74 · not detected").tag("kenwood:\(kenwoodPortID)") }
+                if kenwoodHardware.ports.isEmpty { Text("Kenwood TH-D74 · USB not detected").tag("kenwood:\(kenwoodPortID)") }
                 else if kenwoodPort == nil { Text("Select Kenwood TH-D74").tag("kenwood:") }
                 ForEach(kenwoodHardware.ports) { port in Text(port.name).tag("kenwood:\(port.id)") }
+                Text("Kenwood TH-D74 · Bluetooth").tag("kenwood-bluetooth")
         }
         .disabled(kenwoodSetup.isBusy || setupPort != nil)
     }
 
     private var kenwoodDetails: some View {
+        Group {
+            if inspectingBluetooth { kenwoodBluetoothDetails }
+            else { kenwoodUSBDetails }
+        }
+    }
+
+    private var kenwoodBluetoothDetails: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            if let activity = session.kenwoodBluetoothActivity {
+                Label("\(activity.name) · \(activity.phase)", systemImage: "antenna.radiowaves.left.and.right")
+                    .foregroundStyle(activity.connected ? Color.green : Color.secondary)
+                Text(activity.status).font(.callout)
+                Text("\(activity.stations) stations · \(activity.packets) packets").font(.callout.monospacedDigit())
+                if let settings = activity.settings {
+                    Text("Last read · \(settings.model) · Band \(settings.band == 0 ? "A" : "B") · \(String(format: "%.3f MHz", Double(settings.selected.frequency) / 1_000_000))")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            } else if kenwoodHardware.bluetooth.isEmpty {
+                Label("Pair the TH-D74 with this Mac", systemImage: "antenna.radiowaves.left.and.right")
+                Text("Use System Settings → Bluetooth, then Check Again. A paired radio can connect directly using the Mac's built-in Bluetooth.")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else {
+                ForEach(kenwoodHardware.bluetooth, id: \.id) { radio in
+                    Label("\(radio.name) · paired", systemImage: "antenna.radiowaves.left.and.right")
+                }
+                Text("Paired does not mean connected. Open Receiver Desk or Local APRS Map to connect.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Text("Power off B.B. Link for direct Mac use. Set Menu 983 to Bluetooth and select KISS 12/96. B.B. Link remains the iPhone connection.")
+                .font(.callout).foregroundStyle(.secondary)
+            HStack {
+                Button("Open Receiver Desk") { openWindow(id: "receiver") }
+                Button("Open APRS Map") { openWindow(id: "aprs-map") }
+            }
+            Text("Choose Kenwood Bluetooth in Receiver Desk, or Kenwood Bluetooth (direct) in Local APRS Map. Packet Setup & Presets there reads and applies packet settings. Audio and full saved radio configurations use USB.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var kenwoodUSBDetails: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
                 Label(kenwoodPort == nil ? "USB serial not detected" : "USB serial detected", systemImage: "cable.connector")
@@ -253,14 +306,14 @@ struct ReceiverSetupView: View {
         GroupBox {
             VStack(alignment: .leading, spacing: 14) {
                 Label("2. Choose a Kenwood feature", systemImage: "radio").font(.headline)
-                kenwoodFeature("Receiver Desk", detail: "Listen and tune Band A or B using USB AF audio. Choose the listening band beneath Kenwood TH-D74; stop before switching. Band A supports FM/NFM in its VHF/UHF ranges; Band B offers wider coverage.", window: "receiver")
-                kenwoodFeature("Local APRS Map", detail: "Choose Kenwood APRS output for reception, or KISS TNC for optional messaging and manual beacons. Menus 982/983 → USB; 580 → Raw Packets for APRS output.", window: "aprs-map")
-                kenwoodFeature("GNSS Lab", detail: "Choose Kenwood USB GPS. Enable GPS (400) and PC Output GPS → USB (981). A position requires a GPS fix.", window: "gps-lab")
+                kenwoodFeature("Receiver Desk", detail: "Choose USB for Band A/B audio and tuning, or Kenwood Bluetooth for direct APRS packets and reviewed packet setup. The Mac uses built-in Bluetooth; B.B. Link stays on iPhone.", window: "receiver")
+                kenwoodFeature("Local APRS Map", detail: "For direct Bluetooth, pair the TH-D74, set Menu 983 → Bluetooth / KISS 12/96, then select Kenwood Bluetooth (direct). For USB APRS output use Menu 982 → USB and 580 → Raw Packets; USB KISS uses Menu 983 → USB.", window: "aprs-map")
+                kenwoodFeature("GNSS Lab", detail: "Choose Kenwood USB GPS or Kenwood Bluetooth GPS. For Bluetooth, stop APRS, leave KISS mode, enable GPS (400) and PC output (405), and set PC Output GPS (981) to Bluetooth. USB uses Menu 981 → USB. A position requires a GPS fix.", window: "gps-lab")
                 kenwoodFeature("D-STAR Listening", detail: "Listen to decoded USB speaker audio, read both bands and apply verified DV tuning/squelch. Select DR and its repeater on the handheld. Audio Start leaves tuning alone.", window: "dstar-listening")
                 kenwoodFeature("D-STAR Text/Data", detail: "Separate normal/fast digital-data stream, receive-only by default, with reviewed text/hex sends. Configure Menu 984 and the data mode on the handheld; APRS/KISS is separate.", window: "dstar-data")
                 kenwoodFeature("Digital Modes", detail: "Choose Kenwood USB audio for FT8 and other supported audio decoders. Menu 980 → COM + AF/IF Output.", window: "ft-activity")
                 kenwoodFeature("WSPR Map", detail: "Choose Kenwood USB audio to capture and decode WSPR. The two SDRs remain available.", window: "wspr")
-                Text("Opening a feature leaves running sessions and radio settings alone. Use one Kenwood USB session at a time. This radio uses battery or external DC power; USB carries control and audio.")
+                Text("Opening a feature leaves running sessions and radio settings alone. Use one Kenwood control session at a time across USB and Bluetooth. The radio uses battery or external DC power; USB carries control and audio, while Bluetooth carries APRS packets and packet setup.")
                     .font(.caption).foregroundStyle(.secondary)
             }.padding(5)
         }

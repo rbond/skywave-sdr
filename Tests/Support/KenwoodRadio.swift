@@ -31,6 +31,8 @@ final class TestKenwoodTransport: SerialPacketTransport, @unchecked Sendable {
     var modulations = [0: 0, 1: 0]
     var beacon = 0
     var kissUSB = true
+    // Menu route changed while TN still reports the previous active KISS mode.
+    var kissUSBNeedsRestart = false
     var model = "TH-D74"
     var commands: [String] = []
     var unsupported: Set<String> = []
@@ -68,7 +70,7 @@ final class TestKenwoodTransport: SerialPacketTransport, @unchecked Sendable {
         lock.withLock {
             if data == [0xC0, 0xFF, 0xC0] {
                 commands.append("KISS_RETURN")
-                if mode == 2 && kissUSB {
+                if mode == 2 && kissUSB && !kissUSBNeedsRestart {
                     mode = 0
                     readyAt = ContinuousClock.now.advanced(by: settleAfterExit)
                     if unfinishedKISSFrame { bytes += [0xC0, 0, 0x82, 0xA0] }
@@ -85,7 +87,7 @@ final class TestKenwoodTransport: SerialPacketTransport, @unchecked Sendable {
             let name = String(parts[0])
             precondition(["ID", "FV", "TN", "AS", "FQ", "VM", "MD", "PT", "GP", "GS", "IO", "BC", "DL", "SQ", "BL", "PC", "MR", "FO"].contains(name), "Unexpected command \(command)")
             commands.append(command)
-            if mode == 2 && kissUSB { return }
+            if mode == 2 && kissUSB && !kissUSBNeedsRestart { return }
             if ContinuousClock.now < readyAt { return }
             if let remaining = dropReplies[command], remaining > 0 { dropReplies[command] = remaining - 1; return }
             if let remaining = busyReplies[command], remaining > 0 {
@@ -151,7 +153,9 @@ final class TestKenwoodTransport: SerialPacketTransport, @unchecked Sendable {
                 if rejectsRedundantOff, values.count == 2, mode == 0, values[0] == 0, Int(values[1]) == band { reply("N"); return }
                 if requiresActivePacketBand, dualBand == 1, values.count == 2, values[0] != 0,
                    Int(values[1]) != controlBand { reply("N"); return }
-                if values.count == 2, !ignore { mode = Int(values[0]); band = Int(values[1]) }
+                if values.count == 2, !ignore {
+                    mode = Int(values[0]); band = Int(values[1]); kissUSBNeedsRestart = false
+                }
                 reply("TN \(mode),\(band)")
             case "AS":
                 if values.count == 1, !ignore { speed = Int(values[0]) }

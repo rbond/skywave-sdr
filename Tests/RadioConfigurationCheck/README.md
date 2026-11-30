@@ -5,7 +5,7 @@ The simulated suite checks SQLite persistence, rename/delete, JSON import/export
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 xcrun swiftc -parse-as-library -swift-version 6 -module-cache-path .build/module-cache \
-  SkywaveSDR/APRSDecoder.swift SkywaveSDR/AISDecoder.swift SkywaveSDR/APRSMessaging.swift \
+  Shared/APRSPacket.swift SkywaveSDR/APRSDecoder.swift SkywaveSDR/AISDecoder.swift Shared/APRSMessaging.swift \
   SkywaveSDR/SerialPacketPort.swift SkywaveSDR/KenwoodControl.swift SkywaveSDR/KenwoodGPS.swift \
   SkywaveSDR/KenwoodSetupModel.swift SkywaveSDR/RadioConfigurationStore.swift \
   SkywaveSDR/RadioConfigurationModel.swift SkywaveSDR/SkywaveLog.swift \

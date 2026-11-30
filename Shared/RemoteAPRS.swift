@@ -63,6 +63,13 @@ struct RemoteAPRSPacketConnection: Codable, Equatable, Sendable {
     }
 }
 
+struct RemoteAPRSTrailPoint: Codable, Sendable {
+    let latitude: Double
+    let longitude: Double
+    let time: Date
+    var valid: Bool { RemoteBeaconDraft.validPosition(latitude, longitude) && time.timeIntervalSince1970.isFinite }
+}
+
 struct RemoteAPRSStation: Codable, Identifiable, Sendable {
     let id: String
     let source: String
@@ -72,11 +79,13 @@ struct RemoteAPRSStation: Codable, Identifiable, Sendable {
     let positionAt: Date?
     let detail: String
     let weather: String
+    var trail: [RemoteAPRSTrailPoint]? = nil
     var valid: Bool {
         id.utf8.count <= 80 && source.utf8.count <= 40 && detail.utf8.count <= 256 && weather.utf8.count <= 160
             && heardAt.timeIntervalSince1970.isFinite
             && (positionAt?.timeIntervalSince1970.isFinite ?? true)
             && ((latitude == nil && longitude == nil) || RemoteBeaconDraft.validPosition(latitude, longitude))
+            && (trail.map { $0.count <= 8 && $0.allSatisfy(\.valid) } ?? true)
     }
 }
 
@@ -106,6 +115,9 @@ struct RemoteAPRSState: Codable, Sendable {
     var service: RemoteAPRSServiceState? = nil
     var kenwoodBands: [RemoteKenwoodBandStatus]? = nil
     var packetConnection: RemoteAPRSPacketConnection? = nil
+    /// Missing means the legacy USB service. Bluetooth relay is read-only.
+    var origin: String? = nil
+    var packetsPerMinute: Int? = nil
     var valid: Bool {
         receiver.utf8.count <= 256 && status.utf8.count <= 512 && callsign.utf8.count <= 40 && path.utf8.count <= 160
             && (beaconBlocker?.utf8.count ?? 0) <= 512 && stations.count <= 80 && packets.count <= 60
@@ -114,6 +126,8 @@ struct RemoteAPRSState: Codable, Sendable {
             && (service?.valid ?? true)
             && RemoteKenwoodBandStatus.validRows(kenwoodBands)
             && (packetConnection?.valid ?? true)
+            && (origin == nil || origin == "usb" || origin == "kenwoodBluetooth")
+            && (packetsPerMinute.map { (0...6_000).contains($0) } ?? true)
     }
 }
 

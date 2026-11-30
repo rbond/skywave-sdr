@@ -57,6 +57,7 @@ struct ReceiverDeskHostView: View {
     @State private var selection = ReceiverDeskSelection()
     @AppStorage("KenwoodDeskListeningBand") private var listeningBandRaw = 1
     @AppStorage("KenwoodDeskPort") private var portID = ""
+    @AppStorage("KenwoodDeskConnection") private var deskConnection = KenwoodDeskConnection.usb
 
     var body: some View {
         ReceiverView(session: session, spaceWeatherAlerts: spaceWeatherAlerts, kenwood: kenwood,
@@ -92,6 +93,10 @@ struct ReceiverDeskHostView: View {
             if compact { picker.labelsHidden().frame(maxWidth: 150) }
             else { picker.fixedSize() }
             if source == .kenwood {
+                if session.kenwoodBluetoothAPRS.active || (deskConnection == .bluetooth && activity == nil && !kenwood.busy) {
+                    Text(session.kenwoodBluetoothAPRS.link.packetSettings.map { "Band \($0.band == 0 ? "A" : "B") · Last read · Bluetooth" } ?? "Packet band · Bluetooth")
+                        .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                } else {
                 if activity == nil {
                     let bandPicker = Picker("Listening band", selection: Binding(get: { kenwood.busy ? kenwood.listeningBand.rawValue : listeningBandRaw }, set: { listeningBandRaw = $0 })) {
                         Text("Band A").tag(0)
@@ -107,15 +112,16 @@ struct ReceiverDeskHostView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .help("Shows the band used by this Skywave session. This label does not switch bands or tune the radio. Packet settings are verified at connection start.")
+                }
             }
         }
         .frame(maxWidth: compact ? 150 : nil, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
-        if !compact, source == .kenwood {
+        if !compact, source == .kenwood, !(session.kenwoodBluetoothAPRS.active || (deskConnection == .bluetooth && activity == nil && !kenwood.busy)) {
             KenwoodBatteryIndicator(portID: activity?.portID ?? portID, current: activity?.audioActivity.map { $0.receiving && $0.owner != .dstar } ?? kenwood.listening)
                 .frame(height: 16)
         }
-        else if !compact, session.listeningReceiver != nil { ReceiverUSBPowerIndicator() }
+        else if !compact, source == .sdr, session.listeningReceiver != nil { ReceiverUSBPowerIndicator() }
         }
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -162,6 +168,7 @@ struct KenwoodDeskView: View {
     var externalActivity: KenwoodDeskActivity? = nil
     var receiverSelector: AnyView = AnyView(EmptyView())
     @AppStorage("KenwoodDeskListeningBand") private var listeningBandRaw = 1
+    @AppStorage("KenwoodDeskConnection") private var deskConnection = KenwoodDeskConnection.usb
     @AppStorage("KenwoodDeskPort") private var portID = ""
     @AppStorage("KenwoodDeskAudio") private var audioID = ""
     @AppStorage("ReceiverDeskSpectrumSmoothing") private var smoothing = SpectrumSmoothing.raw
@@ -187,6 +194,7 @@ struct KenwoodDeskView: View {
         guard let activity = externalActivity.audioActivity else { return KenwoodDeskAudioState() }
         return sharedSignal.activityID == activity.id ? sharedSignal.audio : KenwoodDeskAudioState()
     }
+    private var usesBluetooth: Bool { session.kenwoodBluetoothAPRS.active || (deskConnection == .bluetooth && externalActivity == nil && !model.busy) }
     private var selectedBand: KenwoodBand { model.busy ? model.listeningBand : KenwoodBand(rawValue: listeningBandRaw) ?? .b }
     private var canTune: Bool { externalActivity == nil && model.listening }
     private var canChangeMode: Bool { externalActivity == nil && (!model.busy || model.listening) }
@@ -204,6 +212,9 @@ struct KenwoodDeskView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if usesBluetooth {
+                MacKenwoodBluetoothDeskContent(service: session.kenwoodBluetoothAPRS, receiverSelector: receiverSelector, connectionSelector: AnyView(connectionPicker))
+            } else {
             tuningControls.fixedSize(horizontal: false, vertical: true)
             if let activity = externalActivity, activity.audioActivity == nil {
                 HStack(alignment: .top, spacing: 12) {
@@ -255,14 +266,12 @@ struct KenwoodDeskView: View {
             }
             else { Spacer(minLength: 0) }
             }
+            }
         }
         .onAppear {
-            refresh()
-            if portID.isEmpty || audioID.isEmpty { signalControlsExpanded = true }
-            if let state = model.receiverState { updateTuning(state) }
-            else if !selectedBand.listeningModes.contains(mode) { mode = .fm }
-            refreshDisplay()
+            if !usesBluetooth { prepareUSBDisplay() }
         }
+        .onChange(of: usesBluetooth) { _, bluetooth in if !bluetooth { prepareUSBDisplay() } }
         .onChange(of: listeningBandRaw) { _, _ in
             guard !model.busy else { return }
             frequency = "146.520000"; mode = .fm; frequencyEdited = false; modeEdited = false
@@ -281,9 +290,16 @@ struct KenwoodDeskView: View {
         .onChange(of: sharedSignal.audio.frames) { _, _ in refreshDisplay() }
         .onChange(of: smoothing) { _, _ in trace = ReceiverSpectrumTrace() }
         .onReceive(refreshTimer) { _ in
-            model.refreshAudio()
-            refreshDisplay()
+            if !usesBluetooth { model.refreshAudio(); refreshDisplay() }
         }
+    }
+
+    private func prepareUSBDisplay() {
+        refresh()
+        if portID.isEmpty || audioID.isEmpty { signalControlsExpanded = true }
+        if let state = model.receiverState { updateTuning(state) }
+        else if !selectedBand.listeningModes.contains(mode) { mode = .fm }
+        refreshDisplay()
     }
 
     private func refreshDisplay() {
@@ -293,6 +309,13 @@ struct KenwoodDeskView: View {
         trace.update(audio.spectrum, smoothing: smoothing)
         rows.insert(audio.spectrum, at: 0)
         if rows.count > 100 { rows.removeLast() }
+    }
+
+    private var connectionPicker: some View {
+        Picker("Connection", selection: Binding(get: { usesBluetooth ? .bluetooth : .usb }, set: { deskConnection = $0 })) {
+            ForEach(KenwoodDeskConnection.allCases) { Text($0.rawValue).tag($0) }
+        }.frame(width: 220)
+            .disabled(model.busy || externalActivity != nil || session.kenwoodBluetoothAPRS.active)
     }
 
     private var tuningControls: some View {
@@ -315,6 +338,7 @@ struct KenwoodDeskView: View {
                 }
                 .disabled(externalActivity != nil || pin == nil || pin.map(session.isPinned) == true).padding(.bottom, 3)
                 Spacer()
+                connectionPicker.padding(.bottom, 3)
                 if let activity = externalActivity {
                     Button(activity.openLabel) { openWindow(id: activity.windowID) }
                         .buttonStyle(.borderedProminent).padding(.bottom, 3)

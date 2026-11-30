@@ -70,7 +70,7 @@ enum KenwoodDeskActivity: Equatable, Identifiable {
 
     static func current(portID: String, digital: [KenwoodDigitalActivity], aprs: APRSSerialActivity?,
                         uses: [KenwoodPortUse]) -> Self? {
-        if let data = uses.first(where: { $0.owner == .dstarData }) { return .other(data) }
+        if let data = uses.first(where: { $0.owner == .dstarData || $0.owner == .bluetoothAPRS }) { return .other(data) }
         let use = uses.first { $0.owner != .receiverDesk && (portID.isEmpty || $0.portID == portID) }
         if let use, use.phase == .stopping { return .other(use) }
         if let activity = digital.first(where: { portID.isEmpty || $0.portID == portID }) { return .audio(activity) }
@@ -108,7 +108,7 @@ enum KenwoodDeskActivity: Equatable, Identifiable {
         switch self { case .audio(let value): value.owner.windowID; case .packets: "aprs-map"; case .other(let value): value.owner.windowID }
     }
     var openLabel: String {
-        switch self { case .audio(let value): value.owner.openLabel; case .packets: "Open APRS Map"; case .other(let value): "Open \(value.owner == .aprs || value.owner == .kiss ? "APRS Map" : value.owner.rawValue)" }
+        switch self { case .audio(let value): value.owner.openLabel; case .packets: "Open APRS Map"; case .other(let value): "Open \(value.owner == .aprs || value.owner == .kiss || value.owner == .bluetoothAPRS ? "APRS Map" : value.owner.rawValue)" }
     }
 }
 

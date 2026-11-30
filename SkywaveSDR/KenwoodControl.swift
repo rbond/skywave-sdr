@@ -749,6 +749,25 @@ final class KenwoodControlSession: @unchecked Sendable {
         result.battery = readBattery()
         result.readAt = .now
         original = result
+        if allowKISSExit, result.mode == .kiss, !leftKISS {
+            // After changing Menu 983, TN can still report KISS while USB is
+            // answering PC commands. Re-enter the same mode/data band before
+            // treating that command parser as evidence of another route.
+            // Capture the full baseline first so a failed transition can recover.
+            changed = true
+            try selectMode(.off, band: result.band)
+            try selectMode(.kiss, band: result.band)
+            if try query("ID", timeout: kissCheck) == nil {
+                try leaveKISS()
+                guard let identity = try identifyAfterTransition(),
+                      identity == "ID \(result.model)",
+                      try query("TN").flatMap(Self.tnc)?.1 == result.band else {
+                    throw KenwoodControlError.message("USB KISS could not be checked after restarting it. Read the radio settings again.")
+                }
+                result.kissOnUSB = true
+                original = result
+            }
+        }
         return result
     }
 

@@ -115,7 +115,7 @@ final class APRSSerialInput: ObservableObject {
     func start(portID: String, source: APRSInputSource, baud: Int, allowTransmit: Bool = false,
                onDisconnect: @escaping @MainActor () -> Void = {},
                onPacket: @escaping @MainActor (APRSPacket) -> Void) {
-        guard !isRunning, source != .sdr else { return }
+        guard !isRunning, source != .sdr, source != .kenwoodBluetooth else { return }
         guard !KenwoodUseMonitor.shared.isShuttingDown else {
             status = "Skywave is quitting; wait for radio restoration to finish."
             return

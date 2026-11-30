@@ -92,3 +92,17 @@ compact views were host-rendered at 28, 52.33 and 62.33 points; the owner subseq
 App Store Connect confirmed build **0.1.0 (11)** **Complete** and **Testing** in
 **Personal Testing** on November 22, 2026. The owner confirmed the build 10 Live
 Activity appears and confirmed the build 11 frequency-unit layout looks correct on the phone.
+
+## Direct APRS activity · build 24
+
+Direct B.B. Link APRS now has its own teal/mint radar card, with real retained-station and decoded-packet counts, the last-heard source callsign and packet age. It starts from an established adapter connection in the foreground, labels unconfirmed radio status as Checking, and continues updating from received Bluetooth events in the background. Compact Dynamic Island shows APRS and station count; tap opens `skywave-remote://aprs`. The existing Radio audio activity and Pause action remain independent.
+
+The direct APRS page has **Show APRS Live Activity** on by default. Opt-out, authorization refusal or dismissal does not stop reception. Counters are bounded, updates coalesce packet bursts, and a five-minute-old snapshot is marked **LAST STATUS**. Packet messages, positions, digipeater paths and keys are excluded. Build 24 omits frequency/band; build 25 adds verified historical reads as described below. Process termination is not restored in this version. No Mac update is needed.
+
+Run `zsh Tests/APRSActivityCheck/run.sh` for actual SwiftUI card/compact renders hosted on macOS, and `zsh Tests/BBLinkCheck/run.sh` for background packet/lifecycle checks. TestFlight device checks remain necessary for actual system layout, ActivityKit authorization, locking/switching apps, quiet reception and counts after returning. The Mac-rendered sample data is not evidence of RF reception or a system Dynamic Island screenshot.
+
+## Verified APRS tuning · build 25
+
+Packet Setup adds optional verified tuning to the separate APRS activity. After a successful TH-D74 settings read or reviewed preset apply, the Lock Screen and expanded Dynamic Island show **Last read · A/B · frequency MHz · 1200/9600 bps**, with the read age. Compact presentation favors the exact last-read frequency and MHz unit, falling back to the band in narrow regions. Before any successful read, it retains the station-count presentation. During command setup, the activity says **SETUP** and hides old tuning.
+
+These are historical reads on the current connection; the radio is not polled for tuning while receiving packets. Reconnect clears tuning, and successful retuning resets current-connection counters while the saved station/packet archive is retained. No position, message body or pairing credentials are added. Optional display fields preserve the existing Radio activity. Production-view Mac renders cover verified tuning, maximum precision and setup state; actual ActivityKit presentation and Bluetooth command compatibility remain physical iPhone checks.

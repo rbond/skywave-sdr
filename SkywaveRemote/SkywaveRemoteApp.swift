@@ -14,6 +14,12 @@ import UserNotifications
         return [.banner, .list, .sound]
     }
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        if response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+           response.notification.request.content.categoryIdentifier == APRSMessageNotifications.category,
+           let source = response.notification.request.content.userInfo["aprsSource"] as? String {
+            await APRSMessageRoute.shared.open(source)
+            return
+        }
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
               response.notification.request.content.categoryIdentifier == SatellitePassReminder.category else { return }
         await SatellitePassAlerts.shared.openNotification(savedPassID: response.notification.request.content.userInfo["savedPassID"] as? String)
@@ -24,6 +30,7 @@ import UserNotifications
 struct SkywaveRemoteApp: App {
     @UIApplicationDelegateAdaptor(SkywaveRemoteAppDelegate.self) private var appDelegate
     @StateObject private var client = RemoteClient()
+    @StateObject private var aprsActivity = RemoteAPRSLiveActivity.shared
     @Environment(\.scenePhase) private var scenePhase
     var body: some Scene {
         WindowGroup {
@@ -31,10 +38,17 @@ struct SkywaveRemoteApp: App {
                 .task { client.activate(startDiscovery: false) }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
+                        BBLinkAPRSSession.shared.setForeground(true)
+                        aprsActivity.refresh()
                         client.activate(startDiscovery: false); SatellitePassAlerts.shared.refresh()
                         SatelliteWidgetPublisher.shared.refresh()
                     }
-                    if phase == .background { client.suspend() }
+                    if phase == .background {
+                        client.suspend()
+                        BBLinkAPRSSession.shared.setForeground(false)
+                        aprsActivity.refresh()
+                    }
+                    if phase == .inactive { BBLinkAPRSSession.shared.cancelReview(); BBLinkAPRSSession.shared.packetSetup.cancelPreview() }
                 }
         }
     }

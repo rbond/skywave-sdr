@@ -1,5 +1,24 @@
 # Checkpoint — November 6, 2026
 
+## Mac build 59 release preparation — November 29, 2026
+
+The owner requested committing/pushing the completed radio work and creating both installers. Mac is **0.6.0 (59)**; the iPhone remains the already uploaded **0.1.0 (28)**. The release includes direct iPhone B.B. Link APRS/background/Live Activities, reviewed packet setup and Call/memory-to-VFO recovery, persistent station/history/export/message tools, native Mac Kenwood Bluetooth APRS and read-only iPhone relay, Mac Bluetooth GPS in GNSS Lab, USB KISS-route rechecking, Receiver Setup guidance and diagnostic tools. The existing Receiver Desk layouts remain covered by regression checks. Persistent station history/export, favorites/filters/trail/distance tools, message notifications and detailed health remain direct-Bluetooth features; USB retains its existing reconnect, messaging, relay and basic status. Full USB integration is deferred; full physical-radio identity/endpoint support remains bookmarked for Radtel integration below.
+
+Validation from the completed work: signed Mac builds, iOS Simulator builds, signed TestFlight 28 archive/signatures/resources, 146 Packet Setup checks, 75 session/background checks, 28 native transport checks, 44 Mac integration/layout checks, 25 Bluetooth GPS checks and existing USB/Desk/remote lifecycle regressions passed. The owner confirmed phone background APRS/beacons, reviewed VFO setup and restored build-28 packet-settings reads. Direct Mac APRS reception and the actual B.B. Link read path were checked on hardware; the exact cause of an earlier command nonresponse remains unconfirmed after radio restart/reconnect restored operation. Adapter TRACE logging was restored to INFO; diagnostics were closed. Live Mac Bluetooth GPS remains a hardware validation gap. Both new installers will use the existing release workflow: M1/ATSC notarized, M2/RTL-SDR signed-only under the owner's prior approval. Artifact verification and source commit are recorded after packaging completes.
+
+## Bookmarked: physical radio identity and multiple connections — November 29, 2026
+
+**Deferred design change, not implemented.** Revisit when integrating the owner's upcoming **Radtel RT-950 Pro**, expected this week. The owner reports that it has both USB and Bluetooth, like the Kenwood TH-D74.
+
+- Represent each physical radio once, with USB and Bluetooth as connection endpoints beneath a stable radio identity. Keep feature sessions and screens separate from transport and radio-specific protocol adapters.
+- Associate endpoints using verified identity where available, with an explicit user association when needed. Do not merge two handhelds merely because their model names match. Preserve separate identities for multiple radios of the same model.
+- Advertise verified capabilities per endpoint and radio mode: settings/control, packets, GPS/NMEA, audio and I/Q as supported. Confirm the RT-950 Pro's actual USB/Bluetooth protocols and firmware before enabling features; two connection types do not establish identical capabilities or simultaneous operation.
+- Reserve the physical radio and any conflicting resources across its endpoints. Replace the current conservative Kenwood-wide Bluetooth exclusion with per-radio ownership once identity is reliable, so one handheld does not unnecessarily block another. Permit concurrent functions only where compatibility is established. Retain conservative exclusion for unresolved identity.
+- Preserve app-owned sessions, bounded connection/close behavior, restoration where applicable, explicit transmission review and existing preferences. Keep Receiver Desk layouts intact; share parsers and feature logic rather than duplicating them for each connection.
+- Review Mac/iPhone shared interfaces, remote commands, connection behavior and user experience together. Keep older remote clients compatible and document endpoint/platform limitations; native Mac Bluetooth and iPhone B.B. Link need not offer identical features.
+
+Acceptance scenarios: two independent SDRs plus Kenwood and Radtel; either handheld over USB or Bluetooth; one handheld discovered through both endpoints without duplicate/conflicting sessions; two units of the same model remain distinct; a radio's disconnect/Stop/sleep/quit cleanup does not release ownership early or interrupt another radio; unchanged Receiver Desk layouts and Mac/iPhone regressions. Implement and validate this identity/endpoint foundation as part of the Radtel integration before expanding cross-transport feature support.
+
 ## Mac build 58 installers and Git push — November 27, 2026
 
 Committed and pushed the widget/weather/NWS features, tests, deferred antenna-guidance bookmark and distribution-signing updates as **`3ada90c950e340324d1e6b3cd84c5612c2bec12f`**. Both Mac **0.6.0 (58)** installers were built from that source commit and are retained only under `.build/releases/0.6.0-build-58/`:

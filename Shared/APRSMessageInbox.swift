@@ -40,11 +40,13 @@ final class APRSMessageInbox: ObservableObject {
     @Published private(set) var records: [APRSMessageRecord] = []
     @Published private(set) var storageError: String?
     @Published private(set) var acknowledgementStatus = ""
+    var onNewMessage: ((APRSMessageRecord) -> Void)?
     var hasPending: Bool { records.contains { $0.delivery == .waiting } }
     private var tasks: [UUID: Task<Void, Never>] = [:]
     private var acknowledgements: [String: Task<Void, Never>] = [:]
     private var lastAcknowledged: [String: Date] = [:]
     private let historyURL: URL?
+    private let preferences: UserDefaults?
     private let retryDelays: [Duration]
     private var nextIdentifier = UInt32.random(in: 0..<60_466_176)
 
@@ -52,11 +54,14 @@ final class APRSMessageInbox: ObservableObject {
         URL.applicationSupportDirectory.appendingPathComponent("Skywave SDR/APRS/messages.json")
     }
 
-    init(historyURL: URL? = APRSMessageInbox.defaultHistoryURL,
+    init(historyURL: URL? = APRSMessageInbox.defaultHistoryURL, preferences: UserDefaults? = nil,
          retryDelays: [Duration] = [.seconds(30), .seconds(60), .seconds(120), .seconds(120)]) {
         self.historyURL = historyURL
+        self.preferences = preferences
         self.retryDelays = retryDelays.isEmpty ? [.seconds(30)] : retryDelays
-        if let historyURL, FileManager.default.fileExists(atPath: historyURL.path) {
+        if let data = preferences?.data(forKey: "directAPRSMessages"), data.count <= 2_000_000 {
+            records = Array(((try? JSONDecoder().decode([APRSMessageRecord].self, from: data)) ?? []).prefix(500))
+        } else if let historyURL, FileManager.default.fileExists(atPath: historyURL.path) {
             do {
                 let size = try historyURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
                 guard size <= 2_000_000 else { throw APRSOperationError.invalid("The APRS message history is too large to load.") }
@@ -66,6 +71,10 @@ final class APRSMessageInbox: ObservableObject {
                     records[index].detail = "The previous session ended. Messages are never resent automatically after relaunch."
                 }
             } catch { storageError = "Could not load APRS message history: \(error.localizedDescription)" }
+        }
+        for index in records.indices where records[index].delivery == .waiting {
+            records[index].delivery = .cancelled
+            records[index].detail = "The previous session ended. Review and send again when ready."
         }
     }
 
@@ -102,6 +111,7 @@ final class APRSMessageInbox: ObservableObject {
                                              source: message.source, addressee: message.addressee, text: message.text,
                                              identifier: message.identifier, kind: message.kind, direction: .received,
                                              delivery: .received, attempts: 0, copies: 1), at: 0)
+            onNewMessage?(records[0])
         }
         trimAndSave()
         // No ACKs for group traffic, bulletins, telemetry, queries or unnumbered messages.
@@ -215,6 +225,11 @@ final class APRSMessageInbox: ObservableObject {
 
     private func trimAndSave() {
         while records.count > 500, let index = records.lastIndex(where: { $0.delivery != .waiting }) { records.remove(at: index) }
+        if let preferences {
+            do { preferences.set(try JSONEncoder().encode(records), forKey: "directAPRSMessages"); storageError = nil }
+            catch { storageError = "Could not save APRS messages." }
+            return
+        }
         guard let historyURL else { return }
         do {
             try FileManager.default.createDirectory(at: historyURL.deletingLastPathComponent(), withIntermediateDirectories: true,

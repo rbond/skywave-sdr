@@ -20,7 +20,7 @@ final class RemoteAPRSModel: ObservableObject {
             cancelReview()
             result = "The packet connection changed. Review a new beacon."
         }
-        if self.state?.revision != state.revision { self.state = state }
+        if self.state?.revision != state.revision || self.state?.origin != state.origin { self.state = state }
     }
     func clear() {
         state = nil; cancelReview(); result = nil

@@ -7,6 +7,7 @@ import WidgetKit
 struct SkywaveLiveActivityBundle: WidgetBundle {
     var body: some Widget {
         SkywaveRadioWidget()
+        SkywaveAPRSWidget()
         SatelliteSavedPassesWidget()
     }
 }

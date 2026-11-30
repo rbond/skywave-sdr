@@ -11,8 +11,9 @@ enum GPSSignalIQFormat: String, CaseIterable, Identifiable {
 }
 
 enum GNSSLiveSource: String, CaseIterable, Identifiable {
-    case sdr = "SDR receiver", kenwood = "Kenwood USB GPS"
+    case sdr = "SDR receiver", kenwood = "Kenwood USB GPS", kenwoodBluetooth = "Kenwood Bluetooth GPS"
     var id: Self { self }
+    var isKenwood: Bool { self != .sdr }
 }
 
 enum GPSSignalPocketSDR {
@@ -104,7 +105,8 @@ private final class GPSSpectrumTap: @unchecked Sendable {
 final class GPSSignalReceiver: ObservableObject {
     enum Source: String {
         case live = "RTL-SDR · Live", sdrplay = "SDRplay · Live", iq = "I/Q recording",
-             nmea = "Imported NMEA", example = "Example data", kenwood = "Kenwood USB GPS · Live"
+             nmea = "Imported NMEA", example = "Example data", kenwood = "Kenwood USB GPS · Live",
+             kenwoodBluetooth = "Kenwood Bluetooth GPS · Live"
     }
 
     @Published private(set) var busy = false
@@ -133,6 +135,30 @@ final class GPSSignalReceiver: ObservableObject {
     private var requestedSDRplayGain = ReceiverGainSettings()
     private var externalAntenna: ReceiverAntenna?
     private var externalBiasT = false
+    let bluetoothGPS: KenwoodBluetoothGPS
+    private var bluetoothObserver: AnyCancellable?
+
+    init(bluetoothGPS: KenwoodBluetoothGPS? = nil) {
+        self.bluetoothGPS = bluetoothGPS ?? KenwoodBluetoothGPS()
+        bluetoothObserver = self.bluetoothGPS.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        self.bluetoothGPS.onUpdate = { [weak self] lines, fix in
+            guard let self, self.source == .kenwoodBluetooth else { return }
+            self.updateKenwood(lines: lines, fix: fix)
+        }
+        self.bluetoothGPS.onState = { [weak self] in
+            guard let self, self.source == .kenwoodBluetooth else { return }
+            self.busy = self.bluetoothGPS.active
+            self.stopping = self.bluetoothGPS.stopping
+            self.status = self.bluetoothGPS.status; self.problem = self.bluetoothGPS.failed
+            if !self.busy { self.fix = nil; self.satellites = []; self.utcClock = nil }
+        }
+    }
+
+    func startKenwoodBluetooth(_ id: UUID) {
+        guard !busy else { return }
+        reset(source: .kenwoodBluetooth, constellation: .gps)
+        bluetoothGPS.start(id)
+    }
 
     func setSDRplayGain(_ gain: ReceiverGainSettings) {
         guard source == .sdrplay, busy, !stopping else { return }
@@ -426,6 +452,7 @@ final class GPSSignalReceiver: ObservableObject {
     func stop() {
         guard busy, !stopping else { return }
         stopping = true
+        if source == .kenwoodBluetooth { bluetoothGPS.stop(); return }
         if source == .kenwood {
             KenwoodUseMonitor.shared.update(kenwoodRun, phase: .stopping)
             kenwoodRun = nil

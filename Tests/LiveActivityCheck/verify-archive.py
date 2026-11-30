@@ -11,6 +11,7 @@ parser.add_argument('archive', type=Path)
 parser.add_argument('--require-satellite-widget', action='store_true', help='Verify host/widget App Group signing and provisioning')
 parser.add_argument('--require-widget-map', action='store_true', help='Also verify matching offline land resources in host and widget')
 parser.add_argument('--require-weather', action='store_true', help='Verify WeatherKit signing/provisioning in host and widget')
+parser.add_argument('--require-aprs', action='store_true', help='Verify Bluetooth background receive and APRS purpose text')
 args = parser.parse_args()
 app = args.archive / 'Products/Applications/SkywaveRemote.app'
 widget = app / 'PlugIns/SkywaveLiveActivity.appex'
@@ -20,7 +21,12 @@ extension = read_info(widget)
 assert host['CFBundleVersion'] == extension['CFBundleVersion']
 assert host['CFBundleShortVersionString'] == extension['CFBundleShortVersionString']
 assert host['NSSupportsLiveActivities'] is True
-assert host['UIBackgroundModes'] == ['audio']
+assert 'audio' in host['UIBackgroundModes']
+assert set(host['UIBackgroundModes']) <= {'audio', 'bluetooth-central'}
+if args.require_aprs:
+    assert 'bluetooth-central' in host['UIBackgroundModes']
+    assert 'B.B. Link' in host['NSBluetoothAlwaysUsageDescription']
+    print('PASS: packaged APRS Bluetooth background mode and permission text; existing background audio retained')
 assert 'skywave-remote' in host['CFBundleURLTypes'][0]['CFBundleURLSchemes']
 assert extension['NSExtension']['NSExtensionPointIdentifier'] == 'com.apple.widgetkit-extension'
 for bundle in [app, widget]:

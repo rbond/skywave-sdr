@@ -79,11 +79,11 @@ func receiverSetupCheckMain() -> Int32 {
                     let aprs = deskDevice == rtl ? desk : spare
                     for _ in 0..<100 where aprs.audioEpoch == nil { try? await Task.sleep(for: .milliseconds(10)) }
                     precondition(aprs.running && aprs.frequency == 144_390_000)
-                    UserDefaults.standard.set(ReceiverDeskSource.sdr.rawValue, forKey: "ReceiverSetupSource")
-                    UserDefaults.standard.set(port.id, forKey: "ReceiverSetupKenwoodPort")
-                    let hardware = KenwoodSetupHardware(serialDiscovery: { [port] }, audioDiscovery: { [] })
+                    prefs.set(ReceiverDeskSource.sdr.rawValue, forKey: "ReceiverSetupSource")
+                    prefs.set(port.id, forKey: "ReceiverSetupKenwoodPort")
+                    let hardware = KenwoodSetupHardware(serialDiscovery: { [port] }, audioDiscovery: { [] }, bluetoothDiscovery: { [] })
                     let setup = KenwoodSetupModel(discover: { [port] }, connect: { _, _ in preconditionFailure("Inspecting a receiver opened the Kenwood") })
-                    let host = NSHostingView(rootView: ReceiverSetupView(session: session, kenwoodHardware: hardware, kenwoodSetup: setup))
+                    let host = NSHostingView(rootView: ReceiverSetupView(session: session, kenwoodHardware: hardware, kenwoodSetup: setup).defaultAppStorage(prefs))
                     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 790, height: 760), styleMask: [.titled], backing: .buffered, defer: false)
                     window.isReleasedWhenClosed = false; window.contentView = host
                     host.frame = window.contentLayoutRect
@@ -105,7 +105,7 @@ func receiverSetupCheckMain() -> Int32 {
                     }
                     // Switching the visible source through AppStorage must also remain read-only.
                     for source in [ReceiverDeskSource.kenwood, .sdr] {
-                        UserDefaults.standard.set(source.rawValue, forKey: "ReceiverSetupSource")
+                        prefs.set(source.rawValue, forKey: "ReceiverSetupSource")
                         try? await Task.sleep(for: .milliseconds(100))
                         host.layoutSubtreeIfNeeded()
                         precondition(session.selectedDevice == deskDevice.id && aprs.running && aprs.epoch == epoch)

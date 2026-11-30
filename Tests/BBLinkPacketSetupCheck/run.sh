@@ -1,0 +1,12 @@
+#!/bin/zsh
+set -euo pipefail
+cd "${0:A:h}/../.."
+mkdir -p .build/bblink .build/module-cache
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+xcrun swiftc -parse-as-library -swift-version 6 -module-cache-path .build/module-cache \
+  Shared/APRSPacket.swift Shared/APRSMessaging.swift Shared/BBLinkProtocol.swift Shared/PacketRadioSetup.swift \
+  LiveActivityShared/APRSActivityState.swift SkywaveRemote/BBLinkAPRSLiveActivitySnapshot.swift \
+  Shared/BBLinkBluetoothTransport.swift Shared/APRSDirectFeatures.swift Shared/APRSMessageInbox.swift Shared/BBLinkAPRSSession.swift \
+  Shared/BBLinkRadioControl.swift Shared/BBLinkPacketSetupModel.swift \
+  Tests/Support/BBLinkRadio.swift Tests/BBLinkPacketSetupCheck/main.swift -o .build/bblink/packet-setup-check
+.build/bblink/packet-setup-check

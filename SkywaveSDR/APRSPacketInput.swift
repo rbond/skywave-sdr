@@ -1,7 +1,7 @@
 import Foundation
 
 enum APRSInputSource: String, CaseIterable, Identifiable, Sendable {
-    case sdr, kenwood, kiss
+    case sdr, kenwood, kiss, kenwoodBluetooth
 
     var id: String { rawValue }
     var label: String {
@@ -9,11 +9,12 @@ enum APRSInputSource: String, CaseIterable, Identifiable, Sendable {
         case .sdr: "SDR receiver"
         case .kenwood: "Kenwood APRS output"
         case .kiss: "KISS TNC (USB)"
+        case .kenwoodBluetooth: "Kenwood Bluetooth (direct)"
         }
     }
 
     var supportsTransmission: Bool { self == .kiss }
-    var activityPanels: [APRSActivityPanel] { supportsTransmission ? APRSActivityPanel.allCases : [.packets, .messages] }
+    var activityPanels: [APRSActivityPanel] { supportsTransmission || self == .kenwoodBluetooth ? APRSActivityPanel.allCases : [.packets, .messages] }
 
     func supportedPanel(_ panel: APRSActivityPanel) -> APRSActivityPanel {
         activityPanels.contains(panel) ? panel : .packets

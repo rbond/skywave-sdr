@@ -10,6 +10,11 @@ private final class SourceRecovery: @unchecked Sendable {
 
 @main struct KenwoodChecks {
     static func main() async throws {
+        if CommandLine.arguments.contains("--live-kiss-read-only") {
+            do { try await liveKISSRead() }
+            catch { print("LIVE KISS READ FAILED:", error.localizedDescription); exit(1) }
+            return
+        }
         checkFramer()
         try checkDrafts()
         try await checkQueries()
@@ -123,6 +128,14 @@ private final class SourceRecovery: @unchecked Sendable {
     }
 
     static func checkKISSTransitions() async throws {
+        let rerouted = TestKenwoodTransport()
+        rerouted.mode = 2; rerouted.band = 1; rerouted.kissUSBNeedsRestart = true
+        let refreshed = try await rerouted.session().run()
+        precondition(refreshed.mode == .kiss && refreshed.kissOnUSB && refreshed.band == .b)
+        precondition(rerouted.mode == 2 && rerouted.band == 1 && rerouted.closed)
+        precondition(rerouted.commands.contains("TN 0,1") && rerouted.commands.contains("TN 2,1"))
+        precondition(!rerouted.commands.contains { $0.hasPrefix("FQ 0,") || $0.hasPrefix("FQ 1,") || $0.hasPrefix("AS ") || $0.hasPrefix("PT ") })
+        print("PASS: a changed USB route is restarted and verified before reporting KISS unavailable; no tuning, speed or beacon writes")
         let delayed = TestKenwoodTransport()
         delayed.mode = 2; delayed.band = 1
         delayed.settleAfterExit = .milliseconds(100)
