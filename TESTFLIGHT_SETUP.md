@@ -221,3 +221,10 @@ The owner initially still saw No TN reply after updating. A gated Mac BLE diagno
 ## Mac build 59 companion installers
 
 The completed Mac **0.6.0 (59)** installers are in `.build/releases/0.6.0-build-59/`, from source commit `1fcf1968f8232e741b6727fc0b0f2c8439ef6974`. The M1/RSP2pro/ATSC app is Developer ID signed, Apple notarized, stapled and Gatekeeper accepted. The M2/RTL-SDR edition is Developer ID signed using the previously approved skip-notarization option. Both passed signed decoder samples, signature/profile and mounted-image checks. The iPhone remains the already uploaded **0.1.0 (28)**; no new iPhone or Mac TestFlight upload was made for this installer release.
+
+
+## Pre-Radtel Mac build 60 baseline — November 30, 2026
+
+Created **0.6.0 (60)** installers from source `9fc24aa33238d54efe5adf4e70010edc83f0ac3a`. At the owner's explicit request, only the **M2/RTL-SDR without ATSC** app was notarized/stapled and Gatekeeper accepted; **M1/RSP2pro with ATSC** is Developer ID signed only. Both disk images are signed and passed version/source/edition, nested-code and all-Mac WeatherKit-profile checks, plus signed decoder samples; M2 decoder samples also passed after notarized export. No new iPhone upload: **0.1.0 (30)** remains the phone baseline.
+
+Annotated checkpoint tag `checkpoint/pre-radtel-2026-11-30` preserves original completed source `e51099e`. Fresh development-Mac and original iPhone build-30 archive ZIPs were restored into a temporary folder, checked against all file hashes and verified for nested signatures. The iPhone source manifest matches all 104 files at that checkpoint. Artifacts, installer copies, checksums and recovery notes are preserved under `~/Documents/Misc/Skywave Baselines/pre-radtel-2026-11-30`, separate from build cleanup. Installers/manifests are also under `.build/releases/0.6.0-build-60/`. App preferences/data remain outside this application/source backup. Radtel development will use `codex/radtel-foundation`; the baseline adds no Radtel code, changes no radio settings and replaces no installed applications.
