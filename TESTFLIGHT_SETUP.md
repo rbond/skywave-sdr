@@ -176,3 +176,8 @@ Archive `.build/TestFlight/SkywaveRemote-0.1.0-28.xcarchive`; validation/release
 ### Build 28 physical follow-up
 
 The owner initially still saw No TN reply after updating. A gated Mac BLE diagnostic reproduced the failure through the actual B.B. Link (firmware 0.7.8), while receiving KISS packets. Adapter USB TRACE confirmed outgoing Exit/TN passthrough was forwarded and no command-queue drops occurred; the adapter's own startup command checks also failed. After restarting the Kenwood, one attempt returned `?`, then a complete settings read and the unchanged build-28 production sequence succeeded (TH-D74 firmware 1.10, Band B; KISS restoration acknowledged). B.B. Link restored its recorded initial TNC Off state when the diagnostic disconnected, explaining KISS disappearing on the handheld afterward. The owner then confirmed **Read Packet Settings succeeds in the iPhone app on build 28**. The internal cause of the prior radio/Bluetooth command nonresponse remains unconfirmed. Temporary adapter TRACE logging was restored to INFO; no tuning or RF writes were made. No further production patch or TestFlight upload was needed for this successful result.
+
+
+## Mac build 59 companion installers
+
+The completed Mac **0.6.0 (59)** installers are in `.build/releases/0.6.0-build-59/`, from source commit `1fcf1968f8232e741b6727fc0b0f2c8439ef6974`. The M1/RSP2pro/ATSC app is Developer ID signed, Apple notarized, stapled and Gatekeeper accepted. The M2/RTL-SDR edition is Developer ID signed using the previously approved skip-notarization option. Both passed signed decoder samples, signature/profile and mounted-image checks. The iPhone remains the already uploaded **0.1.0 (28)**; no new iPhone or Mac TestFlight upload was made for this installer release.
