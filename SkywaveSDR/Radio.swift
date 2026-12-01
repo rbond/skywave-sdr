@@ -30,12 +30,17 @@ struct RadioDevice: Identifiable, Equatable, Sendable {
     let name: String
     let family: ReceiverFamily
     let identity: String
+    let physicalIdentity: String
+    let provisionalIdentity: Bool
 
-    init(id: UInt32, name: String, family: ReceiverFamily = .rtlSDR, identity: String? = nil) {
+    init(id: UInt32, name: String, family: ReceiverFamily = .rtlSDR, identity: String? = nil,
+         physicalIdentity: String? = nil, provisionalIdentity: Bool = false) {
         self.id = id
         self.name = name
         self.family = family
         self.identity = identity ?? "rtl:\(id):\(name)"
+        self.physicalIdentity = physicalIdentity ?? self.identity
+        self.provisionalIdentity = provisionalIdentity || identity == nil
     }
 }
 struct RadioSnapshot: Sendable {
@@ -140,6 +145,8 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
     private var deskBandwidths: [String: Int] = [:]
     private var deskControlsSuspended = false
     private var serviceGain: ReceiverGainSettings?
+    private var externalLeases: [UInt32: UUID] = [:]
+    func setExternalLease(_ lease: UUID?, for device: UInt32) { lock.withLock { externalLeases[device] = lease } }
     // Read while holding lock.
     private var requestedGain: ReceiverGainSettings {
         serviceGain ?? (deskControlsSuspended ? ReceiverGainSettings() : deskGain)
@@ -158,7 +165,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
         return receiver
     }
     func openIQ(device: UInt32, antenna: ReceiverAntenna) throws -> any IQReceiverConnection {
-        try backend.open(device: device, antenna: antenna)
+        try backend.open(device: device, antenna: antenna, parentLease: lock.withLock { externalLeases[device] })
     }
     func rtlDeviceIndex(for id: UInt32) throws -> UInt32 {
         try backend.rtlDeviceIndex(for: id)

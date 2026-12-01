@@ -12,7 +12,7 @@ case "$variant" in
     *) usage >&2; exit 2 ;;
 esac
 version="${2:-0.6.0}"
-build="${3:-60}"
+build="${3:-61}"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build" =~ ^[0-9]+$ && $# -le 3 ]] || { usage >&2; exit 2; }
 skip_notarization="${SKYWAVE_SKIP_NOTARIZATION:-0}"
 [[ "$skip_notarization" == 0 || "$skip_notarization" == 1 ]] || { echo "SKYWAVE_SKIP_NOTARIZATION must be 0 or 1." >&2; exit 2; }
@@ -217,7 +217,7 @@ $receiver
 Digital Modes uses the bundled WSJT-X decoding helpers. The Nearby window can
 download FCC data after installation.
 
-iPhone companion: install Skywave Remote 0.1.0 (30) or newer from TestFlight
+iPhone companion: install Skywave Remote 0.1.0 (31) or newer from TestFlight
 for all current APRS tools. Older builds retain their existing core features.
 Open Workspace → iPhone Remote on this Mac and enable remote access after each
 launch. Allow Local Network/incoming connections if prompted, then pair from
@@ -235,6 +235,24 @@ adds saved history/export, station favorites/trails, reviewed messages, optional
 message notifications, listening recovery and connection health. Through Mac
 can display the Mac Bluetooth APRS session on the phone. Stop another Kenwood
 session before changing features; USB and Bluetooth share ownership protection.
+
+Radtel RT-950 Pro running Ferrite v0.9.8 adds Receiver Setup discovery, verified
+USB/Bluetooth radio identity, live A/B/C state, diagnostics and reviewed VFO
+tuning in Receiver Desk. Shared Receiver activity remains visible above the
+Radtel panel. One physical radio can have multiple connection options; names
+alone never merge radios. Kenwood USB/audio/Bluetooth associations are explicit
+in Receiver Setup, while native SDR identities and ownership share the registry.
+Mac Kenwood Bluetooth discovery recovers when macOS omits an SDP callback.
+
+On iPhone build 31, Radio -> Radtel connects directly over BLE, without B.B. Link
+or pairing in iPhone Settings. Stop other Radtel Bluetooth clients before
+connecting; Mac USB may stay connected. Use Auto/Link on that connection.
+Review sends reads only. Apply changes the chosen slot's VFO frequency/mode,
+switching out of a saved channel if needed, then verifies the result. Saved
+channels are not edited; existing VFO settings and radio band defaults apply.
+Stop does not undo applied tuning. APRS-held/scanning/off/broadcast slots, lock
+and active TX block tuning. Direct Radtel sessions stop on iPhone background.
+Radtel APRS, GNSS Lab, audio and automatic connection handoff are future work.
 
 Current APRS Tools also include Diagnostics & Support, Reception Inspector,
 Contacts/Quick Messages, Station Watchlist Alerts, Telemetry and Bulletins.

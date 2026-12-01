@@ -19,7 +19,16 @@ struct RemoteRootView: View {
             }
                 .id(passAlerts.route?.event)
                 .tabItem { Label("Satellites", image: "SatelliteIcon") }.tag(5)
-            screen("Radio") { RemoteRadioView(client: client) }
+            screen("Radio") {
+                RemoteRadioView(client: client)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            NavigationLink("Radtel") {
+                                ScrollView { FerriteRadioPanel(allowsTuning: true).padding() }.navigationTitle("Direct Radtel")
+                            }
+                        }
+                    }
+            }
                 .tabItem { Label("Radio", systemImage: "antenna.radiowaves.left.and.right") }.tag(1)
             screen("Spectrum") { RemoteSpectrumView(client: client) }
                 .tabItem { Label("Spectrum", systemImage: "waveform.path") }.tag(2)

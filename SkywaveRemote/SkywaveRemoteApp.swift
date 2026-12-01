@@ -39,6 +39,7 @@ struct SkywaveRemoteApp: App {
             RemoteRootView(client: client)
                 .task { client.activate(startDiscovery: false) }
                 .onChange(of: scenePhase) { _, phase in
+                    if phase != .active { FerriteRadioHub.shared.cancelTuningReviews() }
                     if phase == .active {
                         BBLinkAPRSSession.shared.setForeground(true)
                         aprsActivity.refresh()
@@ -46,6 +47,7 @@ struct SkywaveRemoteApp: App {
                         SatelliteWidgetPublisher.shared.refresh()
                     }
                     if phase == .background {
+                        FerriteRadioHub.shared.stopAll()
                         client.suspend()
                         BBLinkAPRSSession.shared.setForeground(false)
                         aprsActivity.refresh()

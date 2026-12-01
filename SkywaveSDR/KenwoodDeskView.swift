@@ -1,8 +1,9 @@
 import AppKit
+import Combine
 import SwiftUI
 
 enum ReceiverDeskSource: String, CaseIterable, Identifiable {
-    case sdr = "SDR receivers", kenwood = "Kenwood TH-D74"
+    case sdr = "SDR receivers", kenwood = "Kenwood TH-D74", radtel = "Radtel RT-950 Pro · Ferrite"
     var id: Self { self }
 }
 
@@ -52,6 +53,9 @@ struct ReceiverDeskHostView: View {
     let spaceWeatherAlerts: SpaceWeatherAlerts
     @StateObject private var kenwood = KenwoodDeskModel()
     @ObservedObject private var kenwoodUse = KenwoodUseMonitor.shared
+    @ObservedObject private var ferrite = FerriteRadioHub.shared
+    @AppStorage("ReceiverDeskPhysicalRadio") private var physicalRadioID = ""
+    @Environment(\.openWindow) private var openWindow
     @AppStorage("ReceiverDeskSource") private var source = ReceiverDeskSource.sdr
     @State private var switching = false
     @State private var selection = ReceiverDeskSelection()
@@ -63,7 +67,15 @@ struct ReceiverDeskHostView: View {
         ReceiverView(session: session, spaceWeatherAlerts: spaceWeatherAlerts, kenwood: kenwood,
                      usesKenwood: source == .kenwood, receiverSelector: AnyView(receiverPicker),
                      compactReceiverSelector: AnyView(makeReceiverPicker(compact: true)),
+                     readOnlyRadioPanel: source == .radtel ? AnyView(FerriteRadioPanel(hub: ferrite, radioID: UUID(uuidString: physicalRadioID), allowsSetup: false, allowsTuning: true, openSetup: { openWindow(id: "receiver-setup") })) : nil,
                      inspectedReceiverID: selection.device(in: session)?.id)
+            .task {
+                FerriteMacDiscovery.refresh()
+                if source == .radtel, !ferrite.radios.contains(where: { $0.id.uuidString == physicalRadioID }) {
+                    if let radio = ferrite.radios.first { physicalRadioID = radio.id.uuidString }
+                    else { source = .sdr }
+                }
+            }
             .onDisappear { kenwood.stop() }
             .onChange(of: session.selectedDevice) { _, id in selection.receiverID = id }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in kenwood.stop() }
@@ -76,7 +88,7 @@ struct ReceiverDeskHostView: View {
         let activity = KenwoodDeskActivity.current(portID: portID, digital: session.kenwoodDigitalActivities,
                                                    aprs: session.usbAPRSActivity, uses: kenwoodUse.uses)
         let picker = Picker("Listening receiver", selection: Binding(
-            get: { source == .kenwood ? "kenwood" : "sdr:\(selection.device(in: session)?.id ?? session.selectedDevice)" },
+            get: { source == .radtel ? "ferrite:\(physicalRadioID)" : source == .kenwood ? "kenwood" : "sdr:\(selection.device(in: session)?.id ?? session.selectedDevice)" },
             set: { value in Task { await select(value) } }
         )) {
             if session.availableReceivers.isEmpty {
@@ -86,6 +98,9 @@ struct ReceiverDeskHostView: View {
                 Text(device.name).tag("sdr:\(device.id)")
             }
             Text("Kenwood TH-D74").tag("kenwood")
+            ForEach(ferrite.radios) { radio in
+                Text("\(radio.name) · \(radio.hardwareIdentity.suffix(6).uppercased())").tag("ferrite:\(radio.id.uuidString)")
+            }
         }
         .disabled(switching || kenwood.authorizing)
         .help("Select any receiver to view its current activity. Running sessions keep their receiver assignments.")
@@ -145,12 +160,16 @@ struct ReceiverDeskHostView: View {
         let next: ReceiverDeskSource
         let id: UInt32?
         if value == "kenwood" { next = .kenwood; id = nil }
+        else if value.hasPrefix("ferrite:") {
+            next = .radtel; id = nil
+            physicalRadioID = String(value.dropFirst(8))
+        }
         else {
             guard value.hasPrefix("sdr:"), let deviceID = UInt32(value.dropFirst(4)),
                   session.availableReceivers.contains(where: { $0.id == deviceID }) else { return }
             next = .sdr; id = deviceID
         }
-        guard next != source || (next == .sdr && id != selection.device(in: session)?.id) else { return }
+        guard next != source || next == .radtel || (next == .sdr && id != selection.device(in: session)?.id) else { return }
         switching = true
         defer { switching = false }
         if let id { guard selection.select(id, in: session) else { return } }

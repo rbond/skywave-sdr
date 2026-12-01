@@ -34,6 +34,7 @@ struct DStarDataEndpoint: Identifiable, Equatable, Sendable {
             let normalized = name.lowercased().replacingOccurrences(of: "-", with: "").replacingOccurrences(of: "_", with: "")
             guard normalized.contains("thd74"), !result.contains(where: { $0.path == "/dev/" + name }) else { continue }
             result.append(Self(id: "bluetooth:" + name, name: name, path: "/dev/" + name, kind: .bluetooth))
+            _ = try? RadioRegistry.shared.registerKenwood(RadioConnectionIdentity.kenwoodPort("bluetooth:" + name))
         }
         return result
     }

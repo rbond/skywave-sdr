@@ -44,10 +44,12 @@ struct KenwoodPortUse: Identifiable, Equatable {
     @Published private(set) var dataModeNeedsAcknowledgement: Bool
     private(set) var isShuttingDown = false
     private let preferences: UserDefaults
+    let registry: RadioRegistry
     private var stopActions: [UUID: @MainActor () -> Void] = [:]
 
-    init(preferences: UserDefaults = .standard) {
+    init(preferences: UserDefaults = .standard, registry: RadioRegistry? = nil) {
         self.preferences = preferences
+        self.registry = registry ?? RadioRegistry.using(preferences)
         dataModeNeedsAcknowledgement = preferences.bool(forKey: "KenwoodDStarDataModeNeedsAcknowledgement")
     }
     func requireDataModeAcknowledgement() {
@@ -66,19 +68,15 @@ struct KenwoodPortUse: Identifiable, Equatable {
     @discardableResult
     func begin(id: UUID, portID: String, owner: KenwoodUseOwner,
                stop: (@MainActor () -> Void)? = nil) -> Bool {
-        guard !uses.contains(where: { $0.id == id }) else { return true }
+        if let existing = uses.first(where: { $0.id == id }) { return existing.portID == portID && existing.owner == owner }
         guard !isShuttingDown else { return false }
         guard owner == .dstarData || !dataModeNeedsAcknowledgement else { return false }
-        // A Bluetooth SPP alias cannot be reliably mapped to a USB serial
-        // identity. Data mode therefore reserves the Kenwood interfaces as a
-        // group, preventing another owner from sending CAT/KISS bytes as RF data.
-        guard owner != .dstarData || uses.isEmpty else { return false }
-        guard !uses.contains(where: { $0.owner == .dstarData }) else { return false }
-        // BLE and USB identities cannot yet be matched to one handheld. Reserve
-        // Kenwood control as a group while direct Bluetooth owns the radio.
-        guard ![.bluetoothAPRS, .bluetoothGNSS].contains(owner) || uses.isEmpty else { return false }
-        guard !uses.contains(where: { [.bluetoothAPRS, .bluetoothGNSS].contains($0.owner) }) else { return false }
-        guard !uses.contains(where: { $0.portID == portID }) else { return false }
+        let endpoint = RadioConnectionIdentity.kenwoodPort(portID)
+        do {
+            _ = try registry.registerKenwood(endpoint)
+            _ = try registry.acquire(id: id, endpointID: endpoint.id, driver: .kenwood, access: .exclusive,
+                ambiguousKenwoodInterface: endpoint.kind == .bluetoothClassic || owner == .dstarData)
+        } catch { return false }
         stopActions[id] = stop
         uses.append(.init(id: id, portID: portID, owner: owner, phase: .starting))
         return true
@@ -88,7 +86,7 @@ struct KenwoodPortUse: Identifiable, Equatable {
         uses[index].phase = phase
     }
     func end(_ id: UUID?) {
-        if let id { stopActions[id] = nil; uses.removeAll { $0.id == id } }
+        if let id { registry.release(id); stopActions[id] = nil; uses.removeAll { $0.id == id } }
     }
     func setDetail(_ id: UUID, _ detail: String) {
         guard let index = uses.firstIndex(where: { $0.id == id }) else { return }
@@ -112,12 +110,23 @@ struct KenwoodPortUse: Identifiable, Equatable {
     var phoneAudioUses: [KenwoodPortUse] { uses.filter { $0.owner == .iPhoneRemote } }
     func stop(_ id: UUID) { stopActions[id]?() }
     func use(for portID: String) -> KenwoodPortUse? {
-        uses.first { [.dstarData, .bluetoothAPRS, .bluetoothGNSS].contains($0.owner) } ?? uses.first { $0.portID == portID }
+        let endpoint = RadioConnectionIdentity.kenwoodPort(portID)
+        guard let lease = registry.blocker(endpointID: endpoint.id, driver: .kenwood, access: .exclusive,
+            ambiguousKenwoodInterface: endpoint.kind == .bluetoothClassic) else { return nil }
+        return uses.first { $0.id == lease.id }
     }
-    func startBlocker(for portID: String) -> String? {
+    func startBlocker(for portID: String, excluding: UUID? = nil, dataMode: Bool = false) -> String? {
         if isShuttingDown { return "Skywave is quitting; wait for radio restoration to finish." }
-        if let use = uses.first(where: { $0.owner == .dstarData }) ?? use(for: portID) { return "Kenwood is in use by \(use.owner.rawValue)\(use.listeningBand.map { " · \($0.label)" } ?? "") · \(use.phase.rawValue). Stop that session in its window first." }
-        if dataModeNeedsAcknowledgement { return "Kenwood USB controls are paused after D-STAR digital-data use. Restore USB PC control on the handheld, then choose Restore USB Controls on the Mac in Receiver Setup, Local APRS Map or D-STAR Text/Data." }
+        if registry.storageProblem { return RadioRegistryError.inventory.localizedDescription }
+        let endpoint = RadioConnectionIdentity.kenwoodPort(portID)
+        if let lease = registry.blocker(endpointID: endpoint.id, driver: .kenwood, access: .exclusive,
+            ambiguousKenwoodInterface: endpoint.kind == .bluetoothClassic || dataMode, excluding: excluding) {
+            if let use = uses.first(where: { $0.id == lease.id }) {
+                return "Kenwood is in use by \(use.owner.rawValue)\(use.listeningBand.map { " · \($0.label)" } ?? "") · \(use.phase.rawValue). Stop that session in its window first."
+            }
+            return RadioRegistryError.busy.localizedDescription
+        }
+        if dataModeNeedsAcknowledgement && !dataMode { return "Kenwood USB controls are paused after D-STAR digital-data use. Restore USB PC control on the handheld, then choose Restore USB Controls on the Mac in Receiver Setup, Local APRS Map or D-STAR Text/Data." }
         return nil
     }
 
@@ -143,6 +152,8 @@ struct SerialPacketPort: Identifiable, Equatable, Sendable {
     let name: String
     let path: String
     let isKenwood: Bool
+    var usbVendorID: Int? = nil
+    var physicalUSBIdentity: String? = nil
     var supportsKenwoodSetup: Bool { isKenwood && name.uppercased().contains("TH-D74") }
 
     /// Enumerate USB serial interfaces without opening a receiver or changing its mode.
@@ -183,7 +194,13 @@ struct SerialPacketPort: Identifiable, Equatable, Sendable {
             // The USB interface number remains stable when macOS renumbers /dev/cu.*.
             ports.append(Self(id: "\(vendor):\(product):\(identity):\(interface ?? 0)",
                               name: (name ?? "USB serial device").replacingOccurrences(of: "_", with: "-"),
-                              path: path, isKenwood: vendor == 0x2166))
+                              path: path, isKenwood: vendor == 0x2166, usbVendorID: vendor,
+                              physicalUSBIdentity: "\(vendor):\(product):\(identity)"))
+        }
+        for port in ports where port.supportsKenwoodSetup {
+            var endpoint = RadioConnectionIdentity.kenwoodPort(port.id)
+            endpoint.identityKey = "kenwood-usb-device:\(port.physicalUSBIdentity ?? port.id)"
+            _ = try? RadioRegistry.shared.registerKenwood(endpoint)
         }
         return ports.sorted { $0.isKenwood != $1.isKenwood ? $0.isKenwood : $0.path < $1.path }
     }

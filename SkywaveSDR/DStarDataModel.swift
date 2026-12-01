@@ -42,7 +42,11 @@ import Foundation
     }
 
     var startBlocker: String? {
+        blocker(for: endpoint?.id)
+    }
+    func blocker(for endpointID: String?) -> String? {
         if KenwoodUseMonitor.shared.isShuttingDown { return "Skywave is quitting; wait for Kenwood cleanup." }
+        if let endpointID { return KenwoodUseMonitor.shared.startBlocker(for: endpointID, dataMode: true) }
         if let use = KenwoodUseMonitor.shared.uses.first { return "Stop \(use.owner.rawValue) before opening D-STAR text/data. This data session reserves the Kenwood interfaces across USB and Bluetooth." }
         return nil
     }
@@ -51,7 +55,7 @@ import Foundation
         guard !active else { return }
         guard setupConfirmed else { fail("Confirm the handheld’s DV/DR data routing and station/repeater setup before opening this interface."); return }
         guard let endpoint = discover().first(where: { $0.id == endpointID }) else { fail("Select an available TH-D74 USB or paired Bluetooth serial port."); return }
-        if let blocker = startBlocker { fail(blocker); return }
+        if let blocker = blocker(for: endpoint.id) { fail(blocker); return }
         let id = UUID()
         guard KenwoodUseMonitor.shared.begin(id: id, portID: endpoint.id, owner: .dstarData, stop: { [weak self] in self?.stop() }) else {
             fail(startBlocker ?? "The Kenwood is unavailable."); return

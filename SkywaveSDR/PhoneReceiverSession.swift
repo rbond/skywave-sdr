@@ -26,7 +26,7 @@ struct PhoneReceiverActivity: Identifiable, Equatable {
         phones.map { "\($0.name): \($0.throughputLabel)" }.joined(separator: "\n")
         + "\nRecent outbound Skywave application data (about 2 seconds), including audio, spectrum and control/APRS. Counts data processed by the network stack; excludes TLS, TCP/IP and Wi-Fi overhead and retransmissions."
     }
-    var id: String { device.identity }
+    var id: String { device.physicalIdentity }
 }
 
 /// A physical SDR has one stream; phones viewing it share that stream and its tuning.
@@ -47,7 +47,7 @@ extension RadioSession {
     /// Global activity rows remain visible when the desk views another receiver.
     var phoneReceiverActivities: [PhoneReceiverActivity] {
         phoneReceiverSessions.values.compactMap { route in
-            let phones = (phoneReceiverAudiences["sdr:\(route.device.identity)"] ?? []).filter(\.streaming)
+            let phones = (phoneReceiverAudiences["sdr:\(route.device.physicalIdentity)"] ?? []).filter(\.streaming)
             guard !route.closing, let label = PhoneReceiverAudience.label(phones) else { return nil }
             let snapshot = route.radio.snapshot()
             guard snapshot.running else { return nil }
@@ -58,21 +58,21 @@ extension RadioSession {
         }.sorted { $0.device.name == $1.device.name ? $0.id < $1.id : $0.device.name < $1.device.name }
     }
 
-    func phoneSession(for device: RadioDevice) -> PhoneReceiverSession? { phoneReceiverSessions[device.identity] }
+    func phoneSession(for device: RadioDevice) -> PhoneReceiverSession? { phoneReceiverSessions[device.physicalIdentity] }
     func phoneOwns(_ device: RadioDevice) -> Bool { phoneSession(for: device) != nil }
     var phoneSharesDesk: Bool { phoneReceiverSessions.values.contains { $0.isUsing(radio) && !$0.closing } }
 
     func phoneReceiverIssue(_ device: RadioDevice) -> String? {
         if deskSession(for: device)?.closing == true { return "Waiting for this receiver's Desk playback to stop…" }
         if let route = phoneSession(for: device) { return route.closing ? "Waiting for this receiver to close…" : nil }
-        if externalReceiverReservations.contains(where: { $0.device.identity == device.identity }) {
-            return "In use by \(externalReceiverReservations.first { $0.device.identity == device.identity }!.name)."
+        if externalReceiverReservations.contains(where: { $0.device.physicalIdentity == device.physicalIdentity }) {
+            return "In use by \(externalReceiverReservations.first { $0.device.physicalIdentity == device.physicalIdentity }!.name)."
         }
-        if receiverActivities.contains(where: { assignedReceiver(for: $0)?.identity == device.identity }) {
+        if receiverActivities.contains(where: { assignedReceiver(for: $0)?.physicalIdentity == device.physicalIdentity }) {
             return "In use by a Skywave decoder or scan. Stop it in its owning window first."
         }
-        if listeningReceiver?.identity == device.identity && listeningBusy { return "This receiver is in use by another Skywave feature." }
-        if listeningReceiver?.identity != device.identity && independentRadioFactory == nil { return "Independent receiver routing is unavailable." }
+        if listeningReceiver?.physicalIdentity == device.physicalIdentity && listeningBusy { return "This receiver is in use by another Skywave feature." }
+        if listeningReceiver?.physicalIdentity != device.physicalIdentity && independentRadioFactory == nil { return "Independent receiver routing is unavailable." }
         return nil
     }
 
@@ -80,7 +80,7 @@ extension RadioSession {
         if let issue = phoneReceiverIssue(device) { throw RadioError.message(issue) }
         if let route = phoneSession(for: device) { route.owners.insert(owner); return route }
         let engine: any ScanRadio
-        if listeningReceiver?.identity == device.identity { engine = radio }
+        if listeningReceiver?.physicalIdentity == device.physicalIdentity { engine = radio }
         else if let desk = deskSession(for: device) {
             engine = desk.radio
             if !desk.requestedPlayback { engine.setMonitoringAudio(false) }
@@ -93,7 +93,7 @@ extension RadioSession {
             bandwidths: Dictionary(uniqueKeysWithValues: ReceiverMode.allCases.compactMap { mode in deskBandwidth(for: mode).map { (mode.rawValue, $0) } }))
         let route = PhoneReceiverSession(device: device, radio: engine, antenna: antenna)
         route.owners.insert(owner)
-        phoneReceiverSessions[device.identity] = route
+        phoneReceiverSessions[device.physicalIdentity] = route
         return route
     }
 
@@ -102,15 +102,15 @@ extension RadioSession {
             route.relay?.stop(); route.relay = nil
             (route.radio as? ReceiverRadio)?.setRemoteAudioTap(nil)
             if keepsDeskPlayback && route.radio.snapshot().running && (route.isUsing(radio) || deskSession(for: route.device)?.isUsing(route.radio) == true) {
-                phoneReceiverSessions[route.device.identity] = nil; continue
+                phoneReceiverSessions[route.device.physicalIdentity] = nil; continue
             }
             route.closing = true
             route.radio.stop()
             Task { [weak self, weak route] in
                 guard let route else { return }
                 await route.radio.waitUntilStopped()
-                guard let self, phoneReceiverSessions[route.device.identity] === route else { return }
-                phoneReceiverSessions[route.device.identity] = nil
+                guard let self, phoneReceiverSessions[route.device.physicalIdentity] === route else { return }
+                phoneReceiverSessions[route.device.physicalIdentity] = nil
             }
         }
     }

@@ -5,7 +5,7 @@ export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 mkdir -p .build/bblink .build/module-cache
 xcrun swiftc -parse-as-library -swift-version 6 -module-cache-path .build/module-cache \
   Shared/APRSPacket.swift Shared/APRSMessaging.swift Shared/BBLinkProtocol.swift Shared/PacketRadioSetup.swift \
-  Shared/BBLinkBluetoothTransport.swift Shared/APRSDirectFeatures.swift Shared/APRSWatchlist.swift Shared/APRSMessageInbox.swift Shared/RadioDiagnostics.swift Shared/BBLinkAPRSSession.swift Shared/BBLinkRadioControl.swift Shared/BBLinkPacketSetupModel.swift \
+  Shared/BBLinkBluetoothTransport.swift Shared/APRSDirectFeatures.swift Shared/APRSWatchlist.swift Shared/APRSMessageInbox.swift Shared/RadioDiagnostics.swift Shared/PhysicalRadio.swift Shared/RadioRegistry.swift Shared/BBLinkAPRSSession.swift Shared/BBLinkRadioControl.swift Shared/BBLinkPacketSetupModel.swift \
   SkywaveSDR/KenwoodBluetoothTransport.swift Tests/Support/BBLinkRadio.swift Tests/KenwoodBluetoothCheck/main.swift \
   -o .build/bblink/direct-kenwood-check
 .build/bblink/direct-kenwood-check

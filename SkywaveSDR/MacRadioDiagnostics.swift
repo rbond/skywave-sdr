@@ -18,6 +18,7 @@ import SwiftUI
     let session: RadioSession
     @StateObject private var hardware: KenwoodSetupHardware
     @ObservedObject private var context = MacDiagnosticsContext.shared
+    @ObservedObject private var ferrite = FerriteRadioHub.shared
 
     init(session: RadioSession, hardware: KenwoodSetupHardware? = nil) {
         self.session = session
@@ -38,7 +39,7 @@ import SwiftUI
         items.append(.init(id: "kenwood-bluetooth", title: "Kenwood · Bluetooth · Current APRS session", capture: {
             var s = session.kenwoodBluetoothAPRS.link.diagnosticSnapshot()
             s.detected = session.kenwoodBluetoothAPRS.active ? true : DiagnosticPermission.bluetooth == .allowed ? !hardware.bluetooth.isEmpty : nil
-            s.otherOwner = !session.kenwoodBluetoothAPRS.active && !KenwoodUseMonitor.shared.uses.isEmpty
+            s.otherOwner = !session.kenwoodBluetoothAPRS.active && session.kenwoodBluetoothAPRS.startBlocker != nil && !KenwoodUseMonitor.shared.uses.isEmpty
             return s
         }))
         let devices = session.receiverDevices
@@ -58,6 +59,7 @@ import SwiftUI
                 context.gpsSnapshot?() ?? RadioDiagnosticSnapshot(connection: gps.connection)
             }))
         }
+        items += ferrite.diagnosticTargets
         return items
     }
     private var preferredID: String? {
@@ -78,6 +80,7 @@ import SwiftUI
             // Do not invoke Bluetooth discovery before privacy access is granted;
             // the system may otherwise prompt even without an explicit request.
             hardware.refresh(includeBluetooth: DiagnosticPermission.bluetooth == .allowed)
+            FerriteMacDiscovery.refresh()
         })
             .id(context.requestRevision)
     }
@@ -91,7 +94,7 @@ import SwiftUI
         let serialMatches = use.map { [.kiss, .aprs].contains($0.owner) } == true && serial.activity?.kenwoodPortID == portID
         s.running = use != nil
         s.connected = use.map { $0.phase == .connected || $0.phase == .receiving } ?? false
-        s.otherOwner = use == nil && !uses.isEmpty
+        s.otherOwner = use == nil && portID.map { KenwoodUseMonitor.shared.use(for: $0) != nil } == true
         if let use {
             switch use.owner {
             case .kiss, .aprs: s.activity = .packets
@@ -148,6 +151,9 @@ import SwiftUI
             case .failed: s.stream = .failed
             }
             s.activity = .other
+        }
+        if !s.running, let radioID = session.registry.radio(for: device.connectionEndpoint.id)?.id {
+            s.otherOwner = session.registry.leases.contains { $0.radioID == radioID }
         }
         return s
     }

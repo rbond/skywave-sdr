@@ -1,7 +1,7 @@
 import Foundation
 
 enum DiagnosticConnection: String, CaseIterable, Codable, Sendable {
-    case kenwoodUSB, kenwoodBluetooth, bbLink, rtlSDR, sdrplay
+    case kenwoodUSB, kenwoodBluetooth, bbLink, rtlSDR, sdrplay, ferriteUSB, ferriteBluetooth
     var title: String {
         switch self {
         case .kenwoodUSB: "Kenwood · USB"
@@ -9,10 +9,39 @@ enum DiagnosticConnection: String, CaseIterable, Codable, Sendable {
         case .bbLink: "Kenwood · iPhone B.B. Link"
         case .rtlSDR: "RTL-SDR · USB"
         case .sdrplay: "SDRplay · USB"
+        case .ferriteUSB: "Radtel / Ferrite · USB programming cable"
+        case .ferriteBluetooth: "Radtel / Ferrite · Bluetooth LE"
         }
     }
     var isSDR: Bool { self == .rtlSDR || self == .sdrplay }
-    var isBluetooth: Bool { self == .kenwoodBluetooth || self == .bbLink }
+    var isBluetooth: Bool { self == .kenwoodBluetooth || self == .bbLink || self == .ferriteBluetooth }
+}
+
+struct FerriteDiagnosticEvidence: Sendable {
+    enum Issue: String, Sendable {
+        case connection, timeout, incompatible, identity, record, pin, locked, busy, inventory, refused
+        var detail: String {
+            switch self {
+            case .connection: "The transport closed or could not open. Check cable contact, Bluetooth access and other radio clients."
+            case .timeout: "No matching Ferrite reply arrived. Check cable contact and choose Auto/Link rather than KISS/Terminal on this endpoint."
+            case .incompatible: "The firmware protocol or state schema is unsupported."
+            case .identity: "No valid nonzero hardware identity was reported. No radios were merged."
+            case .record: "An invalid or damaged record was rejected."
+            case .pin: "The Bluetooth PIN was refused. No automatic retry was made."
+            case .locked: "The radio is temporarily refusing PIN attempts. Wait before another explicit attempt."
+            case .busy: "The radio reported that it is busy."
+            case .inventory: "The local radio inventory is unavailable or full. Existing records were preserved."
+            case .refused: "The radio refused the requested read in its current mode."
+            }
+        }
+    }
+    var firmware: String?
+    var identityVerified = false
+    var needsPIN = false
+    var failure: Issue?
+    var stateAt: Date?
+    var rejectedFrames = 0
+    var cableAudioAdvertised = false
 }
 
 enum DiagnosticSymptom: String, CaseIterable, Identifiable, Sendable {
@@ -67,6 +96,7 @@ struct RadioDiagnosticSnapshot: Sendable {
     var controlModeBlocked = false
     var gpsSentences: Int? = nil
     var fixAt: Date? = nil
+    var ferrite: FerriteDiagnosticEvidence? = nil
 }
 
 enum DiagnosticEventCode: String, Sendable {
@@ -129,6 +159,35 @@ struct RadioDiagnosticReport: Sendable {
         var checks: [RadioDiagnosticCheck] = []
         func add(_ id: String, _ title: String, _ state: RadioDiagnosticCheck.State, _ detail: String, _ next: String? = nil) {
             checks.append(.init(id: id, title: title, state: state, detail: detail, nextStep: next))
+        }
+        if s.connection == .ferriteUSB || s.connection == .ferriteBluetooth {
+            let f = s.ferrite ?? .init()
+            if let permission = s.bluetoothPermission {
+                add("bluetooth-permission", "Bluetooth permission", permission == .allowed ? .passed : permission == .notRequested ? .unknown : .attention, permission.rawValue)
+            }
+            add("discovery", s.connection == .ferriteUSB ? "Programming cable candidate" : "BLE serial candidate",
+                s.detected == true ? .passed : s.detected == false ? .waiting : .unknown,
+                s.detected == true ? "Present in the current discovery list. This alone does not identify a Radtel." : "Not present in current discovery. A saved endpoint is not proof of availability.")
+            add("connection", "Connection", s.connected == true ? .passed : s.running ? .waiting : .unknown,
+                s.connected == true ? "The owning session has an open transport." : "No open connection is confirmed.",
+                s.connected == true ? nil : "Use Connect & Read in the Radtel panel. Diagnostics never opens another connection.")
+            add("identity", "Physical radio identity", f.identityVerified ? .passed : .unknown,
+                f.identityVerified ? "A valid hardware ID was verified by this session. Identifiers are excluded from the report." : "This session has not verified an identity. Candidates are not merged by their names.")
+            let safeVersion = f.firmware.flatMap { $0.range(of: #"^v[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$"#, options: .regularExpression) != nil ? $0 : nil }
+            add("protocol", "Ferrite Link", safeVersion != nil ? .passed : .unknown,
+                safeVersion.map { "\($0) · Link protocol 1 accepted. Firmware git commit is not supplied by this handshake." } ?? "No compatible Ferrite handshake has been captured.")
+            if f.needsPIN { add("authentication", "Bluetooth authentication", .attention, "The radio requires its PIN. Enter it in the connection panel; diagnostics never collects or exports it.") }
+            if let issue = f.failure { add("failure", "Last session issue", .attention, issue.detail) }
+            let fresh = s.connected == true && f.stateAt.map { (0..<12).contains(now.timeIntervalSince($0)) } == true
+            add("state", "Live slot state", fresh ? .passed : f.stateAt == nil ? .unknown : .waiting,
+                fresh ? "A validated A/B/C state record arrived within 12 seconds. This does not prove RF reception or a GPS position." : f.stateAt == nil ? "No validated live state has arrived." : "Only an older state is available; it must be displayed as Last read.")
+            add("ownership", "Current radio use", .passed, "Only app-owned read-only state sessions are enabled. USB and BLE share a physical identity after verification; no tuning, configuration writes or transmit commands are available.")
+            if f.rejectedFrames > 0 { add("frames", "Rejected protocol frames", .attention, "\(f.rejectedFrames) malformed or damaged frames were discarded. No raw content is retained.") }
+            if symptom == .settings || symptom == .packets || symptom == .gps || symptom == .audio {
+                add("feature", symptom.rawValue, .unavailable,
+                    "This foundation exposes read-only identity and slot state. APRS, configuration writes, GNSS Lab and audio workflows are not enabled here. Cable audio capability, when advertised, does not mean audio is being captured. Bluetooth provides no receive-audio stream through this interface.")
+            }
+            return checks
         }
         if let permission = s.bluetoothPermission, s.connection.isBluetooth {
             add("bluetooth-permission", "Bluetooth permission", permission == .allowed ? .passed : permission == .notRequested || permission == .unknown ? .unknown : .attention,

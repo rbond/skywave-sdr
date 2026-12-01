@@ -6,19 +6,22 @@ import AppKit
 final class SkywaveAppDelegate: NSObject, NSApplicationDelegate {
     let spaceWeatherAlerts = SpaceWeatherAlerts()
     private var terminationTask: Task<Void, Never>?
+    private var sleepObserver: NSObjectProtocol?
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard terminationTask == nil else { return .terminateLater }
-        guard !KenwoodUseMonitor.shared.uses.isEmpty else { return .terminateNow }
+        guard !KenwoodUseMonitor.shared.uses.isEmpty || FerriteRadioHub.shared.sessions.values.contains(where: \.active) else { return .terminateNow }
         terminationTask = Task {
             let restored = await KenwoodUseMonitor.shared.prepareForTermination()
+            let ferriteClosed = await FerriteRadioHub.shared.closeForTermination()
             terminationTask = nil
-            sender.reply(toApplicationShouldTerminate: restored)
-            if !restored {
+            sender.reply(toApplicationShouldTerminate: restored && ferriteClosed)
+            if !restored || !ferriteClosed {
+                KenwoodUseMonitor.shared.cancelTermination()
                 SkywaveLog.event(.receiver, "Quit cancelled while Kenwood restoration is still pending.", level: .error)
                 let alert = NSAlert()
-                alert.messageText = "Radio restoration is still in progress"
-                alert.informativeText = "Skywave stayed open because the Kenwood did not finish restoring its settings. Check the USB connection and radio status before quitting again."
+                alert.messageText = "Radio shutdown is still in progress"
+                alert.informativeText = "Skywave stayed open because a radio connection did not finish closing or restoring. Check its connection and status before quitting again."
                 alert.runModal()
             }
         }
@@ -26,6 +29,9 @@ final class SkywaveAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { _ in
+            Task { @MainActor in FerriteRadioHub.shared.stopAll() }
+        }
         spaceWeatherAlerts.start()
         SatellitePassAlerts.shared.start(store: .shared)
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
@@ -39,6 +45,8 @@ final class SkywaveAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver) }
+        FerriteRadioHub.shared.stopAll()
         SkywaveLog.event(.app, "Skywave quitting.")
         SkywaveLog.shared.flush()
     }
@@ -232,14 +240,17 @@ struct ReceiverView: View {
     let usesKenwood: Bool
     let receiverSelector: AnyView
     var compactReceiverSelector: AnyView = AnyView(EmptyView())
+    var readOnlyRadioPanel: AnyView? = nil
     var inspectedReceiverID: UInt32? = nil
 
     init(session: RadioSession, spaceWeatherAlerts: SpaceWeatherAlerts, kenwood: KenwoodDeskModel,
          usesKenwood: Bool, receiverSelector: AnyView, compactReceiverSelector: AnyView = AnyView(EmptyView()),
+         readOnlyRadioPanel: AnyView? = nil,
          inspectedReceiverID: UInt32? = nil) {
         self.session = session; self.spaceWeatherAlerts = spaceWeatherAlerts; self.kenwood = kenwood
         self.usesKenwood = usesKenwood; self.receiverSelector = receiverSelector
         self.compactReceiverSelector = compactReceiverSelector; self.inspectedReceiverID = inspectedReceiverID
+        self.readOnlyRadioPanel = readOnlyRadioPanel
         self._externalTelemetry = ObservedObject(wrappedValue: session.externalReceiverTelemetry)
     }
     @Environment(\.openWindow) private var openWindow
@@ -389,13 +400,22 @@ struct ReceiverView: View {
     var body: some View {
         let activity = receiverBarActivity
         VStack(spacing: 0) {
-            receiverPickerBar(activity: activity)
+            if readOnlyRadioPanel != nil {
+                HStack(spacing: 10) {
+                    receiverSelector
+                    Spacer()
+                    Text("Radio state & tuning").font(.caption).foregroundStyle(.secondary)
+                }.padding(.horizontal, 18).padding(.vertical, 10)
+            } else { receiverPickerBar(activity: activity) }
             Divider()
             HStack(spacing: 0) {
                 sidebar
                 Divider()
                 VStack(alignment: .leading, spacing: 12) {
                     receiverActivityPane
+                    if let readOnlyRadioPanel {
+                        ScrollView { readOnlyRadioPanel.frame(maxWidth: .infinity, alignment: .leading) }
+                    } else {
                     LocationProfileControls(session: session)
                     pinnedSection
                     if usesKenwood {
@@ -407,12 +427,16 @@ struct ReceiverView: View {
                         if !session.listeningBusy { stationDetails }
                         spectrumPanel
                     }
+                    }
                 }
                 .padding(18)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
             Divider()
-            if usesKenwood, bluetoothDeskSelected { MacKenwoodBluetoothStatusBar(link: session.kenwoodBluetoothAPRS.link) }
+            if readOnlyRadioPanel != nil {
+                Text("Radtel / Ferrite · Live state and reviewed tuning · No audio or I/Q capture")
+                    .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(10)
+            } else if usesKenwood, bluetoothDeskSelected { MacKenwoodBluetoothStatusBar(link: session.kenwoodBluetoothAPRS.link) }
             else if usesKenwood { kenwoodStatusBar }
             else { receiverStatusBar(activity: activity) }
         }
@@ -1627,7 +1651,7 @@ struct ReceiverView: View {
     }
 
     private func receiverPickerBar(activity: ReceiverBarActivity?) -> some View {
-        let phoneKey = usesKenwood ? "kenwood:\(kenwoodDeskActivity?.portID ?? kenwoodPortID)" : viewedReceiver.map { "sdr:\($0.identity)" }
+        let phoneKey = usesKenwood ? "kenwood:\(kenwoodDeskActivity?.portID ?? kenwoodPortID)" : viewedReceiver.map { "sdr:\($0.physicalIdentity)" }
         let phoneLabel = phoneKey.flatMap { PhoneReceiverAudience.label(session.phoneReceiverAudiences[$0] ?? []) }
         let issue = inspectingSDR ? nil : inputError ?? session.receiverRequestError
         let external = usesKenwood ? nil : viewedExternal

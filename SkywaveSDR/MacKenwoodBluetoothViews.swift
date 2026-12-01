@@ -42,7 +42,7 @@ import SwiftUI
                 }
                 ForEach(link.devices.prefix(8)) { device in
                     Button("Connect \(device.name)") { service.connect(device, allowTransmit: allowTransmit) }
-                        .disabled(service.startBlocker != nil)
+                        .disabled(service.blocker(for: device) != nil)
                 }
                 if let blocker = service.startBlocker { Text(blocker).font(.caption).foregroundStyle(.orange) }
             }

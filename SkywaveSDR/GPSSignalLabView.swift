@@ -28,7 +28,7 @@ struct GPSSignalLabView: View {
     private var usesKenwood: Bool { liveSource.isKenwood }
     private var bluetoothDevice: BBLinkDevice? { receiver.bluetoothGPS.devices.first { $0.id.uuidString == kenwoodBluetoothID } }
     private var kenwoodBlocker: String? {
-        usesBluetooth ? receiver.bluetoothGPS.startBlocker : kenwoodUse.startBlocker(for: kenwoodPortID)
+        usesBluetooth ? receiver.bluetoothGPS.blocker(for: bluetoothDevice?.id) : kenwoodUse.startBlocker(for: kenwoodPortID)
     }
 
     init(session: RadioSession, receiver: GPSSignalReceiver? = nil) {

@@ -3,8 +3,12 @@ import Foundation
 
 struct RTLDeviceInventory {
     private var ids: [String: UInt32] = [:]
+    private var ambiguous: Set<String> = []
+    private let sessionIdentity = UUID().uuidString
 
     mutating func resolve(_ enumerated: [RadioDevice]) -> [(device: RadioDevice, index: UInt32)] {
+        let grouped = Dictionary(grouping: enumerated, by: \.identity)
+        ambiguous.formUnion(grouped.filter { $0.value.count > 1 || $0.value.contains(where: \.provisionalIdentity) }.keys)
         var occurrences: [String: Int] = [:]
         return enumerated.map { entry in
             let occurrence = occurrences[entry.identity, default: 0]
@@ -14,7 +18,10 @@ struct RTLDeviceInventory {
             let key = "\(entry.identity)\0\(occurrence)"
             let id = ids[key] ?? UInt32(ids.count)
             ids[key] = id
-            return (RadioDevice(id: id, name: entry.name, identity: entry.identity), entry.id)
+            let provisional = ambiguous.contains(entry.identity)
+            return (RadioDevice(id: id, name: entry.name, identity: entry.identity,
+                physicalIdentity: provisional ? "rtl-connection:\(sessionIdentity):\(id)" : entry.identity,
+                provisionalIdentity: provisional), entry.id)
         }
     }
 }

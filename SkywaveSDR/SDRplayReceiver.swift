@@ -194,12 +194,21 @@ private final class SDRplayConnection: IQReceiverConnection, @unchecked Sendable
 final class USBReceivers: IQReceiverBackend, @unchecked Sendable {
     private let rtl = RTLReceiver()
     private let rsp = SDRplayReceiver()
+    private let registry = RadioRegistry.shared
+    private let inventoryLock = NSLock()
+    private var inventory: [UInt32: RadioDevice] = [:]
 
     func rtlDeviceIndex(for id: UInt32) throws -> UInt32 {
         try rtl.rtlDeviceIndex(for: id)
     }
 
     func discover() throws -> [RadioDevice] {
+        let devices = try discoverNative()
+        for device in devices { _ = try device.register(in: registry) }
+        inventoryLock.withLock { for device in devices { inventory[device.id] = device } }
+        return devices
+    }
+    private func discoverNative() throws -> [RadioDevice] {
         let rtlResult = Result { try rtl.discover() }
         let rtlDevices = (try? rtlResult.get()) ?? []
         guard SDRplayReceiver.usbReceiverPresent else { return try rtlResult.get() }
@@ -216,7 +225,17 @@ final class USBReceivers: IQReceiverBackend, @unchecked Sendable {
     }
 
     func open(device: UInt32, antenna: ReceiverAntenna) throws -> any IQReceiverConnection {
+        try open(device: device, antenna: antenna, parentLease: nil)
+    }
+    func open(device: UInt32, antenna: ReceiverAntenna, parentLease: UUID?) throws -> any IQReceiverConnection {
+        guard let descriptor = inventoryLock.withLock({ inventory[device] }) else {
+            throw RadioError.message("Refresh receiver discovery before opening this radio.")
+        }
+        _ = try descriptor.register(in: registry)
+        let lease = try registry.acquire(endpointID: descriptor.connectionEndpoint.id,
+            driver: descriptor.family == .sdrplay ? .sdrplay : .rtlSDR, access: .exclusive, parentID: parentLease)
         let backend: any IQReceiverBackend = device >= SDRplayReceiver.firstDeviceID ? rsp : rtl
-        return try backend.open(device: device, antenna: antenna)
+        do { return RegisteredIQReceiver(base: try backend.open(device: device, antenna: antenna), registry: registry, lease: lease) }
+        catch { registry.release(lease); throw error }
     }
 }

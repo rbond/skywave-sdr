@@ -1,0 +1,106 @@
+import SwiftUI
+
+/// Modal controls leave Receiver Desk's saved splits, card order and sizing alone.
+@MainActor struct FerriteTuningView: View {
+    @ObservedObject var session: FerriteRadioSession
+    @ObservedObject private var model: FerriteTuningModel
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var slot = 0
+    @State private var mhz = ""
+    @State private var mode = FerriteReceiveMode.fm
+    @State private var inputError: String?
+
+    init(session: FerriteRadioSession) {
+        self.session = session; _model = ObservedObject(wrappedValue: session.tuning)
+    }
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("Radtel RT-950 Pro · \(session.identity?.hardwareIdentity?.suffix(6).uppercased() ?? "Unverified")")
+                        .font(.headline)
+                    Text(session.endpoint.kind == .usbSerial ? "USB programming cable" : "Bluetooth LE")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    Picker("Slot to tune", selection: $slot) {
+                        ForEach(0..<3) { Text(["A", "B", "C"][$0]).tag($0) }
+                    }.pickerStyle(.segmented).disabled(model.busy)
+                    Text("Select the slot to edit. The radio’s active slot stays as it is.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    TextField("Frequency in MHz", text: $mhz).textFieldStyle(.roundedBorder)
+                        #if os(iOS)
+                        .keyboardType(.decimalPad)
+                        #endif
+                        .disabled(model.busy)
+                    Picker("Receive mode", selection: $mode) {
+                        ForEach(FerriteReceiveMode.allCases) { Text($0.label).tag($0) }
+                    }.disabled(model.busy)
+                    Text("18–630 or 756–1300 MHz · 10 Hz increments. Scanning, APRS-held and broadcast slots must be released on the radio first.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button(model.busy ? (model.applying ? "Applying & verifying…" : "Reading current settings…") : "Review Tuning") {
+                        do { inputError = nil; model.prepare(try FerriteTuneInput(slot: slot, mhz: mhz, mode: mode)) }
+                        catch { inputError = error.localizedDescription }
+                    }.disabled(model.busy || session.phase != .live)
+                    if model.busy { ProgressView().controlSize(.small) }
+                    if let review = model.review {
+                        reviewCard(review)
+                    }
+                    if let message = inputError ?? model.result {
+                        Text(message).font(.callout).textSelection(.enabled)
+                    }
+                    Text("Apply tunes the VFO and may switch this slot out of a saved channel. Saved channels are not edited. Existing VFO power, tones and repeater settings, plus the radio’s band defaults, apply. Review those on the handheld before transmitting. Closing this sheet or stopping the connection does not undo an applied change.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .navigationTitle("Tune Radtel")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }.disabled(model.applying)
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(width: 460, height: 620)
+        #endif
+        .interactiveDismissDisabled(model.applying)
+        .onAppear { fillFromRadio() }
+        .onChange(of: slot) { _, _ in changed(); fillFromRadio() }
+        .onChange(of: mhz) { _, _ in changed() }
+        .onChange(of: mode) { _, _ in changed() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { session.invalidateTuning(); model.cancelReview() }
+        }
+        .onDisappear { model.cancelReview() }
+    }
+    private func changed() { inputError = nil; model.cancelReview() }
+    private func fillFromRadio() {
+        guard let value = session.state?.slots[slot] else { return }
+        mhz = String(format: "%.6f", Double(value.frequencyHz) / 1_000_000)
+        mode = FerriteReceiveMode(rawValue: value.mode) ?? .fm
+    }
+    private func reviewCard(_ review: FerriteTuningReview) -> some View {
+        GroupBox("Review · Slot \(review.input.slotLabel)") {
+            VStack(alignment: .leading, spacing: 10) {
+                let source = review.before.channel.map { "Channel \(Int($0) + 1)" } ?? "VFO"
+                Text("\(String(format: "%.6f", Double(review.before.frequency10Hz) / 100_000)) MHz · \(FerriteReceiveMode(rawValue: review.before.mode)?.label ?? "Other mode") · \(source)")
+                    .foregroundStyle(.secondary)
+                Text("→ \(review.input.frequencyText) MHz · \(review.input.mode.label) · VFO").font(.headline)
+                if review.before.channel != nil {
+                    Text("This changes the slot from its saved channel to VFO.").font(.callout)
+                }
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    let valid = context.date < review.expiresAt
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(valid ? "Review valid for \(max(0, Int(review.expiresAt.timeIntervalSince(context.date)))) seconds. Apply rechecks the radio." : "Review expired. Choose Review Tuning again.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Button("Apply Reviewed Tuning") { model.apply(review) }
+                            .buttonStyle(.borderedProminent).disabled(!valid || model.busy || scenePhase != .active || session.phase != .live)
+                    }
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(4)
+        }
+    }
+}

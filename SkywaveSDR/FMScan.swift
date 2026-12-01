@@ -133,6 +133,7 @@ struct PinnedStation: Codable, Identifiable {
 
 @MainActor
 final class RadioSession: ObservableObject {
+    let registry: RadioRegistry
     @Published var radio: any ScanRadio
     @Published var phoneReceiverSessions: [String: PhoneReceiverSession] = [:]
     @Published var deskReceiverSessions: [String: DeskReceiverSession] = [:]
@@ -164,7 +165,8 @@ final class RadioSession: ObservableObject {
          sdrplayRecovery: SDRplayRecoveryPolicy = SDRplayRecoveryPolicy(),
          independentRadioFactory: (@MainActor (Bool) -> any ScanRadio)? = nil,
          kenwoodBluetoothAPRS: MacKenwoodBluetoothAPRS? = nil,
-         kenwoodRemoteAPRS: KenwoodRemoteAPRS? = nil) {
+         kenwoodRemoteAPRS: KenwoodRemoteAPRS? = nil, registry: RadioRegistry? = nil) {
+        self.registry = registry ?? RadioRegistry.using(preferences)
         self.radio = radio
         self.independentRadioFactory = independentRadioFactory ?? (radio as? ReceiverRadio).map { source in
             { monitor in source.independentReceiver(monitorAudio: monitor) }
@@ -575,6 +577,7 @@ final class RadioSession: ObservableObject {
     func updateReceiverSelection(_ devices: [RadioDevice]) {
         let devices = includingActiveReceivers(devices)
         let inventoryChanged = availableReceivers != devices
+        if inventoryChanged { for device in devices { _ = try? device.register(in: registry) } }
         if inventoryChanged { availableReceivers = devices }
         if let selected = devices.first(where: { $0.id == selectedDevice }) { selectedReceiverIdentity = selected }
         guard let first = devices.first, !scanning, !radio.snapshot().running else { return }
@@ -622,7 +625,7 @@ final class RadioSession: ObservableObject {
         } else { engine = radio }
         if let current = listeningReceiver, radio.snapshot().running {
             if !phoneSharesDesk || deskSession(for: current) != nil {
-                deskReceiverSessions[current.identity] = DeskReceiverSession(device: current, radio: radio, volume: volume, muted: muted, antenna: selectedAntenna)
+                deskReceiverSessions[current.physicalIdentity] = DeskReceiverSession(device: current, radio: radio, volume: volume, muted: muted, antenna: selectedAntenna)
             } else {
                 radio.setAudio(volume: 0, muted: true); radio.setMonitoringAudio(false)
             }
@@ -650,6 +653,7 @@ final class RadioSession: ObservableObject {
     private var task: Task<Void,Never>?
     let externalReceiverTelemetry = ExternalReceiverTelemetry()
     @Published private var externalReceiverLeases: [ExternalReceiverReservation] = []
+    private var physicalExternalLeases: [String: UUID] = [:]
     var externalReceiverReservations: [ExternalReceiverReservation] {
         externalReceiverLeases.map { lease in
             var current = lease
@@ -716,6 +720,17 @@ final class RadioSession: ObservableObject {
             restoreAfterExternalReceiver(name)
             return false
         }
+        do {
+            _ = try device.register(in: registry)
+            let lease = try registry.acquire(endpointID: device.connectionEndpoint.id,
+                driver: device.family == .sdrplay ? .sdrplay : .rtlSDR, access: .exclusive)
+            physicalExternalLeases[name] = lease
+            (radio as? ReceiverRadio)?.setExternalLease(lease, for: device.id)
+            (backgroundRadio as? ReceiverRadio)?.setExternalLease(lease, for: device.id)
+        } catch {
+            restoreAfterExternalReceiver(name)
+            return false
+        }
         let path = foreground ? "listening receiver" : "spare receiver"
         SkywaveLog.event(.decoder, "\(name) acquired the \(device.family) \(path).")
         return true
@@ -740,6 +755,11 @@ final class RadioSession: ObservableObject {
 
     func restoreAfterExternalReceiver(_ name: String) {
         guard let restore = externalReceiverRestores.removeValue(forKey: name) else { return }
+        if let device = externalReceiverLeases.first(where: { $0.name == name })?.device {
+            (radio as? ReceiverRadio)?.setExternalLease(nil, for: device.id)
+            (backgroundRadio as? ReceiverRadio)?.setExternalLease(nil, for: device.id)
+        }
+        registry.release(physicalExternalLeases.removeValue(forKey: name))
         let shouldRestore = restoreDeskPlayback
         externalReceiverTelemetry.remove(name)
         externalReceiverLeases.removeAll { $0.name == name }
@@ -1145,8 +1165,8 @@ final class RadioSession: ObservableObject {
         radio.tune(frequency,mode:mode)
         if !radio.snapshot().running { radio.start(device:selectedDevice,frequency:frequency) }
         if let device = listeningReceiver {
-            for (key, route) in deskReceiverSessions where route.isUsing(radio) && key != device.identity { deskReceiverSessions[key] = nil }
-            deskReceiverSessions[device.identity] = DeskReceiverSession(device: device, radio: radio, volume: volume, muted: muted, antenna: selectedAntenna)
+            for (key, route) in deskReceiverSessions where route.isUsing(radio) && key != device.physicalIdentity { deskReceiverSessions[key] = nil }
+            deskReceiverSessions[device.physicalIdentity] = DeskReceiverSession(device: device, radio: radio, volume: volume, muted: muted, antenna: selectedAntenna)
         }
     }
 

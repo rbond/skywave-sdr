@@ -1,5 +1,15 @@
 # Skywave Remote: from idea to TestFlight
 
+## Direct Radtel / Ferrite and reviewed tuning — build 31 · November 30, 2026
+
+**Skywave Remote 0.1.0 (31)** was archived, validated and uploaded at the owner's request using **TestFlight Internal Only**. At **6:27 PM Eastern**, Xcode confirmed **Upload succeeded**, **EXPORT SUCCEEDED** and **Uploaded package is processing**. Personal Testing availability and installation have not been independently verified; the existing internal group's automatic distribution remains configured.
+
+This build adds **Radio → Radtel** for native iPhone BLE identity, live A/B/C slot state, connection diagnostics and reviewed VFO tuning without a Mac or B.B. Link. Pairing in iPhone Settings is unnecessary: enable Ferrite Bluetooth, use Auto/Link on that connection, Scan Bluetooth and Connect & Read in Skywave, and enter the radio PIN in the app if requested. Stop the Mac's Bluetooth session before connecting the phone; Mac USB can remain connected. Review sends reads only; Apply verifies fresh identity/settings, writes the reviewed slot's VFO frequency/mode once and independently reads back the result. Memory slots switch explicitly to VFO without editing saved channels. Stop does not undo an applied change. APRS-held/scanning/off/broadcast slots, lock and active TX block tuning. Foreground loss invalidates reviews, and direct Radtel sessions stop on background. Radtel APRS, audio/IQ and automatic connection handoff remain future work. The shared physical-radio registry also underlies the existing iPhone B.B. Link ownership; its established APRS/background workflows remain available.
+
+Signed device Release archive validation passed matching host/widget build 31, App Group and WeatherKit provisioning, Bluetooth/background purpose declarations, launch/Pause metadata, offline map resources, matching crash symbols and strict nested signatures. The 115-file source checkpoint includes native Ferrite controls. Earlier feature validation passed 76 tuning, 438 Ferrite foundation, 38 shared registry, 75 B.B. Link and 146 packet-setup assertions, plus Mac/iOS builds and existing Desk regressions. Release-time iPhone remote lifecycle/TLS/background/legacy compatibility and Live Activity checks passed. Physical iPhone Radtel BLE/tuning and final appearance remain owner checks. No radio was opened or tuned for release, and no Git commit/push, Mac upload or new installer was made.
+
+Artifacts under `.build/TestFlight`: `SkywaveRemote-0.1.0-31.xcarchive`, `archive-31.log`, `preflight-31.log`, `codesign-31.log`, `upload-31.log`, `source-31.json`, `release-31.json` and `what-to-test-31.txt`. The source and binary hashes identify the uncommitted worktree archived for this upload.
+
 ## Open Skywave icon fix — build 30 · November 30, 2026
 
 **Skywave Remote 0.1.0 (30)** was archived, validated and uploaded at the owner's

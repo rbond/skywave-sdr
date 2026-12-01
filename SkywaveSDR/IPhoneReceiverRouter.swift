@@ -28,7 +28,7 @@ final class IPhoneReceiverRouter {
         self.session = session; self.findPorts = findPorts; self.findAudio = findAudio
         self.makeKenwood = makeKenwood ?? { KenwoodDeskModel(monitorAudio: false) }
     }
-    static func key(_ device: RadioDevice) -> String { "sdr:\(device.identity)" }
+    static func key(_ device: RadioDevice) -> String { "sdr:\(device.physicalIdentity)" }
     var defaultKey: String? { session.listeningReceiver.map(Self.key) ?? choices().first?.id }
 
     private func discover() {
@@ -74,15 +74,24 @@ final class IPhoneReceiverRouter {
             let issue = session.phoneReceiverIssue(device)
             let detail = issue ?? (session.phoneOwns(device) ? "Shared iPhone listening session"
                 : session.deskOwnsPlayback(device) || session.listeningReceiver?.id == device.id && session.radio.snapshot().running ? "Listening on Mac; shared tuning" : "Available")
-            return RemoteReceiverChoice(id: Self.key(device), name: String(device.name.prefix(80)),
+            var choice = RemoteReceiverChoice(id: Self.key(device), name: String(device.name.prefix(80)),
                 kind: device.family == .sdrplay ? "sdrplay" : "rtl", available: issue == nil, detail: String(detail.prefix(200)))
+            choice.physicalRadioID = try? device.register(in: session.registry)
+            choice.connectionID = device.connectionEndpoint.id
+            choice.capabilities = device.connectionEndpoint.capabilities?.map(\.rawValue)
+            return choice
         }
         for port in ports.prefix(8) {
             let key = "kenwood:\(port.id)"
             let issue = kenwoods[key]?.closing == true ? "Waiting for the Kenwood to restore its settings…" : kenwoods[key]?.model.busy == true ? nil : KenwoodUseMonitor.shared.startBlocker(for: port.id)
                 ?? (audio(for: port) == nil ? "Select this radio's Kenwood USB audio input in Receiver Desk on the Mac." : nil)
-            result.append(RemoteReceiverChoice(id: key, name: String(port.name.prefix(80)), kind: "kenwood",
-                available: issue == nil, detail: String((issue ?? "Kenwood selectable A/B USB audio; temporary settings restored on Stop").prefix(200))))
+            var choice = RemoteReceiverChoice(id: key, name: String(port.name.prefix(80)), kind: "kenwood",
+                available: issue == nil, detail: String((issue ?? "Kenwood selectable A/B USB audio; temporary settings restored on Stop").prefix(200)))
+            let endpoint = RadioConnectionIdentity.kenwoodPort(port.id)
+            choice.physicalRadioID = try? session.registry.registerKenwood(endpoint)
+            choice.connectionID = endpoint.id
+            choice.capabilities = [RadioCapability.control, .receiveAudio].map(\.rawValue)
+            result.append(choice)
             if includeDStar {
                 let dataKey = "dstar:\(port.id)"
                 let model = dstarModel(dataKey)
@@ -103,7 +112,7 @@ final class IPhoneReceiverRouter {
     func sdr(_ key: String?) -> (any ScanRadio)? {
         guard let device = device(key) else { return nil }
         return session.phoneSession(for: device)?.radio ?? session.deskSession(for: device)?.radio
-            ?? (session.listeningReceiver?.identity == device.identity ? session.radio : nil)
+            ?? (session.listeningReceiver?.physicalIdentity == device.physicalIdentity ? session.radio : nil)
     }
     func snapshot(_ key: String?) -> RadioSnapshot {
         if isDStar(key) {

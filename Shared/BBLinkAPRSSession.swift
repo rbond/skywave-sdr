@@ -56,6 +56,10 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
 
     private let transport: any BBLinkTransport
     private let preferences: UserDefaults
+    let registry: RadioRegistry
+    @Published private(set) var physicalRadioID: UUID?
+    private var registryLease: UUID?
+    private var registryEndpoint: RadioEndpoint?
     private let now: () -> Date
     private let startTimers: Bool
     private let setupSettle: Duration
@@ -77,8 +81,10 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
     private let reconnectDelay: Duration
     init(transport: any BBLinkTransport, preferences: UserDefaults = .standard,
          startTimers: Bool = true, setupSettle: Duration = .milliseconds(500), setupTimeout: Duration = .seconds(3),
-         reconnectDelay: Duration = .seconds(2), now: @escaping () -> Date = { .now }, watchlist: APRSWatchlist? = nil) {
+         reconnectDelay: Duration = .seconds(2), now: @escaping () -> Date = { .now }, watchlist: APRSWatchlist? = nil,
+         registry: RadioRegistry? = nil) {
         self.transport = transport; self.preferences = preferences; self.startTimers = startTimers; self.now = now
+        self.registry = registry ?? RadioRegistry.using(preferences)
         self.watchlist = watchlist ?? APRSWatchlist(preferences: preferences, now: now)
         self.setupSettle = setupSettle; self.setupTimeout = setupTimeout
         self.reconnectDelay = reconnectDelay
@@ -146,6 +152,15 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
         if allowTransmit, let problem = APRSOutboundPacket.stationProblem(callsign: callsign, path: path) {
             result = problem; return
         }
+        if usesAdapterStatus {
+            let endpoint = RadioEndpoint(id: "bb-link:\(device.id.uuidString.lowercased())", kind: .bbLink,
+                label: "B.B. Link", capabilities: [.packets, .control])
+            do {
+                _ = try registry.registerKenwood(endpoint)
+                registryLease = try registry.acquire(endpointID: endpoint.id, driver: .kenwood, access: .exclusive, ambiguousKenwoodInterface: true)
+                registryEndpoint = endpoint; physicalRadioID = nil
+            } catch { status = error.localizedDescription; return }
+        }
         cancelReview(); context = UUID(); decoder = KISSStreamDecoder()
         pairedAddress = nil; lastRadioReply = nil; openedAt = nil; packetSettings = nil; radioQueryPending = false
         result = nil; automaticAcknowledgements = false; diagnosticSettingsFailed = false; diagnosticFailedCommand = nil
@@ -177,8 +192,10 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
         checkingRadio = false
         lastRadioReply = nil; openedAt = nil; decoder = KISSStreamDecoder()
         stopping = true
+        let lease = registryLease; registryLease = nil
         transport.disconnect { [weak self] in
             guard let self else { return }
+            self.registry.release(lease)
             self.stopping = false
             if self.reconnecting { self.scheduleRecovery() }
         }
@@ -340,6 +357,13 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
         if payload[1] == 1 {
             guard expectedRadio == nil || expectedRadio == address else { stop(reason: "The paired radio changed. Connect explicitly before using it."); return }
             expectedRadio = address
+            if let endpoint = registryEndpoint, let id = RadioConnectionIdentity.bluetoothUUID(address: address) {
+                do {
+                    physicalRadioID = try registry.identify(endpoint: endpoint, driver: .kenwood,
+                        identity: RadioConnectionIdentity.kenwoodBluetooth(id), name: "Kenwood TH-D74",
+                        evidence: .connectionIdentity, leaseID: registryLease)
+                } catch { stop(reason: "The paired radio conflicts with another active radio session. Stop it before reconnecting."); return }
+            }
         }
         pairedAddress = address; lastRadioReply = now(); checkingRadio = false; radioQueryPending = false
         if payload[1] == 0 {

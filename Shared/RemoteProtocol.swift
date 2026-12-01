@@ -136,6 +136,10 @@ struct RemoteReceiverChoice: Codable, Identifiable, Sendable {
     let kind: String
     let available: Bool
     let detail: String
+    // Optional metadata; legacy choice IDs/commands remain the routing contract.
+    var physicalRadioID: UUID? = nil
+    var connectionID: String? = nil
+    var capabilities: [String]? = nil
 }
 
 /// Mono, signed little-endian PCM16. The Mac performs all radio demodulation.
