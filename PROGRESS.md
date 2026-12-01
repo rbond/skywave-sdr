@@ -95,6 +95,19 @@ Reports include app/OS versions, typed check results, observation timestamps and
 
 Validation: 72 diagnostics checks, 146 Packet Setup checks, 75 B.B. Link session/background checks and 25 Bluetooth GPS checks passed, including persistent simulated TN timeout, stale/history separation, report privacy and no additional radio writes. Mac/iOS Simulator builds passed. Mac integration/layout checks render diagnostics and its report preview alongside existing Desk/Map/Setup/tools layouts, including permission and repeated-shortcut routing checks. Actual iPhone UI/accessibility/Files export, native save/cancel/error flows and live-radio diagnostics remain manual validation gaps. This change has not been submitted to TestFlight or packaged into new installers.
 
+## Bookmarked for later — Security & Release Readiness — November 30, 2026
+
+**Planned work, not implemented.** Integrate the [Cloudflare Security Audit Skill](https://github.com/cloudflare/security-audit-skill) into the Codex development workflow for Skywave SDR and SkywaveRemote. Priority: high, before public distribution.
+
+- [ ] Review the upstream skill and its prerequisites, then install it for Codex and establish a repeatable baseline audit for both apps and their shared interfaces.
+- [ ] Audit native SDR libraries, Swift/C interoperability and concurrency; treat RF, APRS/APRS-IS, KISS, USB, serial, Bluetooth and network input as untrusted. Review malformed input handling and resource exhaustion.
+- [ ] Review Mac/iPhone authentication, encryption, command authorization, radio ownership and safeguards against unintended PTT/transmission.
+- [ ] Review credentials/Keychain, entitlements, sandboxing, signing, notarization and third-party dependencies; complement the audit with Xcode static analysis and applicable sanitizers.
+- [ ] Independently validate findings using isolated synthetic fixtures, without live RF transmission or physical radio interaction. Keep sensitive audit artifacts private and separate from application source; distinguish confirmed findings from hardening suggestions.
+- [ ] Prioritize and remediate confirmed vulnerabilities, retest fixes, and establish incremental security audits before major releases.
+
+Completion criteria: documented security baseline and coverage, prioritized findings, critical vulnerabilities remediated and retested, and a repeatable release audit process. No implementation or audit execution is started by this bookmark.
+
 ## Future radio roadmap — November 30, 2026
 
 **Additional deliverable requested November 30:** **Design Architecture and Code Review** — a separate presentation, with diagrams explaining how Skywave SDR and SkywaveRemote are built: major components, shared code, radio/transport adapters, session ownership, data and command flows, and Mac/iPhone connections. Include a code review explaining key design decisions and areas to improve. Presentation creation is future work; this bookmark does not start it.
