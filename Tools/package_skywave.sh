@@ -12,7 +12,7 @@ case "$variant" in
     *) usage >&2; exit 2 ;;
 esac
 version="${2:-0.6.0}"
-build="${3:-61}"
+build="${3:-62}"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build" =~ ^[0-9]+$ && $# -le 3 ]] || { usage >&2; exit 2; }
 skip_notarization="${SKYWAVE_SKIP_NOTARIZATION:-0}"
 [[ "$skip_notarization" == 0 || "$skip_notarization" == 1 ]] || { echo "SKYWAVE_SKIP_NOTARIZATION must be 0 or 1." >&2; exit 2; }
@@ -217,8 +217,9 @@ $receiver
 Digital Modes uses the bundled WSJT-X decoding helpers. The Nearby window can
 download FCC data after installation.
 
-iPhone companion: install Skywave Remote 0.1.0 (31) or newer from TestFlight
-for all current APRS tools. Older builds retain their existing core features.
+iPhone companion: install Skywave Remote 0.1.0 (35) or newer from TestFlight
+for the current SDR filters, receiver gain and APRS tools. Older builds retain
+their existing core features.
 Open Workspace → iPhone Remote on this Mac and enable remote access after each
 launch. Allow Local Network/incoming connections if prompted, then pair from
 the phone's top-right connection button using this Mac's pairing key. Keep
@@ -244,15 +245,36 @@ alone never merge radios. Kenwood USB/audio/Bluetooth associations are explicit
 in Receiver Setup, while native SDR identities and ownership share the registry.
 Mac Kenwood Bluetooth discovery recovers when macOS omits an SDP callback.
 
-On iPhone build 31, Radio -> Radtel connects directly over BLE, without B.B. Link
-or pairing in iPhone Settings. Stop other Radtel Bluetooth clients before
-connecting; Mac USB may stay connected. Use Auto/Link on that connection.
-Review sends reads only. Apply changes the chosen slot's VFO frequency/mode,
-switching out of a saved channel if needed, then verifies the result. Saved
-channels are not edited; existing VFO settings and radio band defaults apply.
-Stop does not undo applied tuning. APRS-held/scanning/off/broadcast slots, lock
-and active TX block tuning. Direct Radtel sessions stop on iPhone background.
-Radtel APRS, GNSS Lab, audio and automatic connection handoff are future work.
+On iPhone, Radio -> Radtel connects directly over BLE, without B.B. Link or
+pairing in iPhone Settings. Stop other Radtel Bluetooth clients before
+connecting; Mac USB may stay connected. Use Auto/Link for radio controls and
+GPS reads; use a separately selected KISS endpoint for APRS. Reviewed VFO tuning
+and selected-band squelch verify fresh radio state and read back the result.
+Squelch temporarily selects the chosen VFO, then restores active band/Home.
+Saved channels are not edited. Stop does not undo applied tuning.
+
+Radtel APRS supports Mac USB or Bluetooth and direct iPhone Bluetooth KISS,
+with per-radio station/history tools, reviewed beacons and opt-in two-way
+messages. Reviewed APRS setup reads normal user firmware; full writes/port
+handoff require firmware advertising the optional command capability. Link
+and KISS stay exclusive on each endpoint. Movement-aware beaconing requires
+reviewed, bounded permission and fresh positions; iPhone sends only while
+foregrounded and never restores a transmit arm automatically.
+
+Mac GNSS Lab can read the Ferrite radio's native GPS fix over verified Link,
+including reported satellite count. Unsupported per-satellite details are
+labeled unavailable. Mac USB cable audio uses the existing Link, with explicit
+Start/Stop and WAV recording, spectrum/waterfall and independent control-band
+selection. Cable audio/recording remains Mac-only and is not relayed to iPhone.
+
+Signal Controls scrolls below gain/channel width to noise reduction, pulse
+blanking, automatic/manual audio notches, audio passband and voice presets.
+SDRplay also offers MW/FM broadcast notch, IF bandwidth and vendor DC/IQ
+corrections; supported RTL tuners offer hardware bandwidth. The selected
+receiver's tuner/LNA/IF gains and processing settings are shared with iPhone
+build 35. About Signal Controls explains custom Skywave DSP, SpeexDSP, Apple
+vDSP and hardware behavior. Reset Filters leaves receiver gain unchanged.
+Digital decoder inputs retain their required processing profiles.
 
 Current APRS Tools also include Diagnostics & Support, Reception Inspector,
 Contacts/Quick Messages, Station Watchlist Alerts, Telemetry and Bulletins.
