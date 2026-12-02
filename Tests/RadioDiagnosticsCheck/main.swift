@@ -65,6 +65,23 @@ import Foundation
         s.connection = .sdrplay
         check(state(result(s), "runtime") == .passed, "Runtime presence is distinct from service compatibility")
 
+        var nativeGPS = RadioDiagnosticSnapshot(connection: .ferriteUSB)
+        nativeGPS.detected = true; nativeGPS.running = true; nativeGPS.connected = true; nativeGPS.activity = .gps
+        nativeGPS.ferrite = .init(firmware: "v0.9.8", identityVerified: true, stateAt: now)
+        nativeGPS.gpsRecords = 3; nativeGPS.fixAt = now.addingTimeInterval(-2)
+        check(state(result(nativeGPS, .gps), "gps") == .passed, "Native binary GPS fix is recognized")
+        check(state(result(nativeGPS, .gps), "gps-details") == .unavailable, "Unsupported satellite/UTC fields are not invented")
+        nativeGPS.fixAt = now.addingTimeInterval(-31)
+        check(state(result(nativeGPS, .gps), "gps") == .waiting, "Stale native GPS is not current")
+        nativeGPS.fixAt = now.addingTimeInterval(1)
+        check(state(result(nativeGPS, .gps), "gps") == .waiting, "Future native GPS is not current")
+        nativeGPS.fixAt = nil; nativeGPS.connection = .ferriteBluetooth
+        let waitingGPS = result(nativeGPS, .gps)
+        check(waitingGPS.text().contains("3 binary GPS records") && !waitingGPS.text().contains("3 NMEA"), "Binary GPS records are not labeled NMEA sentences")
+        check(state(waitingGPS, "gps") == .waiting, "Bluetooth Link without a fix is waiting, not unsupported")
+        nativeGPS.activity = .packets
+        check(state(result(nativeGPS, .gps), "gps") == .unavailable, "KISS cannot provide Link GPS on the same endpoint")
+
         let events = RadioDiagnosticEvents()
         for _ in 0..<150 { events.record(.connectRequested, for: .bbLink, at: now) }
         check(events.events.count == 120 && events.recent(for: .bbLink).count == 40, "Event memory and per-report size are bounded")

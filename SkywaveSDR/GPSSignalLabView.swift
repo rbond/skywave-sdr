@@ -11,9 +11,11 @@ struct GPSSignalLabView: View {
     @ObservedObject var session: RadioSession
     @ObservedObject private var kenwoodUse = KenwoodUseMonitor.shared
     @StateObject private var receiver = GPSSignalReceiver()
+    @ObservedObject private var ferrite: FerriteRadioHub
     @AppStorage("GPSSignalPocketSDRPath") private var decoderPath = ""
     @State private var receiverSetup = false
     @State private var constellationInfoExpanded = false
+    @State private var unsupportedNavigationExpanded = false
     @State private var gain = 30.0
     @AppStorage("gnssSDRplayGains") private var savedSDRplayGains = Data()
     @State private var fileSampleRate = 2.4
@@ -24,16 +26,33 @@ struct GPSSignalLabView: View {
     @AppStorage("gnssKenwoodPortID") private var kenwoodPortID = ""
     @State private var kenwoodPorts: [SerialPacketPort] = []
     @AppStorage("gnssKenwoodBluetoothID") private var kenwoodBluetoothID = ""
+    @AppStorage("gnssRadtelUSBEndpointID") private var radtelUSBEndpointID = ""
+    @AppStorage("gnssRadtelBluetoothEndpointID") private var radtelBluetoothEndpointID = ""
     private var usesBluetooth: Bool { liveSource == .kenwoodBluetooth }
     private var usesKenwood: Bool { liveSource.isKenwood }
+    private var usesRadtel: Bool { liveSource.isRadtel }
+    private var usesRadio: Bool { liveSource.isRadio }
+    private var radtelKind: RadioEndpointKind { liveSource == .radtelBluetooth ? .bluetoothLE : .usbSerial }
+    private var radtelEndpoints: [RadioEndpoint] {
+        ferrite.radios.filter(\.hasFerriteHardwareIdentity).flatMap(\.endpoints)
+            .filter { $0.kind == radtelKind }.sorted { $0.id < $1.id }
+    }
+    private var radtelSelection: Binding<String> {
+        Binding(get: { liveSource == .radtelBluetooth ? radtelBluetoothEndpointID : radtelUSBEndpointID },
+                set: { if liveSource == .radtelBluetooth { radtelBluetoothEndpointID = $0 } else { radtelUSBEndpointID = $0 } })
+    }
+    private var radtelEndpoint: RadioEndpoint? { radtelEndpoints.first { $0.id == radtelSelection.wrappedValue } }
+    private var radtelBlocker: String? { receiver.radtelGPS.blocker(for: radtelEndpoint) }
     private var bluetoothDevice: BBLinkDevice? { receiver.bluetoothGPS.devices.first { $0.id.uuidString == kenwoodBluetoothID } }
     private var kenwoodBlocker: String? {
-        usesBluetooth ? receiver.bluetoothGPS.startBlocker : kenwoodUse.startBlocker(for: kenwoodPortID)
+        usesBluetooth ? receiver.bluetoothGPS.blocker(for: bluetoothDevice?.id) : kenwoodUse.startBlocker(for: kenwoodPortID)
     }
 
     init(session: RadioSession, receiver: GPSSignalReceiver? = nil) {
         self.session = session
-        _receiver = StateObject(wrappedValue: receiver ?? GPSSignalReceiver())
+        let input = receiver ?? GPSSignalReceiver()
+        _receiver = StateObject(wrappedValue: input)
+        _ferrite = ObservedObject(wrappedValue: input.radtelGPS.hub)
     }
 
     private var executable: URL? { GPSSignalPocketSDR.executable(preferredPath: decoderPath) }
@@ -74,15 +93,16 @@ struct GPSSignalLabView: View {
                     Picker("Source", selection: Binding(get: { liveSource }, set: { source in
                         liveSource = source
                         selected = nil
-                        receiver.select(source.isKenwood ? .gps : constellation)
+                        receiver.select(source.isRadio ? .gps : constellation)
                         if source == .kenwoodBluetooth { refreshKenwoodBluetooth() }
+                        if source.isRadtel { refreshRadtelSelection() }
                     })) {
                         ForEach(GNSSLiveSource.allCases) { Text($0.rawValue).tag($0) }
                     }
                     .fixedSize().disabled(receiver.busy)
                     Spacer()
                 }
-                if !usesKenwood {
+                if !usesRadio {
                     HStack(spacing: 14) {
                         ServiceReceiverPicker(session: session, choice: $receiverChoice,
                                               assigned: session.externalReceiver(for: "GNSS Lab"),
@@ -100,9 +120,10 @@ struct GPSSignalLabView: View {
                     kenwoodControls
                     if !receiver.busy, let blocker = kenwoodBlocker { Text(blocker).font(.callout).foregroundStyle(.orange) }
                 }
+                if usesRadtel { radtelControls }
                 status
-                if !usesKenwood, usesSDRplay { sdrplayGainControls }
-                if !usesKenwood { setup }
+                if !usesRadio, usesSDRplay { sdrplayGainControls }
+                if !usesRadio { setup }
                 DisclosureGroup(isExpanded: $constellationInfoExpanded) {
                     GNSSConstellationInfoView(constellation: constellation)
                         .padding(.top, 9)
@@ -121,13 +142,15 @@ struct GPSSignalLabView: View {
                     }
                     .frame(minWidth: 350, maxWidth: .infinity)
                 }
-                if !usesKenwood, constellation == .gps { GPSNavigationView(data: receiver.navigation) }
+                if !usesRadio, constellation == .gps { GPSNavigationView(data: receiver.navigation) }
+                if usesRadtel { radtelNavigationPanel }
                 positionMap
                 if usesKenwood {
                     Text("Kenwood reports GPS fixes and NMEA satellite data. RF spectrum, Doppler and broadcast navigation subframes require an SDR source.")
                         .font(.callout).foregroundStyle(.secondary)
                 } else { spectrumPanel }
             }
+            .frame(idealWidth: usesRadtel ? 774 : nil, maxWidth: .infinity, alignment: .leading)
             .padding(18)
         }
         .frame(minWidth: 810, minHeight: 620)
@@ -135,12 +158,14 @@ struct GPSSignalLabView: View {
             antenna = session.selectedAntenna == .highZ ? .a : session.selectedAntenna
             refreshKenwoodPorts()
             if usesBluetooth { refreshKenwoodBluetooth() }
-            if usesKenwood { receiver.select(.gps) }
+            if usesRadio { receiver.select(.gps) }
+            if usesRadtel { refreshRadtelSelection() }
         }
         .onChange(of: antenna) { _, input in
             if usesSDRplay && input != .b { biasT = false }
         }
         .onChange(of: selectedReceiver?.identity) { _, _ in biasT = false }
+        .onChange(of: ferrite.revision) { _, _ in if usesRadtel, !receiver.busy { refreshRadtelSelection() } }
         .onChange(of: constellation) { _, mode in
             selected = nil
             let preferSDRplay = mode == .glonass || usesSDRplay
@@ -159,18 +184,22 @@ struct GPSSignalLabView: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Label("GNSS Lab", systemImage: "location.circle.fill").font(.title2.bold())
-                Text(usesKenwood ? "GPS positions and satellite reports from the TH-D74" : "\(constellation.rawValue) \(constellation.signalName) · \(constellation.centerLabel)")
+                Text(usesRadtel ? "Native GPS position from Radtel / Ferrite Link" : usesKenwood ? "GPS positions and satellite reports from the TH-D74" : "\(constellation.rawValue) \(constellation.signalName) · \(constellation.centerLabel)")
                     .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
             }
             Spacer()
             Button("Diagnostics & Support…", systemImage: "stethoscope") {
                 let input = receiver
-                let connection: DiagnosticConnection = usesBluetooth ? .kenwoodBluetooth : usesKenwood ? .kenwoodUSB : usesSDRplay ? .sdrplay : .rtlSDR
-                MacDiagnosticsContext.shared.gpsSnapshot = { [weak input] in input?.diagnosticSnapshot(fallback: connection) }
+                let connection: DiagnosticConnection = usesRadtel ? (radtelKind == .bluetoothLE ? .ferriteBluetooth : .ferriteUSB) : usesBluetooth ? .kenwoodBluetooth : usesKenwood ? .kenwoodUSB : usesSDRplay ? .sdrplay : .rtlSDR
+                let endpoint = radtelEndpoint
+                MacDiagnosticsContext.shared.gpsSnapshot = { [weak input] in
+                    if usesRadtel, let input, let endpoint { return input.radtelGPS.hub.diagnosticSnapshot(endpoint) }
+                    return input?.diagnosticSnapshot(fallback: connection)
+                }
                 MacDiagnosticsContext.shared.selectTarget("gnss-current")
                 openWindow(id: "radio-diagnostics")
             }.labelStyle(.iconOnly).help("Diagnostics & Support")
-            if !usesKenwood {
+            if !usesRadio {
                 Picker("Constellation", selection: Binding(get: { constellation }, set: { receiver.select($0) })) {
                 ForEach(GNSSConstellation.allCases) { system in Text(system.rawValue).tag(system) }
             }
@@ -186,6 +215,10 @@ struct GPSSignalLabView: View {
             Button(receiver.busy ? "Stop" : "Start Listening",
                    systemImage: receiver.busy ? "stop.fill" : "dot.radiowaves.left.and.right") {
                 if receiver.busy { receiver.stop() }
+                else if usesRadtel, let endpoint = radtelEndpoint {
+                    selected = nil
+                    receiver.startRadtel(endpoint)
+                }
                 else if usesKenwood {
                     selected = nil
                     if usesBluetooth, let bluetoothDevice { receiver.startKenwoodBluetooth(bluetoothDevice.id) }
@@ -203,8 +236,51 @@ struct GPSSignalLabView: View {
                 }
             }
             .buttonStyle(.borderedProminent)
-            .disabled(!receiver.busy && (usesKenwood ? (kenwoodBlocker != nil || (usesBluetooth ? bluetoothDevice == nil : !kenwoodPorts.contains(where: { $0.id == kenwoodPortID }))) : executable == nil || device == nil))
+            .disabled(!receiver.busy && (usesRadtel ? radtelBlocker != nil : usesKenwood ? (kenwoodBlocker != nil || (usesBluetooth ? bluetoothDevice == nil : !kenwoodPorts.contains(where: { $0.id == kenwoodPortID }))) : executable == nil || device == nil))
         }
+    }
+
+    private var radtelControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Picker("\(radtelKind == .usbSerial ? "USB" : "Bluetooth") radio", selection: radtelSelection) {
+                    Text("Select Radtel").tag("")
+                    ForEach(radtelEndpoints) { endpoint in
+                        let radio = ferrite.radio(for: endpoint.id)
+                        Text("\(radio?.name ?? "Radtel") · \(radio?.hardwareIdentity.suffix(6).uppercased() ?? "")").tag(endpoint.id)
+                    }
+                }.disabled(receiver.busy)
+                Button("Open Receiver Setup") { openWindow(id: "receiver-setup") }
+            }
+            Text(radtelKind == .usbSerial
+                 ? "In Receiver Setup, open the Radtel USB Link. On the handheld select Cable Port → Link, and keep KISS off this cable. Bluetooth KISS may remain active on the other endpoint."
+                 : "In Receiver Setup, scan and open the Radtel Bluetooth Link, completing its PIN if requested. Keep KISS off Bluetooth. USB KISS may remain active on the cable.")
+                .font(.caption).foregroundStyle(.secondary)
+            Text("Start Listening reads the shared Link every five seconds. Stop ends GPS observation and leaves that Link and the other transport's APRS session running. GPS and port settings stay under your control on the handheld.")
+                .font(.caption).foregroundStyle(.secondary)
+            if !receiver.busy, let blocker = radtelBlocker { Text(blocker).font(.callout).foregroundStyle(.orange) }
+        }
+    }
+
+    private func refreshRadtelSelection() {
+        if !radtelEndpoints.contains(where: { $0.id == radtelSelection.wrappedValue }) {
+            radtelSelection.wrappedValue = radtelEndpoints.first?.id ?? ""
+        }
+    }
+
+    private var radtelNavigationPanel: some View {
+        DisclosureGroup(isExpanded: $unsupportedNavigationExpanded) {
+            Text("Almanac, ephemeris and raw navigation subframes are not provided by Ferrite. Use an SDR source to decode broadcast navigation data.")
+                .font(.callout).foregroundStyle(.secondary).padding(.top, 9)
+        } label: {
+            HStack {
+                Label("Navigation Data", systemImage: "waveform.path").font(.headline)
+                Spacer()
+                Text("Not provided by Ferrite").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(12)
+        .background(.quaternary.opacity(0.17), in: RoundedRectangle(cornerRadius: 9))
     }
 
     private var kenwoodControls: some View {
@@ -276,14 +352,15 @@ struct GPSSignalLabView: View {
                 Image(systemName: receiver.problem ? "exclamationmark.circle" : "antenna.radiowaves.left.and.right")
                     .foregroundStyle(receiver.problem ? Color.orange : Color.secondary)
             }
-            Text(usesKenwood && receiver.source == nil ? (usesBluetooth ? "Ready to read GPS from the paired TH-D74 over Bluetooth." : "Ready to read GPS from the selected TH-D74 USB port.")
+            Text(usesRadtel && receiver.source == nil ? "Ready to read native Radtel GPS through the selected Link."
+                 : usesKenwood && receiver.source == nil ? (usesBluetooth ? "Ready to read GPS from the paired TH-D74 over Bluetooth." : "Ready to read GPS from the selected TH-D74 USB port.")
                  : constellation == .glonass && device == nil && receiver.source == nil && !receiver.problem
                  ? "Connect an SDRplay receiver for the full GLONASS L1 band, or open an I/Q recording."
                  : receiver.status)
                 .foregroundStyle(receiver.problem ? Color.orange : Color.secondary)
             Spacer()
             if let source = receiver.source {
-                Text(source.rawValue)
+                Text(receiver.busy ? source.rawValue : source.rawValue.replacingOccurrences(of: " · Live", with: " · Stopped"))
                     .font(.caption.weight(.semibold)).padding(.horizontal, 7).padding(.vertical, 3)
                     .background(.quaternary, in: Capsule())
             }
@@ -292,7 +369,9 @@ struct GPSSignalLabView: View {
     }
 
     @ViewBuilder private var utcReadout: some View {
-        if let clock = receiver.utcClock {
+        if usesRadtel {
+            utcRow(nil, detail: "Not provided by Ferrite · receiver UTC")
+        } else if let clock = receiver.utcClock {
             TimelineView(.periodic(from: .now, by: 0.25)) { _ in
                 let now = ContinuousClock.now
                 let macTime = Date.now
@@ -325,7 +404,7 @@ struct GPSSignalLabView: View {
 
     private func utcRow(_ time: String?, detail: String, macOffset: TimeInterval? = nil) -> some View {
         HStack(spacing: 14) {
-            Label(usesKenwood ? "Receiver UTC" : "Satellite UTC", systemImage: "clock").font(.headline)
+            Label(usesRadio ? "Receiver UTC" : "Satellite UTC", systemImage: "clock").font(.headline)
             Text(time ?? "—").font(.title2.monospacedDigit().bold()).textSelection(.enabled)
             if let macOffset {
                 let milliseconds = Int((macOffset * 1_000).rounded())
@@ -394,10 +473,17 @@ struct GPSSignalLabView: View {
     private var skyPanel: some View {
         VStack(alignment: .leading, spacing: 8) {
             Label("Satellite Sky Plot", systemImage: "scope").font(.headline)
-            GPSSignalSkyPlot(satellites: receiver.satellites, selected: selected)
-                .frame(minHeight: 300, idealHeight: 356)
-                .accessibilityLabel("Polar chart of satellite azimuth and elevation")
-            Text(receiver.satellites.contains(where: { $0.azimuth != nil })
+            if usesRadtel {
+                ContentUnavailableView("Not provided by Ferrite", systemImage: "scope",
+                                       description: Text("Individual satellite azimuth and elevation are unavailable through this Link reader."))
+                    .frame(minHeight: 300, idealHeight: 356)
+            } else {
+                GPSSignalSkyPlot(satellites: receiver.satellites, selected: selected)
+                    .frame(minHeight: 300, idealHeight: 356)
+                    .accessibilityLabel("Polar chart of satellite azimuth and elevation")
+            }
+            Text(usesRadtel ? "The radio's satellite count cannot supply sky positions."
+                 : receiver.satellites.contains(where: { $0.azimuth != nil })
                  ? "The center is directly overhead. Orange satellites are used in the fix."
                  : usesKenwood ? "Sky positions appear when the radio reports satellite angles in GSV sentences." : "Satellite positions appear when the decoder can calculate their angles.")
                 .font(.caption).foregroundStyle(.secondary)
@@ -415,13 +501,23 @@ struct GPSSignalLabView: View {
                     if let altitude = fix.altitude { Text("\(altitude, format: .number.precision(.fractionLength(1))) m elevation") }
                     if let hdop = fix.hdop { Text("HDOP \(hdop, format: .number.precision(.fractionLength(1)))") }
                     if usesKenwood && fix.satellitesUsed == 0 { Text("Used count not reported") }
-                    else { Text("\(fix.satellitesUsed) used") }
+                    else if !usesRadtel { Text("\(fix.satellitesUsed) used") }
                 }
                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 if !fix.utc.isEmpty { Text(fix.utc).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                if usesRadtel, let position = receiver.radtelGPS.fix {
+                    TimelineView(.periodic(from: .now, by: 1)) { _ in
+                        Text(position.summary(at: .now))
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                }
             } else {
                 Text("No position fix yet").font(.title3)
-                Text("A fix needs usable timing and navigation data from at least four satellites.")
+                Text(usesRadtel ? "Enable GPS on the handheld and wait for a fresh native 2D or 3D fix. Fixed and phone-supplied positions are excluded." : "A fix needs usable timing and navigation data from at least four satellites.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if usesRadtel {
+                Text("Altitude, accuracy, HDOP and used-satellite count: Not provided by Ferrite")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -478,7 +574,15 @@ struct GPSSignalLabView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            if let spectrum = receiver.spectrum, let bins = spectrum.rows.first {
+            if usesRadtel {
+                ContentUnavailableView("Not provided by Ferrite", systemImage: "waveform",
+                                       description: Text("Raw I/Q and RF spectrum samples are unavailable through this Link reader."))
+                    .frame(height: 135)
+                Label("Waterfall", systemImage: "chart.bar.xaxis")
+                    .font(.caption).foregroundStyle(.secondary)
+                Text("Not provided by Ferrite").font(.callout).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 100)
+            } else if let spectrum = receiver.spectrum, let bins = spectrum.rows.first {
                 SpectrumView(bins: bins, tuningPosition: 0.5)
                     .frame(height: 135)
                     .accessibilityLabel("Signal spectrum")
@@ -502,7 +606,8 @@ struct GPSSignalLabView: View {
                      : "Waiting for I/Q samples from the receiver.")
                     .font(.callout).foregroundStyle(.secondary).padding(.vertical, 6)
             }
-            Text("These plots show interference and changes in the noise floor. Check satellite strength in dB-Hz above.")
+            Text(usesRadtel ? "Select an SDR source for RF spectrum and waterfall samples."
+                 : "These plots show interference and changes in the noise floor. Check satellite strength in dB-Hz above.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -515,9 +620,24 @@ struct GPSSignalLabView: View {
             HStack {
                 Label("\(constellation.rawValue) Satellites", systemImage: "satellite").font(.headline)
                 Spacer()
-                Text("\(receiver.satellites.count) detected").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                if usesRadtel {
+                    Text(receiver.radtelGPS.observation.map { "\($0.satellites) reported by radio" } ?? "Count not read")
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                } else {
+                    Text("\(receiver.satellites.count) detected").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
             }
-            if receiver.satellites.isEmpty {
+            if usesRadtel {
+                ContentUnavailableView("Not provided by Ferrite", systemImage: "satellite",
+                                       description: Text("Individual satellite IDs, signal strengths and used markers are unavailable through this Link reader."))
+                    .frame(height: 205)
+                if let observation = receiver.radtelGPS.observation {
+                    Text("Last read · \(observation.detail)")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Text("\(receiver.radtelGPS.readCount) GPS records read")
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            } else if receiver.satellites.isEmpty {
                 ContentUnavailableView("No Satellites Yet", systemImage: "dot.radiowaves.left.and.right",
                                        description: Text("Start listening or load the example."))
                     .frame(height: 205)

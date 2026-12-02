@@ -5,14 +5,16 @@ import Foundation
 /// APRS has its own ActivityKit type; the Radio audio activity is independent.
 /// Bluetooth reception never depends on ActivityKit authorization or visibility.
 @MainActor final class RemoteAPRSLiveActivity: ObservableObject {
-    static let shared = RemoteAPRSLiveActivity(session: .shared)
+    static let shared = RemoteAPRSLiveActivity(session: .shared, radtel: .shared)
     @Published private(set) var notice: String?
     @Published var enabled: Bool {
         didSet { preferences.set(enabled, forKey: "showAPRSLiveActivity"); refresh() }
     }
     private let session: BBLinkAPRSSession
+    private let radtel: RadtelAPRSManager?
     private let preferences: UserDefaults
     private var subscription: AnyCancellable?
+    private var radtelSubscription: AnyCancellable?
     private var activity: Activity<SkywaveAPRSActivity>?
     private var connection: UUID?
     private var desired: APRSActivityState?
@@ -24,28 +26,34 @@ import Foundation
     private var deferred: Task<Void, Never>?
     private var observer: Task<Void, Never>?
 
-    init(session: BBLinkAPRSSession, preferences: UserDefaults = .standard) {
+    init(session: BBLinkAPRSSession, preferences: UserDefaults = .standard, radtel: RadtelAPRSManager? = nil) {
         self.session = session; self.preferences = preferences
+        self.radtel = radtel
         enabled = preferences.object(forKey: "showAPRSLiveActivity") as? Bool ?? true
         // This version does not restore a BLE session after process termination.
         pendingEnds = Activity<SkywaveAPRSActivity>.activities
         subscription = session.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] in self?.refresh() }
+        radtelSubscription = radtel?.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] in self?.refresh() }
         drain()
     }
 
     func refresh() {
-        let next = enabled ? session.activitySnapshot : nil
-        if connection != session.activitySessionID || next == nil {
-            retireActivity(); connection = next == nil ? nil : session.activitySessionID
+        let radio = radtel?.activeReceivers.first(where: \.connected)
+        let useRadtel = radio != nil && (preferences.string(forKey: "remoteAPRSSource") == PhoneAPRSSource.radtel.rawValue || !session.running)
+        let next = enabled ? (useRadtel ? radio?.activitySnapshot : session.activitySnapshot) : nil
+        let id = useRadtel ? radio?.connectionID : session.activitySessionID
+        let foreground = useRadtel ? radio?.foreground == true : session.foreground
+        if connection != id || next == nil {
+            retireActivity(); connection = next == nil ? nil : id
         }
         desired = next
-        if let next, activity == nil, !dismissed, session.foreground {
+        if let next, let id, activity == nil, !dismissed, foreground {
             guard ActivityAuthorizationInfo().areActivitiesEnabled else {
                 notice = "Live Activities are disabled in iPhone Settings. APRS reception continues."
                 drain(); return
             }
             do {
-                let created = try Activity.request(attributes: SkywaveAPRSActivity(sessionID: session.activitySessionID),
+                let created = try Activity.request(attributes: SkywaveAPRSActivity(sessionID: id),
                     content: ActivityContent(state: next, staleDate: Date().addingTimeInterval(300)), pushType: nil)
                 activity = created; published = next; publishedAt = Date(); notice = nil
                 observer = Task { [weak self] in

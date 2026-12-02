@@ -4,10 +4,14 @@ import Foundation
 protocol IQReceiverBackend: Sendable {
     func discover() throws -> [RadioDevice]
     func open(device: UInt32, antenna: ReceiverAntenna) throws -> any IQReceiverConnection
+    func open(device: UInt32, antenna: ReceiverAntenna, parentLease: UUID?) throws -> any IQReceiverConnection
     func rtlDeviceIndex(for id: UInt32) throws -> UInt32
 }
 
 extension IQReceiverBackend {
+    func open(device: UInt32, antenna: ReceiverAntenna, parentLease: UUID?) throws -> any IQReceiverConnection {
+        try open(device: device, antenna: antenna)
+    }
     func rtlDeviceIndex(for id: UInt32) throws -> UInt32 {
         throw RadioError.message("This receiver does not provide an RTL-SDR device index.")
     }
@@ -49,6 +53,8 @@ protocol IQReceiverConnection: Sendable {
     var gainUpdatesDuringRead: Bool { get }
     var rtlTunerGains: [Int] { get }
     var hardwareOverload: Bool? { get }
+    var tunerBandwidthSupported: Bool { get }
+    func applyHardwareFilters(_ settings: ReceiverHardwareFilters) throws
     func configureBroadcastTV(frequency: UInt32, sampleRate: UInt32) throws
     func configureWeatherSensors(frequency: UInt32) throws
     func configureGPS(constellation: GNSSConstellation, biasT: Bool, gain: Int) throws
@@ -65,6 +71,8 @@ extension IQReceiverConnection {
     var gainUpdatesDuringRead: Bool { true }
     var rtlTunerGains: [Int] { [] }
     var hardwareOverload: Bool? { nil }
+    var tunerBandwidthSupported: Bool { false }
+    func applyHardwareFilters(_ settings: ReceiverHardwareFilters) throws {}
 
     func configureAircraft(frequency: UInt32, sampleRate: UInt32) throws -> IQSampleFormat {
         try configure(frequency: frequency, sampleRate: sampleRate)

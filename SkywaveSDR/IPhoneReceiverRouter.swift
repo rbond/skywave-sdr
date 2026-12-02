@@ -28,7 +28,7 @@ final class IPhoneReceiverRouter {
         self.session = session; self.findPorts = findPorts; self.findAudio = findAudio
         self.makeKenwood = makeKenwood ?? { KenwoodDeskModel(monitorAudio: false) }
     }
-    static func key(_ device: RadioDevice) -> String { "sdr:\(device.identity)" }
+    static func key(_ device: RadioDevice) -> String { "sdr:\(device.physicalIdentity)" }
     var defaultKey: String? { session.listeningReceiver.map(Self.key) ?? choices().first?.id }
 
     private func discover() {
@@ -74,15 +74,24 @@ final class IPhoneReceiverRouter {
             let issue = session.phoneReceiverIssue(device)
             let detail = issue ?? (session.phoneOwns(device) ? "Shared iPhone listening session"
                 : session.deskOwnsPlayback(device) || session.listeningReceiver?.id == device.id && session.radio.snapshot().running ? "Listening on Mac; shared tuning" : "Available")
-            return RemoteReceiverChoice(id: Self.key(device), name: String(device.name.prefix(80)),
+            var choice = RemoteReceiverChoice(id: Self.key(device), name: String(device.name.prefix(80)),
                 kind: device.family == .sdrplay ? "sdrplay" : "rtl", available: issue == nil, detail: String(detail.prefix(200)))
+            choice.physicalRadioID = try? device.register(in: session.registry)
+            choice.connectionID = device.connectionEndpoint.id
+            choice.capabilities = device.connectionEndpoint.capabilities?.map(\.rawValue)
+            return choice
         }
         for port in ports.prefix(8) {
             let key = "kenwood:\(port.id)"
             let issue = kenwoods[key]?.closing == true ? "Waiting for the Kenwood to restore its settings…" : kenwoods[key]?.model.busy == true ? nil : KenwoodUseMonitor.shared.startBlocker(for: port.id)
                 ?? (audio(for: port) == nil ? "Select this radio's Kenwood USB audio input in Receiver Desk on the Mac." : nil)
-            result.append(RemoteReceiverChoice(id: key, name: String(port.name.prefix(80)), kind: "kenwood",
-                available: issue == nil, detail: String((issue ?? "Kenwood selectable A/B USB audio; temporary settings restored on Stop").prefix(200))))
+            var choice = RemoteReceiverChoice(id: key, name: String(port.name.prefix(80)), kind: "kenwood",
+                available: issue == nil, detail: String((issue ?? "Kenwood selectable A/B USB audio; temporary settings restored on Stop").prefix(200)))
+            let endpoint = RadioConnectionIdentity.kenwoodPort(port.id)
+            choice.physicalRadioID = try? session.registry.registerKenwood(endpoint)
+            choice.connectionID = endpoint.id
+            choice.capabilities = [RadioCapability.control, .receiveAudio].map(\.rawValue)
+            result.append(choice)
             if includeDStar {
                 let dataKey = "dstar:\(port.id)"
                 let model = dstarModel(dataKey)
@@ -103,8 +112,73 @@ final class IPhoneReceiverRouter {
     func sdr(_ key: String?) -> (any ScanRadio)? {
         guard let device = device(key) else { return nil }
         return session.phoneSession(for: device)?.radio ?? session.deskSession(for: device)?.radio
-            ?? (session.listeningReceiver?.identity == device.identity ? session.radio : nil)
+            ?? (session.listeningReceiver?.physicalIdentity == device.physicalIdentity ? session.radio : nil)
     }
+    func signalControls(_ key: String?) -> RemoteSignalControls? {
+        guard let device = device(key) else { return nil }
+        let tuning = settings(key)
+        guard let mode = ReceiverMode(rawValue: tuning.mode) else { return nil }
+        let state = snapshot(key)
+        let rsp = device.family == .sdrplay
+        let antenna = state.receiverAntenna ?? session.phoneSession(for: device)?.antenna ?? session.deskSession(for: device)?.antenna ?? session.selectedAntenna
+        let maximumLNA = ReceiverGainSettings.rspMaximumLNA(at: tuning.frequency + mode.tunerOffset, antenna: antenna)
+        var gain = session.gainSettings(for: device)
+        if rsp { gain.rspLNA = gain.rspLNA.map { min(maximumLNA, $0) } }
+        let tunerGains = state.deskGainDevice == device.id ? state.rtlTunerGains : []
+        return RemoteSignalControls(receiverID: Self.key(device), mode: mode.rawValue, frequency: tuning.frequency,
+            settings: session.signalSettings(for: device), channelBandwidth: session.deskBandwidth(for: mode),
+            channelMinimum: mode.deskFilterRange?.lowerBound, channelMaximum: mode.deskFilterRange?.upperBound,
+            channelDefault: mode.defaultDeskBandwidth(at: tuning.frequency), hardwareBandwidths: mode.hardwareBandwidths(sdrplay: rsp),
+            hardwareBandwidthSupported: rsp || state.running && state.tunerBandwidthSupported,
+            sdrplay: rsp, highZ: antenna == .highZ, voice: mode.supportsVoiceCleanup,
+            blankerSupported: mode.supportsListeningFilters, error: state.filterError,
+            gain: RemoteReceiverGain(settings: gain, maximumLNA: maximumLNA, rtlTunerGains: tunerGains,
+                error: state.gainError, overload: state.running ? state.rfOverload : nil))
+    }
+
+    func setSignalControls(_ request: RemoteSignalControls, key: String?) throws {
+        guard request.valid, request.receiverID == key, let device = device(key),
+              let current = signalControls(key), request.mode == current.mode, request.frequency == current.frequency,
+              let mode = ReceiverMode(rawValue: current.mode) else {
+            throw RadioError.message("Signal controls changed receiver or tuning. Read the current controls and try again.")
+        }
+        if let issue = issue(key) { throw RadioError.message(issue) }
+        guard mode.supportsListeningFilters || (request.settings == current.settings && request.channelBandwidth == current.channelBandwidth) else {
+            throw RadioError.message("This decoder mode keeps its required filters. Gain remains adjustable.")
+        }
+        guard request.channelBandwidth.map({ mode.deskFilterRange?.contains($0) == true }) ?? true else {
+            throw RadioError.message("Choose a supported channel filter width.")
+        }
+        // Metadata supplied by a phone is never used as hardware capability evidence.
+        if request.settings.hardware.bandwidth != current.settings.hardware.bandwidth {
+            guard request.settings.hardware.bandwidth == 0
+                  || current.hardwareBandwidthSupported && current.hardwareBandwidths.contains(request.settings.hardware.bandwidth) else {
+                throw RadioError.message("This receiver or mode does not support the requested hardware bandwidth.")
+            }
+        }
+        var changedGain: ReceiverGainSettings?
+        if let requested = request.gain?.settings, let supported = current.gain, requested != supported.settings {
+            var gain = session.gainSettings(for: device)
+            if device.family == .sdrplay {
+                guard requested.rspLNA.map({ (0...supported.maximumLNA).contains($0) }) ?? true else {
+                    throw RadioError.message("Choose an LNA state supported by this frequency and antenna input.")
+                }
+                gain.rspLNA = requested.rspLNA
+                gain.rspAutomaticIF = requested.rspAutomaticIF
+                gain.rspIFReduction = requested.rspIFReduction
+            } else {
+                guard requested.rtlManualGain.map({ supported.rtlTunerGains.contains($0) }) ?? true else {
+                    throw RadioError.message("Start reception and choose a gain step reported by this RTL-SDR tuner.")
+                }
+                gain.rtlManualGain = requested.rtlManualGain
+            }
+            changedGain = gain
+        }
+        if let gain = changedGain { session.setGainSettings(gain, for: device) }
+        if request.settings != current.settings { session.setSignalSettings(request.settings, for: device) }
+        if request.channelBandwidth != current.channelBandwidth { session.setRemoteChannelBandwidth(request.channelBandwidth, for: mode) }
+    }
+
     func snapshot(_ key: String?) -> RadioSnapshot {
         if isDStar(key) {
             let model = dstarModel(key)

@@ -19,13 +19,22 @@ struct RemoteRootView: View {
             }
                 .id(passAlerts.route?.event)
                 .tabItem { Label("Satellites", image: "SatelliteIcon") }.tag(5)
-            screen("Radio") { RemoteRadioView(client: client) }
+            screen("Radio") {
+                RemoteRadioView(client: client)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            NavigationLink("Radtel") {
+                                RadtelPhoneRadioSetupView()
+                            }
+                        }
+                    }
+            }
                 .tabItem { Label("Radio", systemImage: "antenna.radiowaves.left.and.right") }.tag(1)
             screen("Spectrum") { RemoteSpectrumView(client: client) }
                 .tabItem { Label("Spectrum", systemImage: "waveform.path") }.tag(2)
             screen("Digital") { RemoteDigitalView(client: client) }
                 .tabItem { Label("Digital", systemImage: "waveform.path.ecg") }.tag(4)
-            screen("Kenwood APRS") { RemoteAPRSView(client: client) }
+            screen("APRS") { RemoteAPRSView(client: client) }
                 .tabItem { Label("APRS", systemImage: "map") }.tag(3)
         }
         .tint(.cyan)
@@ -34,6 +43,7 @@ struct RemoteRootView: View {
                 tab = 1; showingConnection = false
             } else if url.scheme == "skywave-remote", url.host == "aprs" {
                 UserDefaults.standard.set(true, forKey: "remoteAPRSDirect")
+                UserDefaults.standard.set(RadtelAPRSManager.shared.activeReceivers.isEmpty ? PhoneAPRSSource.bbLink.rawValue : PhoneAPRSSource.radtel.rawValue, forKey: "remoteAPRSSource")
                 tab = 3; showingConnection = false; pairingMac = nil
             } else if let destination = SatelliteWidgetLink.parse(url) {
                 tab = 5; showingConnection = false; pairingMac = nil
@@ -47,10 +57,10 @@ struct RemoteRootView: View {
             if route != nil { tab = 5; showingConnection = false; pairingMac = nil }
         }
         .onChange(of: aprsRoute.event) { _, event in
-            if event != nil { UserDefaults.standard.set(true, forKey: "remoteAPRSDirect"); tab = 3; showingConnection = false; pairingMac = nil }
+            if event != nil { routeAPRS(); tab = 3; showingConnection = false; pairingMac = nil }
         }
         .onAppear {
-            if aprsRoute.event != nil { UserDefaults.standard.set(true, forKey: "remoteAPRSDirect"); tab = 3 }
+            if aprsRoute.event != nil { routeAPRS(); tab = 3 }
             else if passAlerts.route != nil { tab = 5 }
         }
         .onChange(of: showingConnection) { _, showing in if showing { client.activate() } }
@@ -69,6 +79,11 @@ struct RemoteRootView: View {
         } message: { Text(client.problem ?? "") }
     }
 
+    private func routeAPRS() {
+        UserDefaults.standard.set(true, forKey: "remoteAPRSDirect")
+        UserDefaults.standard.set(aprsRoute.origin == .radtel ? PhoneAPRSSource.radtel.rawValue : PhoneAPRSSource.bbLink.rawValue, forKey: "remoteAPRSSource")
+        if aprsRoute.origin == .radtel, let id = aprsRoute.radioID { UserDefaults.standard.set(id.uuidString, forKey: "radtelAPRSRadioID") }
+    }
     private func screen<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         NavigationStack {
             content().navigationTitle(title)
@@ -143,7 +158,7 @@ struct RemoteRootView: View {
                 }
             }
             Section {
-                Text("Satellite planning, saved passes and direct B.B. Link APRS work without a Mac. Choose B.B. Link in APRS to connect to your paired Kenwood. Connect to the Mac for satellite downloads, receiver controls and live audio. Mac audio and direct APRS reception continue while locked or using another app. APRS beacon transmission requires the foreground.")
+                Text("Satellite planning, saved passes and direct APRS work without a Mac. Choose B.B. Link for Kenwood or Radtel for direct Bluetooth in the APRS tab. Connect to the Mac for satellite downloads, receiver controls and live audio. Direct APRS can receive while locked or using another app; Radtel transmit access resets when leaving the foreground.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }
@@ -230,6 +245,12 @@ private struct RemoteRadioView: View {
                         }.buttonStyle(.bordered)
                         if let inputProblem { Text(inputProblem).foregroundStyle(.red).font(.footnote) }
                       }.disabled(!radio.canControl)
+                    }
+                    if client.signalControlsSupported, let controls = radio.signalControls {
+                        Section("Signal Controls") {
+                            RemoteSignalControlsView(client: client, controls: controls)
+                                .disabled(!radio.canControl)
+                        }
                     }
                     Section("Listen on iPhone") {
                         Toggle("Live Audio", isOn: Binding(get: { client.listening }, set: client.setListening))

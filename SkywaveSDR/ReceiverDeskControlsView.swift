@@ -17,28 +17,89 @@ struct ReceiverDeskControlsView: View {
     let frequency: UInt32
     let docked: Bool
 
+    @State private var showingHelp = false
+
     var body: some View {
         ScrollView {
-            Group {
-                if docked {
-                    HStack(alignment: .top, spacing: 20) {
-                        receiverControls
-                        channelControls
-                    }
-                } else {
-                    VStack(alignment: .leading, spacing: 12) {
-                        receiverControls
-                        Divider()
-                        channelControls
+            VStack(alignment: .leading, spacing: 14) {
+                Group {
+                    if docked {
+                        HStack(alignment: .top, spacing: 20) { receiverControls; channelControls }
+                    } else {
+                        VStack(alignment: .leading, spacing: 12) { receiverControls; Divider(); channelControls }
                     }
                 }
+                .disabled(session.listeningBusy)
+                Divider()
+                ListeningFilterControls(settings: signalBinding(\.audio), voice: mode.supportsVoiceCleanup,
+                    blankerSupported: mode.supportsListeningFilters)
+                    .disabled(session.listeningBusy || !mode.supportsListeningFilters)
+                if !mode.supportsListeningFilters {
+                    Text("This decoder mode keeps its required filters. Select an analog listening mode for noise cleanup.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Divider()
+                hardwareControls.disabled(session.listeningBusy || !mode.supportsListeningFilters)
+                if let error = state.filterError {
+                    Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+                }
+                Divider()
+                Button("Reset Filters") {
+                    session.setDeskSignalSettings(ReceiverSignalSettings())
+                    session.setDeskBandwidth(nil, for: mode)
+                }.disabled(session.listeningBusy)
+                Button { showingHelp = true } label: {
+                    Label("About Signal Controls", systemImage: "questionmark.circle")
+                        .foregroundStyle(.tint)
+                }.buttonStyle(.plain)
             }
             .padding(12)
         }
+        .scrollIndicators(.visible)
         .font(.callout)
         .background(.quaternary.opacity(0.28), in: RoundedRectangle(cornerRadius: 8))
-        .disabled(session.listeningBusy)
         .accessibilityLabel("Signal Controls")
+        .sheet(isPresented: $showingHelp) { SignalControlsHelpView() }
+    }
+
+    private var hardwareControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Receiver Filters").font(.headline)
+            if let receiver = session.listeningReceiver {
+                let rsp = receiver.family == .sdrplay
+                let choices = mode.hardwareBandwidths(sdrplay: rsp)
+                let selected = session.deskSignalSettings.hardware.bandwidth
+                if rsp {
+                    Toggle("MW/FM broadcast notch", isOn: signalBinding(\.hardware.broadcastNotch))
+                    let bypass = session.selectedAntenna == .highZ || (500_000...1_800_000).contains(frequency) || (80_000_000...110_000_000).contains(frequency)
+                    Text(bypass ? "Broadcast notch is bypassed on this input or frequency." : "Hardware rejection of strong broadcast signals on antenna A/B.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Picker(rsp ? "Hardware IF width" : "Tuner bandwidth", selection: signalBinding(\.hardware.bandwidth)) {
+                    Text("Automatic").tag(0)
+                    ForEach(choices, id: \.self) { Text(Self.kilohertz($0)).tag($0) }
+                    if selected != 0 && !choices.contains(selected) { Text("\(Self.kilohertz(selected)) (bypassed)").tag(selected) }
+                }
+                .disabled(!rsp && (!state.running || !state.tunerBandwidthSupported))
+                Text(rsp ? "RF preselection follows tuning automatically." : "Start reception to identify tuner support. The driver selects the nearest supported width.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if rsp {
+                    Text("SDRplay API Corrections").font(.subheadline.weight(.semibold))
+                    Toggle("DC-offset correction", isOn: signalBinding(\.hardware.dcCorrection))
+                    Toggle("I/Q balance correction", isOn: signalBinding(\.hardware.iqCorrection))
+                    Text("Vendor software corrections; normally leave both enabled.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func signalBinding<Value>(_ keyPath: WritableKeyPath<ReceiverSignalSettings, Value>) -> Binding<Value> {
+        Binding(get: { session.deskSignalSettings[keyPath: keyPath] }, set: { value in
+            var settings = session.deskSignalSettings
+            settings[keyPath: keyPath] = value
+            session.setDeskSignalSettings(settings)
+        })
     }
 
     private var receiverControls: some View {

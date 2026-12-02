@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 import Combine
 import Foundation
 
@@ -20,6 +24,7 @@ import Foundation
     let origin: APRSMessageOrigin
     let watchlist: APRSWatchlist
     var onClearHistory: (() -> Void)?
+    var localCallsign: (() -> String)?
     private let preferences: UserDefaults
     private let prefix: String
     private let now: () -> Date
@@ -34,12 +39,12 @@ import Foundation
          observesLifecycle: Bool = true, now: @escaping () -> Date = Date.init,
          notify: @escaping (APRSMessageRecord, APRSMessageOrigin) -> Void = { APRSMessageNotifications.post($0, origin: $1) },
          requestNotifications: @escaping () async -> Bool = { await APRSMessageNotifications.requestPermission() },
-         watchlist: APRSWatchlist? = nil) {
+         watchlist: APRSWatchlist? = nil, storageNamespace: String? = nil) {
         precondition(origin != .bluetooth)
         self.origin = origin; self.inbox = inbox; self.preferences = preferences; self.now = now
         self.watchlist = watchlist ?? APRSWatchlist(preferences: preferences, now: now)
         self.notify = notify; self.requestNotifications = requestNotifications
-        prefix = "localAPRS.\(origin.rawValue)."
+        prefix = "localAPRS.\(storageNamespace ?? origin.rawValue)."
         favorites = Set((preferences.stringArray(forKey: prefix + "favorites") ?? []).prefix(500))
         messageNotifications = preferences.bool(forKey: prefix + "messageNotifications")
         if let data = preferences.data(forKey: prefix + "history") {
@@ -52,15 +57,22 @@ import Foundation
         }
         inbox.onNewMessage = { [weak self] record in
             guard let self, self.messageNotifications, self.isReceiving, record.kind == .text,
-                  let local = try? APRSAddress(self.preferences.string(forKey: "aprsStationCallsign") ?? "").text,
+                  let local = try? APRSAddress(self.localCallsign?() ?? self.preferences.string(forKey: "aprsStationCallsign") ?? "").text,
                   record.addressee == local, record.source != local else { return }
             self.notify(record, self.origin)
         }
         if observesLifecycle {
+            #if os(macOS)
             NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
                 .sink { [weak self] _ in self?.flushHistory() }.store(in: &observers)
             NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)
                 .sink { [weak self] _ in self?.flushHistory() }.store(in: &observers)
+            #else
+            for name in [UIApplication.willTerminateNotification, UIApplication.didEnterBackgroundNotification] {
+                NotificationCenter.default.publisher(for: name)
+                    .sink { [weak self] _ in self?.flushHistory() }.store(in: &observers)
+            }
+            #endif
         }
     }
     deinit { archiveTask?.cancel() }

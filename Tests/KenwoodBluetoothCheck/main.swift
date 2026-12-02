@@ -47,6 +47,54 @@ import Foundation
             for _ in 0..<200 { if predicate() { return }; try? await Task.sleep(for: .milliseconds(5)) }
             preconditionFailure("Timed out waiting for RFCOMM lifecycle")
         }
+        // The real macOS failure updates service records but never delivers an
+        // SDP callback. Drive the production observer without any such callback.
+        let discovery = KenwoodSPPDiscovery(interval: .milliseconds(5))
+        var advertised: UInt8?
+        var queries = 0
+        var channels: [UInt8] = []
+        discovery.start(readChannel: { advertised }, query: { queries += 1; return 0 }, completion: { result in
+            if case .success(let channel) = result { channels.append(channel) }
+        })
+        check(queries == 1 && channels.isEmpty, "An empty paired service cache requests discovery without guessing a channel")
+        advertised = 2
+        await wait { channels == [2] }
+        check(channels == [2], "Advertised SPP record opens without an SDP completion callback")
+        try await Task.sleep(for: .milliseconds(20))
+        check(channels.count == 1, "Repeated service observations do not open duplicate channels")
+        discovery.start(readChannel: { advertised }, query: { queries += 1; return -1 }, completion: { result in
+            if case .success(let channel) = result { channels.append(channel) }
+        })
+        check(queries == 1 && channels == [2, 2], "Valid advertised cached services remain the fast path")
+        advertised = nil
+        discovery.start(readChannel: { advertised }, query: { queries += 1; return 0 }, completion: { _ in preconditionFailure("Cancelled discovery opened a late service") })
+        discovery.cancel(); advertised = 3
+        try await Task.sleep(for: .milliseconds(20))
+        check(channels == [2, 2], "Stop suppresses late discovery metadata")
+        var discoveryFailure: Int?
+        advertised = nil
+        discovery.start(readChannel: { advertised }, query: { -7 }, completion: { result in
+            if case .failure(let error) = result { discoveryFailure = error.code }
+        })
+        check(discoveryFailure == -7, "Immediate SDP request failure is reported without waiting or opening")
+        discovery.start(readChannel: { nil }, query: { discovery.cancel(); return 0 }, completion: { _ in preconditionFailure("Cancelled query callback cannot reopen") })
+        advertised = 5
+        try await Task.sleep(for: .milliseconds(15))
+        check(channels == [2, 2], "Cancellation while issuing discovery cannot restart observation")
+        advertised = 0
+        discovery.start(readChannel: { advertised }, query: { 0 }, completion: { _ in preconditionFailure("Channel zero cannot open") })
+        try await Task.sleep(for: .milliseconds(15)); discovery.cancel()
+        check(channels == [2, 2], "Missing/invalid channel metadata is never guessed")
+        for _ in 0..<12 {
+            advertised = nil
+            discovery.start(readChannel: { advertised }, query: { 0 }, completion: { _ in preconditionFailure("Stopped attempt revived") })
+            discovery.cancel()
+        }
+        advertised = 4
+        discovery.start(readChannel: { advertised }, query: { 0 }, completion: { result in
+            if case .success(let channel) = result { channels.append(channel) }
+        })
+        check(channels == [2, 2, 4], "Repeated missing-callback cancellations cannot exhaust future discovery attempts")
         let suite = "DirectKenwood.\(UUID())"
         let prefs = UserDefaults(suiteName: suite)!
         // Each run owns its own in-memory test preference domain.

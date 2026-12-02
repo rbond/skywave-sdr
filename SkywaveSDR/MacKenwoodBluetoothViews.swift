@@ -42,7 +42,7 @@ import SwiftUI
                 }
                 ForEach(link.devices.prefix(8)) { device in
                     Button("Connect \(device.name)") { service.connect(device, allowTransmit: allowTransmit) }
-                        .disabled(service.startBlocker != nil)
+                        .disabled(service.blocker(for: device) != nil)
                 }
                 if let blocker = service.startBlocker { Text(blocker).font(.caption).foregroundStyle(.orange) }
             }
@@ -181,6 +181,8 @@ struct KenwoodBluetoothBeaconInput {
                 verification
                 Toggle("Enable APRS transmit", isOn: Binding(get: { link.transmitEnabled }, set: { link.setBeaconAccess($0) }))
                     .disabled(setup.busy || link.sending || link.stopping)
+                APRSBeaconNavigationView(navigation: link.navigation, latitude: $latitude, longitude: $longitude,
+                    review: { link.reviewMovementSession(symbol: "[", comment: comment) })
                 TextField("Latitude (north +, south −)", text: $latitude)
                 TextField("Longitude (east +, west −)", text: $longitude)
                 Text("Decimal degrees · west longitudes need a minus sign.").font(.caption).foregroundStyle(.secondary)
@@ -193,7 +195,7 @@ struct KenwoodBluetoothBeaconInput {
                 Button("Review Beacon…") {
                     if let (lat, lon) = input.coordinates { link.review(latitude: lat, longitude: lon, symbol: "[", comment: comment) }
                 }.disabled(input.reviewBlocker(for: link) != nil)
-                Text("Review shows the packet before one transmission attempt. Bluetooth beacon schedules are off; automatic message acknowledgements have a separate opt-in in APRS Tools.")
+                Text("A one-shot review sends one packet. Movement beaconing uses its own reviewed arm and live position source above. Automatic message acknowledgements have a separate opt-in in APRS Tools.")
                     .font(.caption).foregroundStyle(.secondary)
                 if let result = link.result { Text(result).font(.callout).textSelection(.enabled) }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.trailing, 4)
@@ -201,12 +203,15 @@ struct KenwoodBluetoothBeaconInput {
         .textFieldStyle(.roundedBorder)
         .onChange(of: latitude) { _, _ in link.cancelReview() }
         .onChange(of: longitude) { _, _ in link.cancelReview() }
-        .onChange(of: comment) { _, _ in link.cancelReview() }
-        .onDisappear { link.cancelReview() }
+        .onChange(of: comment) { _, _ in link.navigation.disarm("Beacon comment changed; review movement again."); link.cancelReview() }
+        .onDisappear { if !link.navigation.armed { link.navigation.stop("Beacon editor closed; position tracking stopped.") }; link.cancelReview() }
         .sheet(item: Binding(get: { link.preview }, set: { if $0 == nil { link.cancelReview() } })) { preview in
             VStack(alignment: .leading, spacing: 16) {
                 Text("Review Beacon").font(.title2)
                 Text(preview.packet.tnc2).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                if let position = preview.position {
+                    TimelineView(.periodic(from: .now, by: 1)) { timeline in Text(position.summary(at: timeline.date)).font(.caption) }
+                } else { Text("Manual / saved position · GPS freshness is not known.").font(.caption) }
                 Text("Check the radio band, frequency and position. This submits one RF beacon; Bluetooth submission does not confirm reception by another station.")
                 TimelineView(.periodic(from: .now, by: 1)) { timeline in
                     Button("Transmit Beacon Once") { link.transmit() }

@@ -150,7 +150,7 @@ extension KenwoodRFCOMMDriver {
 
 /// ObjC callback data is copied before hopping to the main actor. The SDK can deliver on another run loop.
 private final class RFCOMMCallback: @unchecked Sendable {
-    enum Value { case sdp(IOBluetoothDevice?, IOReturn), opened(IOBluetoothRFCOMMChannel?, IOReturn), data(IOBluetoothRFCOMMChannel?, [UInt8]), closed(IOBluetoothRFCOMMChannel?), written(IOBluetoothRFCOMMChannel?, UInt, IOReturn), flow(IOBluetoothRFCOMMChannel?) }
+    enum Value { case opened(IOBluetoothRFCOMMChannel?, IOReturn), data(IOBluetoothRFCOMMChannel?, [UInt8]), closed(IOBluetoothRFCOMMChannel?), written(IOBluetoothRFCOMMChannel?, UInt, IOReturn), flow(IOBluetoothRFCOMMChannel?) }
     let value: Value
     init(_ value: Value) { self.value = value }
 }
@@ -160,7 +160,6 @@ private final class RFCOMMDelegate: NSObject, IOBluetoothRFCOMMChannelDelegate, 
     let deliver: @MainActor @Sendable (UUID, RFCOMMCallback) -> Void
     init(id: UUID, deliver: @escaping @MainActor @Sendable (UUID, RFCOMMCallback) -> Void) { self.id = id; self.deliver = deliver }
     private func send(_ callback: RFCOMMCallback) { Task { @MainActor [id, deliver] in deliver(id, callback) } }
-    @objc func sdpQueryComplete(_ device: IOBluetoothDevice!, status: IOReturn) { send(.init(.sdp(device, status))) }
     func rfcommChannelOpenComplete(_ channel: IOBluetoothRFCOMMChannel!, status: IOReturn) { send(.init(.opened(channel, status))) }
     func rfcommChannelData(_ channel: IOBluetoothRFCOMMChannel!, data pointer: UnsafeMutableRawPointer!, length: Int) {
         guard let pointer, length > 0, length <= 65_536 else { return }
@@ -174,17 +173,48 @@ private final class RFCOMMDelegate: NSObject, IOBluetoothRFCOMMChannelDelegate, 
     func rfcommChannelQueueSpaceAvailable(_ channel: IOBluetoothRFCOMMChannel!) { send(.init(.flow(channel))) }
 }
 
+/// macOS may update services without ever calling sdpQueryComplete. Observe the
+/// actual advertised record instead. The transport owns the overall deadline;
+/// cancellation prevents late service metadata from opening a stopped session.
+@MainActor final class KenwoodSPPDiscovery {
+    private let interval: Duration
+    private var polling: Task<Void, Never>?
+    private var generation = UUID()
+    init(interval: Duration = .milliseconds(200)) { self.interval = interval }
+    func cancel() { generation = UUID(); polling?.cancel(); polling = nil }
+    func start(readChannel: @escaping () -> BluetoothRFCOMMChannelID?, query: () -> IOReturn,
+               completion: @escaping (Result<BluetoothRFCOMMChannelID, NSError>) -> Void) {
+        cancel()
+        let token = generation
+        if let channel = readChannel(), channel > 0 { completion(.success(channel)); return }
+        let status = query()
+        guard generation == token else { return }
+        guard status == kIOReturnSuccess else {
+            completion(.failure(NSError(domain: "KenwoodSPPDiscovery", code: Int(status)))); return
+        }
+        polling = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, self.generation == token else { return }
+                if let channel = readChannel(), channel > 0 {
+                    self.polling = nil; completion(.success(channel)); return
+                }
+                try? await Task.sleep(for: self.interval)
+            }
+        }
+    }
+}
+
 @MainActor final class NativeKenwoodRFCOMMDriver: KenwoodRFCOMMDriver {
     var onEvent: ((KenwoodRFCOMMEvent) -> Void)?
     private(set) var connectionStage = "serial connection"
     private let diagnostic: (String) -> Void
     init(diagnostic: @escaping (String) -> Void = { _ in }) { self.diagnostic = diagnostic }
-    private final class Attempt {
+    @MainActor private final class Attempt {
         let id = UUID()
         let device: IOBluetoothDevice
         var delegate: RFCOMMDelegate!
         var channel: IOBluetoothRFCOMMChannel?
-        var sdpPending = false
+        let discovery = KenwoodSPPDiscovery()
         var serialOpenStarted = false
         var openPending = false
         var closeDeadline: Task<Void, Never>?
@@ -233,11 +263,25 @@ private final class RFCOMMDelegate: NSObject, IOBluetoothRFCOMMChannelDelegate, 
             return
         }
         connectionStage = "serial-service discovery"
-        context.sdpPending = true
-        diagnostic("Kenwood Bluetooth: no cached SPP service; starting SDP discovery.")
-        let status = device.performSDPQuery(context.delegate, uuids: [spp])
-        diagnostic("Kenwood Bluetooth: SDP request returned \(status).")
-        if status != kIOReturnSuccess { context.sdpPending = false; fail("Could not query the Kenwood Bluetooth serial service (\(status)).") }
+        diagnostic("Kenwood Bluetooth: no cached SPP service; requesting all advertised services.")
+        context.discovery.start(readChannel: { [weak self, weak context] in
+            guard let self, let context, self.attempt === context, !context.closing else { return nil }
+            return self.serialChannel(for: context.device)
+        }, query: {
+            // Apple's documented nil-target form needs no callback lifetime or
+            // quarantine. The full query also refreshes an empty paired cache.
+            let status = device.performSDPQuery(nil)
+            diagnostic("Kenwood Bluetooth: full SDP request returned \(status); watching advertised service records.")
+            return status
+        }, completion: { [weak self, weak context] result in
+            guard let self, let context, self.attempt === context, !context.closing else { return }
+            switch result {
+            case .success(let channelID):
+                self.diagnostic("Kenwood Bluetooth: advertised SPP service became available.")
+                self.openSerial(context, channelID: channelID)
+            case .failure(let error): self.fail("Could not query the Kenwood Bluetooth serial service (\(error.code)).")
+            }
+        })
     }
     private func serialChannel(for device: IOBluetoothDevice) -> BluetoothRFCOMMChannelID? {
         guard let record = device.getServiceRecord(for: spp) else { return nil }
@@ -247,6 +291,7 @@ private final class RFCOMMDelegate: NSObject, IOBluetoothRFCOMMChannelDelegate, 
     }
     private func openSerial(_ context: Attempt, channelID: BluetoothRFCOMMChannelID) {
         guard attempt === context, !context.closing, !context.serialOpenStarted else { return }
+        context.discovery.cancel()
         context.serialOpenStarted = true
         context.openPending = true
         connectionStage = "serial-channel opening"
@@ -283,6 +328,7 @@ private final class RFCOMMDelegate: NSObject, IOBluetoothRFCOMMChannelDelegate, 
         guard let context = attempt else { finishClose(); return }
         guard !context.closing else { return }
         context.closing = true
+        context.discovery.cancel()
         let pending = write; write = nil
         pending?.completion(.failure(APRSOperationError.invalid("Kenwood Bluetooth closed before submission completed. No retry.")))
         if let channel = context.channel {
@@ -306,8 +352,9 @@ private final class RFCOMMDelegate: NSObject, IOBluetoothRFCOMMChannelDelegate, 
     }
     private func finishClose() {
         if let context = attempt {
+            context.discovery.cancel()
             context.closeDeadline?.cancel(); context.closeDeadline = nil
-            if context.sdpPending || context.openPending || context.chunk != nil { retired[context.id] = context }
+            if context.openPending || context.chunk != nil { retired[context.id] = context }
             else { _ = context.channel?.setDelegate(nil) }
         }
         attempt = nil
@@ -324,23 +371,16 @@ private final class RFCOMMDelegate: NSObject, IOBluetoothRFCOMMChannelDelegate, 
         guard let context = attempt, context.id == id else {
             if let old = retired[id] {
                 switch callback.value {
-                case .sdp: old.sdpPending = false
                 case .written(_, let tag, _): if old.chunkTag == tag { old.chunk = nil }
                 case .opened(let channel, _): old.openPending = false; _ = channel?.close(); _ = channel?.setDelegate(nil)
                 case .closed(let channel): if channel === old.channel { old.openPending = false }
                 default: break
                 }
-                if !old.sdpPending && !old.openPending && old.chunk == nil { _ = old.channel?.setDelegate(nil); retired[id] = nil }
+                if !old.openPending && old.chunk == nil { _ = old.channel?.setDelegate(nil); retired[id] = nil }
             } else if case .opened(let channel, _) = callback.value { _ = channel?.close(); _ = channel?.setDelegate(nil) }
             return
         }
         switch callback.value {
-        case .sdp(let device, let status):
-            context.sdpPending = false
-            diagnostic("Kenwood Bluetooth: SDP callback returned \(status).")
-            guard !context.closing, device === context.device, status == kIOReturnSuccess,
-                  let channelID = serialChannel(for: context.device) else { fail("Kenwood Bluetooth serial service was not found. Wake the radio and disconnect B.B. Link."); return }
-            openSerial(context, channelID: channelID)
         case .opened(let channel, let status):
             guard channel === context.channel else { _ = channel?.close(); return }
             context.openPending = false

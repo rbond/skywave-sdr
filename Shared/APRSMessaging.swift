@@ -154,7 +154,7 @@ struct APRSOutboundPacket: Sendable {
     }
 
     static func beacon(from: String, path: String, latitude: Double, longitude: Double,
-                       symbol: String, comment: String) throws -> Self {
+                       symbol: String, comment: String, messagingCapable: Bool = true) throws -> Self {
         guard latitude.isFinite, longitude.isFinite, (-90...90).contains(latitude), (-180...180).contains(longitude) else {
             throw APRSOperationError.invalid("Enter latitude between -90 and 90 and longitude between -180 and 180.")
         }
@@ -169,7 +169,7 @@ struct APRSOutboundPacket: Sendable {
             return String(format: latitude ? "%02d%02d.%02d%@" : "%03d%02d.%02d%@", degree, minutes / 100, minutes % 100, hemisphere)
         }
         // '=' advertises that the station can exchange APRS messages.
-        let body = "=\(coordinate(latitude, latitude: true))/\(coordinate(longitude, latitude: false))\(symbol)\(comment)"
+        let body = "\(messagingCapable ? "=" : "!")\(coordinate(latitude, latitude: true))/\(coordinate(longitude, latitude: false))\(symbol)\(comment)"
         return try Self(source: APRSAddress(from), path: route(path), body: body)
     }
 }

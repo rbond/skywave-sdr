@@ -38,19 +38,18 @@ import Foundation
     }
 
     var startBlocker: String? {
-        if ownership.isShuttingDown { return "Skywave is quitting; wait for radio cleanup to finish." }
-        if let use = ownership.uses.first(where: { $0.id != reservation }) {
-            return "Stop \(use.owner.rawValue) before starting Kenwood Bluetooth GPS."
-        }
-        if ownership.dataModeNeedsAcknowledgement { return "Restore Kenwood PC control after D-STAR Text/Data before connecting." }
-        return nil
+        if devices.contains(where: { blocker(for: $0.id) == nil }) { return nil }
+        return blocker(for: devices.first?.id)
+    }
+    func blocker(for id: UUID?) -> String? {
+        ownership.startBlocker(for: "kenwood-bluetooth-gps:\(id?.uuidString ?? "unresolved")", excluding: reservation)
     }
 
     func refresh() { guard !active else { return }; transport.scan() }
 
     func start(_ id: UUID) {
         guard !active else { return }
-        if let startBlocker { status = startBlocker; failed = true; onState?(); return }
+        if let blocker = blocker(for: id) { status = blocker; failed = true; onState?(); return }
         guard devices.contains(where: { $0.id == id }) else {
             status = "Select a paired TH-D74. Refresh paired radios if needed."; failed = true; onState?(); return
         }
@@ -88,7 +87,9 @@ import Foundation
 
     private func accept(_ event: BBLinkTransportEvent) {
         switch event {
-        case .devices(let devices): if !active { self.devices = devices }
+        case .devices(let devices):
+            if !active { self.devices = devices }
+            for device in devices { _ = try? ownership.registry.registerKenwood(RadioConnectionIdentity.kenwoodPort("kenwood-bluetooth-gps:\(device.id)")) }
         case .scanStopped(let message): if !active { status = message; onState?() }
         case .radioOpened:
             guard active, !stopping else { return }

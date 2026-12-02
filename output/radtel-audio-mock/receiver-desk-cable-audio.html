@@ -1,0 +1,267 @@
+<div id="radtel-audio-preview">
+  <style>
+    #radtel-audio-preview { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: light-dark(#202126,#e7e8ed); font-size: 13px; line-height: 1.45; }
+    #radtel-audio-preview * { box-sizing: border-box; }
+    #radtel-audio-preview .preview-tools { display:flex; flex-wrap:wrap; gap:12px; align-items:center; margin-bottom:12px; }
+    #radtel-audio-preview .preview-tools label { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+    #radtel-audio-preview .subtle { color:light-dark(#5f626c,#a7acb9); }
+    #radtel-audio-preview .small { font-size:11px; }
+    #radtel-audio-preview .app { --surface:light-dark(#f8f8fa,#202126); --pane:light-dark(#ffffff,#27282f); --edge:light-dark(#d8dae0,#3b3d47); --accent:light-dark(#007c99,#68cce4); --selected:light-dark(#deedf5,#283e4c); --live:light-dark(#176f49,#86d5a8); --quiet:light-dark(#f1f2f5,#1a1b20); background:var(--surface); border:1px solid var(--edge); border-radius:11px; overflow:hidden; }
+    #radtel-audio-preview .titlebar { display:flex; align-items:center; gap:14px; padding:10px 14px; background:light-dark(#ebecf0,#2b2c33); border-bottom:1px solid var(--edge); }
+    #radtel-audio-preview .window-dots { display:flex; gap:6px; }
+    #radtel-audio-preview .window-dots span { width:10px; height:10px; border-radius:50%; background:light-dark(#afb2bd,#686b78); }
+    #radtel-audio-preview .titlebar strong { font-size:13px; font-weight:500; }
+    #radtel-audio-preview .receiverbar { display:flex; flex-wrap:wrap; gap:10px; align-items:center; padding:11px 14px; border-bottom:1px solid var(--edge); }
+    #radtel-audio-preview .receiver-name { font-weight:500; display:flex; gap:8px; align-items:center; }
+    #radtel-audio-preview .grow { flex:1; }
+    #radtel-audio-preview .layout { display:grid; grid-template-columns:170px minmax(0,1fr); }
+    #radtel-audio-preview .sidebar { padding:18px 10px; border-right:1px solid var(--edge); background:light-dark(#f0f1f5,#24252b); }
+    #radtel-audio-preview .nav-group { margin-bottom:20px; }
+    #radtel-audio-preview .nav-label { color:light-dark(#696d78,#a1a5b3); font-size:11px; margin:0 9px 6px; }
+    #radtel-audio-preview .nav-item { display:flex; align-items:center; gap:8px; padding:7px 9px; border-radius:6px; font-size:12px; }
+    #radtel-audio-preview .nav-item.active { background:var(--selected); color:var(--accent); font-weight:500; }
+    #radtel-audio-preview [data-lucide] { width:15px; height:15px; flex-shrink:0; }
+    #radtel-audio-preview .main { padding:16px; min-width:0; }
+    #radtel-audio-preview .activity { display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:10px 12px; background:light-dark(#e6f0f3,#273b43); border-radius:7px; margin-bottom:14px; }
+    #radtel-audio-preview .activity-name { display:flex; gap:7px; align-items:center; font-weight:500; }
+    #radtel-audio-preview button, #radtel-audio-preview select { font:inherit; color:inherit; border:1px solid light-dark(#c8cbd3,#4a4d59); background:light-dark(#ffffff,#34363f); border-radius:6px; padding:5px 10px; }
+    #radtel-audio-preview button { cursor:inherit; }
+    #radtel-audio-preview button:disabled { opacity:.5; }
+    #radtel-audio-preview button:focus-visible, #radtel-audio-preview select:focus-visible, #radtel-audio-preview input:focus-visible { outline:2px solid light-dark(#007c99,#68cce4); outline-offset:3px; }
+    #radtel-audio-preview .radio-heading { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-bottom:8px; }
+    #radtel-audio-preview .radio-heading h2 { font-size:14px; font-weight:500; margin:0; }
+    #radtel-audio-preview .bands { display:grid; gap:1px; background:var(--edge); border:1px solid var(--edge); border-radius:8px; overflow:hidden; }
+    #radtel-audio-preview .band { display:grid; grid-template-columns:44px minmax(100px,1fr) minmax(90px,.8fr) auto; gap:9px; align-items:center; padding:10px 11px; background:var(--pane); }
+    #radtel-audio-preview .band.selected { background:var(--selected); }
+    #radtel-audio-preview .band-button { padding:6px 0; width:34px; font-size:14px; font-weight:500; }
+    #radtel-audio-preview .band.selected .band-button { background:light-dark(#243d4d,#dde9f0); color:light-dark(#ffffff,#1f2d37); border-color:transparent; }
+    #radtel-audio-preview .frequency { font-variant-numeric:tabular-nums; font-weight:500; }
+    #radtel-audio-preview .band-state { display:flex; align-items:center; gap:5px; font-size:12px; color:var(--live); }
+    #radtel-audio-preview .band-state.closed { color:light-dark(#666b77,#a4a9b6); }
+    #radtel-audio-preview .control-note { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin:8px 0 13px; font-size:12px; }
+    #radtel-audio-preview .tune-row { display:grid; grid-template-columns:minmax(125px,1fr) minmax(80px,.55fr) auto; align-items:end; gap:10px; margin-bottom:8px; }
+    #radtel-audio-preview .tune-row label { display:flex; flex-direction:column; gap:5px; font-size:12px; min-width:0; }
+    #radtel-audio-preview .tune-row input, #radtel-audio-preview .tune-row select { width:100%; min-width:0; font:inherit; font-size:13px; color:inherit; background:var(--pane); border:1px solid var(--edge); padding:7px 9px; border-radius:6px; }
+    #radtel-audio-preview .tune-row input { font-variant-numeric:tabular-nums; }
+    #radtel-audio-preview .tune-row button { min-height:34px; }
+    #radtel-audio-preview .tune-feedback { font-size:11px; margin:0 0 10px; color:light-dark(#5f626c,#a7acb9); }
+    #radtel-audio-preview .tune-feedback:empty { display:none; }
+    #radtel-audio-preview .tune-error { color:light-dark(#ae3642,#fa919d); }
+    #radtel-audio-preview .tune-review { width:min(430px,calc(100% - 28px)); margin:auto; padding:20px; border:1px solid var(--edge); border-radius:12px; background:var(--pane); color:inherit; }
+    #radtel-audio-preview .tune-review::backdrop { background:light-dark(#20253555,#07090c99); }
+    #radtel-audio-preview .tune-review h2 { font-size:16px; font-weight:500; margin:0 0 4px; }
+    #radtel-audio-preview .review-values { display:grid; grid-template-columns:85px minmax(0,1fr); gap:10px 12px; margin:18px 0; }
+    #radtel-audio-preview .review-values dt { color:light-dark(#5f626c,#a7acb9); }
+    #radtel-audio-preview .review-values dd { margin:0; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+    #radtel-audio-preview .review-actions { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:8px; margin-top:18px; }
+    #radtel-audio-preview .review-actions .apply { background:light-dark(#243d4d,#dde9f0); color:light-dark(#ffffff,#1f2d37); border-color:transparent; }
+    #radtel-audio-preview .audio-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:9px; padding:10px 0; border-top:1px solid var(--edge); }
+    #radtel-audio-preview .audio-toolbar label { display:flex; align-items:center; gap:6px; }
+    #radtel-audio-preview input[type=range] { width:100px; accent-color:var(--accent); }
+    #radtel-audio-preview .recording { color:light-dark(#ae3642,#fa919d); }
+    #radtel-audio-preview .plot { margin-top:12px; }
+    #radtel-audio-preview .plot-header { display:flex; flex-wrap:wrap; align-items:baseline; gap:8px; margin-bottom:6px; }
+    #radtel-audio-preview .plot-header h3 { font-size:12px; font-weight:500; margin:0; }
+    #radtel-audio-preview .plot-body { position:relative; background:var(--quiet); border:1px solid var(--edge); border-radius:6px; overflow:hidden; }
+    #radtel-audio-preview canvas { width:100%; height:155px; display:block; }
+    #radtel-audio-preview .waterfall canvas { height:158px; }
+    #radtel-audio-preview .plot-overlay { position:absolute; inset:0; display:none; align-items:center; justify-content:center; color:light-dark(#424954,#c3cad8); background:light-dark(#f1f2f5,#1a1b20); font-size:12px; }
+    #radtel-audio-preview .footer { display:flex; flex-wrap:wrap; align-items:center; gap:12px; padding:9px 14px; border-top:1px solid var(--edge); font-size:11px; }
+    #radtel-audio-preview .footer span:first-child { color:var(--live); }
+    @media(max-width:740px) { #radtel-audio-preview .layout { grid-template-columns:135px minmax(0,1fr); } #radtel-audio-preview .sidebar { padding:14px 6px; } #radtel-audio-preview .main { padding:12px; } #radtel-audio-preview .band { grid-template-columns:36px minmax(90px,1fr) auto; gap:6px; } #radtel-audio-preview .band .mode { display:none; } }
+    @media(max-width:560px) { #radtel-audio-preview .sidebar { display:none; } #radtel-audio-preview .layout { grid-template-columns:minmax(0,1fr); } #radtel-audio-preview .titlebar .subtle { display:none; } #radtel-audio-preview .band { grid-template-columns:32px minmax(85px,1fr) auto; padding:9px 7px; } #radtel-audio-preview .band-state { font-size:11px; } #radtel-audio-preview .audio-toolbar input { width:75px; } }
+    @media(max-width:560px) { #radtel-audio-preview .tune-row { grid-template-columns:minmax(0,1fr) minmax(0,.7fr); } #radtel-audio-preview .tune-row button { grid-column:1/-1; justify-self:start; } }
+    @media(pointer:coarse) { #radtel-audio-preview button, #radtel-audio-preview select { min-height:44px; } }
+  </style>
+  <div class="preview-tools">
+    <label for="mock-radio-source">Preview incoming radio audio
+      <select id="mock-radio-source"><option value="A">Band A</option><option value="B" selected>Band B</option><option value="C">Band C</option><option value="quiet">Squelch closed</option></select>
+    </label>
+    <span class="subtle small">Concept · illustrative signals · no radio connection</span>
+  </div>
+  <section class="app" aria-label="Radtel Receiver Desk cable audio concept">
+    <header class="titlebar"><div class="window-dots" aria-hidden="true"><span></span><span></span><span></span></div><strong>Skywave SDR · Receiver Desk</strong><span class="grow"></span><span class="subtle small">Cable audio concept</span></header>
+    <div class="receiverbar"><span class="subtle">Receiver</span><span class="receiver-name"><i data-lucide="radio" aria-hidden="true"></i>Radtel RT-950 Pro</span><span class="grow"></span><span class="subtle small">USB Link · Ferrite</span></div>
+    <div class="layout">
+      <aside class="sidebar" aria-label="Workspace navigation preview">
+        <div class="nav-group"><div class="nav-label">WORKSPACE</div><div class="nav-item active"><i data-lucide="audio-lines" aria-hidden="true"></i>Receiver Desk</div><div class="nav-item"><i data-lucide="cable" aria-hidden="true"></i>Receiver Setup</div><div class="nav-item"><i data-lucide="smartphone" aria-hidden="true"></i>iPhone Remote</div><div class="nav-item"><i data-lucide="inbox" aria-hidden="true"></i>Transmission Inbox</div></div>
+        <div class="nav-group"><div class="nav-label">POSITIONING</div><div class="nav-item"><i data-lucide="radio-tower" aria-hidden="true"></i>Local APRS Map</div><div class="nav-item"><i data-lucide="locate-fixed" aria-hidden="true"></i>GNSS Lab</div><div class="nav-item"><i data-lucide="satellite" aria-hidden="true"></i>Sat Pass Planner</div></div>
+        <div class="nav-group"><div class="nav-label">WEATHER</div><div class="nav-item"><i data-lucide="cloud-sun" aria-hidden="true"></i>NOAA Weather</div></div>
+      </aside>
+      <main class="main">
+        <div class="activity"><div><div class="activity-name"><i data-lucide="volume-2" aria-hidden="true"></i><span id="mock-listening">Listening · Band B</span></div><div class="small subtle" id="mock-audio-frequency">146.530000 MHz · FM · USB cable audio</div></div><span class="grow"></span><button id="mock-stop" type="button">Stop Audio</button></div>
+        <div class="radio-heading"><h2>Radtel · A / B / C</h2><span class="grow"></span><span class="subtle small">Example radio state</span></div>
+        <div class="bands" aria-label="Radio bands and selected controls">
+          <div class="band selected" data-band="A"><button class="band-button" type="button" aria-pressed="true" aria-label="Select Band A controls">A</button><span class="frequency"><span class="frequency-value">146.820000</span> <span class="small subtle">MHz</span></span><span class="mode subtle small">Channel 3 · FM</span><span class="band-state closed">Squelch closed</span></div>
+          <div class="band" data-band="B"><button class="band-button" type="button" aria-pressed="false" aria-label="Select Band B controls">B</button><span class="frequency"><span class="frequency-value">146.530000</span> <span class="small subtle">MHz</span></span><span class="mode subtle small">VFO · FM</span><span class="band-state">Audio · Listening</span></div>
+          <div class="band" data-band="C"><button class="band-button" type="button" aria-pressed="false" aria-label="Select Band C controls">C</button><span class="frequency"><span class="frequency-value">144.390000</span> <span class="small subtle">MHz</span></span><span class="mode subtle small">VFO · FM</span><span class="band-state closed">Squelch closed</span></div>
+        </div>
+        <div class="control-note" aria-live="polite"><span id="mock-controls">Controls: Band A</span><span class="subtle" id="mock-control-hint">Audio follows the radio · currently Band B</span></div>
+        <div class="tune-row">
+          <label for="mock-tune-frequency"><span id="mock-frequency-label">Band A frequency · MHz</span><input id="mock-tune-frequency" type="text" inputmode="decimal" value="146.820000" maxlength="12" autocomplete="off" spellcheck="false" aria-describedby="mock-tune-error"></label>
+          <label for="mock-tune-mode">Mode<select id="mock-tune-mode"><option value="FM" selected>FM</option><option value="NFM">NFM</option><option value="AM">AM</option></select></label>
+          <button id="mock-review-tune" type="button" aria-haspopup="dialog">Review Tune…</button>
+        </div>
+        <p class="tune-feedback tune-error" id="mock-tune-error" role="alert"></p>
+        <p class="tune-feedback" id="mock-tune-result" aria-live="polite"></p>
+        <div class="audio-toolbar"><button id="mock-record" type="button" aria-pressed="false">Record</button><button id="mock-mute" type="button" aria-pressed="false">Mute</button><label for="mock-volume">Volume <input id="mock-volume" type="range" min="0" max="100" value="65"><span class="small" id="mock-volume-value">65%</span></label><span class="grow"></span><span id="mock-format" class="subtle small">12 kHz · Mono · µ-law</span></div>
+        <section class="plot"><div class="plot-header"><h3>Audio Spectrum</h3><span class="subtle small" id="mock-spectrum-source">Band B · 146.530000 MHz</span><span class="grow"></span><span class="subtle small">Relative dBFS</span></div><div class="plot-body"><canvas id="mock-spectrum" role="img" aria-label="Illustrative received audio spectrum from zero to six kilohertz"></canvas><div class="plot-overlay" id="mock-spectrum-idle">Waiting for receive audio</div></div></section>
+        <section class="plot waterfall"><div class="plot-header"><h3>Audio Waterfall</h3><span class="subtle small">Newest at top · 4 s history</span><span class="grow"></span><span class="subtle small" id="mock-waterfall-source">Band B only</span></div><div class="plot-body"><canvas id="mock-waterfall" role="img" aria-label="Illustrative four-second received audio waterfall, zero to six kilohertz"></canvas><div class="plot-overlay" id="mock-waterfall-idle">Waiting for receive audio</div></div></section>
+      </main>
+    </div>
+    <footer class="footer" aria-live="polite"><span id="mock-footer-state">Receiving cable audio</span><span id="mock-footer-band">Band B</span><span class="grow"></span><span id="mock-record-state">Not recording</span><span class="subtle">Audio plots · RF I/Q unavailable</span></footer>
+    <dialog id="mock-tune-review" class="tune-review" aria-labelledby="mock-review-title" aria-describedby="mock-review-caption">
+      <h2 id="mock-review-title">Review Tune · Band A</h2>
+      <p id="mock-review-caption" class="small subtle">Preview only · no radio connection or hardware changes</p>
+      <dl class="review-values"><dt>Radio</dt><dd>Radtel RT-950 Pro · USB Link</dd><dt>Current</dt><dd id="mock-review-current">146.820000 MHz · FM · Channel 3</dd><dt>Proposed</dt><dd id="mock-review-proposed">146.820000 MHz · FM · VFO</dd></dl>
+      <p id="mock-review-note" class="small subtle">Only the selected band's tuning changes. Audio continues to follow the source reported by the radio.</p>
+      <div class="review-actions"><button id="mock-cancel-tune" type="button">Cancel</button><button id="mock-apply-tune" class="apply" type="button">Apply Tune</button></div>
+    </dialog>
+  </section>
+  <script>
+    (() => {
+      const root = document.getElementById('radtel-audio-preview');
+      const get = id => root.querySelector('#' + id);
+      const freqs = { A:'146.820000', B:'146.530000', C:'144.390000' };
+      const modes = { A:'FM', B:'FM', C:'FM' };
+      const sources = { A:'Channel 3', B:'VFO', C:'VFO' };
+      const state = { selected:'A', audio:'B', playing:true, recording:false, muted:false, volume:65, showFormat:true,
+        frequencies:freqs, modes, sources, drafts:{...freqs}, draftModes:{...modes} };
+      let pendingTune=null;
+      const validFrequency=value=>typeof value==='string' && /^\d{1,4}(\.\d{1,6})?$/.test(value.trim()) && Number(value)>0;
+      const saved = window.openai?.widgetState?.modelContent;
+      function applySaved(value) {
+        if (!value || typeof value !== 'object') return;
+        if (freqs[value.selected]) state.selected=value.selected;
+        if (freqs[value.audio] || value.audio==='quiet') state.audio=value.audio;
+        for (const key of ['playing','recording','muted']) if (typeof value[key]==='boolean') state[key]=value[key];
+        if (Number.isFinite(value.volume)) state.volume=Math.max(0,Math.min(100,value.volume));
+        for(const band of ['A','B','C']) {
+          if(validFrequency(value.frequencies?.[band])) freqs[band]=Number(value.frequencies[band]).toFixed(6);
+          if(['FM','NFM','AM'].includes(value.modes?.[band])) modes[band]=value.modes[band];
+          if(['Channel 3','VFO'].includes(value.sources?.[band])) sources[band]=value.sources[band];
+          state.drafts[band]=typeof value.drafts?.[band]==='string' && value.drafts[band].length<=12?value.drafts[band]:freqs[band];
+          state.draftModes[band]=['FM','NFM','AM'].includes(value.draftModes?.[band])?value.draftModes[band]:modes[band];
+        }
+      }
+      applySaved(saved);
+      function persist() {
+        const api=window.openai;
+        if (api?.setWidgetState) api.setWidgetState({modelContent:{...state}, privateContent:null}).catch(()=>{});
+      }
+      function closeTuneReview() { pendingTune=null; const dialog=get('mock-tune-review');if(dialog.open)dialog.close(); }
+      function renderTuning() {
+        const band=state.selected;
+        get('mock-frequency-label').textContent=`Band ${band} frequency · MHz`;
+        if(get('mock-tune-frequency').value!==state.drafts[band])get('mock-tune-frequency').value=state.drafts[band];
+        get('mock-tune-mode').value=state.draftModes[band];
+        const valid=validFrequency(state.drafts[band]);
+        get('mock-review-tune').disabled=!valid;
+        get('mock-tune-frequency').setAttribute('aria-invalid',String(!valid));
+        get('mock-tune-error').textContent=valid?'':'Enter a positive frequency in MHz, using up to six decimal places.';
+      }
+      function reviewTune() {
+        const band=state.selected;
+        if(!validFrequency(state.drafts[band]))return;
+        pendingTune={band,before:freqs[band],beforeMode:modes[band],frequency:Number(state.drafts[band]).toFixed(6),mode:state.draftModes[band]};
+        get('mock-review-title').textContent=`Review Tune · Band ${band}`;
+        get('mock-review-current').textContent=`${freqs[band]} MHz · ${modes[band]} · ${sources[band]}`;
+        get('mock-review-proposed').textContent=`${pendingTune.frequency} MHz · ${pendingTune.mode} · VFO`;
+        get('mock-review-note').textContent=sources[band]==='Channel 3'
+          ? 'This band switches to VFO. The saved channel is retained. Audio continues to follow the radio.'
+          : `Only Band ${band}'s tuning changes. Audio continues to follow the source reported by the radio.`;
+        get('mock-tune-review').showModal();
+      }
+      function canvasSetup(id) {
+        const canvas=get(id), scale=window.devicePixelRatio||1;
+        const width=Math.max(240,canvas.clientWidth), height=canvas.clientHeight;
+        canvas.width=Math.round(width*scale); canvas.height=Math.round(height*scale);
+        const ctx=canvas.getContext('2d'); ctx.scale(scale,scale);
+        return {ctx,width,height};
+      }
+      function colors() {
+        const dark=getComputedStyle(root.querySelector('.app')).backgroundColor.match(/[\d.]+/g);
+        const rgb=dark?dark.slice(0,3).map(Number):[255,255,255];
+        const isDark=rgb.reduce((a,b)=>a+b,0)/(Math.max(...rgb)<=1?1:255) < 1.5;
+        return isDark ? {bg:'#1a1b20',grid:'#383d49',text:'#b8bfcc',line:'#66d5ed',base:[23,30,43],hot:[85,211,232]} : {bg:'#f1f2f5',grid:'#d2d6df',text:'#596371',line:'#087f9c',base:[231,238,243],hot:[14,117,151]};
+      }
+      function signal(x,row=0) {
+        const shift=state.audio==='A'?.12:state.audio==='C'?-.12:0;
+        const gate=.5+.5*Math.sin(row*.36+1.4);
+        return Math.max(0, Math.min(1, .08+.04*Math.sin(x*91+row*.32)**2 + gate*(.64*Math.exp(-(((x-.16-shift*.2)/.035)**2))+.48*Math.exp(-(((x-.32-shift*.4)/.05)**2))+.3*Math.exp(-(((x-.47)/.06)**2)))));
+      }
+      function draw() {
+        const col=colors(), active=state.playing && state.audio!=='quiet';
+        const chart=canvasSetup('mock-spectrum'), c=chart.ctx, w=chart.width, h=chart.height;
+        const left=39,right=14,top=12,bottom=25,pw=w-left-right,ph=h-top-bottom;
+        c.fillStyle=col.bg;c.fillRect(0,0,w,h); c.font='11px -apple-system, sans-serif';c.lineWidth=1;
+        [-20,-50,-80].forEach((db,i)=>{const y=top+i*ph/2;c.strokeStyle=col.grid;c.beginPath();c.moveTo(left,y);c.lineTo(w-right,y);c.stroke();c.fillStyle=col.text;c.textAlign='right';c.fillText(String(db),left-7,y+4);});
+        [0,1,2,3,4,5,6].forEach(v=>{const x=left+v*pw/6;c.fillStyle=col.text;c.textAlign=v===0?'left':v===6?'right':'center';c.fillText(v===6?'6 kHz':String(v),x,h-7);});
+        if(active){c.strokeStyle=col.line;c.lineWidth=1.6;c.beginPath();for(let i=0;i<=260;i++){const x=i/260,y=top+ph*(1-signal(x)*.88);if(i===0)c.moveTo(left+x*pw,y);else c.lineTo(left+x*pw,y);}c.stroke();}
+        const wf=canvasSetup('mock-waterfall'), d=wf.ctx, ww=wf.width, hh=wf.height;
+        d.fillStyle=col.bg;d.fillRect(0,0,ww,hh);
+        if(active){const rows=48,cols=130;for(let row=0;row<rows;row++)for(let i=0;i<cols;i++){const z=signal(i/cols,row);const rgb=col.base.map((v,k)=>Math.round(v+(col.hot[k]-v)*z));d.fillStyle=`rgb(${rgb.join(',')})`;d.fillRect(30+i*(ww-42)/cols,7+row*(hh-29)/rows,(ww-42)/cols+1,(hh-29)/rows+1);}}
+        d.font='11px -apple-system, sans-serif';d.fillStyle=col.text;d.textAlign='left';d.fillText('0 s',3,15);d.fillText('4 s',3,hh-25);
+        [0,2,4,6].forEach(v=>{d.textAlign=v===0?'left':v===6?'right':'center';d.fillText(v===6?'6 kHz':String(v),30+v*(ww-42)/6,hh-7);});
+      }
+      function render() {
+        const active=state.playing && state.audio!=='quiet';
+        get('mock-radio-source').value=state.audio;
+        root.querySelectorAll('.band').forEach(row=>{
+          const band=row.dataset.band, selected=state.selected===band, heard=active&&state.audio===band;
+          row.classList.toggle('selected',selected); row.querySelector('button').setAttribute('aria-pressed',String(selected));
+          row.querySelector('.frequency-value').textContent=freqs[band];
+          row.querySelector('.mode').textContent=`${sources[band]} · ${modes[band]}`;
+          const status=row.querySelector('.band-state');status.textContent=heard?'Audio · Listening':'Squelch closed';status.classList.toggle('closed',!heard);
+          if(!state.playing)status.textContent='Audio stopped';
+        });
+        get('mock-listening').textContent=active?`Listening · Band ${state.audio}`:state.playing?'Connected · Squelch closed':'Cable audio stopped';
+        get('mock-audio-frequency').textContent=active?`${freqs[state.audio]} MHz · ${modes[state.audio]} · USB cable audio`:'USB Link · no current audio source';
+        get('mock-controls').textContent=`Controls: Band ${state.selected}`;
+        get('mock-control-hint').textContent=active?`Audio follows the radio · currently Band ${state.audio}`:'Audio source is reported by the radio';
+        get('mock-stop').textContent=state.playing?'Stop Audio':'Start Audio';
+        get('mock-record').textContent=state.recording?'Stop Recording':'Record';get('mock-record').disabled=!state.playing;
+        get('mock-record').classList.toggle('recording',state.recording);get('mock-record').setAttribute('aria-pressed',String(state.recording));
+        get('mock-mute').textContent=state.muted?'Unmute':'Mute';get('mock-mute').setAttribute('aria-pressed',String(state.muted));
+        get('mock-volume').value=state.volume;get('mock-volume-value').textContent=state.volume+'%';
+        get('mock-format').hidden=!state.showFormat;
+        get('mock-spectrum-source').textContent=active?`Band ${state.audio} · ${freqs[state.audio]} MHz`:'No current audio';
+        get('mock-waterfall-source').textContent=active?`Band ${state.audio} only`:'History cleared';
+        for(const id of ['mock-spectrum-idle','mock-waterfall-idle']){get(id).style.display=active?'none':'flex';get(id).textContent=state.playing?'Squelch closed · waiting for receive audio':'Audio stopped · plots cleared';}
+        get('mock-footer-state').textContent=active?'Receiving cable audio':state.playing?'Connected · quiet':'Audio stopped';
+        get('mock-footer-band').textContent=active?`Band ${state.audio}`:'No audio source';
+        get('mock-record-state').textContent=state.recording?'Recording · WAV preview':'Not recording';renderTuning();draw();
+      }
+      root.querySelectorAll('.band-button').forEach(button=>button.addEventListener('click',()=>{closeTuneReview();state.selected=button.closest('.band').dataset.band;get('mock-tune-result').textContent='';render();persist();}));
+      get('mock-tune-frequency').addEventListener('input',e=>{closeTuneReview();state.drafts[state.selected]=e.target.value;get('mock-tune-result').textContent='';renderTuning();});
+      get('mock-tune-frequency').addEventListener('change',persist);
+      get('mock-tune-frequency').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();reviewTune();}});
+      get('mock-tune-mode').addEventListener('change',e=>{closeTuneReview();state.draftModes[state.selected]=e.target.value;get('mock-tune-result').textContent='';renderTuning();persist();});
+      get('mock-review-tune').addEventListener('click',reviewTune);
+      get('mock-cancel-tune').addEventListener('click',closeTuneReview);
+      get('mock-tune-review').addEventListener('cancel',()=>{pendingTune=null;});
+      get('mock-apply-tune').addEventListener('click',()=>{
+        const review=pendingTune;
+        if(!review)return;
+        if(state.selected!==review.band || freqs[review.band]!==review.before || modes[review.band]!==review.beforeMode ||
+          !validFrequency(state.drafts[review.band]) || Number(state.drafts[review.band]).toFixed(6)!==review.frequency || state.draftModes[review.band]!==review.mode){
+          closeTuneReview();get('mock-tune-result').textContent='The selection changed. Review the tune again.';return;
+        }
+        freqs[review.band]=review.frequency;modes[review.band]=review.mode;sources[review.band]='VFO';state.drafts[review.band]=review.frequency;
+        closeTuneReview();get('mock-tune-result').textContent=`Preview applied · Band ${review.band} · ${review.frequency} MHz · ${review.mode}`;render();persist();
+      });
+      get('mock-radio-source').addEventListener('change',e=>{state.audio=e.target.value;render();persist();});
+      get('mock-stop').addEventListener('click',()=>{state.playing=!state.playing;if(!state.playing)state.recording=false;render();persist();});
+      get('mock-record').addEventListener('click',()=>{state.recording=!state.recording;render();persist();});
+      get('mock-mute').addEventListener('click',()=>{state.muted=!state.muted;render();persist();});
+      get('mock-volume').addEventListener('input',e=>{state.volume=Number(e.target.value);render();});
+      get('mock-volume').addEventListener('change',persist);
+      window.addEventListener('openai:set_globals',e=>{const value=e.detail?.globals?.widgetState?.modelContent;if(value){closeTuneReview();applySaved(value);render();}});
+      new ResizeObserver(draw).observe(root.querySelector('.main'));
+      new MutationObserver(draw).observe(document.documentElement,{attributes:true,attributeFilter:['class','style','data-theme']});
+      window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change',draw);
+      render();
+      if(globalThis.Tweak){const tweak=new Tweak({container:root.querySelector('.app'),onChange:render});tweak.addToggle(state,'showFormat',{label:'Show audio format'});}
+    })();
+  </script>
+</div>

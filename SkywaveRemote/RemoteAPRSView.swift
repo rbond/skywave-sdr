@@ -5,16 +5,24 @@ import SwiftUI
 struct RemoteAPRSView: View {
     @ObservedObject var client: RemoteClient
     @ObservedObject private var direct = BBLinkAPRSSession.shared
+    @ObservedObject private var radtel = RadtelAPRSManager.shared
     @AppStorage("remoteAPRSDirect") private var useDirect = false
+    @AppStorage("remoteAPRSSource") private var source = PhoneAPRSSource.mac
     var body: some View {
         VStack(spacing: 0) {
-            Picker("APRS connection", selection: $useDirect) {
-                Text("Through Mac").tag(false)
-                Text("B.B. Link").tag(true)
+            Picker("APRS connection", selection: $source) {
+                ForEach(PhoneAPRSSource.allCases) { Text($0.label).tag($0) }
             }
             .pickerStyle(.segmented).padding(.horizontal).padding(.bottom, 8)
-            .disabled(direct.running || direct.stopping || direct.reconnecting)
-            if useDirect {
+            if source != .radtel, !radtel.activeReceivers.isEmpty {
+                Button("Radtel APRS is still connected · Open") { source = .radtel }.font(.caption).padding(.bottom, 6)
+            }
+            if source != .bbLink, direct.running || direct.stopping || direct.reconnecting {
+                Button("B.B. Link APRS is still active · Open") { source = .bbLink }.font(.caption).padding(.bottom, 6)
+            }
+            if source == .radtel {
+                RadtelPhoneAPRSView()
+            } else if source == .bbLink {
                 BBLinkAPRSView(model: direct)
             } else {
                 Group {
@@ -29,10 +37,16 @@ struct RemoteAPRSView: View {
                 }
             }
         }
-        .onAppear { client.setAPRSVisible(!useDirect) }
-        .onChange(of: useDirect) { _, value in
+        .onAppear {
+            if UserDefaults.standard.object(forKey: "remoteAPRSSource") == nil { source = useDirect ? .bbLink : .mac }
+            client.setAPRSVisible(source == .mac)
+        }
+        .onChange(of: source) { _, value in
             client.aprs.cancelReview(); direct.cancelReview()
-            client.setAPRSVisible(!value)
+            radtel.cancelReviews()
+            useDirect = value != .mac
+            client.setAPRSVisible(value == .mac)
+            RemoteAPRSLiveActivity.shared.refresh()
         }
         .onDisappear { client.setAPRSVisible(false); direct.cancelReview() }
     }

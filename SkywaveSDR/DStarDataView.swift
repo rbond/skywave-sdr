@@ -26,7 +26,7 @@ struct DStarDataView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Label(model.phase.rawValue, systemImage: model.phase == .failed ? "exclamationmark.triangle" : "circle.fill")
                         .font(.headline).foregroundStyle(model.phase == .failed ? Color.orange : model.phase == .connected ? .green : .secondary)
-                    Text(!model.active ? model.startBlocker ?? model.status : model.status)
+                    Text(!model.active ? model.blocker(for: endpoint?.id) ?? model.status : model.status)
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Text("\(model.receivedBytes) bytes received · \(model.writtenBytes) written to radio")
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -74,7 +74,7 @@ struct DStarDataView: View {
                         if model.active { model.stop() }
                         else { model.start(endpointID: endpointID, mode: mode, allowSending: allowSending, setupConfirmed: setupConfirmed) }
                     }.buttonStyle(.borderedProminent)
-                        .disabled(model.phase == .stopping || (!model.active && (endpoint == nil || !setupConfirmed || model.startBlocker != nil)))
+                        .disabled(model.phase == .stopping || (!model.active && (endpoint == nil || !setupConfirmed || model.blocker(for: endpoint?.id) != nil)))
                 }
             }.padding(8)
         }

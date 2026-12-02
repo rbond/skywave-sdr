@@ -74,7 +74,7 @@ struct APRSActivityBadge: View {
             }
             .foregroundStyle(color).padding(.horizontal, 7).padding(.vertical, 5)
             .background(color.opacity(0.12), in: Capsule())
-            Text(stale ? "OPEN SKYWAVE" : state.phase == .configuring ? "RECEPTION PAUSED" : state.background ? "BACKGROUND RX" : "B.B. LINK")
+            Text(stale ? "OPEN SKYWAVE" : state.phase == .configuring ? "RECEPTION PAUSED" : state.background ? "BACKGROUND RX" : state.adapter.hasPrefix("Radtel") ? "RADTEL BLE" : "B.B. LINK")
                 .font(.system(size: 8, weight: .medium, design: .rounded)).tracking(0.8)
                 .foregroundStyle(.white.opacity(0.65))
         }

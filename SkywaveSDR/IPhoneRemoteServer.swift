@@ -7,7 +7,7 @@ final class IPhoneRemoteServer: ObservableObject {
     @Published private(set) var enabled = false
     @Published private(set) var status = "Remote access is off"
     @Published private(set) var pairingKey = ""
-    @Published private(set) var connectedPhones: [String] = []
+    @Published private(set) var connectedPhones: [ConnectedPhone] = []
     private let session: RadioSession
     private var listener: NWListener?
     private var timer: Task<Void, Never>?
@@ -16,6 +16,13 @@ final class IPhoneRemoteServer: ObservableObject {
     private let receivers: IPhoneReceiverRouter
     private let keyAccount = "mac-listener"
     private static let modes = ReceiverMode.allCases.filter { $0 != .adsb && $0 != .ais }
+
+    struct ConnectedPhone: Identifiable, Equatable {
+        let id: UUID
+        let name: String
+        let bytesPerSecond: Double
+        var throughputLabel: String { RemoteThroughput.label(bytesPerSecond) }
+    }
 
     private struct Peer {
         let connection: RemoteConnection
@@ -29,6 +36,7 @@ final class IPhoneRemoteServer: ObservableObject {
         var dstarListeningCapable = false
         var dstarSessionID: UUID?
         var listeningBand = KenwoodBand.b
+        var signalControlsCapable = false
         var receiverCapable = false
         var receiverKey: String?
         var throughput = RemoteThroughput()
@@ -145,7 +153,6 @@ final class IPhoneRemoteServer: ObservableObject {
             self?.session.digitalReception.forget(peer.id)
             self?.receivers.release(peer.id)
             self?.peers.removeValue(forKey: peer.id)
-            self?.updatePhones()
             self?.updateAudioTap()
         }
         peer.start()
@@ -177,6 +184,7 @@ final class IPhoneRemoteServer: ObservableObject {
             peer.kenwoodListeningCapable = capabilities?.contains(SkywaveRemote.kenwoodListeningCapability) == true
             peer.dstarListeningCapable = capabilities?.contains(SkywaveRemote.receiverCapability) == true
                 && capabilities?.contains(SkywaveRemote.dstarListeningCapability) == true
+            peer.signalControlsCapable = capabilities?.contains(SkywaveRemote.signalControlsCapability) == true
             peer.receiverCapable = capabilities?.contains(SkywaveRemote.receiverCapability) == true
             peer.receiverKey = receivers.defaultKey
             peer.spectrumCapable = capabilities?.contains(SkywaveRemote.spectrumCapability) == true
@@ -184,9 +192,8 @@ final class IPhoneRemoteServer: ObservableObject {
             peer.aprsControlCapable = capabilities?.contains(SkywaveRemote.aprsControlCapability) == true
             peers[id] = peer
             peer.connection.send(.hello(version: SkywaveRemote.version, name: Host.current().localizedName ?? "Skywave Mac",
-                capabilities: [SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.aprsControlCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability, SkywaveRemote.satelliteCapability, SkywaveRemote.satelliteLocationsCapability]))
+                capabilities: [SkywaveRemote.signalControlsCapability, SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.aprsControlCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability, SkywaveRemote.satelliteCapability, SkywaveRemote.satelliteLocationsCapability]))
             peer.connection.send(.status(radioStatus(peer)))
-            updatePhones()
             updateAudioTap()
             return
         }
@@ -234,6 +241,11 @@ final class IPhoneRemoteServer: ObservableObject {
             peers[id]?.listening = enabled
             peers[id]?.dstarSessionID = enabled ? receivers.dstarStatus(peer.receiverKey)?.sessionID : nil
             updateAudioTap()
+        case .setSignalControls(let request):
+            guard peer.signalControlsCapable else { return }
+            do { try receivers.setSignalControls(request, key: peer.receiverKey) }
+            catch { peer.connection.send(.failure(error.localizedDescription)) }
+            broadcastStatus()
         case .selectReceiver(let key):
             guard peer.receiverCapable, key.utf8.count <= 512 else { return }
             guard !receivers.isDStar(key) || peer.dstarListeningCapable else {
@@ -348,6 +360,7 @@ final class IPhoneRemoteServer: ObservableObject {
                 && (issue == nil || receivers.listeningBand(key) != nil) ? band.rawValue : nil,
             pinFilter: RemotePinFilter(total: session.pinnedStations.count, compatible: pins.count,
                 context: receivers.isKenwood(key) ? "Kenwood \(band.label) (frequency and mode)" : choice?.name ?? "this receiver"),
+            signalControls: peer.signalControlsCapable ? receivers.signalControls(key) : nil,
             dstarAudio: dstar)
     }
 
@@ -385,7 +398,13 @@ final class IPhoneRemoteServer: ObservableObject {
         }
     }
 
-    private func updatePhones() { connectedPhones = peers.values.compactMap(\.name).sorted() }
+    private func updatePhones() {
+        let phones = peers.values.compactMap { peer -> ConnectedPhone? in
+            guard let name = peer.name else { return nil }
+            return ConnectedPhone(id: peer.connection.id, name: name, bytesPerSecond: peer.throughput.bytesPerSecond)
+        }.sorted { $0.name == $1.name ? $0.id.uuidString < $1.id.uuidString : $0.name < $1.name }
+        if connectedPhones != phones { connectedPhones = phones }
+    }
 
     private func broadcastAPRS() {
         let watchers = peers.filter { $0.value.name != nil && $0.value.watchingAPRS }
@@ -447,6 +466,7 @@ final class IPhoneRemoteServer: ObservableObject {
         }
         audience = audience.mapValues { $0.sorted { $0.id.uuidString < $1.id.uuidString } }
         if session.phoneReceiverAudiences != audience { session.phoneReceiverAudiences = audience }
+        updatePhones()
         receivers.updateAudio(recipients)
     }
 }

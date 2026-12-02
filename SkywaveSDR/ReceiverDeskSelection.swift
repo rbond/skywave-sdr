@@ -22,15 +22,15 @@ struct DeskReceiverActivity: Identifiable, Equatable {
     let muted: Bool
     var detail = ""
     var failed = false
-    var id: String { device.identity }
+    var id: String { device.physicalIdentity }
 }
 
 extension RadioSession {
-    func deskSession(for device: RadioDevice) -> DeskReceiverSession? { deskReceiverSessions[device.identity] }
+    func deskSession(for device: RadioDevice) -> DeskReceiverSession? { deskReceiverSessions[device.physicalIdentity] }
     func deskOwnsPlayback(_ device: RadioDevice) -> Bool {
         guard let route = deskSession(for: device), route.requestedPlayback else { return false }
-        return !externalReceiverReservations.contains { $0.device.identity == device.identity }
-            && !receiverActivities.contains { assignedReceiver(for: $0)?.identity == device.identity }
+        return !externalReceiverReservations.contains { $0.device.physicalIdentity == device.physicalIdentity }
+            && !receiverActivities.contains { assignedReceiver(for: $0)?.physicalIdentity == device.physicalIdentity }
     }
     func updateDeskAudioState() {
         guard let route = deskReceiverSessions.values.first(where: { $0.isUsing(radio) }) else { return }

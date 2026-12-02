@@ -1,5 +1,11 @@
 import Foundation
 
+@MainActor final class BBPosition: APRSDevicePositionTracking {
+    var update: (@MainActor (Result<APRSPositionFix,Error>) -> Void)?
+    func start(_ update: @escaping @MainActor (Result<APRSPositionFix,Error>) -> Void) { self.update = update }
+    func stop() { update = nil }
+}
+
 @MainActor
 final class FakeBBLink: BBLinkTransport {
     var onEvent: ((BBLinkTransportEvent) -> Void)?
@@ -39,7 +45,7 @@ func frame(command: UInt8, payload: [UInt8]) -> [UInt8] {
 
 @main
 struct BBLinkCheck {
-    @MainActor static func main() throws {
+    @MainActor static func main() async throws {
         var assertions = 0
         func check(_ condition: @autoclosure () -> Bool, _ message: String) {
             assertions += 1
@@ -222,6 +228,26 @@ struct BBLinkCheck {
             radioCheckedAt: nil, phase: .checking, background: true)
         let boundedBytes = try JSONEncoder().encode(bounded)
         check(boundedBytes.count < 1_024, "Activity strings and counters remain bounded")
+        model.setForeground(true); date += 11; startTX()
+        let position = BBPosition()
+        model.navigation.deviceProvider = position; model.navigation.select(.device); model.navigation.startTracking()
+        let fix = try APRSPositionFix(source:.device,provider:"synthetic-phone",latitude:40,longitude:-75,
+            timestamp:date,receivedAt:date,accuracy:5,speed:20,course:90)
+        position.update?(.success(fix))
+        let beforeMovement = transport.dataWrites.count
+        model.reviewMovementSession(symbol:">",comment:"Movement")
+        check(model.navigation.preview != nil && transport.dataWrites.count == beforeMovement, "Movement review cannot transmit")
+        model.navigation.arm(model.navigation.preview!.id,confirmed:true); model.navigation.tick()
+        for _ in 0..<100 where model.navigation.sending { await Task.yield() }
+        let expectedMovement = try APRSOutboundPacket.beacon(from:model.callsign,path:model.path,latitude:40,longitude:-75,symbol:">",comment:"Movement")
+        check(transport.dataWrites.count == beforeMovement+1 && transport.dataWrites.last == KISSFrame.data(expectedMovement.ax25), "Armed movement sends exactly one current-position frame over the existing B.B. Link writer")
+        check(model.preview == nil && model.beaconBlocker != nil && model.navigation.submitted == 1, "Manual beacons do not overlap an armed movement session")
+        model.path = ""; check(!model.navigation.armed, "Station/path edit immediately invalidates movement authorization")
+        model.reviewMovementSession(symbol:">",comment:"Movement"); model.navigation.arm(model.navigation.preview!.id,confirmed:true)
+        model.setForeground(false); model.navigation.tick()
+        check(!model.navigation.armed && !model.navigation.tracking && transport.dataWrites.count == beforeMovement+1, "Phone background stops movement RF and device tracking without rearming")
+        model.setForeground(true); check(!model.navigation.armed, "Foreground return does not restore an RF session")
+        model.stop()
         print("B.B. Link checks passed (\(assertions) assertions). No physical Bluetooth connection or RF transmission.")
     }
 }

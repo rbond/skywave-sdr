@@ -1,0 +1,191 @@
+<div id="skywave-home-mocks">
+  <style>
+    #skywave-home-mocks .preview-stage { min-height: 690px; display: flex; justify-content: center; align-items: flex-start; padding: 22px 8px 16px; box-sizing: border-box; }
+    #skywave-home-mocks .phone { --sw-ink: #f1f7fa; --sw-sub: #a9bfcb; --sw-card: #071823; --sw-cyan: #57d5f6; --sw-mint: #66f7b5; --sw-line: #24404b; width: min(376px, 100%); box-sizing: border-box; padding: 7px; border-radius: 48px; background: #253540; box-shadow: 0 20px 45px #00101c25; color: var(--sw-ink); font: 14px/1.25 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
+    #skywave-home-mocks .screen { position: relative; overflow: hidden; min-height: 620px; border-radius: 42px; padding: 0 20px 22px; box-sizing: border-box; background: radial-gradient(ellipse at 105% 95%, #436887 0%, transparent 58%), radial-gradient(ellipse at -35% 15%, #2b6671 0%, transparent 58%), linear-gradient(155deg, #102932, #102435 55%, #193a4b); }
+    #skywave-home-mocks .status-bar { height: 58px; display: flex; align-items: center; justify-content: space-between; padding: 0 5px; color: #f5f9fc; font-size: 14px; font-weight: 600; }
+    #skywave-home-mocks .island { position: absolute; width: 98px; height: 27px; background: #050b10; border-radius: 22px; top: 10px; left: 50%; transform: translateX(-50%); }
+    #skywave-home-mocks .status-icons { display: flex; align-items: center; gap: 5px; }
+    #skywave-home-mocks .status-icons svg { width: 15px; height: 15px; }
+    #skywave-home-mocks .home-content { display: flex; flex-direction: column; gap: 20px; margin-top: 18px; }
+    #skywave-home-mocks .small-pair { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 15px; }
+    #skywave-home-mocks .widget-wrap { min-width: 0; }
+    #skywave-home-mocks .widget { box-sizing: border-box; background: var(--sw-card); border-radius: 23px; padding: 15px; color: var(--sw-ink); overflow: hidden; box-shadow: 0 4px 12px #00000015; }
+    #skywave-home-mocks .small { aspect-ratio: 1; display: flex; flex-direction: column; justify-content: space-between; padding: 13px; }
+    #skywave-home-mocks .medium { height: 158px; display: flex; flex-direction: column; justify-content: space-between; }
+    #skywave-home-mocks .aprs { background: linear-gradient(130deg, var(--sw-card), color-mix(in srgb, var(--sw-card) 92%, var(--sw-mint))); }
+    #skywave-home-mocks .widget-label { text-align: center; font-size: 11px; font-weight: 500; color: #f1f6fa; margin-top: 7px; text-shadow: 0 1px 3px #0006; }
+    #skywave-home-mocks .widget-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+    #skywave-home-mocks .brand { display: flex; align-items: center; gap: 5px; font-size: 10px; letter-spacing: 1.1px; font-weight: 700; color: var(--sw-cyan); white-space: nowrap; }
+    #skywave-home-mocks .brand svg { width: 14px; height: 14px; flex-shrink: 0; }
+    #skywave-home-mocks .aprs .brand { color: var(--sw-mint); }
+    #skywave-home-mocks .badge { color: var(--sw-cyan); font-size: 9px; letter-spacing: .5px; font-weight: 700; background: color-mix(in srgb, var(--sw-cyan) 12%, transparent); padding: 4px 7px; border-radius: 20px; white-space: nowrap; }
+    #skywave-home-mocks .aprs .badge { color: var(--sw-mint); background: color-mix(in srgb, var(--sw-mint) 12%, transparent); }
+    #skywave-home-mocks .frequency { font-size: 30px; letter-spacing: -1.2px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    #skywave-home-mocks .frequency .unit { font-size: 12px; font-weight: 400; color: var(--sw-sub); letter-spacing: 0; margin-left: 4px; }
+    #skywave-home-mocks .small .frequency { font-size: 24px; letter-spacing: -.9px; }
+    #skywave-home-mocks .small .frequency .unit { display: block; margin: 0; font-size: 11px; letter-spacing: .7px; }
+    #skywave-home-mocks .receiver { font-size: 12px; font-weight: 500; margin-top: 3px; }
+    #skywave-home-mocks .caption { color: var(--sw-sub); font-size: 11px; }
+    #skywave-home-mocks .tiny { color: var(--sw-sub); font-size: 10px; }
+    #skywave-home-mocks .freshness { display: flex; align-items: center; gap: 4px; color: var(--sw-sub); font-size: 10px; white-space: nowrap; }
+    #skywave-home-mocks .freshness svg { width: 11px; height: 11px; flex-shrink: 0; }
+    #skywave-home-mocks .bottom-row { display: flex; justify-content: space-between; align-items: flex-end; gap: 10px; }
+    #skywave-home-mocks .pause { border: 0; border-radius: 12px; padding: 9px 11px; display: flex; align-items: center; gap: 5px; background: color-mix(in srgb, var(--sw-cyan) 15%, var(--sw-card)); color: var(--sw-cyan); font: 500 11px/1 -apple-system, BlinkMacSystemFont, sans-serif; min-height: 35px; }
+    #skywave-home-mocks .pause svg { width: 12px; height: 12px; }
+    #skywave-home-mocks .pause:disabled { opacity: .45; }
+    #skywave-home-mocks .metrics { display: flex; gap: 23px; align-items: flex-start; }
+    #skywave-home-mocks .metric-value { font-size: 29px; font-weight: 600; letter-spacing: -.8px; color: var(--sw-mint); font-variant-numeric: tabular-nums; }
+    #skywave-home-mocks .metric-value.packets { color: var(--sw-cyan); }
+    #skywave-home-mocks .metric-label { color: var(--sw-sub); font-size: 9px; letter-spacing: 1px; font-weight: 600; }
+    #skywave-home-mocks .small-metric { display: flex; align-items: baseline; gap: 7px; }
+    #skywave-home-mocks .small-metric .metric-value { font-size: 32px; }
+    #skywave-home-mocks .last-heard { display: flex; align-items: center; justify-content: space-between; padding-top: 8px; border-top: 1px solid var(--sw-line); gap: 5px; font-size: 11px; }
+    #skywave-home-mocks .last-heard strong { font-weight: 600; }
+    #skywave-home-mocks .home-apps { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 14px; margin-top: 10px; }
+    #skywave-home-mocks .app-wrap { text-align: center; font-size: 10px; color: #eef5f9; }
+    #skywave-home-mocks .app-icon { width: 52px; height: 52px; margin: 0 auto 6px; border-radius: 13px; display: flex; justify-content: center; align-items: center; box-shadow: 0 3px 8px #00132020; color: #eefaff; }
+    #skywave-home-mocks .app-icon svg { width: 25px; height: 25px; }
+    #skywave-home-mocks .skywave-icon { background: linear-gradient(145deg,#092638,#0e5267); color: #6ee5ff; }
+    #skywave-home-mocks .maps-icon { background: linear-gradient(145deg,#427c72,#658e82); }
+    #skywave-home-mocks .weather-icon { background: linear-gradient(145deg,#1d65ad,#59a4d4); }
+    #skywave-home-mocks .settings-icon { background: linear-gradient(145deg,#727c84,#46555f); }
+    #skywave-home-mocks .home-bottom { position: absolute; bottom: 26px; left: 20px; right: 20px; display: flex; flex-direction: column; align-items: center; gap: 19px; }
+    #skywave-home-mocks .page-dots { display: flex; gap: 7px; }
+    #skywave-home-mocks .page-dots span { width: 5px; height: 5px; border-radius: 50%; background: #f3f9ff55; }
+    #skywave-home-mocks .page-dots span:first-child { background: #f3f9ff; }
+    #skywave-home-mocks .home-line { width: 107px; height: 4px; border-radius: 4px; background: #f3f9ff; }
+    #skywave-home-mocks .phone.outdated .badge, #skywave-home-mocks .phone.outdated .freshness { color: #ffc16b; }
+    #skywave-home-mocks .phone.outdated .badge { background: #ffc16b18; }
+    @media (prefers-color-scheme: light) { #skywave-home-mocks .phone:not([data-appearance="dark"]) { --sw-ink: #122c3b; --sw-sub: #506b79; --sw-card: #f0f7fa; --sw-cyan: #076c8b; --sw-mint: #137348; --sw-line: #d4e3e8; } }
+    @media (prefers-color-scheme: light) { #skywave-home-mocks .phone:not([data-appearance="dark"]).outdated .badge, #skywave-home-mocks .phone:not([data-appearance="dark"]).outdated .freshness { color: #8e5000; } }
+    #skywave-home-mocks .phone[data-appearance="light"] { --sw-ink: #122c3b; --sw-sub: #506b79; --sw-card: #f0f7fa; --sw-cyan: #076c8b; --sw-mint: #137348; --sw-line: #d4e3e8; }
+    #skywave-home-mocks .phone[data-appearance="light"].outdated .badge, #skywave-home-mocks .phone[data-appearance="light"].outdated .freshness { color: #8e5000; }
+    @media(max-width: 380px) { #skywave-home-mocks .screen { padding-left: 15px; padding-right: 15px; } #skywave-home-mocks .small-pair { gap: 12px; } #skywave-home-mocks .small { padding: 11px; } #skywave-home-mocks .small .frequency { font-size: 21px; } #skywave-home-mocks .brand { font-size: 9px; letter-spacing: .6px; } #skywave-home-mocks .app-icon { width: 47px; height: 47px; } }
+    @media(pointer:coarse) { #skywave-home-mocks .pause { min-height: 44px; } }
+  </style>
+  <div class="viz-carousel viz-dotted-background" aria-label="Skywave Home Screen widget sizes">
+    <section data-variant="Small · at a glance" aria-label="Small Radio and APRS widgets">
+      <div class="preview-stage">
+        <div class="phone" data-size="small" data-appearance="auto" aria-label="Small widget appearance and connection">
+          <div class="screen">
+            <div class="island" aria-hidden="true"></div>
+            <div class="status-bar"><span>9:41</span><span class="status-icons"><i data-lucide="signal" aria-hidden="true"></i><i data-lucide="wifi" aria-hidden="true"></i><i data-lucide="battery-full" aria-hidden="true"></i></span></div>
+            <div class="home-content">
+              <div class="small-pair">
+                <div class="widget-wrap">
+                  <div class="widget small radio" role="group" aria-label="Small radio widget">
+                    <div class="brand"><i data-lucide="radio-tower" aria-hidden="true"></i>RADIO</div>
+                    <div><div class="frequency">145.500<span class="unit">MHz · FM</span></div><div class="receiver">RTL-SDR</div></div>
+                    <div class="freshness"><i data-lucide="clock-3" aria-hidden="true"></i><span data-fresh>Updated 10s ago</span></div>
+                  </div><div class="widget-label">Skywave Remote</div>
+                </div>
+                <div class="widget-wrap">
+                  <div class="widget small aprs" role="group" aria-label="Small APRS widget">
+                    <div class="brand"><i data-lucide="radar" aria-hidden="true"></i>APRS</div>
+                    <div><div class="small-metric"><span class="metric-value">24</span><span class="caption">stations</span></div><div class="caption">386 packets</div></div>
+                    <div class="freshness"><i data-lucide="clock-3" aria-hidden="true"></i><span data-fresh>Updated 10s ago</span></div>
+                  </div><div class="widget-label">Skywave Remote</div>
+                </div>
+              </div>
+              <div class="home-apps" aria-label="Illustrative Home Screen apps">
+                <div class="app-wrap"><div class="app-icon skywave-icon"><i data-lucide="radio-tower" aria-hidden="true"></i></div>Skywave</div>
+                <div class="app-wrap"><div class="app-icon maps-icon"><i data-lucide="map" aria-hidden="true"></i></div>Maps</div>
+                <div class="app-wrap"><div class="app-icon weather-icon"><i data-lucide="cloud-sun" aria-hidden="true"></i></div>Weather</div>
+                <div class="app-wrap"><div class="app-icon settings-icon"><i data-lucide="settings" aria-hidden="true"></i></div>Settings</div>
+              </div>
+            </div>
+            <div class="home-bottom" aria-hidden="true"><div class="page-dots"><span></span><span></span><span></span></div><div class="home-line"></div></div>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section data-variant="Medium · more detail" aria-label="Medium Radio and APRS widgets" hidden>
+      <div class="preview-stage">
+        <div class="phone" data-size="medium" data-appearance="auto" aria-label="Medium widget appearance and connection">
+          <div class="screen">
+            <div class="island" aria-hidden="true"></div>
+            <div class="status-bar"><span>9:41</span><span class="status-icons"><i data-lucide="signal" aria-hidden="true"></i><i data-lucide="wifi" aria-hidden="true"></i><i data-lucide="battery-full" aria-hidden="true"></i></span></div>
+            <div class="home-content">
+              <div class="widget-wrap">
+                <div class="widget medium radio" role="group" aria-label="Medium radio widget">
+                  <div class="widget-head"><div class="brand"><i data-lucide="radio-tower" aria-hidden="true"></i>SKYWAVE · RADIO</div><span class="badge" data-radio-status>RECEIVING</span></div>
+                  <div class="frequency">145.500<span class="unit">MHz</span></div>
+                  <div class="bottom-row"><div><div class="receiver">RTL-SDR · FM</div><div class="tiny" style="margin-top:3px">Studio Mac</div><div class="freshness" style="margin-top:7px"><i data-lucide="clock-3" aria-hidden="true"></i><span data-fresh>Updated 10s ago</span></div></div><button class="pause cursor-interaction" type="button" aria-label="Preview pausing radio audio"><i data-lucide="pause" aria-hidden="true"></i><span>Pause</span></button></div>
+                </div><div class="widget-label">Skywave Remote</div>
+              </div>
+              <div class="widget-wrap">
+                <div class="widget medium aprs" role="group" aria-label="Medium APRS widget">
+                  <div class="widget-head"><div class="brand"><i data-lucide="radar" aria-hidden="true"></i>SKYWAVE · APRS</div><span class="badge" data-aprs-status>MONITORING</span></div>
+                  <div class="bottom-row"><div class="metrics"><div><div class="metric-value">24</div><div class="metric-label">STATIONS</div></div><div><div class="metric-value packets">386</div><div class="metric-label">PACKETS</div></div></div><div class="tiny">144.390 MHz<br>1,200 bps</div></div>
+                  <div class="last-heard"><span><span class="caption">Last heard </span><strong>N0CALL-7</strong></span><span class="tiny" data-last-heard>32s ago</span></div>
+                  <div class="freshness"><i data-lucide="clock-3" aria-hidden="true"></i><span data-fresh>Updated 10s ago</span></div>
+                </div><div class="widget-label">Skywave Remote</div>
+              </div>
+              <div class="home-apps" aria-label="Illustrative Home Screen apps">
+                <div class="app-wrap"><div class="app-icon skywave-icon"><i data-lucide="radio-tower" aria-hidden="true"></i></div>Skywave</div>
+                <div class="app-wrap"><div class="app-icon maps-icon"><i data-lucide="map" aria-hidden="true"></i></div>Maps</div>
+                <div class="app-wrap"><div class="app-icon weather-icon"><i data-lucide="cloud-sun" aria-hidden="true"></i></div>Weather</div>
+                <div class="app-wrap"><div class="app-icon settings-icon"><i data-lucide="settings" aria-hidden="true"></i></div>Settings</div>
+              </div>
+            </div>
+            <div class="home-bottom" aria-hidden="true"><div class="page-dots"><span></span><span></span><span></span></div><div class="home-line"></div></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+    (() => {
+      const root = document.getElementById('skywave-home-mocks');
+      const saved = window.openai?.widgetState?.modelContent || {};
+      root.querySelectorAll('.phone').forEach(phone => {
+        const key = phone.dataset.size;
+        const initial = saved[key] || {};
+        const state = {
+          appearance: ['auto','light','dark'].includes(initial.appearance) ? initial.appearance : 'auto',
+          connection: ['Connected','Outdated','Disconnected'].includes(initial.connection) ? initial.connection : 'Connected',
+          paused: false
+        };
+        phone.swState = state;
+        const pause = phone.querySelector('.pause');
+        function render() {
+          const old = state.connection !== 'Connected';
+          phone.dataset.appearance = state.appearance;
+          phone.classList.toggle('outdated', old);
+          phone.querySelectorAll('[data-fresh]').forEach(el => el.textContent = state.connection === 'Connected' ? 'Updated 10s ago' : state.connection === 'Outdated' ? 'Last update 18m ago' : 'Offline · tap to open');
+          const radio = phone.querySelector('[data-radio-status]');
+          if (radio) radio.textContent = old ? state.connection.toUpperCase() : state.paused ? 'PAUSED' : 'RECEIVING';
+          const aprs = phone.querySelector('[data-aprs-status]');
+          if (aprs) aprs.textContent = old ? 'LAST STATUS' : 'MONITORING';
+          const lastHeard = phone.querySelector('[data-last-heard]');
+          if (lastHeard) lastHeard.textContent = old ? '19m ago' : '32s ago';
+          if (pause) {
+            pause.disabled = old || state.paused;
+            pause.querySelector('span').textContent = state.paused ? 'Paused' : 'Pause';
+            pause.setAttribute('aria-pressed', String(state.paused));
+          }
+        }
+        function remember() {
+          const modelContent = {};
+          root.querySelectorAll('.phone').forEach(item => { modelContent[item.dataset.size] = { appearance: item.swState?.appearance || 'auto', connection: item.swState?.connection || 'Connected' }; });
+          window.openai?.setWidgetState?.({modelContent, privateContent: null})?.catch(() => {});
+        }
+        render();
+        pause?.addEventListener('click', () => { state.paused = !state.paused; render(); });
+        if (globalThis.Tweak) {
+          const tweak = new Tweak({container: phone, onChange: () => { render(); remember(); }});
+          tweak.addSelect(state, 'appearance', {label: 'Appearance', options: [{label:'System',value:'auto'},{label:'Light',value:'light'},{label:'Dark',value:'dark'}]});
+          tweak.addSelect(state, 'connection', {label: 'Connection', options: ['Connected','Outdated','Disconnected']});
+        }
+        window.addEventListener('openai:set_globals', event => {
+          const next = event.detail?.globals?.widgetState?.modelContent?.[key];
+          if (!next) return;
+          if (['auto','light','dark'].includes(next.appearance)) state.appearance = next.appearance;
+          if (['Connected','Outdated','Disconnected'].includes(next.connection)) state.connection = next.connection;
+          render();
+        });
+      });
+    })();
+  </script>
+</div>

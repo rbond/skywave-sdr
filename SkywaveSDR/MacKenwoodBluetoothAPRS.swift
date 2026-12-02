@@ -62,12 +62,11 @@ struct MacKenwoodBluetoothActivity: Equatable {
 
     var active: Bool { link.running || link.stopping || link.reconnecting || ending }
     var startBlocker: String? {
-        if ownership.isShuttingDown { return "Skywave is quitting. Wait for radio cleanup to finish." }
-        if let use = ownership.uses.first(where: { $0.id != reservation }) {
-            return "Stop \(use.owner.rawValue) before connecting Kenwood Bluetooth."
-        }
-        if ownership.dataModeNeedsAcknowledgement { return "Restore Kenwood PC control after D-STAR Text/Data before connecting." }
-        return nil
+        if link.devices.contains(where: { blocker(for: $0) == nil }) { return nil }
+        return blocker(for: link.devices.first)
+    }
+    func blocker(for device: BBLinkDevice?) -> String? {
+        ownership.startBlocker(for: "kenwood-bluetooth:\(device?.id.uuidString ?? "unresolved")", excluding: reservation)
     }
     var activity: MacKenwoodBluetoothActivity? {
         guard active else { return nil }
@@ -79,7 +78,7 @@ struct MacKenwoodBluetoothActivity: Equatable {
     func scan() { guard !active else { return }; problem = nil; link.setForeground(true); link.scan() }
     func connect(_ device: BBLinkDevice, allowTransmit: Bool) {
         guard !active else { return }
-        if let startBlocker { problem = startBlocker; return }
+        if let blocker = blocker(for: device) { problem = blocker; return }
         let id = UUID()
         guard ownership.begin(id: id, portID: "kenwood-bluetooth:\(device.id)", owner: .bluetoothAPRS,
                               stop: { [weak self] in self?.stop() }) else {
@@ -112,6 +111,9 @@ struct MacKenwoodBluetoothActivity: Equatable {
     }
 
     private func synchronize() {
+        for device in link.devices {
+            _ = try? ownership.registry.registerKenwood(RadioConnectionIdentity.kenwoodPort("kenwood-bluetooth:\(device.id)"))
+        }
         remoteRevision &+= 1
         if let reservation {
             if active {

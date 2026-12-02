@@ -6,6 +6,7 @@ struct BBLinkBeaconPreview: Identifiable {
     let connection: UUID
     let packet: APRSOutboundPacket
     let expiresAt: Date
+    var position: APRSPositionFix? = nil
 }
 
 /// One direct packet service per app, independent of the Mac remote protocol.
@@ -13,6 +14,8 @@ struct BBLinkBeaconPreview: Identifiable {
 final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
     static let shared = BBLinkAPRSSession(transport: BBLinkBluetoothTransport())
     let watchlist: APRSWatchlist
+    let navigation: APRSBeaconNavigation
+    private var navigationObservation: AnyCancellable?
 
     @Published private(set) var devices: [BBLinkDevice] = []
     @Published private(set) var scanning = false
@@ -56,6 +59,10 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
 
     private let transport: any BBLinkTransport
     private let preferences: UserDefaults
+    let registry: RadioRegistry
+    @Published private(set) var physicalRadioID: UUID?
+    private var registryLease: UUID?
+    private var registryEndpoint: RadioEndpoint?
     private let now: () -> Date
     private let startTimers: Bool
     private let setupSettle: Duration
@@ -77,8 +84,11 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
     private let reconnectDelay: Duration
     init(transport: any BBLinkTransport, preferences: UserDefaults = .standard,
          startTimers: Bool = true, setupSettle: Duration = .milliseconds(500), setupTimeout: Duration = .seconds(3),
-         reconnectDelay: Duration = .seconds(2), now: @escaping () -> Date = { .now }, watchlist: APRSWatchlist? = nil) {
+         reconnectDelay: Duration = .seconds(2), now: @escaping () -> Date = { .now }, watchlist: APRSWatchlist? = nil,
+         registry: RadioRegistry? = nil) {
         self.transport = transport; self.preferences = preferences; self.startTimers = startTimers; self.now = now
+        navigation = APRSBeaconNavigation(now: now, timers: startTimers)
+        self.registry = registry ?? RadioRegistry.using(preferences)
         self.watchlist = watchlist ?? APRSWatchlist(preferences: preferences, now: now)
         self.setupSettle = setupSettle; self.setupTimeout = setupTimeout
         self.reconnectDelay = reconnectDelay
@@ -104,6 +114,8 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
             APRSMessageNotifications.post(record)
         }
         transport.onEvent = { [weak self] event in self?.accept(event) }
+        navigationObservation = navigation.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        navigation.radioUnavailable = "This KISS connection does not expose a live Kenwood GPS stream. Use device location for movement beaconing. Radio GPS in GNSS Lab uses a separate, exclusive session."
     }
 
     deinit { monitor?.cancel(); archiveTask?.cancel(); recoveryTask?.cancel() }
@@ -113,7 +125,8 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
     var diagnosticConnection: DiagnosticConnection { usesAdapterStatus ? .bbLink : .kenwoodBluetooth }
 
     var beaconBlocker: String? {
-        transmissionBlocker(allowBackground: false)
+        if navigation.armed { return "Stop movement beaconing before reviewing a separate manual beacon." }
+        return navigation.positionProblem() ?? transmissionBlocker(allowBackground: false)
     }
     private func transmissionBlocker(allowBackground: Bool) -> String? {
         guard foreground || allowBackground else { return "Return to Skywave to review and transmit APRS." }
@@ -146,6 +159,15 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
         if allowTransmit, let problem = APRSOutboundPacket.stationProblem(callsign: callsign, path: path) {
             result = problem; return
         }
+        if usesAdapterStatus {
+            let endpoint = RadioEndpoint(id: "bb-link:\(device.id.uuidString.lowercased())", kind: .bbLink,
+                label: "B.B. Link", capabilities: [.packets, .control])
+            do {
+                _ = try registry.registerKenwood(endpoint)
+                registryLease = try registry.acquire(endpointID: endpoint.id, driver: .kenwood, access: .exclusive, ambiguousKenwoodInterface: true)
+                registryEndpoint = endpoint; physicalRadioID = nil
+            } catch { status = error.localizedDescription; return }
+        }
         cancelReview(); context = UUID(); decoder = KISSStreamDecoder()
         pairedAddress = nil; lastRadioReply = nil; openedAt = nil; packetSettings = nil; radioQueryPending = false
         result = nil; automaticAcknowledgements = false; diagnosticSettingsFailed = false; diagnosticFailedCommand = nil
@@ -161,6 +183,7 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
         stopSession(reason: reason, recover: false)
     }
     private func stopSession(reason: String, recover: Bool) {
+        navigation.stop("Packet connection stopped; movement session ended.")
         if running { RadioDiagnosticEvents.shared.record(.stopped, for: diagnosticConnection, at: now()) }
         recoveryTask?.cancel(); recoveryTask = nil
         reconnecting = recover
@@ -177,8 +200,10 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
         checkingRadio = false
         lastRadioReply = nil; openedAt = nil; decoder = KISSStreamDecoder()
         stopping = true
+        let lease = registryLease; registryLease = nil
         transport.disconnect { [weak self] in
             guard let self else { return }
+            self.registry.release(lease)
             self.stopping = false
             if self.reconnecting { self.scheduleRecovery() }
         }
@@ -216,6 +241,7 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
         monitor?.cancel(); monitor = nil
         cancelReview(); packetSetup.cancelPreview()
         if !foreground {
+            navigation.stop("Skywave left the foreground; movement beaconing and location tracking stopped.")
             flushHistory(); inbox.cancelPending(reason: "Message submission left the foreground; no further attempts will be made.")
             if configuringRadio { setupControl?.abort(); return }
             if scanning || (running && !adapterConnected && !reconnecting) || sending {
@@ -247,9 +273,12 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
         cancelReview(); result = nil
         if let blocker = beaconBlocker { result = blocker; return }
         do {
+            let position = navigation.source == .manual ? nil : navigation.fix
             let packet = try APRSOutboundPacket.beacon(from: callsign, path: path,
-                latitude: latitude, longitude: longitude, symbol: symbol, comment: comment)
-            preview = BBLinkBeaconPreview(connection: context, packet: packet, expiresAt: now().addingTimeInterval(60))
+                latitude: position?.latitude ?? latitude, longitude: position?.longitude ?? longitude, symbol: symbol, comment: comment)
+            navigation.stop("Position frozen for this one-shot review; restart updates for movement beaconing.")
+            let ttl = min(60,position.map { max(0,120-now().timeIntervalSince($0.timestamp)) } ?? 60)
+            preview = BBLinkBeaconPreview(connection: context, packet: packet, expiresAt: now().addingTimeInterval(ttl), position: position)
         } catch { result = error.localizedDescription }
     }
 
@@ -340,6 +369,13 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
         if payload[1] == 1 {
             guard expectedRadio == nil || expectedRadio == address else { stop(reason: "The paired radio changed. Connect explicitly before using it."); return }
             expectedRadio = address
+            if let endpoint = registryEndpoint, let id = RadioConnectionIdentity.bluetoothUUID(address: address) {
+                do {
+                    physicalRadioID = try registry.identify(endpoint: endpoint, driver: .kenwood,
+                        identity: RadioConnectionIdentity.kenwoodBluetooth(id), name: "Kenwood TH-D74",
+                        evidence: .connectionIdentity, leaseID: registryLease)
+                } catch { stop(reason: "The paired radio conflicts with another active radio session. Stop it before reconnecting."); return }
+            }
         }
         pairedAddress = address; lastRadioReply = now(); checkingRadio = false; radioQueryPending = false
         if payload[1] == 0 {
@@ -422,6 +458,7 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
     }
 
     func setBeaconAccess(_ enabled: Bool) {
+        if !enabled { navigation.disarm("Transmit access was disabled; movement session ended.") }
         cancelReview(); packetSetup.cancelPreview()
         guard !enabled || (foreground && running && radioConnected && !configuringRadio && !sending
             && !packetSetup.needsManualRecovery && APRSOutboundPacket.stationProblem(callsign: callsign, path: path) == nil) else {
@@ -432,6 +469,7 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
     }
 
     private func stationChanged() {
+        navigation.disarm("Station callsign or path changed; review movement beaconing again.")
         cancelReview(); inbox.cancelPending(reason: "The station callsign or path changed."); automaticAcknowledgements = false
     }
     func setAutoReconnect(_ enabled: Bool) {
@@ -466,6 +504,37 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
                 self.transport.write(KISSFrame.data(bytes)) { continuation.resume(with: $0) }
             }
         }
+    }
+    private var movementContext: String? {
+        guard foreground, running, radioConnected, transmitEnabled, !configuringRadio, !packetSetup.needsManualRecovery else { return nil }
+        return "\(context)|\(physicalRadioID?.uuidString ?? "")|\(callsign)|\(path)"
+    }
+    func reviewMovementSession(symbol: String, comment: String) {
+        cancelReview()
+        let template = APRSBeaconTemplate(callsign: callsign, path: path, symbol: symbol, comment: comment, messaging: true)
+        navigation.configure(template: template, label: "\(adapterName) · \(usesAdapterStatus ? "B.B. Link → paired Kenwood" : "Direct Kenwood Bluetooth")", context: { [weak self] in self?.movementContext },
+            busy: { [weak self] in
+                guard let self else { return "Packet service unavailable." }
+                if let last = self.lastAttempt, self.now().timeIntervalSince(last) < 10 { return "Waiting for the beacon spacing interval." }
+                return self.transmissionBlocker(allowBackground: false)
+            },
+            send: { [weak self] packet, fix in
+                guard let self else { throw CancellationError() }
+                try Task.checkCancellation()
+                guard self.navigation.armed, self.navigation.sending, self.movementContext != nil,
+                      self.navigation.positionProblem(movement: true) == nil, fix.problem(at: self.now(), maximumAge: 30, movement: true) == nil,
+                      packet.ax25 == (try template.packet(at: fix)).ax25 else { throw APRSOperationError.invalid("Movement position or authorization changed.") }
+                if let last = self.lastAttempt, self.now().timeIntervalSince(last) < 10 { throw APRSOperationError.invalid("Wait before another beacon session.") }
+                self.lastAttempt = self.now()
+                try await withTaskCancellationHandler(operation: {
+                    do { try await self.packetSender(allowBackground: false)(packet.ax25) }
+                    catch { self.stop(reason: "Movement beacon submission failed or was uncertain. No automatic retry."); throw error }
+                }, onCancel: {
+                    Task { @MainActor [weak self] in
+                        if self?.writing == true { self?.stop(reason: "Movement beacon submission interrupted; outcome uncertain. No automatic retry.") }
+                    }
+                })
+            })
     }
     func sendMessage(to recipient: String, text: String) throws {
         if let blocker = beaconBlocker { throw APRSOperationError.invalid(blocker) }

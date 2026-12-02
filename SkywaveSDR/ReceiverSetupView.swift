@@ -28,6 +28,7 @@ struct ReceiverSetupView: View {
     @StateObject private var kenwoodHardware: KenwoodSetupHardware
     @StateObject private var kenwoodSetup: KenwoodSetupModel
     @ObservedObject private var kenwoodUse = KenwoodUseMonitor.shared
+    @ObservedObject private var ferrite = FerriteRadioHub.shared
     @State private var configurationsPort: SerialPacketPort?
     @AppStorage("ReceiverSetupSource") private var source = ReceiverDeskSource.sdr
     @AppStorage("ReceiverSetupKenwoodPort") private var kenwoodPortID = ""
@@ -75,7 +76,7 @@ struct ReceiverSetupView: View {
                     Label("Receiver Setup", systemImage: "cable.connector").font(.largeTitle.bold())
                     Spacer()
                     Button("Diagnostics & Support…", systemImage: "stethoscope") {
-                        MacDiagnosticsContext.shared.selectTarget(usesKenwood
+                        MacDiagnosticsContext.shared.selectTarget(source == .radtel ? ferrite.diagnosticTargets.first?.id : usesKenwood
                             ? inspectingBluetooth ? "kenwood-bluetooth" : kenwoodPortID.isEmpty ? "kenwood-usb" : "kenwood-usb:\(kenwoodPortID)"
                             : inspectedSDR.map { "sdr:\($0.id)" })
                         openWindow(id: "radio-diagnostics")
@@ -83,8 +84,20 @@ struct ReceiverSetupView: View {
                 }
                 Text("Connect your receiver and choose how you want to use it.")
                     .foregroundStyle(.secondary)
-                hardware
-                if usesKenwood { kenwoodFeatures } else { findStation }
+                if source == .radtel {
+                    receiverPicker
+                    FerriteRadioPanel(hub: ferrite, refreshUSB: { FerriteMacDiscovery.refresh() }, openAPRS: { radioID in
+                        UserDefaults.standard.set(radioID.uuidString, forKey: "radtelAPRSRadioID")
+                        openWindow(id: "radtel-aprs")
+                    })
+                    Button("Open GNSS Lab", systemImage: "location.circle") { openWindow(id: "gps-lab") }
+                    Text("GNSS Lab can read native Radtel GPS through an already-open USB or Bluetooth Link. The other transport may keep receiving KISS APRS.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    hardware
+                    if usesKenwood { kenwoodFeatures } else { findStation }
+                }
+                RadioConnectionsSetupView(registry: session.registry)
                 DisclosureGroup("Try a demo without hardware", isExpanded: $showDemo) {
                     if showDemo { ReceiverDemoView() }
                 }
@@ -97,11 +110,12 @@ struct ReceiverSetupView: View {
             receiver.devices = session.receiverDevices
             inspectedSDRID = session.selectedDevice
             refreshKenwood()
+            FerriteMacDiscovery.refresh()
             if session.kenwoodBluetoothActivity != nil {
                 if usesKenwood { inspectingBluetooth = true }
-            } else if receiver.devices.isEmpty && kenwoodHardware.ports.isEmpty && !kenwoodHardware.bluetooth.isEmpty {
+            } else if source != .radtel && receiver.devices.isEmpty && kenwoodHardware.ports.isEmpty && !kenwoodHardware.bluetooth.isEmpty {
                 source = .kenwood; inspectingBluetooth = true
-            } else if receiver.devices.isEmpty && !kenwoodHardware.ports.isEmpty { source = .kenwood }
+            } else if source != .radtel && receiver.devices.isEmpty && !kenwoodHardware.ports.isEmpty { source = .kenwood }
             if !receiver.running && receiver.devices.isEmpty { checkHardware() }
         }
         .sheet(item: $setupPort) { port in
@@ -191,9 +205,10 @@ struct ReceiverSetupView: View {
 
     private var receiverPicker: some View {
         Picker("Receiver", selection: Binding(
-            get: { usesKenwood ? (inspectingBluetooth ? "kenwood-bluetooth" : "kenwood:\(kenwoodPortID)") : "sdr:\(inspectedSDR?.id ?? session.selectedDevice)" },
+            get: { source == .radtel ? "ferrite" : usesKenwood ? (inspectingBluetooth ? "kenwood-bluetooth" : "kenwood:\(kenwoodPortID)") : "sdr:\(inspectedSDR?.id ?? session.selectedDevice)" },
             set: { value in
-                if value == "kenwood-bluetooth" {
+                if value == "ferrite" { source = .radtel }
+                else if value == "kenwood-bluetooth" {
                     inspectingBluetooth = true; source = .kenwood
                 } else if value.hasPrefix("kenwood:") {
                     kenwoodPortID = String(value.dropFirst(8)); inspectingBluetooth = false; source = .kenwood
@@ -211,6 +226,7 @@ struct ReceiverSetupView: View {
                 else if kenwoodPort == nil { Text("Select Kenwood TH-D74").tag("kenwood:") }
                 ForEach(kenwoodHardware.ports) { port in Text(port.name).tag("kenwood:\(port.id)") }
                 Text("Kenwood TH-D74 · Bluetooth").tag("kenwood-bluetooth")
+                Text("Radtel RT-950 Pro · Ferrite · USB / Bluetooth").tag("ferrite")
         }
         .disabled(kenwoodSetup.isBusy || setupPort != nil)
     }
@@ -340,6 +356,8 @@ struct ReceiverSetupView: View {
     private func refreshKenwood() {
         guard !kenwoodSetup.isBusy else { return }
         kenwoodHardware.refresh()
+        MacRadioConnectionDiscovery.register(ports: kenwoodHardware.ports, audio: kenwoodHardware.audio,
+            bluetooth: kenwoodHardware.bluetooth, registry: session.registry)
         if !kenwoodHardware.ports.contains(where: { $0.id == kenwoodPortID }) {
             kenwoodPortID = kenwoodHardware.ports.count == 1 ? kenwoodHardware.ports[0].id : ""
         }

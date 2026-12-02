@@ -4,6 +4,16 @@ import SwiftUI
 
 @MainActor
 struct APRSMapView: View {
+    let session: RadioSession
+    @AppStorage("aprsInputSource") private var inputSource = APRSInputSource.sdr
+    var body: some View {
+        if inputSource == .radtel { RadtelAPRSMapView(session: session) }
+        else { LocalAPRSMapView(session: session) }
+    }
+}
+
+@MainActor
+private struct LocalAPRSMapView: View {
     @Environment(\.openWindow) private var openWindow
     @AppStorage("aprsInputSource") private var inputSource = APRSInputSource.sdr
     @AppStorage("aprsSerialPortID") private var serialPortID = ""
@@ -138,6 +148,7 @@ struct APRSMapView: View {
         .onChange(of: inputSource) { _, _ in
             if inputSource != .sdr, run != nil { session.stopAPRSListening(); run = nil }
             bluetoothLink.cancelReview()
+            bluetoothLink.navigation.stop("APRS source changed; movement session stopped.")
             beacon.stop(reason: "Beaconing stopped because the APRS source changed.")
             inbox.cancelPending()
             allowKISSTransmit = false
@@ -178,6 +189,7 @@ struct APRSMapView: View {
             if missing { selection = nil }
         }
         .onDisappear {
+            bluetoothLink.navigation.stop("APRS window closed; movement session stopped.")
             kenwoodSetup.cancel(); kenwoodGPS.cancel()
             if run != nil { session.stopAPRSListening(); run = nil }
             if inputSource == .sdr { stop() }
@@ -202,6 +214,8 @@ struct APRSMapView: View {
 
     private func content(mapHeight: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 12) {
+            if inputSource == .kenwoodBluetooth { APRSMovementStatusView(navigation: bluetoothLink.navigation) }
+            else if inputSource == .kiss { APRSMovementStatusView(navigation: beacon.navigation) }
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Label("Local APRS Map", systemImage: "antenna.radiowaves.left.and.right").font(.title2.bold())
@@ -325,6 +339,8 @@ struct APRSMapView: View {
                         APRSBeaconView(beacon: beacon, callsign: $stationCallsign, path: $transmitPath,
                                        settingsLocked: stationSettingsLocked, transmitBlocker: transmitBlocker, send: packetSender,
                                        connection: serialInput.packetConnection, readRadioGPS: selectedSerialPort?.supportsKenwoodSetup == true ? { await readBeaconGPS() } : nil,
+                                       transmissionID: { inputSource == .kiss && serialInput.canTransmit ? serialInput.transmissionIdentity : nil },
+                                       positionSend: serialInput.positionBeaconSender(),
                                        radioGPSStatus: kenwoodGPS.status)
                         }
                     case .packets:
@@ -439,6 +455,7 @@ struct APRSMapView: View {
             "TH-D74: use Configure radio for KISS to read and preview settings for local North American APRS, then Apply to Radio. Kenwood Setup remains available for manual adjustments. Select VFO first if the data-band frequency needs changing. Set Menu 980 to COM + AF/IF Output and Menu 983 (KISS TNC) to USB on the handheld. KISS is receive-only unless Enable KISS transmit is selected before starting. Messages, acknowledgements and beacons use KISS; start automatic beaconing separately on the Beacon tab. The inbox also works with Kenwood APRS output and SDR reception. Normal GPS/APRS PC output is suspended in KISS mode. Other USB KISS TNCs must already be in KISS mode; choose their configured serial baud rate."
         case .kenwoodBluetooth:
             "Pair the TH-D74 directly with the Mac in System Settings → Bluetooth. Power off B.B. Link so it does not hold the radio's Bluetooth connection. Keep Menu 983 (KISS) on Bluetooth. Refresh paired radios and explicitly connect here or in Receiver Desk; both windows share one native RFCOMM connection. Select KISS 12/96 on the handheld before connecting; Read Packet Settings verifies tuning and returns to KISS. Packet Setup applies reviewed FM VFO presets, including Call/memory-to-VFO with recovery. There is no audio or I/Q on this packet connection. Closing a window keeps reception running; Stop, link loss, Mac sleep or quitting ends it without automatic reconnect or packet retries."
+        case .radtel: RadtelAPRS.setupGuide
         }
     }
 

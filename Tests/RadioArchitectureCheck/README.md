@@ -1,0 +1,18 @@
+# Common physical-radio architecture
+
+`zsh Tests/RadioArchitectureCheck/run.sh` checks the shared Foundation-only registry without hardware. It covers distinct same-model units, explicit Kenwood association/separation and persistent aliases, conservative unresolved-interface exclusion, independent associated handhelds, Ferrite USB/BLE observations, exclusive SDR leases, decoder/native parent-child cleanup, concurrent acquisition, B.B. Link paired-address identity, legacy inventory compatibility, metadata-change notifications and preservation of unreadable data.
+
+After building macOS Debug into `.build/Xcode`, `zsh Tests/RadioArchitectureCheck/native.sh` links the actual app objects and checks the Kenwood compatibility facade, D-STAR recovery policy, duplicate-serial phone routing, optional remote metadata with legacy clients, external decoder reservations, and native SDR Cancel/Close ownership. It uses simulated radios only.
+
+The app retains existing feature adapters, parsers, SDKs and layout branches. `RadioRegistry` owns the common physical inventory and conflict decisions. `KenwoodUseMonitor` is now a compatibility facade over those leases, preserving existing restoration callbacks and D-STAR safety policy. `USBReceivers` wraps native I/Q connections and releases leases after native Close, never Cancel. External helpers hold a parent reservation; native I/Q children require that exact parent, and a prematurely released parent remains reserved until its child closes. The iPhone B.B. Link owner joins the same model using the adapter's verified paired Bluetooth address; Mac native Bluetooth uses the matching identity namespace.
+
+Identity constraints:
+
+- Ferrite joins USB and BLE only after matching nonzero MCU IDs. Its first-milestone JSON inventory and UUIDs remain compatible.
+- Kenwood USB control, USB audio, native Bluetooth and OS serial aliases are discovered as connection identities. Receiver Setup → Radio identities & connections provides explicit association and Separate while stopped. Different USB control identities or different native Bluetooth addresses cannot be combined into one handheld. Unresolved identities keep conservative exclusion. The existing app-wide D-STAR PC-control recovery reminder is intentionally retained.
+- SDRplay uses its reported serial; RTL uses reported USB identity with duplicate detection. Missing/duplicate serials get distinct provisional connection identities, kept out of durable hardware records. Session/phone routing distinguishes them; existing unique-serial preference keys and legacy remote command IDs remain unchanged.
+- Capabilities describe endpoint functions, not permission to run all functions concurrently. Configuration/TX controls retain their existing reviews and driver restrictions. Automatic USB/Bluetooth handoff and new Radtel features are outside this refactor.
+
+Receiver Desk no longer offers a Radtel Connections overview. It lists identified Radtels and shows only their status, Connect/Stop, diagnostics and Open Receiver Setup. Discovery, authentication and preferred-connection configuration stay in Setup. Existing SDR/Kenwood pane structure, sizes, activity rows and saved layout settings are unchanged.
+
+Validation includes the existing Mac Bluetooth/GNSS/Desk layout suites, B.B. Link setup/background tests, the independent receiver/phone/decoder/recovery matrix and macOS/iOS builds. Cached SwiftUI window captures can contain compositing artifacts also present in the previous Kenwood baseline; on-screen appearance remains a manual check. Live phone hardware and multi-handheld hardware association need owner verification. TestFlight/installers are separate actions.

@@ -51,6 +51,8 @@ struct SkyRSP {
     int selected;
     int streaming;
     int overload;
+    sdrplay_api_Bw_MHzT profile_bandwidth;
+    sdrplay_api_Bw_MHzT filter_bandwidth;
     sdrplay_api_GainT default_gain;
     sdrplay_api_CallbackFnsT callbacks;
 };
@@ -233,7 +235,8 @@ static int start_stream(SkyRSP *receiver, uint32_t frequency, uint32_t sample_ra
     receiver->params->devParams->fsFreq.fsHz = sample_rate;
     channel->tunerParams.rfFreq.rfHz = frequency;
     channel->tunerParams.ifType = sdrplay_api_IF_Zero;
-    channel->tunerParams.bwType = bandwidth;
+    receiver->profile_bandwidth = bandwidth;
+    channel->tunerParams.bwType = receiver->filter_bandwidth ? receiver->filter_bandwidth : bandwidth;
     channel->tunerParams.gain.LNAstate = receiver->default_gain.LNAstate;
     channel->tunerParams.gain.gRdB = receiver->default_gain.gRdB;
     channel->ctrlParams.decimation.enable = decimation > 1;
@@ -300,6 +303,39 @@ int sky_rsp_set_gain(SkyRSP *receiver, int lna_state, int automatic_if, int if_r
         gain->LNAstate = previous.LNAstate;
         gain->gRdB = previous.gRdB;
         channel->ctrlParams.agc.enable = previous_agc;
+    }
+    return result;
+}
+
+int sky_rsp_set_filters(SkyRSP *receiver, int notch, uint32_t bandwidth, int dc, int iq) {
+    sdrplay_api_RxChannelParamsT *channel = receiver->params->rxChannelA;
+    sdrplay_api_Bw_MHzT bw = receiver->profile_bandwidth;
+    switch (bandwidth) {
+        case 0: break;
+        case 200000: bw = sdrplay_api_BW_0_200; break;
+        case 300000: bw = sdrplay_api_BW_0_300; break;
+        case 600000: bw = sdrplay_api_BW_0_600; break;
+        case 1536000: bw = sdrplay_api_BW_1_536; break;
+        default: return sdrplay_api_InvalidParam;
+    }
+    sdrplay_api_Bw_MHzT previous_bw = channel->tunerParams.bwType;
+    sdrplay_api_DcOffsetT previous_dc = channel->ctrlParams.dcOffset;
+    unsigned char previous_notch = channel->rsp2TunerParams.rfNotchEnable;
+    channel->tunerParams.bwType = bw;
+    channel->ctrlParams.dcOffset.DCenable = !!dc;
+    channel->ctrlParams.dcOffset.IQenable = !!iq;
+    channel->rsp2TunerParams.rfNotchEnable = !!notch;
+    // Before Init these are plain parameter edits. This prevents a previous
+    // tuning's notch/correction settings from leaking into the next capture.
+    int result = receiver->streaming ? api.Update(receiver->device.dev, receiver->device.tuner,
+        sdrplay_api_Update_Tuner_BwType | sdrplay_api_Update_Ctrl_DCoffsetIQimbalance | sdrplay_api_Update_Rsp2_RfNotchControl,
+        sdrplay_api_Update_Ext1_None) : 0;
+    if (result) {
+        channel->tunerParams.bwType = previous_bw;
+        channel->ctrlParams.dcOffset = previous_dc;
+        channel->rsp2TunerParams.rfNotchEnable = previous_notch;
+    } else {
+        receiver->filter_bandwidth = bandwidth ? bw : 0;
     }
     return result;
 }
@@ -395,6 +431,9 @@ int sky_rsp_read(SkyRSP *receiver, uint8_t *buffer, unsigned bytes) {
 }
 int sky_rsp_set_gain(SkyRSP *receiver, int lna_state, int automatic_if, int if_reduction) {
     (void)receiver; (void)lna_state; (void)automatic_if; (void)if_reduction; return SKY_RSP_NO_SDK;
+}
+int sky_rsp_set_filters(SkyRSP *receiver, int notch, uint32_t bandwidth, int dc, int iq) {
+    (void)receiver; (void)notch; (void)bandwidth; (void)dc; (void)iq; return SKY_RSP_NO_SDK;
 }
 int sky_rsp_overload(SkyRSP *receiver) { (void)receiver; return 0; }
 void sky_rsp_cancel(SkyRSP *receiver) { (void)receiver; }
