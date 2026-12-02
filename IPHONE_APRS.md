@@ -1,6 +1,6 @@
 # Kenwood APRS on iPhone
 
-**Current upload: 0.1.0 (40)** — internal-only TestFlight, uploaded December 2, 2026 at 5:43 PM Eastern; Apple processing confirmed. Use **APRS → Through Mac → Kenwood → Messages** for conversations, Reply and reviewed sending over the Mac’s existing USB/Bluetooth session. Rebuild/rerun the matching Mac source from Xcode and reconnect the phone. Personal Testing availability and native phone/radio behavior remain unverified. No Mac installer was created.
+**Current upload: 0.1.0 (41)** — internal-only TestFlight, uploaded December 2, 2026 at 6:39 PM Eastern from source `6f8b29732fc146f16db297d5a8ddd1d0cc06964a`; Apple processing confirmed. Use matching Mac **0.6.0 (63)** or rebuild/rerun that source from Xcode, then reconnect. **APRS → Through Mac → Kenwood/Radtel** includes Messages; Radtel also offers verified Start/Stop. Personal Testing availability and native phone/radio behavior remain unverified. M1 is signed-only; only M2 is notarized.
 
 ## Kenwood Messages through Mac — December 2, 2026
 

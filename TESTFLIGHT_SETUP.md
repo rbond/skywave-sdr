@@ -1,5 +1,16 @@
 # Skywave Remote: from idea to TestFlight
 
+## Verified Mac build 63 and iPhone build 41 release — December 2, 2026
+
+All current source/tests/help were committed and pushed to `main` at **`6f8b29732fc146f16db297d5a8ddd1d0cc06964a`**. Both **Skywave SDR 0.6.0 (63)** installers were built from that clean checkpoint. **M1/RSP2pro/ATSC is Developer ID signed only; only M2/RTL-SDR was submitted to Apple, and its app is notarized, stapled and Gatekeeper accepted inside a signed DMG.** Sizes are 276.8 MB (M1) and 88.0 MB (M2). Both passed mounted-image version/source/resource/edition checks, nested signatures, signed FT8/FT4/WSPR samples and all-Mac WeatherKit provisioning. M1 also passed the offline ATSC graph; M2 decoder samples passed again after notarized export. All 4344 tracked-file source hashes matched before recording these results.
+
+**Skywave Remote 0.1.0 (41)** was archived from the same committed source and uploaded using **TestFlight Internal Only** at **December 2, 2026 at 6:39 PM Eastern**. Xcode confirmed **Upload succeeded**, **EXPORT SUCCEEDED** and **Uploaded package is processing**. App/widget version/provisioning/entitlements, strict signatures, crash symbols, packaged maps and all 147 source/resource hashes passed. Personal Testing availability/installation remains unverified. Build 41 packages the same completed controls as build 40 with the committed Mac-63 release checkpoint.
+
+Includes Kenwood Through Mac USB/Bluetooth conversations/Reply/reviewed messages/ACK status, Radtel Through Mac reviewed beacons/messages and verified Start/Stop, independent phone radio choice, GPS, ten-minute health evidence, setup summaries, message parsing/Reply fixes, consistent Radio dropdown/gear/menu/setup help and improved Radio Live Activity. Before release, Mac/iOS builds, 22 Kenwood message checks, 59 native Kenwood checks, 330 Radtel checks and encrypted production-client lifecycle/compatibility tests passed. Native phone layout/keyboard/accessibility, actual installer launch on another Mac and physical-radio/RF behavior remain owner checks. No installed app was replaced/restarted and no physical receiver was opened during packaging.
+
+Durable installers, hashes, manifests, verification receipts, release notes and the iPhone upload receipt/test notes are saved in **`/Users/bbond/Documents/Misc/Skywave Installers/0.6.0-build-63`**. Working artifacts/logs are `.build/releases/0.6.0-build-63/` and `.build/TestFlight/` (build 41). Install the appropriate Mac edition and phone build 41; enable **Workspace → iPhone Remote**, then use the phone's **gear → Connect to Mac**. The existing Xcode development app must be rebuilt/rerun to use this Mac server code.
+
+
 ## Kenwood Messages through Mac — build 40 · December 2, 2026
 
 **Skywave Remote 0.1.0 (40)** was archived, validated and uploaded using **TestFlight Internal Only**. At **December 2, 2026 at 5:43 PM Eastern**, Xcode confirmed **Upload succeeded**, **EXPORT SUCCEEDED** and **Uploaded package is processing**. Personal Testing availability/installation is not independently verified.
