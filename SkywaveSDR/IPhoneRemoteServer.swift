@@ -13,6 +13,8 @@ final class IPhoneRemoteServer: ObservableObject {
     private var timer: Task<Void, Never>?
     private var spectrumTimer: Task<Void, Never>?
     private var peers: [UUID: Peer] = [:]
+    private let kenwoodMessages: KenwoodRemoteMessages
+    private let radtelRelay: RadtelRemoteAPRS
     private let receivers: IPhoneReceiverRouter
     private let keyAccount = "mac-listener"
     private static let modes = ReceiverMode.allCases.filter { $0 != .adsb && $0 != .ais }
@@ -44,8 +46,15 @@ final class IPhoneRemoteServer: ObservableObject {
         var spectrumCapable = false
         var aprsCapable = false
         var aprsControlCapable = false
+        var kenwoodMessagesCapable = false
+        var radtelAPRSCapable = false
+        var radtelAPRSControlCapable = false
+        var aprsSourceChoiceCapable = false
+        var aprsRelaySource: RemoteAPRSRelaySource?
         var watchingAPRS = false
         var lastAPRSRevision: Int?
+        var lastAPRSOrigin: String?
+        var lastAPRSContext: UUID?
         var lastAPRSAt = Date.distantPast
         var lastSpectrumSequence: Int?
         var lastMessage = Date()
@@ -57,7 +66,16 @@ final class IPhoneRemoteServer: ObservableObject {
         var nextSatelliteChunk = 0
     }
 
-    init(session: RadioSession) { self.session = session; receivers = IPhoneReceiverRouter(session: session) }
+    init(session: RadioSession, radtelRelay: RadtelRemoteAPRS? = nil) {
+        self.kenwoodMessages = KenwoodRemoteMessages(usb: session.kenwoodRemoteAPRS, bluetooth: session.kenwoodBluetoothAPRS)
+        self.session = session; receivers = IPhoneReceiverRouter(session: session)
+        self.radtelRelay = radtelRelay ?? RadtelRemoteAPRS()
+        self.kenwoodMessages.allows = { [weak self] owner in
+            guard let self, let peer = self.peers[owner] else { return false }
+            return peer.kenwoodMessagesCapable && peer.watchingAPRS && self.aprsSource(peer) == .kenwood
+        }
+        self.radtelRelay.peerSelection = { [weak self] owner in self?.peers[owner]?.aprsRelaySource }
+    }
 
     func setEnabled(_ value: Bool) {
         if value { start() } else { stop() }
@@ -136,7 +154,7 @@ final class IPhoneRemoteServer: ObservableObject {
         connectedPhones = []
         session.phoneReceiverAudiences = [:]
         session.kenwoodRemoteAPRS.cancelApprovals()
-        owners.forEach { receivers.release($0); session.digitalReception.forget($0) }
+        owners.forEach { kenwoodMessages.forget($0); radtelRelay.forget($0); receivers.release($0); session.digitalReception.forget($0) }
         status = "Remote access is off"
     }
 
@@ -149,6 +167,8 @@ final class IPhoneRemoteServer: ObservableObject {
             self?.receive(message, from: peer.id)
         }
         peer.onClose = { [weak self] _ in
+            self?.kenwoodMessages.forget(peer.id)
+            self?.radtelRelay.forget(peer.id)
             self?.session.kenwoodRemoteAPRS.forget(peer.id)
             self?.session.digitalReception.forget(peer.id)
             self?.receivers.release(peer.id)
@@ -189,10 +209,14 @@ final class IPhoneRemoteServer: ObservableObject {
             peer.receiverKey = receivers.defaultKey
             peer.spectrumCapable = capabilities?.contains(SkywaveRemote.spectrumCapability) == true
             peer.aprsCapable = capabilities?.contains(SkywaveRemote.aprsCapability) == true
+            peer.aprsSourceChoiceCapable = capabilities?.contains(SkywaveRemote.aprsSourceChoiceCapability) == true
+            peer.radtelAPRSControlCapable = capabilities?.contains(SkywaveRemote.radtelAPRSControlCapability) == true
+            peer.radtelAPRSCapable = capabilities?.contains(SkywaveRemote.radtelAPRSCapability) == true
+            peer.kenwoodMessagesCapable = capabilities?.contains(SkywaveRemote.kenwoodMessagesCapability) == true
             peer.aprsControlCapable = capabilities?.contains(SkywaveRemote.aprsControlCapability) == true
             peers[id] = peer
             peer.connection.send(.hello(version: SkywaveRemote.version, name: Host.current().localizedName ?? "Skywave Mac",
-                capabilities: [SkywaveRemote.signalControlsCapability, SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.aprsControlCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability, SkywaveRemote.satelliteCapability, SkywaveRemote.satelliteLocationsCapability]))
+                capabilities: [SkywaveRemote.signalControlsCapability, SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.aprsControlCapability, SkywaveRemote.kenwoodMessagesCapability, SkywaveRemote.radtelAPRSCapability, SkywaveRemote.radtelAPRSControlCapability, SkywaveRemote.aprsSourceChoiceCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability, SkywaveRemote.satelliteCapability, SkywaveRemote.satelliteLocationsCapability]))
             peer.connection.send(.status(radioStatus(peer)))
             updateAudioTap()
             return
@@ -268,31 +292,89 @@ final class IPhoneRemoteServer: ObservableObject {
             peers[id]?.watchingSpectrum = enabled
             peers[id]?.lastSpectrumSequence = nil
             broadcastSpectrum()
+        case .selectAPRSRelaySource(let source):
+            guard peer.aprsSourceChoiceCapable, peer.radtelAPRSCapable, peer.aprsCapable else { return }
+            // Model selection changes only this phone's view. Stop/review
+            // cleanup is peer-owned and does not stop either physical radio.
+            session.kenwoodRemoteAPRS.forget(id); kenwoodMessages.forget(id); radtelRelay.forget(id)
+            peers[id]?.aprsRelaySource = source
+            peers[id]?.lastAPRSRevision = nil
+            broadcastAPRS()
         case .watchAPRS(let enabled):
             guard peer.aprsCapable else { return }
             peers[id]?.watchingAPRS = enabled
             peers[id]?.lastAPRSRevision = nil
-            if !enabled { session.kenwoodRemoteAPRS.forget(id) }
+            if !enabled { session.kenwoodRemoteAPRS.forget(id); kenwoodMessages.forget(id); radtelRelay.forget(id) }
             broadcastAPRS()
         case .prepareBeacon(let draft):
             guard peer.aprsCapable, peer.watchingAPRS else { return }
-            do { peer.connection.send(.beaconPreview(try session.kenwoodRemoteAPRS.prepare(draft, owner: id))) }
+            do {
+                if aprsSource(peer) == .radtel || draft.radtelContext != nil {
+                    guard peer.radtelAPRSCapable else { throw APRSOperationError.invalid("Update the phone app for Radtel Through Mac.") }
+                    peer.connection.send(.beaconPreview(try radtelRelay.prepareBeacon(draft, owner: id)))
+                } else {
+                    guard session.remoteAPRSSnapshot().origin != "kenwoodBluetooth" else { throw APRSOperationError.invalid("Transmit from the Mac for Kenwood Bluetooth.") }
+                    peer.connection.send(.beaconPreview(try session.kenwoodRemoteAPRS.prepare(draft, owner: id)))
+                }
+            }
             catch { peer.connection.send(.beaconResult(RemoteBeaconResult(id: draft.id, message: error.localizedDescription))) }
+        case .setRadtelAPRSService(let request):
+            guard peer.radtelAPRSControlCapable, peer.radtelAPRSCapable, peer.watchingAPRS else { return }
+            let result: String
+            do { result = try radtelRelay.setRunning(request, owner: id) }
+            catch { result = error.localizedDescription }
+            peer.connection.send(.aprsServiceResult(.init(id: request.id, message: result)))
+            broadcastAPRS()
         case .setAPRSService(let request, let running, let allowTransmit):
             guard peer.aprsControlCapable, peer.watchingAPRS else { return }
             let result: String
-            do { result = try session.kenwoodRemoteAPRS.setRemoteRunning(running, allowTransmit: allowTransmit) }
+            do {
+                guard aprsSource(peer) == .kenwood, session.remoteAPRSSnapshot().origin != "kenwoodBluetooth" else {
+                    throw APRSOperationError.invalid("Connect, stop and change transmit permissions on the Mac for this radio.")
+                }
+                result = try session.kenwoodRemoteAPRS.setRemoteRunning(running, allowTransmit: allowTransmit)
+            }
             catch { result = error.localizedDescription }
             peer.connection.send(.aprsServiceResult(RemoteBeaconResult(id: request, message: result)))
             broadcastAPRS()
         case .sendBeacon(let token):
             guard peer.aprsCapable, peer.watchingAPRS else { return }
             Task { [weak self, weak connection = peer.connection] in
-                guard let self, let connection, peers[id]?.connection === connection else { return }
-                let result = await session.kenwoodRemoteAPRS.send(token: token, owner: id)
+                guard let self, let connection, let current = peers[id], current.connection === connection else { return }
+                let result: RemoteBeaconResult
+                if aprsSource(current) == .radtel, current.radtelAPRSCapable {
+                    result = await radtelRelay.sendBeacon(token, owner: id)
+                } else if session.remoteAPRSSnapshot().origin == "kenwoodBluetooth" || aprsSource(current) == .radtel {
+                    session.kenwoodRemoteAPRS.forget(id)
+                    result = .init(id: token, message: "Radio changed. Review a new beacon on the current connection.")
+                } else { result = await session.kenwoodRemoteAPRS.send(token: token, owner: id) }
                 if peers[id]?.connection === connection { connection.send(.beaconResult(result)) }
                 broadcastAPRS()
             }
+        case .prepareKenwoodMessage(let draft):
+            guard peer.kenwoodMessagesCapable, peer.watchingAPRS else { return }
+            do { peer.connection.send(.kenwoodMessagePreview(try kenwoodMessages.prepare(draft, owner: id))) }
+            catch { peer.connection.send(.kenwoodMessageResult(.init(id: draft.id, message: error.localizedDescription))) }
+        case .sendKenwoodMessage(let token):
+            guard peer.kenwoodMessagesCapable, peer.watchingAPRS else { return }
+            peer.connection.send(.kenwoodMessageResult(kenwoodMessages.send(token, owner: id)))
+            broadcastAPRS()
+        case .cancelKenwoodMessage(let context, let messageID):
+            guard peer.kenwoodMessagesCapable, peer.watchingAPRS else { return }
+            kenwoodMessages.cancel(context: context, id: messageID, owner: id)
+            broadcastAPRS()
+        case .prepareRadtelMessage(let draft):
+            guard peer.radtelAPRSCapable, peer.watchingAPRS else { return }
+            do { peer.connection.send(.radtelMessagePreview(try radtelRelay.prepareMessage(draft, owner: id))) }
+            catch { peer.connection.send(.radtelMessageResult(.init(id: draft.id, message: error.localizedDescription))) }
+        case .sendRadtelMessage(let token):
+            guard peer.radtelAPRSCapable, peer.watchingAPRS else { return }
+            peer.connection.send(.radtelMessageResult(radtelRelay.sendMessage(token, owner: id)))
+            broadcastAPRS()
+        case .cancelRadtelMessage(let context, let messageID):
+            guard peer.radtelAPRSCapable, peer.watchingAPRS else { return }
+            radtelRelay.cancelMessage(context: context, id: messageID, owner: id)
+            broadcastAPRS()
         case .selectKenwoodListeningBand(let raw):
             guard peer.kenwoodListeningCapable, receivers.isKenwood(peer.receiverKey), let band = KenwoodBand(rawValue: raw) else {
                 peer.connection.send(.failure("Choose a supported Kenwood listening band.")); return
@@ -406,13 +488,31 @@ final class IPhoneRemoteServer: ObservableObject {
         if connectedPhones != phones { connectedPhones = phones }
     }
 
+    private func aprsSource(_ peer: Peer) -> RemoteAPRSRelaySource {
+        .resolve(peer.aprsRelaySource, macRadtelSelected: radtelRelay.selected)
+    }
+
+    /// Also used by the no-network integration checks. It returns stopped
+    /// snapshots too: model visibility is independent of connection state.
+    func aprsSnapshot(source: RemoteAPRSRelaySource?, supportsRadtel: Bool) -> RemoteAPRSState {
+        if RemoteAPRSRelaySource.resolve(source, macRadtelSelected: radtelRelay.selected) == .radtel, supportsRadtel {
+            return radtelRelay.snapshot()
+        }
+        return kenwoodMessages.snapshot(session.remoteAPRSSnapshot())
+    }
+
     private func broadcastAPRS() {
         let watchers = peers.filter { $0.value.name != nil && $0.value.watchingAPRS }
         guard !watchers.isEmpty else { return }
-        let snapshot = session.remoteAPRSSnapshot()
-        for (id, peer) in watchers where peer.lastAPRSRevision != snapshot.revision || Date().timeIntervalSince(peer.lastAPRSAt) > 3 {
+        radtelRelay.synchronize()
+        for (id, peer) in watchers {
+            if aprsSource(peer) == .radtel { session.kenwoodRemoteAPRS.forget(id); kenwoodMessages.forget(id) }
+            let snapshot = aprsSnapshot(source: peer.aprsRelaySource, supportsRadtel: peer.radtelAPRSCapable)
+            guard peer.lastAPRSRevision != snapshot.revision || peer.lastAPRSOrigin != snapshot.origin || peer.lastAPRSContext != snapshot.radtel?.context || Date().timeIntervalSince(peer.lastAPRSAt) > 3 else { continue }
             if peer.connection.send(.aprs(snapshot), droppingIfBusy: true) {
                 peers[id]?.lastAPRSRevision = snapshot.revision
+                peers[id]?.lastAPRSOrigin = snapshot.origin
+                peers[id]?.lastAPRSContext = snapshot.radtel?.context
                 peers[id]?.lastAPRSAt = .now
             }
         }

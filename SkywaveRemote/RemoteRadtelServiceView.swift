@@ -1,0 +1,59 @@
+import SwiftUI
+
+struct RemoteRadtelStartReview: Identifiable {
+    let id = UUID()
+    let context: UUID
+    let receiver: String
+    let control: RemoteRadtelControlState
+}
+
+@MainActor struct RemoteRadtelStartView: View {
+    @ObservedObject var model: RemoteAPRSModel
+    let review: RemoteRadtelStartReview
+    let start: (RemoteRadtelServiceRequest) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var endpointID: String
+    @State private var confirmsKISS = false
+    @State private var allowBeacons = false
+    @State private var allowMessages = false
+    init(model: RemoteAPRSModel, review: RemoteRadtelStartReview, start: @escaping (RemoteRadtelServiceRequest) -> Void) {
+        self.model = model; self.review = review; self.start = start
+        _endpointID = State(initialValue: review.control.preferredEndpointID ?? "")
+    }
+    private var endpoint: RemoteRadtelEndpoint? { review.control.endpoints.first { $0.id == endpointID } }
+    private var current: Bool { model.state?.radtel?.context == review.context }
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Start Radtel KISS APRS") {
+                    Text(review.receiver).font(.headline)
+                    Picker("Mac connection", selection: $endpointID) {
+                        Text("Select a verified connection").tag("")
+                        ForEach(review.control.endpoints) { endpoint in
+                            Text("\(endpoint.transport.rawValue) · \(endpoint.label)").tag(endpoint.id)
+                                .disabled(endpoint.blocker != nil)
+                        }
+                    }
+                    if let blocker = endpoint?.blocker { Text(blocker).foregroundStyle(.orange) }
+                    Text("On the handheld, set APRS mode to KISS and KISS port to \(endpoint?.transport == .bluetooth ? "Bluetooth" : "Cable"). Check its APRS frequency, modem, power and antenna. Stop other clients of this endpoint first. Start opens the connection on the Mac; it does not change radio settings.").font(.callout)
+                    Toggle("I confirmed this radio and its KISS port", isOn: $confirmsKISS)
+                    Toggle("Enable reviewed beacons", isOn: $allowBeacons).disabled(review.control.transmitBlocker != nil)
+                    Toggle("Enable message sending", isOn: $allowMessages).disabled(review.control.transmitBlocker != nil)
+                    if let blocker = review.control.transmitBlocker { Text(blocker).font(.caption).foregroundStyle(.orange) }
+                    Text("Transmit starts off. Each beacon/message needs its existing review and confirmation. Automatic message ACKs and movement beaconing start off. An interrupted packet write must be recovered on the Mac.").font(.caption).foregroundStyle(.secondary)
+                    if !current { Text("The Mac's radio or connection changed. Cancel and open a fresh Start review.").foregroundStyle(.orange) }
+                }
+                Section {
+                    Button("Start APRS") {
+                        guard current, endpoint?.blocker == nil else { return }
+                        start(.init(id: UUID(), context: review.context, running: true, endpointID: endpointID,
+                            confirmsKISS: confirmsKISS, allowBeacons: allowBeacons, allowMessages: allowMessages))
+                        dismiss()
+                    }.disabled(!current || endpoint == nil || endpoint?.blocker != nil || !confirmsKISS || model.serviceBusy)
+                }
+            }.onChange(of: endpointID) { _, _ in confirmsKISS = false; allowBeacons = false; allowMessages = false }
+                .navigationTitle("Start APRS")
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+        }
+    }
+}

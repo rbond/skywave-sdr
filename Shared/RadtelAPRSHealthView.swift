@@ -5,6 +5,8 @@ import SwiftUI
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
             Form {
+                Section("Packet setup summary") { APRSSetupSummaryView { receiver.packetSetupSummary } }
+                Section("Connection health") { APRSConnectionHealthView { receiver.connectionHealth } }
                 Section("Radtel \(receiver.transportLabel) KISS") {
                     LabeledContent("Session", value: receiver.phase.rawValue)
                     LabeledContent("Packets this session", value: "\(receiver.packetCount)")
@@ -21,7 +23,7 @@ import SwiftUI
                 }
                 Section("Connection capabilities") {
                     Text("KISS supplies AX.25 packets, not a hardware ID, frequency, battery, audio or I/Q. Identity comes from earlier Link setup and your endpoint selection. The selected endpoint cannot run Link and KISS together. An independent connection on the other transport can provide live state/tuning. One APRS connection is allowed per physical Radtel.")
-                    Text(receiver.requiresForegroundTransmit ? "iPhone reception continues through Bluetooth notifications while backgrounded or locked. Transmit permissions and queued messages/ACKs are disabled when leaving the foreground; enable them explicitly after returning. A started write may require recovery. Process termination, Bluetooth loss or Stop ends reception without automatic reconnect." : "Beacons, messages and automatic ACKs use separate opt-ins on the same writable connection. Transport submission does not prove RF delivery; only a matching peer ACK confirms a message. Retries are bounded and cancelled on access/station/connection changes. Closing the map disables transmit while reception continues; Stop, disconnect, sleep or Quit closes the connection and retains ownership until close is confirmed. Automatic beacon schedules and radio-setting writes are unavailable.")
+                    Text(receiver.requiresForegroundTransmit ? "iPhone reception continues through Bluetooth notifications while backgrounded or locked. Transmit permissions and queued messages/ACKs are disabled when leaving the foreground; enable them explicitly after returning. A started write may require recovery. Process termination, Bluetooth loss or Stop ends reception without automatic reconnect." : "Beacons, messages and automatic ACKs use separate opt-ins on the same writable connection. Transport submission does not prove RF delivery; only a matching peer ACK confirms a message. Retries are bounded and cancelled on access/station/connection changes. Closing the map disables transmit while reception continues; Stop, disconnect, sleep or Quit closes the connection and retains ownership until close is confirmed. Movement beaconing requires a separate reviewed arm; radio-setting writes use a separate Link connection.")
                 }
             }
         }

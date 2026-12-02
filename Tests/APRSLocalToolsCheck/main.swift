@@ -140,6 +140,13 @@ private func packetAudio(_ packet: APRSOutboundPacket) -> [Float] {
                 check(watchAlerts.count == 1 && watchAlerts.first?.origin == .usb, "Live USB receive boundary emits a source-aware watchlist alert")
                 check(serial.receivedByteCount > 0 && serial.lastBytesAt != nil, "USB health records actual incoming bytes")
                 let relay = bridge.snapshot()
+                let setup = serial.packetSetupSummary(callsign: relay.callsign, path: relay.path)
+                check(setup.frequencyHz == 144_390_000 && setup.modem == "1200 bps"
+                      && setup.readAt == serial.packetConnection?.verifiedAt && setup.frequencyHz == relay.packetSetupSummary.frequencyHz,
+                      "USB and Through Mac summaries reuse the same verified connection settings without another read")
+                check(relay.connectionHealth?.phase == .connected && relay.connectionHealth?.packetCount == 1
+                      && relay.connectionHealth?.peerReceipt == nil,
+                      "USB phone relay separates local connectivity and reception from untested peer delivery")
                 check(relay.valid && relay.origin == "usb" && relay.packetsPerMinute == 1 && relay.stations.first?.trail?.count == 1,
                     "USB relay carries bounded optional trails/rate with the existing protocol")
                 check(relay.stations.first?.reception?.outer.source == "N0PEER" && relay.packets.first?.reception?.outer.path.isEmpty == true,

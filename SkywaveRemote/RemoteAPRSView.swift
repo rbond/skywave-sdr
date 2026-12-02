@@ -25,14 +25,26 @@ struct RemoteAPRSView: View {
             } else if source == .bbLink {
                 BBLinkAPRSView(model: direct)
             } else {
-                Group {
+                VStack(spacing: 8) {
+                    HStack {
+                        Text("Radio on Mac")
+                        Spacer()
+                        Picker("Radio on Mac", selection: Binding(get: { client.aprsRelaySource }, set: client.selectAPRSRelaySource)) {
+                            ForEach(RemoteAPRSRelaySource.allCases) { source in Text(source.label).tag(source) }
+                        }.pickerStyle(.menu).labelsHidden()
+                    }.padding(.horizontal)
+                    if client.connected, !client.aprsSourceChoiceSupported {
+                        Text("This Mac follows its own APRS source selection. Update the Mac app to choose either radio here.")
+                            .font(.caption).foregroundStyle(.secondary).padding(.horizontal)
+                    }
                     if !client.connected {
-                        ContentUnavailableView("Connect to your Mac", systemImage: "wifi", description: Text("Use the connection button at the top right to pair with Skywave to view Kenwood APRS."))
+                        ContentUnavailableView("Connect to your Mac", systemImage: "wifi", description: Text("Choose Settings → Connect to Mac at the top right to pair with Skywave and view the Mac’s APRS session."))
                     } else if !client.aprsSupported {
                         ContentUnavailableView("Update Skywave on the Mac", systemImage: "desktopcomputer", description: Text("This Mac version does not support the iPhone APRS view."))
                     } else {
                         RemoteAPRSContent(model: client.aprs, prepare: client.prepareBeacon, transmit: client.sendBeacon,
-                            controlSupported: client.aprsControlSupported, setService: client.setAPRSService)
+                            controlSupported: client.aprsControlSupported, setService: client.setAPRSService,
+                            prepareMessage: client.prepareAPRSMessage, sendMessage: client.sendAPRSMessage, cancelMessage: client.cancelAPRSMessage, kenwoodMessagesSupported: client.kenwoodMessagesSupported, radtelControlSupported: client.radtelAPRSControlSupported, setRadtelService: client.setRadtelAPRSService)
                     }
                 }
             }
@@ -60,6 +72,17 @@ struct RemoteAPRSContent: View {
     let transmit: () -> Void
     var controlSupported = false
     var setService: (Bool, Bool) -> Void = { _, _ in }
+    var prepareMessage: (String, String) -> Void = { _, _ in }
+    var sendMessage: () -> Void = {}
+    var cancelMessage: (UUID) -> Void = { _ in }
+    var kenwoodMessagesSupported = false
+    var radtelControlSupported = false
+    var setRadtelService: (RemoteRadtelServiceRequest) -> Void = { _ in }
+    @State private var radtelStart: RemoteRadtelStartReview?
+    @State private var showRadtelStop = false
+    @State private var radtelStopContext: UUID?
+    @State private var showMessages = false
+    @State private var confirmsRadioSettings = false
     @State private var showStart = false
     @State private var showStop = false
     @State private var enableBeacons = false
@@ -78,8 +101,9 @@ struct RemoteAPRSContent: View {
 
     private var draft: RemoteBeaconDraft? {
         guard let lat = Double(latitude), let lon = Double(longitude) else { return nil }
-        let result = RemoteBeaconDraft(id: UUID(), latitude: lat, longitude: lon, symbol: symbol,
+        var result = RemoteBeaconDraft(id: UUID(), latitude: lat, longitude: lon, symbol: symbol,
             comment: comment, positionDescription: positionDescription)
+        result.radtelContext = model.state?.radtel?.context
         return result.valid ? result : nil
     }
     private var usesFix: Bool {
@@ -100,9 +124,27 @@ struct RemoteAPRSContent: View {
                         Label(state.receiver, systemImage: state.connected ? "antenna.radiowaves.left.and.right" : "cable.connector.slash")
                             .font(.headline)
                         Text(state.status).font(.caption).foregroundStyle(.secondary)
-                        if state.origin == "kenwoodBluetooth" {
+                        if let radtel = state.radtel {
+                            Label("Using the Mac's Radtel connection", systemImage: "desktopcomputer")
+                            Text("The connection runs on the Mac. Set KISS and its port on the handheld before starting.").font(.caption).foregroundStyle(.secondary)
+                            if radtelControlSupported {
+                                let control = radtel.control ?? RemoteRadtelControlState(running: false, canStop: false, endpoints: [], preferredEndpointID: nil, transmitBlocker: nil)
+                                Button(control.running ? "Stop Radtel APRS" : "Start Radtel APRS", systemImage: control.running ? "stop.fill" : "play.fill") {
+                                    if control.running { radtelStopContext = radtel.context; showRadtelStop = true }
+                                    else { radtelStart = .init(context: radtel.context, receiver: state.receiver, control: control) }
+                                }.buttonStyle(.bordered)
+                                    .disabled(model.serviceBusy || (control.running ? !control.canStop : (!control.canStart || model.busy || model.messageBusy)))
+                                if !control.running && !control.canStart {
+                                    Text(control.endpoints.first?.blocker ?? "Select and verify the Radtel in Receiver Setup on the Mac first.")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            } else {
+                                Text("Update Skywave on the Mac to start and stop Radtel from this phone.").font(.caption).foregroundStyle(.secondary)
+                            }
+                            Text(radtel.setup.transmitAccess).font(.caption)
+                        } else if state.origin == "kenwoodBluetooth" {
                             Label("Viewing the Mac's direct Bluetooth session", systemImage: "desktopcomputer")
-                            Text("Connect, stop and transmit on the Mac. Your iPhone does not need B.B. Link for this view.").font(.caption).foregroundStyle(.secondary)
+                            Text("Connect and stop on the Mac. Messages use its existing verified, transmit-enabled connection. Your iPhone does not need B.B. Link for this view.").font(.caption).foregroundStyle(.secondary)
                             if let rate = state.packetsPerMinute { Text("\(rate) packets in the last minute").font(.caption) }
                         } else if controlSupported, let service = state.service {
                             Button(service.running ? "Stop Kenwood APRS" : "Start Kenwood APRS",
@@ -116,11 +158,17 @@ struct RemoteAPRSContent: View {
                                 Text(blocker).font(.caption).foregroundStyle(.secondary)
                             }
                             if service.running {
-                                Text(service.transmitEnabled ? "Reviewed beacons enabled" : "Receive-only connection")
+                                Text(service.transmitEnabled ? "Beacon and message transmit enabled" : "Receive-only connection")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                         } else {
                             Text("Update Skywave on the Mac to start and stop APRS from this phone.").font(.caption).foregroundStyle(.secondary)
+                        }
+                        if state.radtel != nil || kenwoodMessagesSupported && state.kenwoodMessages != nil {
+                            Button("Messages", systemImage: "bubble.left.and.bubble.right") { showMessages = true }
+                        } else if state.radtel == nil {
+                            Text("Update Skywave on the Mac for conversations, Reply and reviewed message sending here.")
+                                .font(.caption).foregroundStyle(.secondary)
                         }
                         if let result = model.serviceResult { Text(result).font(.caption).foregroundStyle(.secondary) }
                         if !state.connected, !state.stations.isEmpty {
@@ -129,6 +177,15 @@ struct RemoteAPRSContent: View {
                         Picker("APRS view", selection: $panel) {
                             ForEach(APRSPhonePanel.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                         }.pickerStyle(.segmented).labelsHidden()
+                    }
+                    if let health = state.connectionHealth {
+                        Section {
+                            DisclosureGroup("Connection health · Mac radio") { APRSConnectionHealthView { health } }
+                            Text("Reported by the Mac. The phone-to-Mac connection is separate.").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Section {
+                        DisclosureGroup("Packet setup summary · Mac radio") { APRSSetupSummaryView { state.packetSetupSummary } }
                     }
                     if let connection = state.packetConnection {
                         Section("Packet connection") { RemoteAPRSPacketConnectionView(connection: connection) }
@@ -146,7 +203,7 @@ struct RemoteAPRSContent: View {
                         Section("Beacon result") { Text(result).font(.callout).textSelection(.enabled) }
                     }
                 }
-            } else { ProgressView("Waiting for Kenwood APRS status…") }
+            } else { ProgressView("Waiting for APRS status from the Mac…") }
         }
         .sheet(item: Binding(get: { model.preview }, set: { if $0 == nil, model.preview != nil { model.cancelReview() } })) { preview in
             NavigationStack {
@@ -155,13 +212,19 @@ struct RemoteAPRSContent: View {
                         Text(preview.positionDescription)
                         if let connection = preview.packetConnection { RemoteAPRSPacketConnectionView(connection: connection) }
                         Text(preview.tnc2).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
-                        Text("The position belongs to the callsign in this packet. Your Mac sends it through its connected Kenwood radio.")
+                        Text("The position belongs to the callsign in this packet. Your Mac sends it through the radio shown in this session.")
                             .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if model.state?.radtel != nil {
+                        Section("Check the transmitting radio") {
+                            Text("Confirm its APRS frequency, modem, power and antenna on the handheld. KISS cannot verify these settings.")
+                            Toggle("I checked the radio settings and position", isOn: $confirmsRadioSettings)
+                        }
                     }
                     TimelineView(.periodic(from: .now, by: 1)) { timeline in
                         Section {
                             Button("Transmit Beacon Once", action: transmit)
-                                .disabled(timeline.date >= preview.expiresAt)
+                                .disabled(timeline.date >= preview.expiresAt || (model.state?.radtel != nil && !confirmsRadioSettings))
                             Text(timeline.date >= preview.expiresAt ? "Preview expired. Cancel and review again." : "Review expires in \(max(0, Int(preview.expiresAt.timeIntervalSince(timeline.date)))) seconds.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
@@ -169,6 +232,27 @@ struct RemoteAPRSContent: View {
                 }
                 .navigationTitle("Beacon Preview")
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { model.cancelReview() } } }
+            }
+        }
+        .sheet(item: $radtelStart) { review in
+            RemoteRadtelStartView(model: model, review: review, start: setRadtelService)
+        }
+        .confirmationDialog("Stop Radtel APRS on the Mac?", isPresented: $showRadtelStop, titleVisibility: .visible) {
+            Button("Stop Radtel APRS", role: .destructive) {
+                if let context = radtelStopContext {
+                    setRadtelService(.init(id: UUID(), context: context, running: false, endpointID: nil,
+                        confirmsKISS: false, allowBeacons: false, allowMessages: false))
+                }
+            }.disabled(radtelStopContext != model.state?.radtel?.context)
+        } message: {
+            Text("Stops the shared Radtel KISS connection for the Mac and all phones, including movement beaconing and further message attempts. Already-submitted packets cannot be recalled. The radio's KISS setting is unchanged.")
+        }
+        .onChange(of: model.preview?.id) { _, _ in confirmsRadioSettings = false }
+        .sheet(isPresented: $showMessages) {
+            NavigationStack {
+                RemoteAPRSMessagesView(model: model, prepare: prepareMessage, send: sendMessage, cancel: cancelMessage)
+                    .navigationTitle("Messages · Through Mac")
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showMessages = false } } }
             }
         }
         .onChange(of: location.fix) { _, fix in
@@ -185,10 +269,10 @@ struct RemoteAPRSContent: View {
                         Text("The radio must already be configured for KISS over USB. Start verifies its data band, frequency and packet speed without retuning. Setup stays on the Mac.")
                             .font(.callout)
                         if let hint = model.state?.service?.configurationHint { Text(hint).font(.caption).foregroundStyle(.secondary) }
-                        Toggle("Enable reviewed beacons", isOn: $enableBeacons)
+                        Toggle("Enable beacon and message transmit", isOn: $enableBeacons)
                         LabeledContent("Callsign", value: model.state?.callsign.isEmpty == false ? model.state!.callsign : "Set on Mac")
                         LabeledContent("Path", value: model.state?.path.isEmpty == false ? model.state!.path : "Direct RF")
-                        Text("Starting sends no RF packets. Each phone beacon still requires its own preview and confirmation. Automatic message acknowledgements start off.")
+                        Text("Starting sends no RF packets. Each phone beacon or message requires its own review and confirmation. Automatic message acknowledgements start off.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Section {
@@ -225,7 +309,7 @@ struct RemoteAPRSContent: View {
             if let station = state.stations.first(where: { $0.id == selected }) {
                 RemoteAPRSStationDetail(station: station)
             } else {
-                Text(state.stations.contains(where: { $0.latitude != nil }) ? "Tap a station for details." : "Waiting for position packets from the Kenwood connection.")
+                Text(state.stations.contains(where: { $0.latitude != nil }) ? "Tap a station for details." : "Waiting for position packets from the Mac’s radio connection.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -251,7 +335,7 @@ struct RemoteAPRSContent: View {
     @ViewBuilder private func packetSection(_ state: RemoteAPRSState) -> some View {
         Section {
             Toggle("Messages only", isOn: $messagesOnly)
-            Text("Received packets and messages from this Kenwood session. Message sending is available on the Mac.")
+            Text("Received packets and messages from this Mac session.")
                 .font(.caption).foregroundStyle(.secondary)
             Button("Contacts & Quick Messages…", systemImage: "person.crop.rectangle") { showMessageLibrary = true }
             HStack {
@@ -287,7 +371,7 @@ struct RemoteAPRSContent: View {
 
     @ViewBuilder private func beaconSection(_ state: RemoteAPRSState) -> some View {
         if state.origin == "kenwoodBluetooth" {
-            Section("Bluetooth · Through Mac") { Text("This relay is read-only. Use the Mac's Beacon or Messages controls to review a transmission.") }
+            Section("Bluetooth · Through Mac") { Text("Review Bluetooth beacons on the Mac. Use Messages above for reviewed phone messages through its existing connection.") }
         } else {
         Section("Station configured on Mac") {
             LabeledContent("Callsign", value: state.callsign.isEmpty ? "Set on Mac" : state.callsign)
@@ -316,7 +400,7 @@ struct RemoteAPRSContent: View {
         Section {
             TimelineView(.periodic(from: .now, by: 1)) { _ in
                 Button(model.busy ? "Waiting for Mac…" : "Review Beacon") {
-                    if let draft { location.cancel(); prepare(draft) }
+                    if let draft { confirmsRadioSettings = false; location.cancel(); prepare(draft) }
                 }
                 .disabled(model.busy || model.serviceBusy || state.beaconBlocker != nil || draft == nil || staleFix || location.locating)
                 if staleFix { Text("The iPhone fix is older than two minutes. Get a fresh fix before reviewing.").font(.caption) }

@@ -33,3 +33,14 @@ on failure or session replacement until a fresh explicit Listen. Legacy status
 without the optional D-STAR field remains supported. These checks do not prove
 physical TH-D74 voice decoding, the Mac server's full end-to-end hardware path,
 or actual iOS audio/ActivityKit presentation.
+
+
+The final Radtel scenarios negotiate `radtel-aprs-relay-v1` over production TLS, verify old Mac command suppression, receive the bounded relay context/summary, exercise production phone message/beacon review commands, reject duplicate confirmations and invalidate reviews when the radio context changes even at the same revision. Leaving Through Mac clears reviews; the phone cannot start/stop or enable the Mac Radtel session. The Mac packet writer and ownership behavior are checked separately by RadtelAPRSCheck. Native phone menus, keyboard/accessibility and physical radio links are outside this loopback check.
+
+
+`aprs-source-choice-v1` scenarios exercise the real phone client selecting stopped Kenwood and Radtel, dropping an in-flight snapshot from the previous choice, persisting/reapplying its source after reconnect, and withholding new commands from older servers. Source selection must emit no tune, Stop, Start-service or RF command. Test preferences are isolated from the user's saved choice.
+
+
+Radtel service-control scenarios negotiate `radtel-aprs-control-v1`, relay bounded endpoint/readiness metadata, withhold unconfirmed Start, send confirmed receive-only Start and Stop, match asynchronous service results, and withhold new commands when an old Mac lacks that capability. The Mac's actual endpoint ownership/no-write behavior is checked by RadtelAPRSCheck.
+
+Kenwood Through Mac messages negotiate `kenwood-aprs-messages-v1` independently of the Radtel capability. Checks exercise typed review/send/results/cancel, single-use confirmation, changed contexts and suppression of unsupported commands on older Macs. Production Mac inbox/transport checks live in `Tests/KenwoodRemoteMessagesCheck`.

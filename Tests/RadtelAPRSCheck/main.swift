@@ -148,6 +148,9 @@ private func frame(_ body: String, source: String = "N0CAR", path: Bool = false,
                 let linkProbe = LinkProbe()
                 hub.makeUSB = { _ in linkProbe }
                 let receiver = RadtelAPRS(radioID: id, hub: hub, preferences: prefs, discover: { [port] }, connect: { connector.open($0, $1, $2) })
+                let setup = receiver.packetSetupSummary
+                check(setup.frequencyHz == nil && setup.modem == nil && setup.readAt == nil && setup.stationText == "N0USER",
+                      "Radtel KISS summary exposes the app station but cannot invent radio RF settings")
                 let manager = RadtelAPRSManager(hub: hub, preferences: prefs, receiverFactory: { _ in receiver })
                 check(manager.receiver(for: id) === receiver, "Manager shares one receiver")
                 receiver.start(endpointID: endpoint.id, confirmsCableAndKISS: false)
@@ -265,6 +268,7 @@ private func frame(_ body: String, source: String = "N0CAR", path: Bool = false,
                 checks += try await checkRadtelMessages()
                 checks += try await checkRadtelBluetooth()
                 checks += try await checkRadtelPhonePolicy()
+                checks += try await checkRadtelRelay(macSession: session)
                 print("PASS: \(checks) Radtel USB/Bluetooth APRS checks; two-way messages/ACKs/retries, reviewed beacons, native PTY read/write isolation, identity/ownership, BLE disconnects/coexistence, archives, tools, diagnostics and compact/wide Desk layouts. No physical radio opened or RF transmitted.")
                 finished = true
             } catch { preconditionFailure("Radtel APRS check failed: \(error)") }

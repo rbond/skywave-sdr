@@ -27,6 +27,11 @@ import SwiftUI
                 link.setBeaconAccess(true)
                 check(link.beaconBlocker == nil, "Simulated connection is verified and transmit enabled")
                 let commands = radio.commands, exits = radio.exits
+                let incoming = try APRSOutboundPacket.message(from: "N0PEER-9", to: link.callsign, path: "",
+                    text: "Reply navigation fixture", identifier: "R1")
+                radio.onEvent?(.bytes(KISSFrame.data(incoming.ax25)))
+                check(link.inbox.records.contains { $0.direction == .received && $0.source == "N0PEER-9" },
+                      "The message render includes a real received row and Reply action without radio writes")
                 let contact = try library.saveContact(name: "Trail team", callsign: "N0PEER-7", favorite: true)
                 let quick = try library.saveQuickMessage(title: "Meet at trailhead", text: "Meet at the trailhead.")
                 let frozen = try APRSMessageDraft(recipient: contact.callsign, text: quick.text)

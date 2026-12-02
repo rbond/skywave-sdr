@@ -1,0 +1,5 @@
+# Kenwood Through Mac message checks
+
+Run `zsh Tests/KenwoodRemoteMessagesCheck/run.sh` after a Mac Debug build (defaults to `.build/RadtelRelayFix-Mac`, or set `SKYWAVE_DERIVED_DATA`). The checks link production app objects and use isolated preferences with simulated USB and native Bluetooth transports. They never open a physical radio or transmit RF.
+
+Covers stopped/receive-only access, verified USB sending, exact peer ACK matching, CR/LF received conversations, one-use/peer-owned reviews, station changes, setup pause, phone-owned cancellation without stopping the shared service or cancelling Mac-owned messages, explicit cancellation, Bluetooth's one-attempt engine and existing foreground/permission rules, plus bounded valid snapshots. The encrypted production-client checks in `Tests/RemoteLifecycleCheck` cover negotiated commands/results, changed connection contexts, duplicate Send suppression and older-Mac compatibility. Native iPhone layout, Reply keyboard/scroll, accessibility and physical USB/Bluetooth/RF remain device checks.

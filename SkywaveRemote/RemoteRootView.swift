@@ -7,6 +7,8 @@ struct RemoteRootView: View {
     @ObservedObject private var aprsRoute = APRSMessageRoute.shared
     @AppStorage("remoteSelectedTab") private var tab = 5
     @State private var showingConnection = false
+    @State private var showingRadioSetup = false
+    @State private var showingWidgetHelp = false
     @State private var pairingMac: RemoteMac?
     @State private var pairingKey = ""
     @AppStorage("remotePhoneName") private var phoneName = UIDevice.current.name
@@ -21,13 +23,6 @@ struct RemoteRootView: View {
                 .tabItem { Label("Satellites", image: "SatelliteIcon") }.tag(5)
             screen("Radio") {
                 RemoteRadioView(client: client)
-                    .toolbar {
-                        ToolbarItem(placement: .topBarLeading) {
-                            NavigationLink("Radtel") {
-                                RadtelPhoneRadioSetupView()
-                            }
-                        }
-                    }
             }
                 .tabItem { Label("Radio", systemImage: "antenna.radiowaves.left.and.right") }.tag(1)
             screen("Spectrum") { RemoteSpectrumView(client: client) }
@@ -40,12 +35,16 @@ struct RemoteRootView: View {
         .tint(.cyan)
         .onOpenURL { url in
             if url.scheme == "skywave-remote", url.host == "radio" {
+                UserDefaults.standard.set(false, forKey: "remoteRadioDirectRadtel")
+                dismissReferenceGuides()
                 tab = 1; showingConnection = false
             } else if url.scheme == "skywave-remote", url.host == "aprs" {
                 UserDefaults.standard.set(true, forKey: "remoteAPRSDirect")
                 UserDefaults.standard.set(RadtelAPRSManager.shared.activeReceivers.isEmpty ? PhoneAPRSSource.bbLink.rawValue : PhoneAPRSSource.radtel.rawValue, forKey: "remoteAPRSSource")
+                dismissReferenceGuides()
                 tab = 3; showingConnection = false; pairingMac = nil
             } else if let destination = SatelliteWidgetLink.parse(url) {
+                dismissReferenceGuides()
                 tab = 5; showingConnection = false; pairingMac = nil
                 switch destination {
                 case .savedPass(let id): SatellitePassAlerts.shared.openSavedPass(id, source: "widget")
@@ -54,10 +53,10 @@ struct RemoteRootView: View {
             }
         }
         .onChange(of: passAlerts.route) { _, route in
-            if route != nil { tab = 5; showingConnection = false; pairingMac = nil }
+            if route != nil { dismissReferenceGuides(); tab = 5; showingConnection = false; pairingMac = nil }
         }
         .onChange(of: aprsRoute.event) { _, event in
-            if event != nil { routeAPRS(); tab = 3; showingConnection = false; pairingMac = nil }
+            if event != nil { dismissReferenceGuides(); routeAPRS(); tab = 3; showingConnection = false; pairingMac = nil }
         }
         .onAppear {
             if aprsRoute.event != nil { routeAPRS(); tab = 3 }
@@ -74,11 +73,19 @@ struct RemoteRootView: View {
             }
             .sheet(item: $pairingMac) { mac in pairingView(mac) }
         }
+        .sheet(isPresented: $showingWidgetHelp) { SatelliteWidgetHelpView() }
+        .sheet(isPresented: $showingRadioSetup) {
+            NavigationStack {
+                RadioSetupGuideView()
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showingRadioSetup = false } } }
+            }
+        }
         .alert("Skywave Remote", isPresented: Binding(get: { client.problem != nil }, set: { if !$0 { client.problem = nil } })) {
             Button("OK") { client.problem = nil }
         } message: { Text(client.problem ?? "") }
     }
 
+    private func dismissReferenceGuides() { showingRadioSetup = false; showingWidgetHelp = false }
     private func routeAPRS() {
         UserDefaults.standard.set(true, forKey: "remoteAPRSDirect")
         UserDefaults.standard.set(aprsRoute.origin == .radtel ? PhoneAPRSSource.radtel.rawValue : PhoneAPRSSource.bbLink.rawValue, forKey: "remoteAPRSSource")
@@ -88,14 +95,30 @@ struct RemoteRootView: View {
         NavigationStack {
             content().navigationTitle(title)
                 .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button { showingConnection = true } label: {
-                            Label(client.connected ? "Connected" : client.connecting ? "Connecting" : "Connect",
-                                  systemImage: client.connected ? "wifi" : "wifi.slash")
-                                .font(.caption).foregroundStyle(client.connected ? .cyan : .secondary)
-                                .labelStyle(.titleAndIcon)
+                    ToolbarItem(placement: .topBarLeading) {
+                        Menu {
+                            Button("Radio Setup", systemImage: "antenna.radiowaves.left.and.right") { showingRadioSetup = true }
+                            Button("Home Screen Widget", systemImage: "square.grid.2x2") { showingWidgetHelp = true }
+                        } label: {
+                            Label("Menu", systemImage: "line.3.horizontal").labelStyle(.iconOnly)
+                                .foregroundStyle(Color(uiColor: .secondaryLabel))
+                        }.accessibilityLabel("Menu")
+                            .accessibilityHint("Opens Radio Setup, Home Screen Widget help and reference guides.")
+                    }
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        Label(client.connected ? "Connected" : client.connecting ? "Connecting" : "Disconnected",
+                              systemImage: client.connected ? "wifi" : "wifi.slash")
+                            .font(.caption).foregroundStyle(client.connected ? .cyan : .secondary)
+                            .labelStyle(.titleAndIcon)
+                            .accessibilityLabel(client.connectionStatus)
+                        Menu {
+                            Button("Connect to Mac…", systemImage: "desktopcomputer") { showingConnection = true }
+                        } label: {
+                            Label("Settings", systemImage: "gearshape").labelStyle(.iconOnly)
+                                .foregroundStyle(Color(uiColor: .secondaryLabel))
                         }
-                        .accessibilityLabel(client.connectionStatus + ". Connection settings")
+                        .accessibilityLabel("Settings")
+                        .accessibilityHint("Opens options for the Mac connection.")
                     }
                 }
         }
@@ -117,7 +140,7 @@ struct RemoteRootView: View {
                     }
                     Section {
                         Button("Forget Saved Pairing", role: .destructive) { client.forget(mac) }
-                        Text("Pairing allows this phone to control the listening SDR, receive audio and Kenwood APRS, and request reviewed beacons when KISS transmit is enabled on the Mac. The key is saved in this phone’s Keychain after connecting.")
+                        Text("Pairing allows this phone to control the listening SDR, receive audio and APRS, and request reviewed beacons or supported Radtel messages when the corresponding transmit permission is enabled on the Mac. The key is saved in this phone’s Keychain after connecting.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
@@ -167,23 +190,40 @@ struct RemoteRootView: View {
 
 private struct RemoteRadioView: View {
     @ObservedObject var client: RemoteClient
+    @AppStorage("remoteRadioDirectRadtel") private var directRadtel = false
     @State private var frequency = ""
     @State private var mode = "Broadcast FM"
     @State private var inputProblem: String?
     @FocusState private var editingFrequency: Bool
 
     var body: some View {
-        Group {
-            if let radio = client.radio, client.connected {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Receiver")
+                Spacer()
+                Picker("Receiver", selection: Binding(get: {
+                    directRadtel ? "local:radtel" : (client.connected ? client.radio?.selectedReceiverID ?? "mac" : "mac")
+                }, set: { value in
+                    editingFrequency = false
+                    directRadtel = value == "local:radtel"
+                    if !directRadtel, value != "mac" { client.selectReceiver(value) }
+                })) {
+                    if let receivers = client.radio?.receivers, client.connected, !receivers.isEmpty {
+                        ForEach(receivers) { receiver in
+                            Text(receiver.available ? receiver.name : "\(receiver.name) · Unavailable")
+                                .tag(receiver.id).disabled(!receiver.available)
+                        }
+                    } else { Text("Through Mac").tag("mac") }
+                    Text("Radtel · Direct Bluetooth").tag("local:radtel")
+                }.labelsHidden()
+            }.padding(.horizontal).padding(.vertical, 10)
+            Divider()
+            if directRadtel {
+                RadtelPhoneRadioSetupView()
+            } else if let radio = client.radio, client.connected {
                 Form {
                     Section {
-                        if let receivers = radio.receivers, let selected = radio.selectedReceiverID {
-                            Picker("Receiver", selection: Binding(get: { selected }, set: client.selectReceiver)) {
-                                ForEach(receivers) { receiver in
-                                    Text(receiver.available ? receiver.name : "\(receiver.name) · Unavailable")
-                                        .tag(receiver.id).disabled(!receiver.available)
-                                }
-                            }
+                        if let receivers = radio.receivers {
                             ForEach(receivers.filter { !$0.available }) { receiver in
                                 Text("\(receiver.name): \(receiver.detail)").font(.caption).foregroundStyle(.secondary)
                             }
@@ -310,7 +350,7 @@ private struct RemoteRadioView: View {
                 }
             } else {
                 ContentUnavailableView("Connect to your Mac", systemImage: "desktopcomputer",
-                    description: Text("Use the connection button at the top right to choose your Mac."))
+                    description: Text("Choose Settings → Connect to Mac at the top right to choose your Mac."))
             }
         }
     }

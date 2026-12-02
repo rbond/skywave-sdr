@@ -37,6 +37,7 @@ struct MacKenwoodBluetoothActivity: Equatable {
     private var stopTask: Task<Void, Never>?
     private var remoteRevision = 0
     private var remoteRate = -1
+    private var remoteHealth: APRSConnectionHealth?
 
     init(link: BBLinkAPRSSession? = nil, preferences: UserDefaults = .standard,
          ownership: KenwoodUseMonitor? = nil, observesSleep: Bool = true, watchlist: APRSWatchlist? = nil) {
@@ -127,6 +128,8 @@ struct MacKenwoodBluetoothActivity: Equatable {
 
     /// Read-only relay over the existing authenticated Mac/phone connection.
     func remoteSnapshot() -> RemoteAPRSState {
+        let health = link.connectionHealth
+        if remoteHealth != health { remoteHealth = health; remoteRevision &+= 1 }
         let rate = link.packetsPerMinute(at: .now)
         if remoteRate != rate { remoteRate = rate; remoteRevision &+= 1 }
         let bound = KenwoodRemoteAPRS.bounded
@@ -153,7 +156,8 @@ struct MacKenwoodBluetoothActivity: Equatable {
         return RemoteAPRSState(revision: -(remoteRevision + 1), receiver: "Kenwood Bluetooth · Through Mac",
             status: bound(link.status, 512), connected: link.radioConnected, callsign: bound(link.callsign, 40), path: bound(link.path, 160),
             beaconBlocker: "Bluetooth relay is read-only. Review transmissions on the Mac.", stations: stations, packets: packets,
-            service: service, packetConnection: connection, origin: "kenwoodBluetooth", packetsPerMinute: rate).boundingReceptionMetadata()
+            service: service, packetConnection: connection, origin: "kenwoodBluetooth", packetsPerMinute: rate,
+            connectionHealth: health).boundingReceptionMetadata()
     }
     var relaySelected: Bool { active || preferences.string(forKey: "aprsInputSource") == APRSInputSource.kenwoodBluetooth.rawValue }
 }

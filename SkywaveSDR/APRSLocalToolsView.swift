@@ -103,6 +103,10 @@ import SwiftUI
     private var health: some View {
         TimelineView(.periodic(from: .now, by: 1)) { timeline in
             Form {
+                if source != .sdr {
+                    Section("Packet setup summary") { APRSSetupSummaryView { serial.packetSetupSummary(callsign: callsign, path: path) } }
+                    Section("Connection health") { APRSConnectionHealthView { serial.connectionHealth(inbox: store.inbox) } }
+                }
                 Section("Current reception") {
                     LabeledContent("Input", value: source.label)
                     LabeledContent("Session", value: store.isReceiving ? "Active" : "Stopped")

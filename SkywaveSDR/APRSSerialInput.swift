@@ -53,6 +53,7 @@ final class APRSSerialInput: ObservableObject {
     @Published private(set) var status = "Connect a USB radio and select its serial port."
     @Published private(set) var packetCount = 0
     @Published private(set) var lastPacketAt: Date?
+    private(set) var connectionPacketCount = 0
     // Health polls these counters once per second; byte fragments must not
     // trigger a full Map/Desk redraw on every serial read.
     private(set) var lastBytesAt: Date?
@@ -67,6 +68,28 @@ final class APRSSerialInput: ObservableObject {
     private var transmissionSession = UUID()
     private var initialPacketConnection: KenwoodPacketConnection?
     var transmissionIdentity: UUID { transmissionSession }
+    func packetSetupSummary(callsign: String, path: String) -> APRSSetupSummary {
+        var summary = APRSSetupSummary(callsign: callsign, path: path, transport: "Mac → USB radio",
+            connected: isConnected, transmitAccess: canTransmit ? "KISS transmit enabled" : "Receive only / no current writer",
+            packetMode: activity?.source == .kiss ? "KISS · selected connection" : "APRS output · selected connection")
+        if let connection = packetConnection {
+            summary.band = connection.band.label
+            summary.frequencyHz = UInt64(connection.frequency)
+            summary.modem = connection.speed.label
+            summary.packetMode = "\(connection.mode.label) · verified at Start"
+            summary.power = connection.power?.label
+            summary.readAt = connection.verifiedAt
+            summary.settingsSource = "Kenwood settings verified at Start on this USB connection"
+            summary.note = "Change packet settings through the existing Stop → Configure/Apply → Start workflow. Opening this summary does not read or change the radio."
+        }
+        return summary
+    }
+    func connectionHealth(inbox: APRSMessageInbox) -> APRSConnectionHealth {
+        .init(transport: "Mac → USB radio", phase: isConnected ? .connected : isRunning ? (reconnectAttempt > 0 ? .recovering : .connecting) : .stopped,
+            lastBytesAt: lastBytesAt, packetCount: connectionPacketCount,
+            lastPacketAt: connectionPacketCount > 0 ? lastPacketAt : nil,
+            waitingMessages: inbox.records.filter { $0.delivery == .waiting }.count, peerReceipt: inbox.peerReceipt)
+    }
     func packetSender() -> APRSPacketSender? {
         guard canTransmit else { return nil }
         let token = transmissionSession
@@ -175,6 +198,7 @@ final class APRSSerialInput: ObservableObject {
         isRunning = true
         isConnected = false
         packetCount = 0
+        connectionPacketCount = 0
         receivedByteCount = 0; lastBytesAt = nil; reconnectAttempt = 0
         packetConnection = nil
         initialPacketConnection = nil
@@ -290,6 +314,7 @@ final class APRSSerialInput: ObservableObject {
             if let portID = activityReceiver?.id { KenwoodBandMonitor.shared.record(settings, for: portID) }
         }
         transmissionSession = UUID()
+        connectionPacketCount = 0; lastBytesAt = nil
         reconnectAttempt = 0
         isConnected = true
         status = packetConnection.map { "\($0.summary) · waiting for APRS packets." } ?? "USB radio connected · waiting for APRS packets."
@@ -301,6 +326,7 @@ final class APRSSerialInput: ObservableObject {
                          onPacket: @MainActor (APRSPacket) -> Void) {
         guard run == token else { return }
         packetCount += packets.count
+        connectionPacketCount += packets.count
         lastPacketAt = packets.last?.time
         status = packetConnection.map { "Receiving APRS · \($0.summary)" } ?? "Receiving APRS packets over USB."
         publishActivity()

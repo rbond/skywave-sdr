@@ -26,7 +26,12 @@ struct APRSMessage: Equatable, Sendable {
               bytes[1..<10].allSatisfy({ (32...126).contains($0) }) else { return nil }
         let addressee = String(decoding: bytes[1..<10], as: UTF8.self).trimmingCharacters(in: .whitespaces).uppercased()
         guard !addressee.isEmpty else { return nil }
-        var text = String(decoding: bytes.dropFirst(11), as: UTF8.self)
+        // Some Kenwood KISS messages include CR/LF inside the AX.25 payload.
+        // Accept only terminal line endings here; keep the raw packet untouched
+        // and continue rejecting controls embedded in actual message text.
+        var payload = bytes.dropFirst(11)
+        while payload.last == 13 || payload.last == 10 { payload = payload.dropLast() }
+        var text = String(decoding: payload, as: UTF8.self)
         var identifier: String?
         var reply: String?
         var kind = Kind.text

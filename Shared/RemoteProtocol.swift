@@ -6,6 +6,10 @@ enum SkywaveRemote {
     static let maximumFrameSize = 262_144
     static let spectrumCapability = "spectrum-v1"
     static let aprsCapability = "kenwood-aprs-v1"
+    static let aprsSourceChoiceCapability = "aprs-source-choice-v1"
+    static let radtelAPRSControlCapability = "radtel-aprs-control-v1"
+    static let radtelAPRSCapability = "radtel-aprs-relay-v1"
+    static let kenwoodMessagesCapability = "kenwood-aprs-messages-v1"
     static let aprsControlCapability = "kenwood-aprs-control-v1"
     static let receiverCapability = "receiver-choice-v1"
     static let digitalCapability = "digital-v1"
@@ -54,11 +58,23 @@ enum RemoteMessage: Codable, Sendable {
     case watchSpectrum(Bool)
     case spectrum(RemoteSpectrumFrame?)
     case watchAPRS(Bool)
+    case selectAPRSRelaySource(RemoteAPRSRelaySource)
     case aprs(RemoteAPRSState)
     case prepareBeacon(RemoteBeaconDraft)
     case beaconPreview(RemoteBeaconPreview)
     case sendBeacon(token: UUID)
     case beaconResult(RemoteBeaconResult)
+    case prepareKenwoodMessage(RemoteRadtelMessageDraft)
+    case kenwoodMessagePreview(RemoteRadtelMessagePreview)
+    case sendKenwoodMessage(token: UUID)
+    case kenwoodMessageResult(RemoteBeaconResult)
+    case cancelKenwoodMessage(context: UUID, id: UUID)
+    case prepareRadtelMessage(RemoteRadtelMessageDraft)
+    case radtelMessagePreview(RemoteRadtelMessagePreview)
+    case sendRadtelMessage(token: UUID)
+    case radtelMessageResult(RemoteBeaconResult)
+    case cancelRadtelMessage(context: UUID, id: UUID)
+    case setRadtelAPRSService(RemoteRadtelServiceRequest)
     case setAPRSService(id: UUID, running: Bool, allowTransmit: Bool)
     case aprsServiceResult(RemoteBeaconResult)
     case setSignalControls(RemoteSignalControls)

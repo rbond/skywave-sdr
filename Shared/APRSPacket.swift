@@ -24,6 +24,29 @@ struct APRSPacket: Identifiable, Codable, Sendable {
     let weather: APRSWeather?
 
     var station: String { object.map { "\($0) · \(source)" } ?? source }
+    /// One reception-age window for Health and Diagnostics on Mac and iPhone.
+    static let recentReceptionMinutes = 10
+    static let recentReceptionInterval = TimeInterval(recentReceptionMinutes * 60)
+
+    private enum CodingKeys: String, CodingKey {
+        case id, time, source, destination, path, body, object, isObjectRemoval, position, weather
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        time = try values.decode(Date.self, forKey: .time)
+        source = try values.decode(String.self, forKey: .source)
+        destination = try values.decode(String.self, forKey: .destination)
+        path = try values.decode([String].self, forKey: .path)
+        body = try values.decode(String.self, forKey: .body)
+        object = try values.decodeIfPresent(String.self, forKey: .object)
+        isObjectRemoval = try values.decode(Bool.self, forKey: .isObjectRemoval)
+        // Older archives retained Mic-E payloads without their decoded position.
+        position = try values.decodeIfPresent(APRSPosition.self, forKey: .position)
+            ?? Self.parseMicE(destination: destination, bytes: Array(body.utf8))
+        weather = try values.decodeIfPresent(APRSWeather.self, forKey: .weather)
+    }
 
     init?(tnc2: String, time: Date = .now) {
         guard tnc2.utf8.count <= 512, let separator = tnc2.firstIndex(of: ":") else { return nil }
@@ -78,7 +101,7 @@ struct APRSPacket: Identifiable, Codable, Sendable {
             .trimmingCharacters(in: .whitespaces) : nil
         isObjectRemoval = offset == 18 && bytes[10] == 95
         let coordinate = offset.flatMap { Self.parsePosition(Array(bytes.dropFirst($0))) }
-        position = coordinate?.position
+        position = coordinate?.position ?? Self.parseMicE(destination: destination, bytes: bytes)
         if let coordinate, coordinate.symbol == 95, let offset {
             weather = Self.parseWeather(String(decoding: bytes.dropFirst(offset + coordinate.length), as: UTF8.self))
         } else if bytes.first == 95 {
@@ -86,6 +109,56 @@ struct APRSPacket: Identifiable, Codable, Sendable {
         } else {
             weather = nil
         }
+    }
+
+    /// APRS101 chapter 10: latitude/hemispheres are in the destination, longitude
+    /// is in the information field. These bytes are ASCII, including controls;
+    /// do not trim or sanitize the raw body before decoding.
+    private static func parseMicE(destination: String, bytes: [UInt8]) -> APRSPosition? {
+        guard bytes.count >= 9, [28, 29, 39, 96].contains(bytes[0]),
+              (38...127).contains(bytes[1]), (38...97).contains(bytes[2]),
+              bytes[3...6].allSatisfy({ (28...127).contains($0) }),
+              (33...126).contains(bytes[7]),
+              bytes[8] == 47 || bytes[8] == 92 || (48...57).contains(bytes[8]) || (65...90).contains(bytes[8]) else { return nil }
+        let address = destination.split(separator: "-", omittingEmptySubsequences: false)
+        guard (1...2).contains(address.count), address[0].utf8.count == 6 else { return nil }
+        if address.count == 2 {
+            guard !address[1].isEmpty, address[1].utf8.allSatisfy({ (48...57).contains($0) }),
+                  let ssid = Int(address[1]), (0...15).contains(ssid) else { return nil }
+        }
+        let code = Array(address[0].utf8)
+        var digits: [Int] = []
+        var ambiguity = 0
+        for (index, byte) in code.enumerated() {
+            switch byte {
+            case 48...57 where ambiguity == 0: digits.append(Int(byte - 48))
+            case 65...74 where index < 3 && ambiguity == 0: digits.append(Int(byte - 65))
+            case 80...89 where ambiguity == 0: digits.append(Int(byte - 80))
+            case 75 where index == 2, 76 where index >= 2, 90 where index >= 2:
+                ambiguity += 1; digits.append(0)
+            default: return nil // Ambiguous digits must be a contiguous suffix.
+            }
+        }
+        let latitudeDegrees = digits[0] * 10 + digits[1]
+        let latitudeMinutes = digits[2] * 1000 + digits[3] * 100 + digits[4] * 10 + digits[5]
+        var longitudeDegrees = Int(bytes[1]) - 28 + (code[4] >= 80 ? 100 : 0)
+        if (180...189).contains(longitudeDegrees) { longitudeDegrees -= 80 }
+        else if (190...199).contains(longitudeDegrees) { longitudeDegrees -= 190 }
+        var longitudeMinutes = Int(bytes[2]) - 28
+        if longitudeMinutes >= 60 { longitudeMinutes -= 60 }
+        guard latitudeMinutes < 6000, longitudeDegrees < 180 else { return nil }
+        // Match ordinary APRS ambiguity: display the centre of the reported cell,
+        // applying the latitude's precision to longitude as required by Mic-E.
+        let cell = [1, 10, 100, 1000, 6000][ambiguity]
+        func minutes(_ hundredths: Int) -> Double {
+            ambiguity == 0 ? Double(hundredths) / 100
+                : (Double(hundredths / cell * cell) + Double(cell) / 2) / 100
+        }
+        let latitude = Double(latitudeDegrees) + minutes(latitudeMinutes) / 60
+        let longitude = Double(longitudeDegrees) + minutes(longitudeMinutes * 100 + Int(bytes[3]) - 28) / 60
+        let position = APRSPosition(latitude: latitude * (code[3] >= 80 ? 1 : -1),
+                                    longitude: longitude * (code[5] >= 80 ? -1 : 1))
+        return position.valid ? position : nil
     }
 
     private static func parsePosition(_ bytes: [UInt8]) -> (position: APRSPosition, symbol: UInt8, length: Int)? {
@@ -154,6 +227,39 @@ struct APRSStationHistory: Codable {
     }
     private(set) var stations: [String: Station] = [:]
     private(set) var recent: [APRSPacket] = []
+
+    init() {}
+
+    private enum CodingKeys: String, CodingKey { case stations, recent }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        stations = try values.decode([String: Station].self, forKey: .stations)
+        recent = try values.decode([APRSPacket].self, forKey: .recent)
+        // Restore newly decoded Mic-E observations into the cached map/trails.
+        // Never replay receive(): loading history must not change counts, packet
+        // order, latest-heard times or resurrect removed/evicted stations.
+        guard stations.count <= 500, recent.count <= 400 else { return }
+        let candidates = Dictionary(grouping: recent, by: \.station)
+        for (key, var station) in stations {
+            guard station.trail.count <= 32,
+                  station.position?.valid ?? true,
+                  station.trail.allSatisfy({ $0.time.timeIntervalSince1970.isFinite && $0.position.valid }) else { continue }
+            let packets = (candidates[key] ?? []) + [station.packet]
+            var added = false
+            for packet in packets where [28, 29, 39, 96].contains(packet.body.utf8.first ?? 0) {
+                guard let position = packet.position, position.valid, packet.time.timeIntervalSince1970.isFinite,
+                      packet.time <= station.packet.time, !station.trail.contains(where: { $0.time == packet.time }) else { continue }
+                station.trail.append(PositionSample(position: position, time: packet.time))
+                added = true
+            }
+            if added {
+                station.trail = Array(station.trail.sorted { $0.time < $1.time }.suffix(32))
+                station.position = station.trail.last?.position
+                stations[key] = station
+            }
+        }
+    }
 
     mutating func receive(_ packet: APRSPacket) {
         if packet.isObjectRemoval {

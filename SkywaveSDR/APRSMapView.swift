@@ -272,6 +272,15 @@ private struct LocalAPRSMapView: View {
                         .disabled(setupBusy)
                 }
             }
+            if inputSource != .sdr {
+                DisclosureGroup("Packet setup summary") {
+                    if inputSource == .kenwoodBluetooth {
+                        APRSSetupSummaryView { bluetoothLink.packetSetupSummary }
+                    } else {
+                        APRSSetupSummaryView { serialInput.packetSetupSummary(callsign: stationCallsign, path: transmitPath) }
+                    }
+                }
+            }
             if inputSource != .kenwoodBluetooth {
                 HStack {
                     Button("APRS Tools · History, Stations, Messages & Health…", systemImage: "tray.full") {

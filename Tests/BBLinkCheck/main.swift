@@ -85,6 +85,12 @@ struct BBLinkCheck {
         check(!model.radioConnected, "A missing paired address cannot confirm a radio connection")
         transport.radio(true)
         check(model.radioConnected && model.preview == nil && transport.dataWrites.isEmpty, "Receive-only startup sends no RF data")
+        check(model.connectionHealth.adapterRadioConnected == true && model.connectionHealth.adapterRadioReportedAt == date
+              && model.connectionHealth.rows(at: date)[1].tone == .good,
+              "Health reports the adapter-to-radio hop independently from the phone-to-adapter connection")
+        let healthWrites = transport.writes.count
+        check(model.connectionHealth.rows(at: date.addingTimeInterval(7))[1].tone == .neutral && transport.writes.count == healthWrites,
+              "Old adapter status becomes unconfirmed without a health probe or RF write")
         let beacon = try APRSOutboundPacket.beacon(from: "N0CALL-1", path: "", latitude: 40, longitude: -75, symbol: "[", comment: "test")
         for byte in KISSFrame.data(beacon.ax25) { transport.onEvent?(.bytes([byte])) }
         check(model.packetCount == 1 && model.history.stations["N0CALL-1"]?.position?.latitude == 40, "Fragmented AX.25 creates station")

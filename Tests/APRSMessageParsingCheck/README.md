@@ -1,0 +1,7 @@
+# Kenwood terminated message/ACK compatibility
+
+Run `zsh Tests/APRSMessageParsingCheck/run.sh`. The focused Swift 6 checks create no radio transport and transmit nothing. Fixtures reproduce actual Kenwood replies with a carriage return in the AX.25 information payload: `ack4YZT7`, numbered text `ack{1`, and text `c{2` from KM4YSC-2 to KM4YSC-5.
+
+Checks cover terminal CR/LF compatibility, strict embedded-control/text-length validation, preserved message spaces and raw packet bodies, third-party wrapping, every Radtel KISS fragmentation boundary, historical ACK recovery, ordinary reply restoration, idempotent saved IDs/counters/times/order, persistent corrected delivery, no callbacks/live-health evidence, active-session exclusion, and live ACK completion with no extra transport write. The production Radtel regression suite also submits a CR-terminated ACK through its existing simulated packet connection.
+
+Optional `--preferences=/absolute/path/to/preferences.plist` reads an existing Mac preference snapshot, imports relevant Radtel archive/inbox data into an isolated temporary preferences suite, and verifies the diagnosed message/replies are recoverable. It does not write the input file, restart the installed app or connect to a radio. The owner's saved data passed these checks on December 2, 2026. SDK builds do not replace native device testing; uploaded TestFlight 36 predates this fix.

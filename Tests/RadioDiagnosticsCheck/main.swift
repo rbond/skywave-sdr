@@ -32,7 +32,19 @@ import Foundation
         s.packetCount = 2; s.lastPacketAt = now.addingTimeInterval(-10)
         check(state(result(s), "packets") == .passed, "Recent session packets establish live packet reception")
         s.lastPacketAt = now.addingTimeInterval(-180)
+        check(state(result(s), "packets") == .passed, "Reception remains recent beyond two minutes")
+        s.lastPacketAt = now.addingTimeInterval(-600)
+        check(state(result(s), "packets") == .passed, "Ten-minute reception boundary matches Health")
+        s.lastPacketAt = now.addingTimeInterval(-600.001)
         check(state(result(s), "packets") == .waiting, "Old packets do not establish fresh reception")
+        for connection in [DiagnosticConnection.ferriteUSB, .ferriteBluetooth] {
+            var packets = RadioDiagnosticSnapshot(connection: connection)
+            packets.activity = .packets; packets.running = true; packets.connected = true; packets.packetCount = 1
+            packets.lastPacketAt = now.addingTimeInterval(-600)
+            check(state(result(packets), "packets") == .passed, "Radtel diagnostics share the ten-minute boundary")
+            packets.lastPacketAt = now.addingTimeInterval(-600.001)
+            check(state(result(packets), "packets") == .waiting, "Radtel diagnostics expire just after ten minutes")
+        }
         s.lastPacketAt = now.addingTimeInterval(10)
         check(state(result(s), "packets") == .waiting, "Future timestamps are not treated as fresh")
         s.settingsFailed = true; s.settingsAt = now

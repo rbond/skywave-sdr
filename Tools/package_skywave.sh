@@ -12,7 +12,7 @@ case "$variant" in
     *) usage >&2; exit 2 ;;
 esac
 version="${2:-0.6.0}"
-build="${3:-62}"
+build="${3:-63}"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build" =~ ^[0-9]+$ && $# -le 3 ]] || { usage >&2; exit 2; }
 skip_notarization="${SKYWAVE_SKIP_NOTARIZATION:-0}"
 [[ "$skip_notarization" == 0 || "$skip_notarization" == 1 ]] || { echo "SKYWAVE_SKIP_NOTARIZATION must be 0 or 1." >&2; exit 2; }
@@ -217,12 +217,12 @@ $receiver
 Digital Modes uses the bundled WSJT-X decoding helpers. The Nearby window can
 download FCC data after installation.
 
-iPhone companion: install Skywave Remote 0.1.0 (35) or newer from TestFlight
-for the current SDR filters, receiver gain and APRS tools. Older builds retain
+iPhone companion: install Skywave Remote 0.1.0 (41) or newer from TestFlight
+for the current SDR controls and Kenwood/Radtel Through Mac messages and controls. Older builds retain
 their existing core features.
 Open Workspace → iPhone Remote on this Mac and enable remote access after each
 launch. Allow Local Network/incoming connections if prompted, then pair from
-the phone's top-right connection button using this Mac's pairing key. Keep
+the phone's top-right gear -> Connect to Mac using this Mac's pairing key. Keep
 the Mac awake and both devices on the same local network. Digital Modes runs
 on the Mac; no separate WSJT-X installation is needed.
 
@@ -234,7 +234,12 @@ Kenwood Bluetooth connects directly to an already-paired TH-D74 for APRS and
 reviewed Packet Setup. B.B. Link remains the direct iPhone transport. APRS Tools
 adds saved history/export, station favorites/trails, reviewed messages, optional
 message notifications, listening recovery and connection health. Through Mac
-can display the Mac Bluetooth APRS session on the phone. Stop another Kenwood
+offers conversations, Reply and reviewed sending over the existing verified
+USB/Bluetooth session, with the Mac's transmit permission and matching peer ACKs.
+Bluetooth keeps one attempt/120-second ACK wait and requires Mac foreground;
+USB keeps up to four attempts within 330 seconds. Connection changes invalidate
+reviews; leaving Through Mac cancels phone-owned attempts without stopping the
+shared radio. Automatic ACKs remain a separate Mac opt-in. Stop another Kenwood
 session before changing features; USB and Bluetooth share ownership protection.
 
 Radtel RT-950 Pro running Ferrite v0.9.8 adds Receiver Setup discovery, verified
@@ -255,7 +260,9 @@ Saved channels are not edited. Stop does not undo applied tuning.
 
 Radtel APRS supports Mac USB or Bluetooth and direct iPhone Bluetooth KISS,
 with per-radio station/history tools, reviewed beacons and opt-in two-way
-messages. Reviewed APRS setup reads normal user firmware; full writes/port
+messages. Through Mac -> Radtel also offers Start/Stop with verified endpoint
+and manual KISS confirmation, receive-only defaults and separate beacon/message
+permissions. Stopping ends the shared Mac/all-phones connection. Reviewed APRS setup reads normal user firmware; full writes/port
 handoff require firmware advertising the optional command capability. Link
 and KISS stay exclusive on each endpoint. Movement-aware beaconing requires
 reviewed, bounded permission and fresh positions; iPhone sends only while
@@ -272,9 +279,15 @@ blanking, automatic/manual audio notches, audio passband and voice presets.
 SDRplay also offers MW/FM broadcast notch, IF bandwidth and vendor DC/IQ
 corrections; supported RTL tuners offer hardware bandwidth. The selected
 receiver's tuner/LNA/IF gains and processing settings are shared with iPhone
-build 35. About Signal Controls explains custom Skywave DSP, SpeexDSP, Apple
+build 41. About Signal Controls explains custom Skywave DSP, SpeexDSP, Apple
 vDSP and hardware behavior. Reset Filters leaves receiver gain unchanged.
 Digital decoder inputs retain their required processing profiles.
+
+APRS health labels valid reception in the last ten minutes as recent, separately
+from the local connection and matched peer ACK/rejection. Packet setup summaries
+show each source's settings and limits without reading/tuning the radio.
+iPhone Radio Setup and widget help are in the top-left hamburger menu. Radio
+Live Activity distinguishes a paused activity from confirmed Mac/audio state.
 
 Current APRS Tools also include Diagnostics & Support, Reception Inspector,
 Contacts/Quick Messages, Station Watchlist Alerts, Telemetry and Bulletins.

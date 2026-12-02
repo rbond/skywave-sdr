@@ -73,8 +73,8 @@ private final class MessageFactory: @unchecked Sendable {
         try model.inbox.sendMessage(from: model.beaconDraft.callsign, to: "N0PEER-7", path: model.beaconDraft.path, text: text, send: model.messageSender()!)
     }
     func record(_ id: UUID) -> APRSMessageRecord { model.inbox.records.first { $0.id == id }! }
-    func ack(_ identifier: String, from: String = "N0PEER-7", to: String = "N0USER-9") throws -> [UInt8] {
-        KISSFrame.data(try APRSOutboundPacket.acknowledgement(from: from, to: to, path: "", identifier: identifier).ax25)
+    func ack(_ identifier: String, from: String = "N0PEER-7", to: String = "N0USER-9", carriageReturn: Bool = false) throws -> [UInt8] {
+        KISSFrame.data(try APRSOutboundPacket.acknowledgement(from: from, to: to, path: "", identifier: identifier).ax25 + (carriageReturn ? [13] : []))
     }
     model.start(endpointID: endpoint.id, confirmsCableAndKISS: true)
     try await wait("RX") { model.connected }
@@ -102,11 +102,17 @@ private final class MessageFactory: @unchecked Sendable {
     try await wait("Initial message") { model.messageHandoffs == 1 }
     let expected = try APRSOutboundPacket.message(from: "N0USER-9", to: draft.recipient, path: "", text: draft.text, identifier: record(first).identifier!)
     check(wire.frames == [KISSFrame.data(expected.ax25)] && record(first).delivery == .waiting, "Exact draft, direct path and unique ID; USB handoff is not delivery")
+    check(model.connectionHealth.peerReceipt == nil && model.connectionHealth.waitingMessages == 1,
+          "Radtel health separates a transport handoff from peer delivery")
     for bytes in [try ack(record(first).identifier!, from: "N0BAD"), try ack(record(first).identifier!, to: "N0USER-8"), try ack("ZZZZZ")] { wire.inject(bytes) }
     try await wait("Unrelated ACKs parsed") { model.packetCount == 3 }
     check(record(first).delivery == .waiting, "Wrong peer, SSID and identifier cannot acknowledge")
-    wire.inject(try ack(record(first).identifier!))
+    check(model.connectionHealth.peerReceipt == nil, "Unrelated ACK packets cannot confirm Radtel outgoing delivery")
+    wire.inject(try ack(record(first).identifier!, carriageReturn: true))
     try await wait("Matched ACK") { record(first).delivery == .acknowledged }
+    check(model.connectionHealth.peerReceipt?.identifier == record(first).identifier
+          && model.connectionHealth.peerReceipt?.peer == "N0PEER-7", "Radtel health identifies the exact matched peer exchange")
+    try await render(APRSConnectionHealthView { model.connectionHealth }, "connection-health-summary", .init(width: 650, height: 620), prefs)
     try await Task.sleep(for: .milliseconds(180))
     check(wire.frames.count == 1 && record(first).attempts == 1, "Peer ACK completes delivery and cancels retries")
 
@@ -207,6 +213,8 @@ private final class MessageFactory: @unchecked Sendable {
     check(recoveryWire.frames.count == 2 && recoveryWire.frames.last!.count == 8, "No retry of uncertain partial frame")
     let restored = RadtelAPRS(radioID: id, hub: hub, preferences: prefs, discover: { [port] })
     check(restored.beaconRecoveryRequired && !restored.messageTransmitEnabled && !restored.inbox.hasPending, "Relaunch preserves history/recovery but never rearms TX or retries")
+    check(restored.connectionHealth.peerReceipt == nil && restored.connectionHealth.packetCount == 0,
+          "Radtel restored history cannot confirm either reception or peer delivery")
     check(restored.beaconDraft.callsign == "N0USER-9" && restored.tools.localCallsign?() == "N0USER-9", "Radio-local station survives relaunch and drives notifications")
     model.acknowledgeBeaconRecovery()
 

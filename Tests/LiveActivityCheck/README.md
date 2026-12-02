@@ -21,3 +21,6 @@ metadata and a Mac-hosted render do not verify actual control appearance: build
 29's custom symbol passed those checks but appeared blank on the owner's phone.
 On a physical iPhone, check that the tower is visible both in the controls gallery
 and after placement, and that holding it still opens Skywave after authentication.
+
+
+The production `RemoteLiveActivity` owner also runs with only ActivityKit delivery replaced by a test store and an injected clock. Checks cover real-proof timestamps, no freshness from missing/stale cached data, 30-second coalescing, immediate tuning updates, a two-minute evidence-based display lease, foreground refresh, serialized/coalesced updates and immediate end on playback termination. Boundary/legacy decoding checks and the actual fresh/delayed card renders accompany this. ActivityKit/iOS rendering cadence and delivery must still be tested on a locked physical phone; no simulator runtime is installed.

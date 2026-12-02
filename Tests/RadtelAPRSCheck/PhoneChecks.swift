@@ -41,6 +41,32 @@ import Foundation
     let position = try APRSOutboundPacket.beacon(from: "N0PEER-7", path: "", latitude: 33.4, longitude: -84.4, symbol: ">", comment: "Phone")
     wire.onEvent?(.bytes(KISSFrame.data(position.ax25)))
     check(model.packetCount == 1 && model.tools.history.stations["N0PEER-7"]?.position != nil, "Notification callback updates actual shared packet history synchronously without a polling tick")
+
+    // The phone's one-fix button imports provenance, not just coordinate text.
+    // Keep this on the real Radtel BLE beacon path with synthetic GPS only.
+    let phoneFix = try APRSPositionFix(source: .device, provider: "this-device", latitude: 34.125,
+        longitude: -84.625, timestamp: .now, receivedAt: .now, accuracy: 8)
+    model.cancelBeaconOperation(); model.navigation.importSnapshot(phoneFix)
+    check(model.beaconDraft.latitude == phoneFix.latitudeText && model.beaconDraft.longitude == phoneFix.longitudeText
+          && model.navigation.source == .device && !model.navigation.tracking && !model.navigation.armed && wire.frames.isEmpty,
+          "One iPhone fix fills Radtel coordinates with source/age/accuracy, without tracking, arming or RF")
+    model.reviewBeacon()
+    let phonePacket = try model.beaconDraft.packet(messagingCapable: true)
+    check(model.beaconPreview?.position == phoneFix && model.beaconPreview?.packet.ax25 == phonePacket.ax25
+          && wire.frames.isEmpty, "One-shot review freezes the iPhone GPS position and exact packet without transmitting")
+    model.reviewMovementSession()
+    check(model.navigation.preview == nil && !model.navigation.armed, "One iPhone GPS snapshot cannot arm live movement beaconing")
+    let stale = try APRSPositionFix(source: .device, provider: "this-device", latitude: phoneFix.latitude,
+        longitude: phoneFix.longitude, timestamp: Date.now.addingTimeInterval(-121), receivedAt: .now, accuracy: 8)
+    model.navigation.importSnapshot(stale); model.reviewBeacon()
+    check(model.beaconPreview == nil && model.beaconBlocker != nil && wire.frames.isEmpty,
+          "An unchanged iPhone position older than two minutes cannot be reviewed or sent")
+    let inaccurate = try APRSPositionFix(source: .device, provider: "this-device", latitude: phoneFix.latitude,
+        longitude: phoneFix.longitude, timestamp: .now, receivedAt: .now, accuracy: 1_001)
+    model.navigation.importSnapshot(inaccurate); model.reviewBeacon()
+    check(model.beaconPreview == nil && model.beaconBlocker != nil && wire.frames.isEmpty,
+          "An iPhone fix worse than one kilometre cannot be reviewed or sent")
+    model.navigation.importSnapshot(phoneFix)
     model.reviewBeacon(); let interruptedReview = model.beaconPreview!.id
     model.setAutomaticAcknowledgements(true)
     let message = try APRSOutboundPacket.message(from: "N0USER-9", to: "N0PEER-7", path: "", text: "Before background", identifier: "PHONE")

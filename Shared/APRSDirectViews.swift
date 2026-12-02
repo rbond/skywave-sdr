@@ -270,6 +270,8 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
     @State private var error: String?
     @State private var review: APRSMessageDraft?
     @State private var mine = true
+    @FocusState private var messageFocused: Bool
+    private let composerID = "direct-aprs-message-composer"
     init(link: BBLinkAPRSSession, recipient: Binding<String>, library: APRSMessageLibrary? = nil) {
         self.link = link; inbox = link.inbox; _recipient = recipient; self.library = library ?? .shared
     }
@@ -286,60 +288,75 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
         catch { return error.localizedDescription }
     }
     var body: some View {
-        Form {
-            Section("Message access") {
-                Toggle("Notify for new messages to my callsign", isOn: Binding(get: { link.messageNotifications }, set: { enabled in Task { await link.setMessageNotifications(enabled) } }))
-                Toggle("Automatically acknowledge messages to me", isOn: Binding(get: { link.automaticAcknowledgements }, set: { link.setAutomaticAcknowledgements($0) }))
-                    .disabled(link.beaconBlocker != nil && !link.automaticAcknowledgements)
-                Text("Acknowledgements transmit short RF replies. This switch resets after disconnect, radio setup or disabling transmit. Notifications apply to new messages addressed to your exact callsign/SSID.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Section("Send a message") {
-                APRSMessageAidsView(library: library, recipient: $recipient, text: $draft)
-                TextField("Recipient callsign / SSID", text: $recipient).autocorrectionDisabled()
-                TextField("Message · up to 67 ASCII characters", text: $draft, axis: .vertical).lineLimit(2...4)
-                Text("\(draft.utf8.count)/67 · \(link.callsign) · \(link.path.isEmpty ? "Direct RF" : link.path)").font(.caption)
-                if let blocker = link.beaconBlocker { Text(blocker).font(.caption).foregroundStyle(.orange) }
-                if let validation, !draft.isEmpty { Text(validation).font(.caption).foregroundStyle(.secondary) }
-                Button("Review Message…") {
-                    do { review = try APRSMessageDraft(recipient: recipient, text: draft); error = nil }
-                    catch { self.error = error.localizedDescription }
-                }.disabled(link.beaconBlocker != nil || validation != nil)
-                Text("One submission attempt. Acknowledged means the recipient's APRS station replied; submitted alone does not confirm RF reception. Changing connection or leaving the foreground cancels pending attempts.")
-                    .font(.caption).foregroundStyle(.secondary)
-                if let error { Text(error).font(.caption).foregroundStyle(.orange) }
-            }
-            Section(recipient.isEmpty ? "Conversations" : "Conversation · \(recipient.uppercased())") {
-                Toggle("My messages and bulletins", isOn: $mine)
-                if !recipient.isEmpty { Button("Show All Conversations") { recipient = "" } }
-                ForEach(shown.prefix(200)) { record in
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack { Text("\(record.source) → \(record.addressee)").bold(); Spacer(); Text(record.lastHeard, style: .time).font(.caption) }
-                        Text(record.text).textSelection(.enabled)
-                        Text(record.direction == .sent ? record.delivery.label : record.kind.rawValue.capitalized).font(.caption).foregroundStyle(.secondary)
-                        if let detail = record.detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
-                        HStack {
-                            if record.direction == .received && record.kind == .text { Button("Reply") { recipient = record.source } }
-                            if record.delivery == .waiting { Button("Cancel Waiting") { inbox.cancel(record.id) } }
+        ScrollViewReader { scroll in
+            Form {
+                Section("Message access") {
+                    Toggle("Notify for new messages to my callsign", isOn: Binding(get: { link.messageNotifications }, set: { enabled in Task { await link.setMessageNotifications(enabled) } }))
+                    Toggle("Automatically acknowledge messages to me", isOn: Binding(get: { link.automaticAcknowledgements }, set: { link.setAutomaticAcknowledgements($0) }))
+                        .disabled(link.beaconBlocker != nil && !link.automaticAcknowledgements)
+                    Text("Acknowledgements transmit short RF replies. This switch resets after disconnect, radio setup or disabling transmit. Notifications apply to new messages addressed to your exact callsign/SSID.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Section("Send a message") {
+                    APRSMessageAidsView(library: library, recipient: $recipient, text: $draft)
+                    TextField("Recipient callsign / SSID", text: $recipient).autocorrectionDisabled()
+                        .id(composerID)
+                    TextField("Message · up to 67 ASCII characters", text: $draft, axis: .vertical).lineLimit(2...4)
+                        .focused($messageFocused)
+                    Text("\(draft.utf8.count)/67 · \(link.callsign) · \(link.path.isEmpty ? "Direct RF" : link.path)").font(.caption)
+                    if let blocker = link.beaconBlocker { Text(blocker).font(.caption).foregroundStyle(.orange) }
+                    if let validation, !draft.isEmpty { Text(validation).font(.caption).foregroundStyle(.secondary) }
+                    Button("Review Message…") {
+                        do { review = try APRSMessageDraft(recipient: recipient, text: draft); error = nil }
+                        catch { self.error = error.localizedDescription }
+                    }.disabled(link.beaconBlocker != nil || validation != nil)
+                    Text("One submission attempt. Acknowledged means the recipient's APRS station replied; submitted alone does not confirm RF reception. Changing connection or leaving the foreground cancels pending attempts.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if let error { Text(error).font(.caption).foregroundStyle(.orange) }
+                }
+                Section(recipient.isEmpty ? "Conversations" : "Conversation · \(recipient.uppercased())") {
+                    Toggle("My messages and bulletins", isOn: $mine)
+                    if !recipient.isEmpty { Button("Show All Conversations") { recipient = "" } }
+                    ForEach(shown.prefix(200)) { record in
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack { Text("\(record.source) → \(record.addressee)").bold(); Spacer(); Text(record.lastHeard, style: .time).font(.caption) }
+                            Text(record.text).textSelection(.enabled)
+                            Text(record.direction == .sent ? record.delivery.label : record.kind.rawValue.capitalized).font(.caption).foregroundStyle(.secondary)
+                            if let detail = record.detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
+                            HStack {
+                                if record.direction == .received && record.kind == .text,
+                                   (try? APRSOutboundPacket.messageRecipient(record.source)) != nil {
+                                    Button("Reply") {
+                                        review = nil; error = nil
+                                        recipient = record.source
+                                        withAnimation { scroll.scrollTo(composerID, anchor: .top) }
+                                        messageFocused = true
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .accessibilityLabel("Reply to \(record.source)")
+                                    .accessibilityHint("Opens the message composer and keyboard. Review is required before sending.")
+                                }
+                                if record.delivery == .waiting { Button("Cancel Waiting") { inbox.cancel(record.id) } }
+                            }
                         }
                     }
+                    if shown.isEmpty { Text("Messages appear here as they are heard.").foregroundStyle(.secondary) }
+                    if !inbox.acknowledgementStatus.isEmpty { Text(inbox.acknowledgementStatus).font(.caption) }
+                    if let issue = inbox.storageError { Text(issue).font(.caption).foregroundStyle(.orange) }
                 }
-                if shown.isEmpty { Text("Messages appear here as they are heard.").foregroundStyle(.secondary) }
-                if !inbox.acknowledgementStatus.isEmpty { Text(inbox.acknowledgementStatus).font(.caption) }
-                if let issue = inbox.storageError { Text(issue).font(.caption).foregroundStyle(.orange) }
             }
-        }
-        .sheet(item: $review) { reviewed in
-            APRSDirectMessageReview(link: link, recipient: reviewed.recipient, text: reviewed.text) {
-                do { try link.sendMessage(to: reviewed.recipient, text: reviewed.text); draft = ""; error = nil }
-                catch { self.error = error.localizedDescription }
-                review = nil
+            .sheet(item: $review) { reviewed in
+                APRSDirectMessageReview(link: link, recipient: reviewed.recipient, text: reviewed.text) {
+                    do { try link.sendMessage(to: reviewed.recipient, text: reviewed.text); draft = ""; error = nil }
+                    catch { self.error = error.localizedDescription }
+                    review = nil
+                }
             }
+            .onChange(of: recipient) { _, _ in review = nil }
+            .onChange(of: draft) { _, _ in review = nil }
+            .onChange(of: link.foreground) { _, foreground in if !foreground { review = nil } }
+            .onChange(of: link.activitySessionID) { _, _ in review = nil }
         }
-        .onChange(of: recipient) { _, _ in review = nil }
-        .onChange(of: draft) { _, _ in review = nil }
-        .onChange(of: link.foreground) { _, foreground in if !foreground { review = nil } }
-        .onChange(of: link.activitySessionID) { _, _ in review = nil }
     }
 }
 
@@ -388,6 +405,8 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { timeline in
             Form {
+                Section("Packet setup summary") { APRSSetupSummaryView { link.packetSetupSummary } }
+                Section("Connection health") { APRSConnectionHealthView { link.connectionHealth } }
                 Section("Connection") {
                     LabeledContent("Transport", value: link.usesAdapterStatus ? "iPhone → B.B. Link → Kenwood" : "Mac → Kenwood Bluetooth")
                     LabeledContent("Bluetooth", value: link.adapterConnected ? "Connected" : link.reconnecting ? "Recovering" : "Disconnected")

@@ -1,5 +1,15 @@
 import Foundation
 
+/// Model choice is separate from whether its packet connection is running.
+enum RemoteAPRSRelaySource: String, Codable, CaseIterable, Identifiable, Sendable {
+    case kenwood, radtel
+    var id: Self { self }
+    var label: String { self == .kenwood ? "Kenwood" : "Radtel" }
+    static func resolve(_ requested: Self?, macRadtelSelected: Bool) -> Self {
+        requested ?? (macRadtelSelected ? .radtel : .kenwood)
+    }
+}
+
 /// Optional read-only telemetry. Each row is a historical read, never a command
 /// target or an assertion that both bands are independently available.
 struct RemoteKenwoodBandStatus: Codable, Equatable, Identifiable, Sendable {
@@ -128,9 +138,13 @@ struct RemoteAPRSState: Codable, Sendable {
     var service: RemoteAPRSServiceState? = nil
     var kenwoodBands: [RemoteKenwoodBandStatus]? = nil
     var packetConnection: RemoteAPRSPacketConnection? = nil
-    /// Missing means the legacy USB service. Bluetooth relay is read-only.
+    /// Missing means the legacy USB service. Bluetooth beacon/control relay remains read-only.
     var origin: String? = nil
     var packetsPerMinute: Int? = nil
+    /// Optional read-only evidence; older peers retain their existing status UI.
+    var connectionHealth: APRSConnectionHealth? = nil
+    var radtel: RemoteRadtelAPRSState? = nil
+    var kenwoodMessages: RemoteAPRSMessageState? = nil
     var valid: Bool {
         receiver.utf8.count <= 256 && status.utf8.count <= 512 && callsign.utf8.count <= 40 && path.utf8.count <= 160
             && (beaconBlocker?.utf8.count ?? 0) <= 512 && stations.count <= 80 && packets.count <= 60
@@ -139,12 +153,56 @@ struct RemoteAPRSState: Codable, Sendable {
             && (service?.valid ?? true)
             && RemoteKenwoodBandStatus.validRows(kenwoodBands)
             && (packetConnection?.valid ?? true)
-            && (origin == nil || origin == "usb" || origin == "kenwoodBluetooth")
+            && (origin == nil || origin == "usb" || origin == "kenwoodBluetooth" || origin == "radtel")
             && (packetsPerMinute.map { (0...6_000).contains($0) } ?? true)
+            && (connectionHealth?.valid ?? true)
+            && (kenwoodMessages?.valid ?? true) && (kenwoodMessages == nil || radtel == nil)
+            && (radtel?.valid ?? true) && ((origin == "radtel") == (radtel != nil))
+    }
+}
+
+/// Shared conversation payload; Radtel retains its existing wire fields.
+struct RemoteAPRSMessageState: Codable, Sendable {
+    let context: UUID
+    let messageBlocker: String?
+    let messages: [APRSMessageRecord]
+    let guidance: String
+    var valid: Bool {
+        guidance.utf8.count <= 1200 && RemoteRadtelAPRSState(context: context, radioID: nil, connectionID: nil,
+            setup: APRSSetupSummary(callsign: "", path: "", transport: "", connected: false, transmitAccess: ""),
+            messageBlocker: messageBlocker, messages: messages).valid
     }
 }
 
 extension RemoteAPRSState {
+    var messageState: RemoteAPRSMessageState? {
+        if let radtel {
+            return .init(context: radtel.context, messageBlocker: radtel.messageBlocker, messages: radtel.messages,
+                guidance: "Enable messages in the Radtel Start review or on the Mac. Configure automatic ACKs on the Mac. Up to four attempts at 0/30/90/210 seconds, within 330 seconds.")
+        }
+        return kenwoodMessages
+    }
+
+    var packetSetupSummary: APRSSetupSummary {
+        if let radtel { return radtel.setup }
+        var summary = APRSSetupSummary(callsign: callsign, path: path,
+            transport: origin == "kenwoodBluetooth" ? "Through Mac → Kenwood Bluetooth" : "Through Mac → USB radio",
+            connected: connected,
+            transmitAccess: origin == "kenwoodBluetooth" ? (kenwoodMessages.map { $0.messageBlocker ?? "Reviewed messages through Mac · beacon reviews on Mac" } ?? "Phone relay: receive only")
+                : service.map { $0.transmitEnabled ? "Mac KISS transmit enabled" : "Receive only" } ?? "Not reported by Mac")
+        if let connection = packetConnection, connection.valid {
+            summary.band = connection.band == 0 ? "A" : "B"
+            summary.packetMode = connection.kiss ? "KISS · last verified by Mac" : "APRS output · last verified by Mac"
+            summary.frequencyHz = UInt64(connection.frequency)
+            summary.modem = "\(connection.bitsPerSecond) bps"
+            summary.power = connection.power.flatMap { [0: "High", 1: "Medium", 2: "Low", 3: "Economic Low"][$0] }
+            summary.readAt = connection.verifiedAt
+            summary.settingsSource = origin == "kenwoodBluetooth" ? "Mac Bluetooth Packet Setup read" : "Mac USB verification at Start"
+            summary.note = "Reported by the Mac. Use the existing Mac/Packet Setup controls to change settings; this summary does not read, tune or transmit."
+        }
+        return summary
+    }
+
     /// Header/data inspection is optional enrichment. Preserve legacy history/control
     /// fields if a full snapshot would exceed the existing 256 KiB wire budget.
     func boundingReceptionMetadata() -> Self {
@@ -155,7 +213,7 @@ extension RemoteAPRSState {
         return Self(revision: revision, receiver: receiver, status: status, connected: connected,
             callsign: callsign, path: path, beaconBlocker: beaconBlocker, stations: leanStations, packets: leanPackets,
             service: service, kenwoodBands: kenwoodBands, packetConnection: packetConnection,
-            origin: origin, packetsPerMinute: packetsPerMinute)
+            origin: origin, packetsPerMinute: packetsPerMinute, connectionHealth: connectionHealth, radtel: radtel, kenwoodMessages: kenwoodMessages)
     }
 }
 
@@ -177,6 +235,7 @@ struct RemoteBeaconDraft: Codable, Sendable {
     let symbol: String
     let comment: String
     let positionDescription: String
+    var radtelContext: UUID? = nil
     static func validPosition(_ latitude: Double?, _ longitude: Double?) -> Bool {
         guard let latitude, let longitude else { return false }
         return latitude.isFinite && longitude.isFinite && (-90...90).contains(latitude) && (-180...180).contains(longitude)
@@ -195,6 +254,7 @@ struct RemoteBeaconPreview: Codable, Identifiable, Sendable {
     let expiresAt: Date
     let positionDescription: String
     var packetConnection: RemoteAPRSPacketConnection? = nil
+    var radtelContext: UUID? = nil
     var valid: Bool {
         tnc2.utf8.count <= 512 && expiresAt.timeIntervalSince1970.isFinite && positionDescription.utf8.count <= 160 && (packetConnection?.valid ?? true)
     }
@@ -228,4 +288,84 @@ struct RemoteBeaconApprovals {
     }
     mutating func remove(_ owner: UUID) { entries[owner] = nil }
     mutating func clear() { entries.removeAll() }
+}
+
+/// Only exchanged after radtel-aprs-relay-v1 negotiation. All actions bind to
+/// the Mac selection, transport generation, station and transmit permissions.
+struct RemoteRadtelAPRSState: Codable, Sendable {
+    let context: UUID
+    let radioID: UUID?
+    let connectionID: UUID?
+    let setup: APRSSetupSummary
+    let messageBlocker: String?
+    let messages: [APRSMessageRecord]
+    var control: RemoteRadtelControlState? = nil
+    var valid: Bool {
+        setup.valid && (control?.valid ?? true) && (messageBlocker?.utf8.count ?? 0) <= 512 && messages.count <= 80
+            && Set(messages.map(\.id)).count == messages.count
+            && messages.allSatisfy { row in
+                row.source.utf8.count <= 40 && row.addressee.utf8.count <= 40 && row.text.utf8.count <= 256
+                    && (row.identifier?.utf8.count ?? 0) <= 5 && (row.detail?.utf8.count ?? 0) <= 512
+                    && row.time.timeIntervalSince1970.isFinite && row.lastHeard.timeIntervalSince1970.isFinite
+                    && (0...4).contains(row.attempts) && (0...1_000_000_000).contains(row.copies)
+            }
+    }
+}
+struct RemoteRadtelMessageDraft: Codable, Sendable {
+    let id: UUID
+    let context: UUID
+    let recipient: String
+    let text: String
+    var valid: Bool { (try? APRSMessageDraft(recipient: recipient, text: text)) != nil }
+}
+struct RemoteRadtelMessagePreview: Codable, Identifiable, Sendable {
+    let id: UUID
+    let token: UUID
+    let context: UUID
+    let station: String
+    let path: String
+    let recipient: String
+    let text: String
+    let expiresAt: Date
+    var valid: Bool {
+        station.utf8.count <= 40 && path.utf8.count <= 160 && expiresAt.timeIntervalSince1970.isFinite
+            && (try? APRSOutboundPacket.message(from: station, to: recipient, path: path, text: text, identifier: "00001")) != nil
+    }
+}
+
+/// Connection choices are verified on the Mac; they are never supplied as
+/// arbitrary device paths by the phone. Opening KISS does not configure it.
+struct RemoteRadtelEndpoint: Codable, Equatable, Identifiable, Sendable {
+    enum Transport: String, Codable, Sendable { case usb = "USB", bluetooth = "Bluetooth" }
+    let id: String
+    let label: String
+    let transport: Transport
+    let blocker: String?
+    var valid: Bool { !id.isEmpty && id.utf8.count <= 512 && label.utf8.count <= 256 && (blocker?.utf8.count ?? 0) <= 512 }
+}
+struct RemoteRadtelControlState: Codable, Equatable, Sendable {
+    let running: Bool
+    let canStop: Bool
+    let endpoints: [RemoteRadtelEndpoint]
+    let preferredEndpointID: String?
+    let transmitBlocker: String?
+    var canStart: Bool { !running && endpoints.contains { $0.blocker == nil } }
+    var valid: Bool {
+        endpoints.count <= 16 && endpoints.allSatisfy(\.valid) && Set(endpoints.map(\.id)).count == endpoints.count
+            && (!canStop || running) && (transmitBlocker?.utf8.count ?? 0) <= 512
+            && (preferredEndpointID.map { selected in endpoints.contains { $0.id == selected } } ?? true)
+    }
+}
+struct RemoteRadtelServiceRequest: Codable, Sendable {
+    let id: UUID
+    let context: UUID
+    let running: Bool
+    let endpointID: String?
+    let confirmsKISS: Bool
+    let allowBeacons: Bool
+    let allowMessages: Bool
+    var valid: Bool {
+        if running { return confirmsKISS && endpointID.map { !$0.isEmpty && $0.utf8.count <= 512 } == true }
+        return endpointID == nil && !confirmsKISS && !allowBeacons && !allowMessages
+    }
 }

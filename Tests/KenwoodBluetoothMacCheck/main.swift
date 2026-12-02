@@ -133,8 +133,14 @@ func bbLinkMacCheckMain() -> Int32 {
                 await render(ReceiverView(session: session, spaceWeatherAlerts: SpaceWeatherAlerts(), kenwood: desk, usesKenwood: true,
                     receiverSelector: AnyView(Text("Kenwood TH-D74"))), name: "desk-\(Int(width))", width: width, height: 940)
             }
+            await render(RadioSetupGuideView(), name: "radio-setup-overview-compact", width: 390, height: 820)
+            await render(RadioSetupRadioView(radio: .kenwood), name: "radio-setup-kenwood-compact", width: 390, height: 820)
+            await render(RadioSetupRadioView(radio: .radtel), name: "radio-setup-radtel-compact", width: 390, height: 820)
+            await render(RadioSetupRadioView(radio: .rtlSDR), name: "radio-setup-rtl-compact", width: 390, height: 820)
+            await render(RadioSetupRadioView(radio: .sdrplay), name: "radio-setup-rsp-compact", width: 390, height: 820)
             await render(APRSMapView(session: session), name: "aprs-map", width: 1320, height: 940)
             await render(BBLinkPacketSetupView(session: link), name: "packet-setup", width: 620, height: 680)
+            await render(APRSSetupSummaryView { link.packetSetupSummary }.padding(), name: "packet-setup-summary", width: 680, height: 640)
             for tool in APRSDirectTool.allCases {
                 await render(APRSDirectToolsView(link: link, panel: tool), name: "tools-\(tool.rawValue.lowercased())", width: 680, height: 720)
             }

@@ -7,6 +7,11 @@ final class RemoteAPRSModel: ObservableObject {
     @Published private(set) var state: RemoteAPRSState?
     @Published private(set) var preview: RemoteBeaconPreview?
     @Published private(set) var busy = false
+    @Published private(set) var messagePreview: RemoteRadtelMessagePreview?
+    @Published private(set) var messageBusy = false
+    @Published private(set) var messageResult: String?
+    private var messageRequest: UUID?
+    private var messageToken: UUID?
     @Published private(set) var result: String?
     @Published private(set) var serviceBusy = false
     @Published private(set) var serviceResult: String?
@@ -15,15 +20,18 @@ final class RemoteAPRSModel: ObservableObject {
     private var token: UUID?
 
     func accept(_ state: RemoteAPRSState) {
+        if let previous = self.state, previous.origin != state.origin || previous.messageState?.context != state.messageState?.context {
+            cancelReview()
+        }
         if let preview, !state.connected || state.beaconBlocker != nil
             || (preview.packetConnection != nil && preview.packetConnection?.id != state.packetConnection?.id) {
             cancelReview()
             result = "The packet connection changed. Review a new beacon."
         }
-        if self.state?.revision != state.revision || self.state?.origin != state.origin { self.state = state }
+        if self.state?.revision != state.revision || self.state?.origin != state.origin || self.state?.messageState?.context != state.messageState?.context { self.state = state }
     }
     func clear() {
-        state = nil; cancelReview(); result = nil
+        state = nil; cancelReview(); result = nil; messageResult = nil
         serviceRequest = nil; serviceBusy = false; serviceResult = nil
     }
     func beginService(_ id: UUID) {
@@ -39,10 +47,11 @@ final class RemoteAPRSModel: ObservableObject {
         serviceBusy = false; serviceResult = "No service reply arrived. Check the current APRS status before trying again."
     }
     func begin(_ id: UUID) {
+        cancelReview()
         requestID = id; token = nil; preview = nil; result = nil; busy = true
     }
     @discardableResult func accept(_ preview: RemoteBeaconPreview) -> Bool {
-        guard requestID == preview.id, token == nil else { return false }
+        guard requestID == preview.id, token == nil, preview.radtelContext == state?.radtel?.context else { return false }
         self.preview = preview; busy = false
         return true
     }
@@ -62,7 +71,31 @@ final class RemoteAPRSModel: ObservableObject {
             : "No transmission result arrived. Check the Mac before trying again; the beacon may have reached the TNC."
         busy = false; preview = nil // Preserve IDs so a late result can still resolve uncertainty.
     }
-    func cancelReview() { requestID = nil; token = nil; preview = nil; busy = false }
+    func cancelReview() {
+        requestID = nil; token = nil; preview = nil; busy = false
+        messageRequest = nil; messageToken = nil; messagePreview = nil; messageBusy = false
+    }
+    func beginMessage(_ id: UUID) {
+        cancelReview(); messageRequest = id; messageBusy = true; messageResult = nil
+    }
+    @discardableResult func acceptMessagePreview(_ preview: RemoteRadtelMessagePreview) -> Bool {
+        guard preview.id == messageRequest, messageToken == nil, preview.context == state?.messageState?.context else { return false }
+        messagePreview = preview; messageBusy = false; return true
+    }
+    func confirmMessage() -> UUID? {
+        guard let preview = messagePreview, preview.context == state?.messageState?.context,
+              preview.expiresAt > .now, !messageBusy else { return nil }
+        messagePreview = nil; messageToken = preview.token; messageBusy = true; return preview.token
+    }
+    @discardableResult func acceptMessageResult(_ result: RemoteBeaconResult) -> Bool {
+        guard result.id == messageRequest || result.id == messageToken else { return false }
+        messageRequest = nil; messageToken = nil; messagePreview = nil; messageBusy = false; messageResult = result.message; return true
+    }
+    func messageTimedOut() {
+        guard messageBusy else { return }
+        messagePreview = nil; messageBusy = false
+        messageResult = "No reply arrived. Check the Mac and message history before retrying; the message may already be queued."
+    }
 }
 
 /// One foreground fix, requested only when the user taps Use iPhone GPS.
@@ -113,6 +146,10 @@ final class RemoteBeaconLocation: NSObject, ObservableObject, @preconcurrency CL
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         if locating { fail(error.localizedDescription) }
     }
-    func cancel() { timeout?.cancel(); timeout = nil; manager.stopUpdatingLocation(); locating = false }
+    func cancel() {
+        timeout?.cancel(); timeout = nil; manager.stopUpdatingLocation()
+        if locating { status = "iPhone location request cancelled." }
+        locating = false
+    }
     private func fail(_ message: String) { cancel(); status = message }
 }

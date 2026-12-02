@@ -58,6 +58,7 @@ import Foundation
     let requiresForegroundTransmit: Bool
     var connectionID: UUID? { run }
     var messageAccessID: UUID { messagePermission }
+    private(set) var beaconAccessID = UUID()
     private let makeBluetooth: @MainActor (RadioEndpoint) -> any RadioByteTransport
     private let preferences: UserDefaults
     private let registry: RadioRegistry
@@ -94,6 +95,49 @@ import Foundation
     var usesBluetooth: Bool { packetEndpoints.first { $0.id == endpointID }?.kind == .bluetoothLE }
     var transportLabel: String { usesBluetooth ? "Bluetooth" : "USB" }
     var diagnosticConnection: DiagnosticConnection { usesBluetooth ? .ferriteBluetooth : .ferriteUSB }
+    var packetSetupSummary: APRSSetupSummary {
+        var summary = APRSSetupSummary(callsign: beaconDraft.callsign, path: beaconDraft.path,
+            transport: connectionHealth.transport, connected: connected, transmitAccess: accessLabel,
+            packetMode: "KISS · selected connection",
+            note: "KISS carries packets and cannot read frequency, modem, power or routing. Check these on the handheld, or explicitly read APRS settings on a separate verified Link for this radio.")
+        let readings = hub.sessions.values.compactMap { session -> (FerriteRadioSession, FerriteAPRSRecordReadback)? in
+            guard session.phase == .live, hub.radio(for: session.endpoint.id)?.id == radioID,
+                  let reading = session.aprsSetup.recordReadback,
+                  reading.identity.hardwareIdentity == radio?.hardwareIdentity,
+                  reading.identity.hardwareIdentity == session.identity?.hardwareIdentity else { return nil }
+            return (session, reading)
+        }
+        if let (session, reading) = readings.max(by: { $0.1.readAt < $1.1.readAt }) {
+            summary.frequencyHz = session.aprsSetup.snapshot?.frequencyHz ?? reading.record.frequencyHz
+            summary.power = ["Low", "Mid", "High"][reading.record.power]
+            summary.readAt = reading.readAt
+            summary.settingsSource = "APRS settings last read on this radio's separate \(session.endpoint.kind == .usbSerial ? "USB" : "Bluetooth") Link"
+            if let settings = session.aprsSetup.snapshot {
+                summary.packetMode = "\(settings.mode.rawValue) · \(settings.port.rawValue) port · last read"
+            }
+            summary.note = "The Link read is separate from the KISS packet connection. Modem/speed is not verified by this summary; confirm it on the handheld. Radio-native station/path settings are separate from the outgoing app fields."
+            if summary.frequencyHz == nil { summary.note += " The APRS record selects a region default; its resolved RF frequency is unknown." }
+        }
+        return summary
+    }
+    var connectionHealth: APRSConnectionHealth {
+        #if os(iOS)
+        let transport = "iPhone → Radtel Bluetooth"
+        #else
+        let transport = "Mac → Radtel \(transportLabel)"
+        #endif
+        let state: APRSConnectionHealth.Phase = switch phase {
+        case .stopped: .stopped
+        case .starting: .connecting
+        case .listening: .connected
+        case .stopping: .closing
+        case .attention: .attention
+        }
+        return .init(transport: transport, phase: state, lastBytesAt: lastDataAt,
+            packetCount: packetCount, lastPacketAt: lastPacketAt,
+            waitingMessages: inbox.records.filter { $0.delivery == .waiting }.count,
+            peerReceipt: inbox.peerReceipt.flatMap { $0.localStation == (try? APRSAddress(beaconDraft.callsign))?.text ? $0 : nil })
+    }
 
     init(radioID: UUID, hub: FerriteRadioHub = .shared, preferences: UserDefaults = .standard,
          usbProvider: RadtelUSBProvider? = nil,
@@ -179,7 +223,7 @@ import Foundation
         return nil
     }
 
-    func start(endpointID: String, confirmsCableAndKISS: Bool, allowBeaconTransmit: Bool = false, allowMessageTransmit: Bool = false) {
+    func start(endpointID: String, confirmsCableAndKISS: Bool, allowBeaconTransmit: Bool = false, allowMessageTransmit: Bool = false, selectAPRSInputSource: Bool = true) {
         guard !active else { return }
         guard !requiresForegroundTransmit || (foreground && isForeground()) else { status = "Return to Skywave to start a connection."; return }
         guard confirmsCableAndKISS else { status = "Confirm the selected radio, cable and KISS mode before starting."; return }
@@ -204,6 +248,7 @@ import Foundation
         lastPacketWriteAt = nil
         beaconHandoffs = 0; beaconResult = nil; beaconPreview = nil; lastBeaconAttempt = nil
         packetCount = 0; byteCount = 0; lastDataAt = nil; lastPacketAt = nil
+        inbox.beginConnection()
         parser = .init(source: .radtel); tools.beginSession()
         status = "Opening \(transportLabel) KISS · \(accessLabel.lowercased())."
         let writable = allowBeaconTransmit || allowMessageTransmit
@@ -218,6 +263,12 @@ import Foundation
         } else if let usbProvider { connection = usbProvider.make(endpoint, writable) }
         else { registry.release(lease); run = nil; observationLease = nil; phase = .attention; tools.endSession(); return }
         channel = connection
+        #if os(macOS)
+        // Like native Kenwood Bluetooth Connect, an explicit packet Start
+        // selects the session exposed by Through Mac; it never starts a peer.
+        if selectAPRSInputSource { preferences.set(APRSInputSource.radtel.rawValue, forKey: "aprsInputSource") }
+        preferences.set(radioID.uuidString, forKey: "radtelAPRSRadioID")
+        #endif
         worker = Task { [weak self] in
             var failed = false
             do {
@@ -329,16 +380,20 @@ import Foundation
         onChange?()
     }
 
-    var beaconBlocker: String? {
+    var beaconConnectionBlocker: String? {
         if navigation.armed { return "Stop movement beaconing before reviewing a separate manual beacon." }
         guard isForeground() else { return "Return to Skywave to review and send a beacon." }
         guard connected else { return "Start the Radtel KISS connection first." }
         guard !beaconRecoveryRequired else { return "Resolve the uncertain packet write before enabling transmit again." }
         guard beaconWriteCapable, beaconTransmitEnabled else { return "Enable reviewed beacons before starting KISS, or enable access again on this writable connection." }
         guard packetWrite == nil, waitingMessageWrites == 0 else { return "Wait for the current packet submissions to finish." }
-        return navigation.positionProblem() ?? beaconDraft.problem
+        return APRSOutboundPacket.stationProblem(callsign: beaconDraft.callsign, path: beaconDraft.path)
+    }
+    var beaconBlocker: String? {
+        beaconConnectionBlocker ?? navigation.positionProblem() ?? beaconDraft.problem
     }
     func setBeaconAccess(_ enabled: Bool) {
+        beaconAccessID = UUID()
         if !enabled { navigation.disarm("Beacon transmit access was disabled; movement session ended.") }
         cancelBeaconReview()
         if !enabled { beaconTransmitEnabled = false; cancelQueuedBeacon() }
@@ -379,23 +434,61 @@ import Foundation
               ContinuousClock.now < review.deadline, let observationLease else {
             beaconResult = "The connection, radio, settings or review changed or expired. Review again."; return
         }
-        if let lastBeaconAttempt, now().timeIntervalSince(lastBeaconAttempt) < minimumBeaconInterval {
-            beaconResult = "Wait at least \(Int(minimumBeaconInterval)) seconds between beacon attempts, then review again."; return
+        do { _ = try enqueueReviewedBeacon(review, observationLease: observationLease) }
+        catch { beaconResult = error.localizedDescription }
+    }
+
+    /// The phone supplies a frozen one-shot position. Never replaces the Mac's
+    /// draft, navigation source or local review, and never enables transmit.
+    func makeRemoteBeaconReview(_ remote: RemoteBeaconDraft) throws -> RadtelBeaconReview {
+        guard remote.valid else { throw APRSOperationError.invalid("Invalid beacon position or comment.") }
+        if let blocker = beaconConnectionBlocker { throw APRSOperationError.invalid(blocker) }
+        guard let run, let endpointID, let radio, hub.radio(for: endpointID)?.id == radioID else { throw CancellationError() }
+        var draft = beaconDraft
+        draft.latitude = String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), remote.latitude)
+        draft.longitude = String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), remote.longitude)
+        draft.symbol = remote.symbol; draft.comment = remote.comment
+        let date = now(), lifetime = min(60, reviewLifetime)
+        return try .init(connection: run, radioID: radioID, endpointID: endpointID, hardwareIdentity: radio.hardwareIdentity,
+            draft: draft, packet: draft.packet(messagingCapable: messageTransmitEnabled), createdAt: date,
+            expiresAt: date.addingTimeInterval(lifetime), deadline: .now.advanced(by: .seconds(lifetime)))
+    }
+
+    func transmitRemoteBeacon(_ review: RadtelBeaconReview, localDraft: APRSBeaconDraft, access: UUID) async throws {
+        if let blocker = beaconConnectionBlocker { throw APRSOperationError.invalid(blocker) }
+        guard access == beaconAccessID, localDraft == beaconDraft, review.connection == run,
+              review.endpointID == endpointID, review.radioID == radioID, review.hardwareIdentity == radio?.hardwareIdentity,
+              hub.radio(for: review.endpointID)?.id == radioID, now() >= review.createdAt, now() < review.expiresAt,
+              ContinuousClock.now < review.deadline, let observationLease else {
+            throw APRSOperationError.invalid("The radio, connection, station, access or review changed. Review again.")
         }
-        do {
-            let control = try hub.registry.acquireFerriteControl(parentID: observationLease, expectedRadioID: radioID)
-            // Persist before the worker can write. Relaunch never rearms TX; an
-            // interrupted/partial serial frame requires acknowledged recovery.
-            preferences.set(true, forKey: beaconRecoveryKey)
-            guard preferences.synchronize() else {
-                preferences.set(false, forKey: beaconRecoveryKey); hub.registry.release(control)
-                beaconResult = "Could not save beacon recovery state. Nothing was submitted; review again when storage is available."
-                return
-            }
-            packetWrite = RadtelPacketWrite(review: review, controlLease: control)
-            beaconSending = true; lastBeaconAttempt = now(); channel?.wake()
-            beaconResult = "Submitting one reviewed beacon to \(transportLabel)…"
-        } catch { beaconResult = "The radio is busy or its identity changed. Review again when available." }
+        let cancellation = RadtelPacketCancellation()
+        try await withTaskCancellationHandler(operation: {
+            try Task.checkCancellation()
+            let write = try enqueueReviewedBeacon(review, observationLease: observationLease)
+            guard cancellation.install(write) else { cancelPacket(write.id); throw CancellationError() }
+            try await withCheckedThrowingContinuation { packetCompletion = $0 }
+        }, onCancel: {
+            if let id = cancellation.cancel() { Task { @MainActor [weak self] in self?.cancelPacket(id) } }
+        })
+    }
+
+    private func enqueueReviewedBeacon(_ review: RadtelBeaconReview, observationLease: UUID) throws -> RadtelPacketWrite {
+        if let lastBeaconAttempt, now().timeIntervalSince(lastBeaconAttempt) < minimumBeaconInterval {
+            throw APRSOperationError.invalid("Wait at least \(Int(minimumBeaconInterval)) seconds between beacon attempts, then review again.")
+        }
+        let control = try hub.registry.acquireFerriteControl(parentID: observationLease, expectedRadioID: radioID)
+        // Persist before the worker can write. Relaunch never rearms TX; an
+        // interrupted/partial serial frame requires acknowledged recovery.
+        preferences.set(true, forKey: beaconRecoveryKey)
+        guard preferences.synchronize() else {
+            preferences.set(false, forKey: beaconRecoveryKey); hub.registry.release(control)
+            throw APRSOperationError.invalid("Could not save beacon recovery state. Nothing was submitted; review again when storage is available.")
+        }
+        packetWrite = RadtelPacketWrite(review: review, controlLease: control)
+        beaconSending = true; lastBeaconAttempt = now(); channel?.wake()
+        beaconResult = "Submitting one reviewed beacon to \(transportLabel)…"
+        return packetWrite!
     }
     private var navigationTemplate: APRSBeaconTemplate {
         .init(callsign: beaconDraft.callsign, path: beaconDraft.path, symbol: beaconDraft.symbol,
@@ -637,6 +730,11 @@ import Foundation
         self.hub = hub; self.preferences = preferences
         self.receiverFactory = receiverFactory
         #if os(macOS)
+        // Repair the value written by the first relay implementation. The
+        // existing Mac picker has always persisted .radtel as "radtelUSB".
+        if preferences.string(forKey: "aprsInputSource") == "radtel" {
+            preferences.set(APRSInputSource.radtel.rawValue, forKey: "aprsInputSource")
+        }
         foregroundObservation = NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)
             .receive(on: RunLoop.main).sink { [weak self] _ in
                 for receiver in self?.receivers.values ?? Dictionary<UUID, RadtelAPRS>().values {
@@ -645,6 +743,18 @@ import Foundation
                 }
             }
         #endif
+    }
+    var relaySelected: Bool {
+        preferences.string(forKey: "aprsInputSource").flatMap(APRSInputSource.init(rawValue:)) == .radtel
+    }
+    var relayReceiver: RadtelAPRS? {
+        if let raw = preferences.string(forKey: "radtelAPRSRadioID"), !raw.isEmpty {
+            return UUID(uuidString: raw).flatMap { receiver(for: $0) }
+        }
+        if activeReceivers.count == 1 { return activeReceivers.first }
+        // Loading a stopped, verified radio's tools/history never opens its
+        // endpoint. Ambiguous inventories still require a selection on Mac.
+        return hub.radios.count == 1 ? receiver(for: hub.radios[0].id) : nil
     }
     var activeReceivers: [RadtelAPRS] { receivers.values.filter(\.active).sorted { $0.radioID.uuidString < $1.radioID.uuidString } }
     func receiver(for id: UUID) -> RadtelAPRS? {

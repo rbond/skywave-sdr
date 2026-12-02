@@ -40,6 +40,8 @@ final class APRSMessageInbox: ObservableObject {
     @Published private(set) var records: [APRSMessageRecord] = []
     @Published private(set) var storageError: String?
     @Published private(set) var acknowledgementStatus = ""
+    @Published private(set) var peerReceipt: APRSPeerReceipt?
+    private var connectionMessages: Set<UUID> = []
     var onNewMessage: ((APRSMessageRecord) -> Void)?
     var hasPending: Bool { records.contains { $0.delivery == .waiting } }
     private var tasks: [UUID: Task<Void, Never>] = [:]
@@ -96,11 +98,11 @@ final class APRSMessageInbox: ObservableObject {
         if message.kind == .acknowledgement || message.kind == .rejection {
             if let number = message.identifier.map({ APRSMessage.parts($0).number }) {
                 finish(number: number, from: message.source, to: message.addressee,
-                       delivery: message.kind == .acknowledgement ? .acknowledged : .rejected)
+                       delivery: message.kind == .acknowledgement ? .acknowledged : .rejected, at: packet.time)
             }
         }
         if let reply = message.replyAcknowledgement, message.kind != .rejection {
-            finish(number: reply, from: message.source, to: message.addressee, delivery: .acknowledged)
+            finish(number: reply, from: message.source, to: message.addressee, delivery: .acknowledged, at: packet.time)
         }
         let duplicateWindow: TimeInterval = message.identifier == nil ? 30 : 1_800
         if let index = records.firstIndex(where: {
@@ -153,6 +155,7 @@ final class APRSMessageInbox: ObservableObject {
         let recipient = try APRSAddress(to).text
         guard packet.source.text != recipient else { throw APRSOperationError.invalid("Choose a recipient other than your own station callsign.") }
         let id = UUID(), now = Date.now
+        connectionMessages.insert(id)
         records.insert(APRSMessageRecord(id: id, time: now, lastHeard: now, source: packet.source.text,
                                          addressee: recipient, text: text, identifier: identifier, kind: .text,
                                          direction: .sent, delivery: .waiting, attempts: 0, copies: 1), at: 0)
@@ -210,18 +213,62 @@ final class APRSMessageInbox: ObservableObject {
     func clearHistory() {
         guard !hasPending else { return }
         records.removeAll()
+        beginConnection()
         trimAndSave()
+    }
+
+    /// Repair replies rejected by older parsers, at archive load only. Never
+    /// notify, send ACKs, resume retries or turn saved history into live health.
+    func recoverTerminatedMessages(from packets: [APRSPacket]) {
+        guard !hasPending, connectionMessages.isEmpty else { return }
+        var changed = false
+        for packet in packets.sorted(by: { $0.time < $1.time }) {
+            guard packet.time.timeIntervalSince1970.isFinite,
+                  packet.body.utf8.last == 13 || packet.body.utf8.last == 10,
+                  let message = APRSMessage.parse(packet) else { continue }
+            if let identifier = message.identifier, message.kind == .acknowledgement || message.kind == .rejection {
+                finish(number: APRSMessage.parts(identifier).number, from: message.source, to: message.addressee,
+                       delivery: message.kind == .acknowledgement ? .acknowledged : .rejected, at: packet.time, historical: true)
+            }
+            if let reply = message.replyAcknowledgement, message.kind != .rejection {
+                finish(number: reply, from: message.source, to: message.addressee, delivery: .acknowledged, at: packet.time, historical: true)
+            }
+            let duplicateWindow: TimeInterval = message.identifier == nil ? 30 : 1_800
+            if let index = records.firstIndex(where: {
+                $0.direction == .received && $0.source == message.source && $0.addressee == message.addressee
+                    && $0.identifier.map { APRSMessage.parts($0).number } == message.identifier.map { APRSMessage.parts($0).number }
+                    && $0.text == message.text && $0.kind == message.kind
+                    && (($0.time...max($0.time, $0.lastHeard)).contains(packet.time)
+                        || abs(packet.time.timeIntervalSince($0.lastHeard)) < duplicateWindow)
+            }) {
+                if packet.time > records[index].lastHeard { records[index].lastHeard = packet.time; changed = true }
+            } else {
+                records.insert(.init(id: packet.id, time: packet.time, lastHeard: packet.time,
+                    source: message.source, addressee: message.addressee, text: message.text,
+                    identifier: message.identifier, kind: message.kind, direction: .received,
+                    delivery: .received, attempts: 0, copies: 1, detail: "Recovered from saved packet history."), at: 0)
+                changed = true
+            }
+        }
+        if changed { records.sort { $0.time > $1.time }; trimAndSave() }
     }
 
     private func isWaiting(_ id: UUID) -> Bool { records.first { $0.id == id }?.delivery == .waiting }
 
-    private func finish(number: String, from: String, to: String, delivery: APRSMessageRecord.Delivery) {
+    /// Reset only ephemeral health evidence; delivery history keeps its meaning.
+    func beginConnection() { peerReceipt = nil; connectionMessages.removeAll() }
+
+    private func finish(number: String, from: String, to: String, delivery: APRSMessageRecord.Delivery, at date: Date, historical: Bool = false) {
         guard let record = records.first(where: {
             $0.direction == .sent && $0.attempts > 0 && $0.delivery != .acknowledged && $0.delivery != .rejected &&
             $0.source == to && $0.addressee == from && $0.identifier == number
+                && (!historical || $0.time <= date)
         }) else { return }
         tasks.removeValue(forKey: record.id)?.cancel()
         deadlines.removeValue(forKey: record.id)?.cancel()
+        if !historical, connectionMessages.contains(record.id) {
+            peerReceipt = .init(peer: from, localStation: to, identifier: number, receivedAt: date, rejected: delivery == .rejected)
+        }
         update(record.id) { $0.delivery = delivery; $0.detail = nil }
     }
 
@@ -242,6 +289,7 @@ final class APRSMessageInbox: ObservableObject {
 
     private func trimAndSave() {
         while records.count > 500, let index = records.lastIndex(where: { $0.delivery != .waiting }) { records.remove(at: index) }
+        connectionMessages.formIntersection(records.map(\.id))
         if let preferences {
             do { preferences.set(try JSONEncoder().encode(records), forKey: preferenceKey); storageError = nil }
             catch { storageError = "Could not save APRS messages." }

@@ -36,18 +36,18 @@ struct SkywaveRadioWidget: Widget {
                     RadioActivityDetails(state: context.state, stale: context.isStale, sessionID: context.attributes.sessionID)
                 }
             } compactLeading: {
-                Image(systemName: context.isStale ? "wifi.exclamationmark" : "antenna.radiowaves.left.and.right")
-                    .foregroundStyle(context.isStale ? .orange : .cyan)
-                    .accessibilityLabel(context.isStale ? "Skywave status outdated" : "Skywave live radio")
+                Image(systemName: context.isStale ? "clock.arrow.circlepath" : "antenna.radiowaves.left.and.right")
+                    .foregroundStyle(context.isStale ? .gray : .cyan)
+                    .accessibilityLabel(context.isStale ? "Skywave display update delayed" : "Skywave live radio")
             } compactTrailing: {
                 RadioActivityCompactFrequency(state: context.state, stale: context.isStale)
             } minimal: {
-                Image(systemName: context.isStale ? "wifi.exclamationmark" : "antenna.radiowaves.left.and.right")
-                    .foregroundStyle(context.isStale ? .orange : .cyan)
-                    .accessibilityLabel(context.isStale ? "Skywave status outdated" : "Skywave live radio")
+                Image(systemName: context.isStale ? "clock.arrow.circlepath" : "antenna.radiowaves.left.and.right")
+                    .foregroundStyle(context.isStale ? .gray : .cyan)
+                    .accessibilityLabel(context.isStale ? "Skywave display update delayed" : "Skywave live radio")
             }
             .widgetURL(URL(string: "skywave-remote://radio"))
-            .keylineTint(.cyan)
+            .keylineTint(context.isStale ? .gray : .cyan)
         }
     }
 }
@@ -92,7 +92,13 @@ struct RadioActivityDetails: View {
                 .accessibilityLabel("Pause audio on this iPhone")
             }
             if stale {
-                Text("Status outdated · open Skywave to reconnect").font(.caption2).foregroundStyle(.orange)
+                Text("Display update delayed · open Skywave to refresh").font(.caption2).foregroundStyle(.white.opacity(0.7))
+            } else if let confirmed = state.confirmedAt {
+                HStack(spacing: 3) {
+                    Text("Updated")
+                    Text(confirmed, style: .relative)
+                    Text("ago")
+                }.font(.caption2).foregroundStyle(.white.opacity(0.7))
             }
         }
         .padding(.top, 2)
@@ -103,11 +109,11 @@ struct RadioActivityBadge: View {
     let stale: Bool
     let receiving: Bool
     var body: some View {
-        Text(stale ? "OUTDATED" : receiving ? "LIVE" : "BUFFERING")
+        Text(stale ? "DELAYED" : receiving ? "LIVE" : "BUFFERING")
             .font(.system(.caption2, design: .rounded).weight(.bold))
-            .foregroundStyle(stale ? .orange : .cyan)
+            .foregroundStyle(stale ? .gray : receiving ? .cyan : .orange)
             .padding(.horizontal, 7).padding(.vertical, 3)
-            .background((stale ? Color.orange : Color.cyan).opacity(0.14), in: Capsule())
+            .background((stale ? Color.gray : receiving ? Color.cyan : Color.orange).opacity(0.14), in: Capsule())
     }
 }
 
@@ -128,7 +134,7 @@ struct RadioActivityCompactFrequency: View {
             // in landscape. Preserve identification instead of clipping digits.
             Image(systemName: "antenna.radiowaves.left.and.right")
         }
-        .foregroundStyle(stale ? .orange : .cyan)
+        .foregroundStyle(stale ? .gray : .cyan)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(state.frequencyLabel)
     }

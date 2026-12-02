@@ -103,6 +103,8 @@ struct BBLinkAPRSView: View {
         Section("Kenwood · B.B. Link") {
             APRSMovementStatusView(navigation: model.navigation)
             Label(model.status, systemImage: model.radioConnected ? "antenna.radiowaves.left.and.right" : "antenna.radiowaves.left.and.right.slash")
+            DisclosureGroup("Connection health") { APRSConnectionHealthView { model.connectionHealth } }
+            DisclosureGroup("Packet setup summary") { APRSSetupSummaryView { model.packetSetupSummary } }
             if model.stopping {
                 ProgressView("Disconnecting B.B. Link…")
             } else if model.running || model.reconnecting {

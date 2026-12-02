@@ -55,6 +55,7 @@ import Foundation
                 storageError = "Saved history could not be loaded. Export current observations, then Clear Saved Station History to replace the damaged archive."
             }
         }
+        inbox.recoverTerminatedMessages(from: history.recent)
         inbox.onNewMessage = { [weak self] record in
             guard let self, self.messageNotifications, self.isReceiving, record.kind == .text,
                   let local = try? APRSAddress(self.localCallsign?() ?? self.preferences.string(forKey: "aprsStationCallsign") ?? "").text,

@@ -1,3 +1,4 @@
+import CoreLocation
 import MapKit
 import SwiftUI
 
@@ -14,7 +15,7 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
                 NavigationLink { RadtelPhoneAPRSView().navigationTitle("Radtel APRS") } label: { Label("Open Radtel APRS", systemImage: "map") }.padding()
                 FerriteRadioPanel(allowsTuning: true).padding()
             }
-        }.navigationTitle("Direct Radtel")
+        }
     }
 }
 
@@ -84,6 +85,8 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
         List {
             Section("Direct Radtel · Bluetooth KISS") {
                 Text(receiver.status).foregroundStyle(receiver.phase == .attention ? Color.orange : .secondary)
+                DisclosureGroup("Connection health") { APRSConnectionHealthView { receiver.connectionHealth } }
+                DisclosureGroup("Packet setup summary") { APRSSetupSummaryView { receiver.packetSetupSummary } }
                 APRSMovementStatusView(navigation: receiver.navigation)
                 if receiver.active {
                     Button(receiver.phase == .stopping ? "Closing Bluetooth…" : "Stop Radtel APRS", role: .destructive) { receiver.stop() }.disabled(receiver.phase == .stopping)
@@ -173,28 +176,55 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
 
 @MainActor private struct RadtelPhoneBeaconFields: View {
     @ObservedObject var receiver: RadtelAPRS
+    @StateObject private var location = RemoteBeaconLocation()
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var locationProblem: String?
     var body: some View {
         Section("Reviewed position beacon") {
             Toggle("Enable reviewed beacons", isOn: Binding(get: { receiver.beaconTransmitEnabled }, set: receiver.setBeaconAccess))
                 .disabled(!receiver.connected || !receiver.beaconWriteCapable || receiver.beaconRecoveryRequired)
             TextField("My callsign / SSID", text: $receiver.beaconDraft.callsign).autocorrectionDisabled().textInputAutocapitalization(.characters).disabled(receiver.messageStationLocked)
             TextField("Path · blank for direct RF", text: $receiver.beaconDraft.path).autocorrectionDisabled().textInputAutocapitalization(.characters).disabled(receiver.messageStationLocked)
+            TextField("Latitude · north + / south −", text: $receiver.beaconDraft.latitude).keyboardType(.numbersAndPunctuation)
+                .disabled(location.locating)
+            TextField("Longitude · east + / west −", text: $receiver.beaconDraft.longitude).keyboardType(.numbersAndPunctuation)
+                .disabled(location.locating)
+            Button(location.locating ? "Getting iPhone GPS…" : "Use iPhone GPS", systemImage: "location") {
+                receiver.cancelBeaconOperation()
+                locationProblem = nil
+                location.request()
+            }.disabled(location.locating || receiver.beaconSending || receiver.navigation.armed)
+            if let locationProblem { Text(locationProblem).font(.caption).foregroundStyle(.orange) }
+            else if !location.status.isEmpty { Text(location.status).font(.caption).foregroundStyle(.secondary) }
+            Text("Use iPhone GPS gets one foreground fix for this beacon. For continuing updates, choose This device → Start Position Updates below. Review and confirm before sending.")
+                .font(.caption).foregroundStyle(.secondary)
+            Picker("Symbol", selection: $receiver.beaconDraft.symbol) { Text("Station").tag("-"); Text("Vehicle").tag(">"); Text("Person").tag("[") }
+            TextField("Comment · up to 43 ASCII characters", text: $receiver.beaconDraft.comment)
             APRSBeaconNavigationView(navigation: receiver.navigation,
                 latitude: $receiver.beaconDraft.latitude, longitude: $receiver.beaconDraft.longitude,
                 review: receiver.reviewMovementSession)
-            TextField("Latitude · north + / south −", text: $receiver.beaconDraft.latitude).keyboardType(.numbersAndPunctuation)
-            TextField("Longitude · east + / west −", text: $receiver.beaconDraft.longitude).keyboardType(.numbersAndPunctuation)
-            Picker("Symbol", selection: $receiver.beaconDraft.symbol) { Text("Station").tag("-"); Text("Vehicle").tag(">"); Text("Person").tag("[") }
-            TextField("Comment · up to 43 ASCII characters", text: $receiver.beaconDraft.comment)
+                .disabled(location.locating)
             if let blocker = receiver.beaconBlocker { Text(blocker).font(.caption).foregroundStyle(.orange) }
             TimelineView(.periodic(from: .now, by: 1)) { _ in
-                Button("Review Beacon…") { receiver.reviewBeacon() }.disabled(receiver.beaconBlocker != nil)
+                Button("Review Beacon…") { receiver.reviewBeacon() }.disabled(location.locating || receiver.beaconBlocker != nil)
             }
             Text("Check the position and radio settings before sending. Automatic movement beacons need the separate reviewed arm and remain foreground-only on iPhone.").font(.caption).foregroundStyle(.secondary)
             if let result = receiver.beaconResult { Text(result).font(.callout).textSelection(.enabled) }
             RadtelPhoneRecoveryView(receiver: receiver)
         }
-        .onDisappear { receiver.cancelBeaconOperation(preserveMovement: true) }
+        .onChange(of: location.fix) { _, fix in
+            guard scenePhase != .background, let fix else { return }
+            do {
+                let position = try APRSPositionFix(source: .device, provider: "this-device",
+                    latitude: fix.coordinate.latitude, longitude: fix.coordinate.longitude,
+                    timestamp: fix.timestamp, receivedAt: .now, accuracy: fix.horizontalAccuracy)
+                receiver.navigation.importSnapshot(position)
+            } catch { locationProblem = "Unable to use this iPhone GPS fix. Try again or enter coordinates." }
+        }
+        // The system permission prompt can briefly make the scene inactive.
+        // Keep that explicit request alive; actual backgrounding cancels it.
+        .onChange(of: scenePhase) { _, phase in if phase == .background { location.cancel() } }
+        .onDisappear { location.cancel(); receiver.cancelBeaconOperation(preserveMovement: true) }
     }
 }
 

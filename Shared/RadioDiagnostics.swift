@@ -187,9 +187,9 @@ struct RadioDiagnosticReport: Sendable {
                 if symptom == .gps {
                     add("gps", "Radio GPS over KISS", .unavailable, "KISS packets do not supply the native radio GPS record. In GNSS Lab use the other transport's already-verified Link, or return this endpoint to Link on the handheld after stopping APRS.")
                 }
-                let fresh = s.lastPacketAt.map { (0..<120).contains(now.timeIntervalSince($0)) } == true
+                let fresh = s.lastPacketAt.map { (0...APRSPacket.recentReceptionInterval).contains(now.timeIntervalSince($0)) } == true
                 add("packets", "Valid APRS packets", fresh ? .passed : .waiting,
-                    fresh ? "A valid AX.25 APRS packet arrived within two minutes. Packets this session: \(s.packetCount ?? 0)." : "No recent valid APRS packet is confirmed. An open cable or serial bytes alone do not prove reception; a quiet RF channel can be normal.",
+                    fresh ? "A valid AX.25 APRS packet arrived within \(APRSPacket.recentReceptionMinutes) minutes. Packets this session: \(s.packetCount ?? 0)." : "No recent valid APRS packet is confirmed. An open cable or serial bytes alone do not prove reception; a quiet RF channel can be normal.",
                     fresh ? nil : "Check Ferrite KISS / \(bluetooth ? "Bluetooth" : "Cable"), APRS frequency/modem, antenna and a known nearby beacon. \(bluetooth ? "Close other Bluetooth clients; no automatic reconnect or USB fallback is attempted." : "The USB rate is 115200 baud.")")
                 add("transmit", "Reviewed \(transport) beacons", s.beaconRecoveryRequired ? .attention : s.reviewedBeaconEnabled == true ? .passed : .waiting,
                     s.beaconRecoveryRequired ? "A packet write failed or is uncertain. Stop reception, restart the radio, restore the selected KISS port and acknowledge recovery before enabling transmit again. No automatic retry."
@@ -294,9 +294,9 @@ struct RadioDiagnosticReport: Sendable {
             } else if s.connection.isSDR {
                 add("packets", "APRS packets", .unknown, "SDR packet decoding depends on the selected decoder and received signal.", "Use Local APRS Map with the intended SDR and verify its tuning and signal. This check does not start a decoder.")
             } else if let count = s.packetCount, count > 0 {
-                let recent = s.lastPacketAt.map { now.timeIntervalSince($0) >= 0 && now.timeIntervalSince($0) < 120 } ?? false
+                let recent = s.lastPacketAt.map { (0...APRSPacket.recentReceptionInterval).contains(now.timeIntervalSince($0)) } ?? false
                 add("packets", "APRS packets", recent ? .passed : .waiting,
-                    "\(count) packets decoded in this session. \(recent ? "A packet arrived within two minutes." : "No recent packet is confirmed; a quiet channel can be normal.")",
+                    "\(count) packets decoded in this session. \(recent ? "A packet arrived within \(APRSPacket.recentReceptionMinutes) minutes." : "No recent packet is confirmed; a quiet channel can be normal.")",
                     recent ? nil : "Check the radio's packet band, frequency, speed and antenna. Wait for a known nearby beacon before concluding reception has failed.")
             } else {
                 add("packets", "APRS packets", .waiting, "No packet has been decoded in the current session. Saved station history is not evidence of live reception.",

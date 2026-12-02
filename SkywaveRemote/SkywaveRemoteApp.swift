@@ -4,6 +4,8 @@ import UserNotifications
 
 @MainActor final class SkywaveRemoteAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        // Toolbar menus share the exact semantic color used by inactive tabs.
+        UITabBar.appearance().unselectedItemTintColor = .secondaryLabel
         UNUserNotificationCenter.current().delegate = self
         SatellitePassAlerts.shared.start(store: .shared)
         SatelliteWidgetPublisher.shared.start(store: .shared)

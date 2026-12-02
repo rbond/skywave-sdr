@@ -34,6 +34,7 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
     @Published private(set) var foreground = true
     @Published private(set) var startedAt: Date?
     @Published private(set) var lastPacketAt: Date?
+    private(set) var lastSessionPacketAt: Date?
     @Published private(set) var lastSource: String?
     @Published private(set) var checkingRadio = false
     @Published private(set) var packetSettings: PacketRadioSettings?
@@ -108,6 +109,7 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
                 lastPacketAt = history.recent.first?.time; lastSource = history.recent.first?.source
             } else { storageError = "Saved APRS history could not be loaded. Export or clear it before starting a new archive." }
         }
+        inbox.recoverTerminatedMessages(from: history.recent)
         inbox.onNewMessage = { [weak self] record in
             guard let self, self.messageNotifications, record.kind == .text,
                   let local = try? APRSAddress(self.callsign).text, record.addressee == local, record.source != local else { return }
@@ -122,6 +124,37 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
 
     var activitySessionID: UUID { context }
     var usesAdapterStatus: Bool { transport.usesAdapterStatus }
+    var packetSetupSummary: APRSSetupSummary {
+        var summary = APRSSetupSummary(callsign: callsign, path: path, transport: connectionHealth.transport,
+            connected: running && radioConnected && !stopping,
+            transmitAccess: transmitEnabled ? "Beacons and messages enabled · auto-ACKs \(automaticAcknowledgements ? "on" : "off")" : "Receive only",
+            packetMode: "KISS · selected connection")
+        if let settings = packetSettings, settings.valid {
+            summary.band = settings.band == 0 ? "A" : "B"
+            summary.frequencyHz = UInt64(settings.selected.frequency)
+            summary.modem = "\(settings.bitsPerSecond) bps"
+            summary.packetMode = "KISS · last verified"
+            summary.readAt = settings.readAt
+            summary.settingsSource = "Packet Setup read on this Bluetooth connection"
+            summary.note = "This focused read does not report TX power. The radio's native APRS station settings are separate from Skywave's outgoing station/path."
+        }
+        return summary
+    }
+    var connectionHealth: APRSConnectionHealth {
+        #if os(iOS)
+        let host = "iPhone"
+        #else
+        let host = "Mac"
+        #endif
+        let state: APRSConnectionHealth.Phase = stopping ? .closing : adapterConnected ? .connected
+            : reconnecting ? .recovering : running ? .connecting : .stopped
+        return .init(transport: usesAdapterStatus ? "\(host) → B.B. Link" : "\(host) → Kenwood Bluetooth",
+            phase: state, adapterRadioConnected: usesAdapterStatus ? radioConnected : nil,
+            adapterRadioReportedAt: usesAdapterStatus ? lastRadioReply : nil, lastBytesAt: lastBytesAt,
+            packetCount: sessionPacketCount, lastPacketAt: lastSessionPacketAt,
+            waitingMessages: inbox.records.filter { $0.delivery == .waiting }.count,
+            peerReceipt: inbox.peerReceipt.flatMap { $0.localStation == (try? APRSAddress(callsign))?.text ? $0 : nil })
+    }
     var diagnosticConnection: DiagnosticConnection { usesAdapterStatus ? .bbLink : .kenwoodBluetooth }
 
     var beaconBlocker: String? {
@@ -172,6 +205,7 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
         pairedAddress = nil; lastRadioReply = nil; openedAt = nil; packetSettings = nil; radioQueryPending = false
         result = nil; automaticAcknowledgements = false; diagnosticSettingsFailed = false; diagnosticFailedCommand = nil
         startedAt = now(); lastBytesAt = nil; sessionPacketCount = 0; undecodedFrames = 0; packetTimes = []; checkingRadio = true
+        lastSessionPacketAt = nil; inbox.beginConnection()
         running = true; scanning = false; adapterConnected = false; radioConnected = false
         transmitEnabled = allowTransmit; adapterName = device.name
         status = "Connecting to \(device.name)…"
@@ -347,6 +381,7 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
                     if sessionPacketCount == 0 { RadioDiagnosticEvents.shared.record(.firstPacket, for: diagnosticConnection, at: now()) }
                     sessionPacketCount += 1; packetTimes.append(packet.time); packetTimes = Array(packetTimes.filter { now().timeIntervalSince($0) < 60 }.suffix(6_000))
                     lastPacketAt = packet.time; lastSource = packet.source
+                    lastSessionPacketAt = packet.time
                     watchlist.receive(packet, origin: .bluetooth)
                     inbox.receive(packet, localCallsign: callsign, path: path, acknowledge: automaticAcknowledgements,
                                   send: automaticAcknowledgements ? packetSender(allowBackground: true) : nil)
@@ -446,6 +481,7 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
         decoder = KISSStreamDecoder(); lastRadioReply = nil; openedAt = now(); checkingRadio = foreground && usesAdapterStatus; radioQueryPending = false
         if retuned {
             context = UUID(); startedAt = now(); sessionPacketCount = 0; packetTimes = []
+            lastSessionPacketAt = nil; inbox.beginConnection()
         }
         status = "KISS reception resumed · receive only · packet settings \(settings == nil ? "unverified" : "last read on this connection")."
         checkRadio(); startMonitor()
@@ -535,6 +571,12 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
                     }
                 })
             })
+    }
+    // Uses the same foreground, verification, recovery and transmit checks as
+    // the native composer. Captured sender cannot move to a later connection.
+    func reviewedMessageSender() throws -> APRSPacketSender {
+        if let blocker = beaconBlocker { throw APRSOperationError.invalid(blocker) }
+        return packetSender(allowBackground: false)
     }
     func sendMessage(to recipient: String, text: String) throws {
         if let blocker = beaconBlocker { throw APRSOperationError.invalid(blocker) }

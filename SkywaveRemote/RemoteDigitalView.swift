@@ -7,7 +7,7 @@ struct RemoteDigitalView: View {
         Group {
             if !client.connected {
                 ContentUnavailableView("Connect to your Mac", systemImage: "wifi",
-                    description: Text("Use the connection button at the top right to start Digital Modes."))
+                    description: Text("Choose Settings → Connect to Mac at the top right to start Digital Modes."))
             } else if !client.digitalSupported {
                 ContentUnavailableView("Update Skywave on the Mac", systemImage: "desktopcomputer",
                     description: Text("This Mac version does not support remote Digital Modes."))

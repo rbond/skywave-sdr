@@ -36,6 +36,7 @@ import SwiftUI
             }
         }.padding(18).frame(minWidth: 800, minHeight: 680)
         .onAppear {
+            if !allowsSourceSelection { source = .radtel }
             FerriteMacDiscovery.refresh()
             if !hub.radios.contains(where: { $0.id.uuidString == selectedRadioID }) {
                 selectedRadioID = hub.radios.first?.id.uuidString ?? ""
@@ -75,6 +76,8 @@ import SwiftUI
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 APRSMovementStatusView(navigation: receiver.navigation)
+                DisclosureGroup("Connection health") { APRSConnectionHealthView { receiver.connectionHealth } }
+                DisclosureGroup("Packet setup summary") { APRSSetupSummaryView { receiver.packetSetupSummary } }
                 HStack {
                     Picker("Connection", selection: $endpointID) {
                         Text("Select a verified connection").tag("")

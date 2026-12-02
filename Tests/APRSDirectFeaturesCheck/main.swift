@@ -66,6 +66,12 @@ import Foundation
               "Search is case-insensitive and Today follows the selected day")
         check(link.packetsPerMinute(at: date) == 3 && link.packetsPerMinute(at: date.addingTimeInterval(61)) == 0,
               "Packet rate counts current-connection packets within a minute")
+        let summaryCommands = radio.radio.commands.count
+        let unknownSetup = link.packetSetupSummary
+        check(unknownSetup.frequencyHz == nil && unknownSetup.modem == nil && unknownSetup.power == nil && unknownSetup.readAt == nil,
+              "Received packets cannot invent a radio-settings verification")
+        check(radio.radio.commands.count == summaryCommands && radio.radio.dataPackets == 0,
+              "Opening the packet setup summary sends no commands or packets")
         let origin = APRSPosition(latitude: 40, longitude: -75)
         check(origin.distance(to: .init(latitude: 41, longitude: -75)) > 111_000 && abs(origin.bearing(to: .init(latitude: 41, longitude: -75))) < 0.01,
               "Distance and north-bearing use geographic coordinates")
@@ -81,6 +87,11 @@ import Foundation
         check(link.history.recent.count == 3 && link.sessionPacketCount == 0 && link.packetSettings == nil,
               "Reconnect retains history while current reception health and verification restart")
         await link.packetSetup.read(); link.setBeaconAccess(true)
+        let setup = link.packetSetupSummary
+        check(setup.frequencyHz == 144_390_000 && setup.modem == "1200 bps" && setup.readAt == link.packetSettings?.readAt,
+              "Summary shows the verified Bluetooth data-band frequency, speed and read time")
+        check(setup.stationText == "N0CALL-1" && setup.pathText == "Direct RF · no digipeaters" && setup.power == nil,
+              "Outgoing app identity is explicit and unreported Bluetooth TX power stays unknown")
         check(link.beaconBlocker == nil, "Native message sending uses the same verified packet-connection gate as beacons")
         var newMessages = 0
         link.inbox.onNewMessage = { _ in newMessages += 1 }
@@ -96,9 +107,12 @@ import Foundation
         let falseACK = try APRSOutboundPacket.acknowledgement(from: "N0BAD", to: link.callsign, path: "", identifier: outbound.identifier!)
         radio.onEvent?(.bytes(KISSFrame.data(falseACK.ax25)))
         check(link.inbox.records.first { $0.id == outbound.id }?.delivery == .waiting, "An unrelated station cannot acknowledge the message")
+        check(link.connectionHealth.peerReceipt == nil, "Unrelated ACKs do not confirm Kenwood link health")
         let ack = try APRSOutboundPacket.acknowledgement(from: "N0RX-7", to: link.callsign, path: "", identifier: outbound.identifier!)
         radio.onEvent?(.bytes(KISSFrame.data(ack.ax25)))
         check(link.inbox.records.first { $0.id == outbound.id }?.delivery == .acknowledged, "ACK matches recipient, local callsign and message ID")
+        check(link.connectionHealth.peerReceipt?.identifier == outbound.identifier && link.connectionHealth.lastPacketAt != nil,
+              "Kenwood health carries current-session reception and matched peer evidence separately")
         link.setAutomaticAcknowledgements(true)
         let addressed = try APRSOutboundPacket.message(from: "N0RX-7", to: link.callsign, path: "", text: "numbered", identifier: "A2")
         radio.onEvent?(.bytes(KISSFrame.data(addressed.ax25)))
@@ -130,6 +144,10 @@ import Foundation
         await wait { link.radioConnected }
         check(!link.reconnecting && !link.transmitEnabled && link.packetSettings == nil && link.packetCount == saved && radio.radio.dataPackets == rf,
               "Recovery opens receive-only, retains history, clears verification and never replays transmissions")
+        check(link.connectionHealth.packetCount == 0 && link.connectionHealth.lastPacketAt == nil && link.connectionHealth.peerReceipt == nil,
+              "Recovered Kenwood connection does not reuse saved packets or earlier ACKs as live health")
+        check(link.packetSetupSummary.frequencyHz == nil && link.packetSetupSummary.readAt == nil,
+              "Receive-only recovery does not reuse a previous connection's verified settings")
         radio.onEvent?(.closed("QA another loss")); link.stop()
         let stoppedOpens = radio.opens
         try? await Task.sleep(for: .milliseconds(30))

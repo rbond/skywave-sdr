@@ -5,8 +5,8 @@ export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 mkdir -p .build/diagnostics-check .build/module-cache
 xcrun swiftc -parse-as-library -swift-version 6 -module-cache-path .build/module-cache \
   Shared/APRSPosition.swift Shared/APRSBeaconNavigation.swift Shared/APRSPacket.swift Shared/APRSMessaging.swift Shared/BBLinkProtocol.swift Shared/PacketRadioSetup.swift \
-  Shared/BBLinkBluetoothTransport.swift Shared/APRSDirectFeatures.swift Shared/APRSWatchlist.swift Shared/APRSMessageInbox.swift \
-  Shared/RadioDiagnostics.swift Shared/APRSDiagnostics.swift Shared/PhysicalRadio.swift Shared/RadioRegistry.swift Shared/BBLinkAPRSSession.swift \
+  Shared/BBLinkBluetoothTransport.swift Shared/APRSDirectFeatures.swift Shared/APRSWatchlist.swift Shared/APRSMessageInbox.swift Shared/APRSConnectionHealth.swift \
+  Shared/RadioDiagnostics.swift Shared/APRSDiagnostics.swift Shared/PhysicalRadio.swift Shared/RadioRegistry.swift Shared/APRSSetupSummary.swift Shared/BBLinkAPRSSession.swift \
   Shared/BBLinkRadioControl.swift Shared/BBLinkPacketSetupModel.swift \
   Tests/Support/BBLinkRadio.swift Tests/RadioDiagnosticsCheck/main.swift -o .build/diagnostics-check/check
 .build/diagnostics-check/check
