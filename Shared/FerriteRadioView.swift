@@ -9,7 +9,9 @@ import SwiftUI
     var allowsSetup = true
     var allowsTuning = false
     var openSetup: (() -> Void)? = nil
+    var openAPRS: ((UUID) -> Void)? = nil
     @State private var diagnostics = false
+    @State private var aprsSetupRadio: PhysicalRadio?
     private var radios: [PhysicalRadio] { hub.radios.filter { radioID == nil || $0.id == radioID } }
     private var unverified: [RadioEndpoint] { hub.candidates.filter { hub.radio(for: $0.id) == nil } }
 
@@ -28,10 +30,14 @@ import SwiftUI
             ForEach(radios) { radio in
                 GroupBox {
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("\(radio.name) · \(radio.hardwareIdentity.suffix(6).uppercased())").font(.headline)
+                        HStack {
+                            Text("\(radio.name) · \(radio.hardwareIdentity.suffix(6).uppercased())").font(.headline)
+                            Spacer(minLength: 4)
+                            Button("APRS Setup…") { aprsSetupRadio = radio }.controlSize(.small)
+                        }
                         Text("\(radio.firmware) · Verified radio identity").font(.caption).foregroundStyle(.secondary)
                         ForEach(radio.endpoints) { endpoint in
-                            FerriteEndpointRow(hub: hub, endpoint: endpoint, allowsSetup: allowsSetup)
+                            FerriteEndpointRow(hub: hub, endpoint: endpoint, allowsSetup: allowsSetup, openAPRS: aprsAction(for: radio.id))
                         }
                         if allowsSetup, radio.endpoints.count > 1 {
                             Picker("Preferred connection", selection: Binding(
@@ -49,6 +55,8 @@ import SwiftUI
                         if let session = ordered.compactMap({ hub.sessions[$0.id] }).first(where: { $0.phase == .live })
                             ?? ordered.compactMap({ hub.sessions[$0.id] }).first(where: { $0.state != nil }) {
                             FerriteStateView(session: session, allowsTuning: allowsTuning)
+                        } else if radio.endpoints.contains(where: { hub.packetActivities[$0.id] != nil || hub.usbKISSSelected($0) }) {
+                            Text("USB KISS supplies packets. Use a separate Bluetooth Link connection for live radio state, or return USB to Link after turning KISS off.").font(.caption).foregroundStyle(.secondary)
                         } else { Text("Connect an available endpoint to read the radio.").foregroundStyle(.secondary) }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -74,15 +82,20 @@ import SwiftUI
             if radios.isEmpty && unverified.isEmpty {
                 Text("Connect the programming cable or enable Bluetooth on the radio, then check for a connection.").foregroundStyle(.secondary)
             }
-            Text(allowsTuning ? "Tune a slot through Review and Apply. APRS controls and audio are not enabled. Nothing here keys the radio." : "Manage connections here. Reviewed tuning is in Receiver Desk. APRS controls and audio are not enabled.")
+            Text(allowsTuning ? "Tune a slot through Review and Apply. KISS owns its selected USB or Bluetooth endpoint; use the other transport's Link session for independent state and tuning. Nothing here keys the radio." : "Manage connections here. Reviewed tuning is in Receiver Desk. Mac USB / Bluetooth KISS reception is started in Local APRS Map; audio is not enabled here.")
                 .font(.caption).foregroundStyle(.secondary)
             #if os(iOS)
-            Text("Direct Radtel state works without a Mac or B.B. Link. This initial live-state session stops when the app enters the background.")
+            Text("Direct Radtel state and Bluetooth APRS work without a Mac or B.B. Link. Select Radtel in the APRS tab for packet tools. This live-state session stops in the background; an explicitly started APRS receiver can continue through Bluetooth notifications.")
                 .font(.caption).foregroundStyle(.secondary)
             #endif
         }
         .groupBoxStyle(FerriteRadioCardStyle())
         .sheet(isPresented: $diagnostics) { RadioDiagnosticsView(targets: hub.diagnosticTargets, showsDone: true, refresh: refreshUSB) }
+        .sheet(item: $aprsSetupRadio) { radio in FerriteAPRSSetupView(hub: hub, radioID: radio.id, openAPRS: openAPRS) }
+    }
+    private func aprsAction(for radioID: UUID) -> (() -> Void)? {
+        guard let openAPRS else { return nil }
+        return { openAPRS(radioID) }
     }
 }
 
@@ -103,22 +116,52 @@ private struct FerriteRadioCardStyle: GroupBoxStyle {
     @ObservedObject var hub: FerriteRadioHub
     let endpoint: RadioEndpoint
     var allowsSetup = true
+    var openAPRS: (() -> Void)? = nil
     @State private var pin = ""
+    @State private var confirmsUSBLink = false
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             let session = hub.sessions[endpoint.id]
+            let packets = hub.packetActivities[endpoint.id]
+            let kissSelected = hub.kissSelected(endpoint)
+            let transport = endpoint.kind == .usbSerial ? "USB" : "Bluetooth"
             let present = hub.candidates.contains(where: { $0.id == endpoint.id })
             HStack(alignment: .firstTextBaseline) {
                 Label(endpoint.kind == .usbSerial ? "USB programming cable" : "Bluetooth LE", systemImage: endpoint.kind == .usbSerial ? "cable.connector" : "antenna.radiowaves.left.and.right")
                 Spacer()
-                if session?.active == true {
+                if packets != nil {
+                    if let openAPRS { Button("Open APRS Map", action: openAPRS) }
+                } else if session?.active == true {
                     Button(session?.phase == .stopping ? "Stopping…" : "Stop") { hub.stop(endpoint.id) }.disabled(session?.phase == .stopping)
+                } else if kissSelected {
+                    if let openAPRS { Button("Open APRS Map", action: openAPRS) }
+                    Button("Connect \(transport) Link…") { confirmsUSBLink = true }.disabled(!present || hub.inventoryProblem)
                 } else {
-                    Button("Connect & Read") { hub.connect(endpoint) }.disabled(!present || hub.inventoryProblem)
+                    Button("Connect & Read") { hub.connect(endpoint) }.disabled(!present || hub.inventoryProblem || packets != nil)
                 }
             }
-            Text(session?.status ?? (present ? "Available candidate · Not connected" : "Not in current discovery · Check again or scan"))
-                .font(.caption).foregroundStyle(session?.failure == nil ? Color.secondary : .orange)
+            if let packets {
+                Label(packets.stopping ? "Closing \(transport) KISS APRS" : "\(transport) in use for KISS APRS", systemImage: "dot.radiowaves.left.and.right")
+                    .font(.callout.weight(.semibold)).foregroundStyle(packets.connected ? Color.green : .orange)
+                Text("\(packets.status) · \(packets.packetCount) packets this session").font(.caption).foregroundStyle(.secondary)
+                Text("Connect & Read uses Ferrite Link and is unavailable while APRS owns \(transport). Stop reception in the APRS Map, then turn KISS off on this endpoint before using Link. The other transport remains independent.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if kissSelected, session?.active != true {
+                Label("Last selected: KISS / \(endpoint.kind == .usbSerial ? "Cable" : "Bluetooth")", systemImage: "info.circle").font(.callout.weight(.semibold))
+                Text("APRS reception is stopped. Stopping the app’s receiver does not turn KISS off on the radio. Current radio mode is unconfirmed; use Open APRS Map for packets, or Connect \(transport) Link after changing the handheld's routing.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if let failure = session?.failure {
+                    Label("Last Link attempt: \(failure.localizedDescription)", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+            } else {
+                Text(session?.status ?? (present ? "Available candidate · Not connected" : "Not in current discovery · Check again or scan"))
+                    .font(.caption).foregroundStyle(session?.failure == nil ? Color.secondary : .orange)
+                if endpoint.kind == .usbSerial, session?.active != true {
+                    Text("Connect & Read needs KISS off and Cable Port → Link on the radio. A manually changed mode is not known until confirmed or observed.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             if hub.radio(for: endpoint.id) == nil { Text(endpoint.label).font(.caption).foregroundStyle(.secondary) }
             if session?.phase == .pin, !allowsSetup {
                 Text("Complete Bluetooth authentication in Receiver Setup.").font(.caption).foregroundStyle(.secondary)
@@ -133,6 +176,14 @@ private struct FerriteRadioCardStyle: GroupBoxStyle {
             }
         }
         .onDisappear { pin = "" }
+        .confirmationDialog("Confirm \(endpoint.kind == .usbSerial ? "USB" : "Bluetooth") Is Ready for Link", isPresented: $confirmsUSBLink, titleVisibility: .visible) {
+            Button("Port Is Ready · Connect & Read") { hub.connectLinkAfterModeChange(endpoint) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(endpoint.kind == .usbSerial
+                 ? "Stop USB APRS reception. KISS must be off the USB port; it may remain assigned to Bluetooth. Select Cable Port → Link (0 9 2 3) on the handheld, then connect. This button connects and reads; it does not change radio routing."
+                 : "Stop Bluetooth APRS reception and close other Bluetooth clients. Turn KISS off Bluetooth on the handheld (0 5 3), or assign it to Cable (0 5 8), then connect. This button connects and reads; it does not change radio routing.")
+        }
     }
 }
 
@@ -176,7 +227,8 @@ private struct FerriteRadioCardStyle: GroupBoxStyle {
                             }.font(.caption)
                         }.padding(.vertical, 5)
                     }
-                    Text("Radio-reported slot state. No audio or RF spectrum is being captured.").font(.caption).foregroundStyle(.secondary)
+                    Text(session.cableAudioActive ? "Radio-reported slot state · USB cable audio active · RF I/Q unavailable." : "Radio-reported slot state. This panel does not capture audio or RF spectrum.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 .opacity(fresh ? 1 : 0.65)
             }

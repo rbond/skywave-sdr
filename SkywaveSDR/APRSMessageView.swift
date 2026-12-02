@@ -97,7 +97,7 @@ struct APRSMessageView: View {
                         DisclosureGroup(callsign.isEmpty ? "Configure my callsign and path" : "Station: \(callsign)") {
                             APRSStationFields(callsign: $callsign, path: $path, locked: settingsLocked)
                         }
-                        Text(send == nil ? "Select KISS TNC, enable KISS transmit, then start listening to send."
+                        Text(send == nil ? (source == .radtel ? "Enable messages for the Radtel connection, then enable message sending here." : "Select KISS TNC, enable KISS transmit, then start listening to send.")
                              : "Up to four attempts, with 30/60/120-second retry waits. Cancel retries from the message row.")
                             .font(.caption).foregroundStyle(.secondary)
                         if !recipient.isEmpty || !draft.isEmpty, let validation {
@@ -172,6 +172,8 @@ struct APRSBeaconView: View {
     let send: APRSPacketSender?
     var connection: KenwoodPacketConnection? = nil
     var readRadioGPS: (() async -> KenwoodGPSFix?)? = nil
+    var transmissionID: (@MainActor () -> UUID?)? = nil
+    var positionSend: APRSPositionPacketSender? = nil
     var radioGPSStatus = ""
     @AppStorage("aprsBeaconLatitude") private var latitude = ""
     @AppStorage("aprsBeaconLongitude") private var longitude = ""
@@ -185,10 +187,16 @@ struct APRSBeaconView: View {
 
     private var packet: APRSOutboundPacket? { try? makePacket() }
     private var sendBlocker: String? {
+        if beacon.navigation.armed { return "Stop movement beaconing before sending a separate beacon." }
+        if let problem = beacon.navigation.positionProblem() { return problem }
         if !validation.isEmpty { return validation }
         return transmitBlocker ?? (send == nil ? "Connect a transmit-enabled KISS TNC first." : nil)
     }
     private func makePacket() throws -> APRSOutboundPacket {
+        if beacon.navigation.source != .manual, let fix = beacon.navigation.fix {
+            if let problem = beacon.navigation.positionProblem() { throw APRSOperationError.invalid(problem) }
+            return try APRSOutboundPacket.beacon(from: callsign, path: path, latitude: fix.latitude, longitude: fix.longitude, symbol: symbol, comment: comment)
+        }
         guard let lat = Double(latitude), let lon = Double(longitude) else {
             throw APRSOperationError.invalid("Enter latitude and longitude in decimal degrees. North/east are positive; south/west are negative.")
         }
@@ -203,6 +211,7 @@ struct APRSBeaconView: View {
                     if let connection { APRSPacketConnectionView(connection: connection) }
                     Text("Requires KISS TNC with transmit enabled.").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     APRSStationFields(callsign: $callsign, path: $path, locked: settingsLocked)
+                    APRSBeaconNavigationView(navigation: beacon.navigation, latitude: $latitude, longitude: $longitude, review: reviewMovement)
                     if let readRadioGPS {
                         Button(readingGPS ? "Reading Radio GPS…" : "Use Radio GPS") {
                             gpsRead = Task {
@@ -211,6 +220,10 @@ struct APRSBeaconView: View {
                                 if let fix = await readRadioGPS() {
                                     latitude = fix.latitudeText; longitude = fix.longitudeText
                                     copiedGPS = fix
+                                    if let position = try? APRSPositionFix(source: .radio, provider: "kenwood-usb-snapshot",
+                                        latitude: fix.latitude, longitude: fix.longitude, timestamp: fix.timestamp, receivedAt: .now) {
+                                        beacon.navigation.importSnapshot(position)
+                                    }
                                 }
                             }
                         }
@@ -243,7 +256,7 @@ struct APRSBeaconView: View {
                     } else {
                         Text(validation).font(.caption).foregroundStyle(.secondary)
                     }
-                    Text("Send one report, or start automatic beaconing below. Automatic reports repeat this reviewed position and do not refresh GPS. Stop the schedule to edit it.")
+                    Text("Send one report, use movement beaconing with a live source above, or repeat a manually entered fixed position below. Fixed schedules do not refresh GPS.")
                         .font(.caption).foregroundStyle(.secondary)
                     if send == nil {
                         Text("Select KISS TNC, enable KISS transmit, then start listening to send.")
@@ -267,7 +280,7 @@ struct APRSBeaconView: View {
                     }
                     .disabled(beacon.isAutomatic || beacon.isSending)
                     Button(beacon.isAutomatic ? "Stop Auto Beacon" : "Start Auto Beacon", action: toggleAutomatic)
-                        .disabled(!beacon.isAutomatic && (sendBlocker != nil || beacon.isSending || readingGPS || intervalProblem != nil))
+                        .disabled(!beacon.isAutomatic && (sendBlocker != nil || beacon.isSending || readingGPS || intervalProblem != nil || beacon.navigation.source != .manual))
                         .help(beacon.isAutomatic ? "Stop future automatic beacons." : intervalProblem ?? sendBlocker ?? "Send now, then repeat at this interval.")
                     if beacon.isAutomatic {
                         if let next = beacon.nextBeaconAt {
@@ -292,7 +305,11 @@ struct APRSBeaconView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .onDisappear { gpsRead?.cancel() }
+        .onDisappear { gpsRead?.cancel(); if !beacon.navigation.armed { beacon.navigation.stop("Beacon editor closed; position tracking stopped.") } }
+        .onChange(of: callsign) { _, _ in beacon.navigation.disarm("Station changed; review movement again.") }
+        .onChange(of: path) { _, _ in beacon.navigation.disarm("Path changed; review movement again.") }
+        .onChange(of: symbol) { _, _ in beacon.navigation.disarm("Symbol changed; review movement again.") }
+        .onChange(of: comment) { _, _ in beacon.navigation.disarm("Comment changed; review movement again.") }
     }
 
     private var validation: String {
@@ -302,7 +319,20 @@ struct APRSBeaconView: View {
     private func sendBeacon() {
         guard sendBlocker == nil, let send, let packet else { return }
         startError = nil
-        beacon.sendOnce(packet, send: send)
+        let fix = beacon.navigation.source == .manual ? nil : beacon.navigation.fix
+        beacon.navigation.stop("Position frozen for this one-shot beacon.")
+        if let fix, let positionSend { beacon.sendOnce(packet, send: { _ in try await positionSend(packet,fix,120) }) }
+        else { beacon.sendOnce(packet, send: send) }
+    }
+
+    private func reviewMovement() {
+        guard let send, let transmissionID else { startError = "Start a transmit-enabled KISS connection first."; return }
+        let template = APRSBeaconTemplate(callsign: callsign, path: path, symbol: symbol, comment: comment, messaging: true)
+        let reviewedCall = callsign, reviewedPath = path, reviewedSymbol = symbol, reviewedComment = comment
+        beacon.reviewMovement(template: template, label: connection?.summary ?? "USB KISS", connection: {
+            guard let id = transmissionID(), callsign == reviewedCall, path == reviewedPath, symbol == reviewedSymbol, comment == reviewedComment else { return nil }
+            return id.uuidString
+        }, send: send, positionSend: positionSend)
     }
 
     private var intervalProblem: String? {

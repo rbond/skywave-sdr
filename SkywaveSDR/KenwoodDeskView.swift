@@ -67,7 +67,8 @@ struct ReceiverDeskHostView: View {
         ReceiverView(session: session, spaceWeatherAlerts: spaceWeatherAlerts, kenwood: kenwood,
                      usesKenwood: source == .kenwood, receiverSelector: AnyView(receiverPicker),
                      compactReceiverSelector: AnyView(makeReceiverPicker(compact: true)),
-                     readOnlyRadioPanel: source == .radtel ? AnyView(FerriteRadioPanel(hub: ferrite, radioID: UUID(uuidString: physicalRadioID), allowsSetup: false, allowsTuning: true, openSetup: { openWindow(id: "receiver-setup") })) : nil,
+                     readOnlyRadioPanel: source == .radtel ? AnyView(RadtelDeskPanel(hub: ferrite, radioID: UUID(uuidString: physicalRadioID))) : nil,
+                     radioStatusBar: source == .radtel ? AnyView(RadtelDeskStatusBar(radioID: UUID(uuidString: physicalRadioID))) : nil,
                      inspectedReceiverID: selection.device(in: session)?.id)
             .task {
                 FerriteMacDiscovery.refresh()
@@ -76,7 +77,7 @@ struct ReceiverDeskHostView: View {
                     else { source = .sdr }
                 }
             }
-            .onDisappear { kenwood.stop() }
+            .onDisappear { kenwood.stop(); RadtelAudioManager.shared.stopAll() }
             .onChange(of: session.selectedDevice) { _, id in selection.receiverID = id }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in kenwood.stop() }
     }

@@ -14,6 +14,8 @@ enum ReceiverSideband: Equatable, Sendable {
 
 enum ReceiverMode: String, CaseIterable, Identifiable, Sendable, Codable {
     case broadcastFM = "Broadcast FM"
+    case broadcastAM = "Broadcast AM"
+    case hdRadio = "HD Radio / IBOC"
     case publicSafetyWideFM = "Public Safety FM (wide)"
     case publicSafetyFM = "Public Safety FM"
     case railroadFM = "Railroad FM"
@@ -22,14 +24,12 @@ enum ReceiverMode: String, CaseIterable, Identifiable, Sendable, Codable {
     case frsFM = "FRS FM"
     case mursFM = "MURS FM"
     case cbAM = "CB AM"
-    case broadcastAM = "Broadcast AM"
     case aviationAM = "Aviation AM"
     case aviationHF = "HF Aviation USB"
     case amateurFM = "Amateur FM"
     case amateurUSB = "Amateur USB"
     case amateurLSB = "Amateur LSB"
     case amateurAM = "Amateur AM"
-    case hdRadio = "HD Radio / IBOC"
     case weather = "NOAA Weather (NFM)"
     case adsb = "Aircraft ADS-B"
     case ais = "Marine AIS"

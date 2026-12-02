@@ -274,6 +274,16 @@ final class SerialPacketConnection: SerialPacketTransport, @unchecked Sendable {
 
     deinit { close() }
 
+    /// Called only by the descriptor's owning worker, after a verified Link
+    /// BAUD acknowledgement. It never opens another device or changes routing.
+    func changeBaud(_ baud: Int) throws {
+        guard descriptor >= 0, [115_200,230_400].contains(baud) else { throw SerialPacketError.unavailable }
+        var settings = termios()
+        guard tcgetattr(descriptor, &settings) == 0 else { throw SerialPacketError.system(operation: "inspect baud", code: errno) }
+        cfsetspeed(&settings, baud == 230_400 ? speed_t(B230400) : speed_t(B115200))
+        guard tcsetattr(descriptor, TCSANOW, &settings) == 0 else { throw SerialPacketError.system(operation: "change baud", code: errno) }
+    }
+
     func read() throws -> [UInt8]? {
         var state = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
         let ready = poll(&state, 1, 250)

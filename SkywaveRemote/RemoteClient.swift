@@ -43,6 +43,11 @@ final class RemoteClient: ObservableObject {
     @Published private(set) var aprsControlSupported = false
     @Published private(set) var kenwoodListeningSupported = false
     @Published private(set) var dstarListeningSupported = false
+    @Published private(set) var signalControlsSupported = false
+    private var pendingSignalControls: RemoteSignalControls?
+    private var pendingGainChange = false
+    private var signalControlsTask: Task<Void, Never>?
+    private var signalControlsDeadline = Date.distantPast
     @Published private(set) var receiverSelectionSupported = false
     private var aprsServiceTimeout: Task<Void, Never>?
     private var aprsVisible = false
@@ -167,7 +172,7 @@ final class RemoteClient: ObservableObject {
             peer.onReady = { [weak peer] in
                 let label = (UserDefaults.standard.string(forKey: "remotePhoneName") ?? UIDevice.current.name).trimmingCharacters(in: .whitespacesAndNewlines)
                 peer?.send(.hello(version: SkywaveRemote.version, name: label.isEmpty ? "iPhone" : String(label.prefix(80)),
-                    capabilities: [SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.aprsControlCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability, SkywaveRemote.satelliteCapability, SkywaveRemote.satelliteLocationsCapability]))
+                    capabilities: [SkywaveRemote.signalControlsCapability, SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.aprsControlCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability, SkywaveRemote.satelliteCapability, SkywaveRemote.satelliteLocationsCapability]))
             }
             peer.setAudioReceiver { [playback] chunk in playback.receive(chunk) }
             peer.onMessage = { [weak self] message in self?.receive(message) }
@@ -209,6 +214,8 @@ final class RemoteClient: ObservableObject {
         beaconTimeout?.cancel(); beaconTimeout = nil
         aprsSupported = false; aprs.clear()
         aprsControlSupported = false; aprsServiceTimeout?.cancel(); aprsServiceTimeout = nil
+        signalControlsSupported = false
+        signalControlsTask?.cancel(); signalControlsTask = nil; pendingSignalControls = nil; pendingGainChange = false
         receiverSelectionSupported = false
         kenwoodListeningSupported = false
         dstarListeningSupported = false
@@ -399,6 +406,27 @@ final class RemoteClient: ObservableObject {
         }
     }
 
+    func setSignalControls(_ value: RemoteSignalControls, updateGain: Bool = false) {
+        guard connected, signalControlsSupported, radio?.canControl == true, value.valid,
+              radio?.selectedReceiverID == value.receiverID,
+              radio?.mode == value.mode, radio?.frequency == value.frequency else { return }
+        if updateGain && (value.gain == nil || radio?.signalControls?.gain == nil) { return }
+        if pendingSignalControls == nil { pendingGainChange = false }
+        pendingGainChange = pendingGainChange || updateGain
+        pendingSignalControls = value; signalControlsDeadline = Date().addingTimeInterval(3)
+        radio?.signalControls = value
+        signalControlsTask?.cancel()
+        signalControlsTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(160))
+            guard !Task.isCancelled, let self, pendingSignalControls?.receiverID == radio?.selectedReceiverID,
+                  let pending = pendingSignalControls else { return }
+            var command = pending
+            // Filter-only edits must not restore an older snapshot of Mac gain.
+            if !pendingGainChange { command.gain = nil }
+            connection?.send(.setSignalControls(command))
+        }
+    }
+
     private func receive(_ message: RemoteMessage) {
         switch message {
         case .hello(let version, _, let capabilities):
@@ -413,6 +441,7 @@ final class RemoteClient: ObservableObject {
             satelliteSupported = capabilities?.contains(SkywaveRemote.satelliteCapability) == true
             kenwoodListeningSupported = capabilities?.contains(SkywaveRemote.kenwoodListeningCapability) == true
             dstarListeningSupported = capabilities?.contains(SkywaveRemote.dstarListeningCapability) == true
+            signalControlsSupported = capabilities?.contains(SkywaveRemote.signalControlsCapability) == true
             receiverSelectionSupported = capabilities?.contains(SkywaveRemote.receiverCapability) == true
             updateDisplaySubscriptions()
             connectionStatus = "Connected to \(selectedMac?.name ?? "Skywave")"
@@ -421,7 +450,7 @@ final class RemoteClient: ObservableObject {
                 catch { problem = "Connected, but the pairing key could not be saved. \(error.localizedDescription)" }
             }
             pendingKey = nil
-        case .status(let next):
+        case .status(var next):
             guard connected else { connection?.close("The Mac did not complete pairing."); return }
             guard next.pinFilter?.valid ?? true,
                   next.pinFilter.map({ $0.compatible == next.pinCount }) ?? true else {
@@ -440,6 +469,19 @@ final class RemoteClient: ObservableObject {
             guard next.dstarAudio?.valid ?? true,
                   next.dstarAudio == nil || (dstarListeningSupported && next.modes.isEmpty && next.pins.isEmpty && next.listeningBand == nil && next.packetConnection == nil) else {
                 connection?.close("Invalid D-STAR audio status."); return
+            }
+            guard next.signalControls?.valid ?? true else { connection?.close("Invalid signal controls."); return }
+            if let pending = pendingSignalControls {
+                if let controls = next.signalControls,
+                   controls.receiverID == pending.receiverID && controls.mode == pending.mode && controls.frequency == pending.frequency,
+                   Date() < signalControlsDeadline {
+                    if controls.settings == pending.settings && controls.channelBandwidth == pending.channelBandwidth
+                        && (!pendingGainChange || controls.gain?.settings == pending.gain?.settings) {
+                        pendingSignalControls = nil; pendingGainChange = false
+                    } else { next.signalControls = pending }
+                } else {
+                    pendingSignalControls = nil; pendingGainChange = false; signalControlsTask?.cancel(); signalControlsTask = nil
+                }
             }
             lastStatus = Date()
             if radio?.selectedReceiverID != next.selectedReceiverID || radio?.dstarAudio?.sessionID != next.dstarAudio?.sessionID {
@@ -488,7 +530,9 @@ final class RemoteClient: ObservableObject {
                 satelliteTransfer = nil; satelliteDownloading = false
                 satelliteStore.message = error.localizedDescription
             }
-        case .failure(let reason): problem = reason
+        case .failure(let reason):
+            pendingSignalControls = nil; pendingGainChange = false; signalControlsTask?.cancel(); signalControlsTask = nil
+            problem = reason
         case .aprs(let state):
             guard connected, foreground, aprsVisible, aprsSupported else { return }
             guard state.valid else { connection?.close("Invalid APRS snapshot."); return }

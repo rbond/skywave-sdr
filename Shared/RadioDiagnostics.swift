@@ -23,7 +23,7 @@ struct FerriteDiagnosticEvidence: Sendable {
         var detail: String {
             switch self {
             case .connection: "The transport closed or could not open. Check cable contact, Bluetooth access and other radio clients."
-            case .timeout: "No matching Ferrite reply arrived. Check cable contact and choose Auto/Link rather than KISS/Terminal on this endpoint."
+            case .timeout: "No matching Ferrite reply arrived. Check this endpoint's routing and close other clients. For Bluetooth, turn KISS off Bluetooth or assign it to Cable. For USB, keep KISS off Cable and explicitly select Cable Port → Link (0 9 2 3), rather than Auto. Link cannot share an endpoint routed to KISS."
             case .incompatible: "The firmware protocol or state schema is unsupported."
             case .identity: "No valid nonzero hardware identity was reported. No radios were merged."
             case .record: "An invalid or damaged record was rejected."
@@ -82,9 +82,20 @@ struct RadioDiagnosticSnapshot: Sendable {
     var bluetoothPermission: DiagnosticPermission? = nil
     var audioPermission: DiagnosticPermission? = nil
     var audioDeviceDetected: Bool? = nil
+    var audioFrames: Int? = nil
+    var audioMissingSequences: Int? = nil
+    var audioRecording = false
+    var lastAudioAt: Date? = nil
     var runtimePresent: Bool? = nil
     var stream: Stream = .notObserved
     var packetCount: Int? = nil
+    var reviewedBeaconEnabled: Bool? = nil
+    var beaconHandoffs: Int? = nil
+    var beaconRecoveryRequired = false
+    var messageTransmitEnabled: Bool? = nil
+    var automaticAcknowledgements = false
+    var messageHandoffs: Int? = nil
+    var acknowledgementHandoffs: Int? = nil
     var undecodedFrames: Int? = nil
     var lastDataAt: Date? = nil
     var lastPacketAt: Date? = nil
@@ -95,6 +106,7 @@ struct RadioDiagnosticSnapshot: Sendable {
     var needsRecovery = false
     var controlModeBlocked = false
     var gpsSentences: Int? = nil
+    var gpsRecords: Int? = nil
     var fixAt: Date? = nil
     var ferrite: FerriteDiagnosticEvidence? = nil
 }
@@ -161,6 +173,34 @@ struct RadioDiagnosticReport: Sendable {
             checks.append(.init(id: id, title: title, state: state, detail: detail, nextStep: next))
         }
         if s.connection == .ferriteUSB || s.connection == .ferriteBluetooth {
+            if s.activity == .packets {
+                let bluetooth = s.connection == .ferriteBluetooth
+                let transport = bluetooth ? "Bluetooth" : "USB"
+                if let permission = s.bluetoothPermission {
+                    add("bluetooth-permission", "Bluetooth permission", permission == .allowed ? .passed : permission == .notRequested ? .unknown : .attention, permission.rawValue)
+                }
+                add("ownership", "Current radio use", .passed, "The app-owned \(transport) KISS APRS session holds this endpoint. Link cannot share it. Explicitly enabled beacons, messages and ACKs share one writer and physical-radio control reservation. The other transport's Link session remains independent.")
+                add("connection", "\(transport) KISS connection", s.connected == true ? .passed : .waiting,
+                    s.stream == .stopping ? "The packet receiver is closing; ownership remains held until transport closure is confirmed." : s.connected == true ? "The owning packet receiver has an open \(transport) transport." : "The packet receiver is opening \(transport).")
+                add("identity", "Physical radio identity", .unknown, "KISS does not report hardware identity. The radio/endpoint association was verified earlier through Link and selected by the user; it is not current identity proof.")
+                add("state", "Live slot state over \(transport)", .unavailable, bluetooth ? "Bluetooth carries KISS packets instead of Link. Use independent USB Link for live state/tuning, or stop reception and turn KISS off on Bluetooth before returning to Bluetooth Link." : "USB carries KISS packets instead of Link. Use independent Bluetooth Link for live state/tuning, or stop reception, turn KISS off on USB and explicitly select Cable Port → Link.")
+                if symptom == .gps {
+                    add("gps", "Radio GPS over KISS", .unavailable, "KISS packets do not supply the native radio GPS record. In GNSS Lab use the other transport's already-verified Link, or return this endpoint to Link on the handheld after stopping APRS.")
+                }
+                let fresh = s.lastPacketAt.map { (0..<120).contains(now.timeIntervalSince($0)) } == true
+                add("packets", "Valid APRS packets", fresh ? .passed : .waiting,
+                    fresh ? "A valid AX.25 APRS packet arrived within two minutes. Packets this session: \(s.packetCount ?? 0)." : "No recent valid APRS packet is confirmed. An open cable or serial bytes alone do not prove reception; a quiet RF channel can be normal.",
+                    fresh ? nil : "Check Ferrite KISS / \(bluetooth ? "Bluetooth" : "Cable"), APRS frequency/modem, antenna and a known nearby beacon. \(bluetooth ? "Close other Bluetooth clients; no automatic reconnect or USB fallback is attempted." : "The USB rate is 115200 baud.")")
+                add("transmit", "Reviewed \(transport) beacons", s.beaconRecoveryRequired ? .attention : s.reviewedBeaconEnabled == true ? .passed : .waiting,
+                    s.beaconRecoveryRequired ? "A packet write failed or is uncertain. Stop reception, restart the radio, restore the selected KISS port and acknowledge recovery before enabling transmit again. No automatic retry."
+                    : s.reviewedBeaconEnabled == true ? "One-shot reviewed beacons are explicitly enabled. Successful transport submissions this session: \(s.beaconHandoffs ?? 0). Submission is not proof of RF transmission or reception."
+                    : "Beacon access is off. One-shot beacons require a separate opt-in and review on a writable connection.")
+                add("messages", "APRS messages and acknowledgements", s.beaconRecoveryRequired ? .attention : s.messageTransmitEnabled == true ? .passed : .waiting,
+                    s.beaconRecoveryRequired ? "Packet transmit recovery is required; no further message retries or ACKs are armed."
+                    : s.messageTransmitEnabled == true ? "Message sending is enabled with bounded retries. Automatic ACKs: \(s.automaticAcknowledgements ? "enabled for numbered personal messages" : "off"). Transport submissions: \(s.messageHandoffs ?? 0) messages, \(s.acknowledgementHandoffs ?? 0) ACKs. Only a matching peer acknowledgement confirms delivery."
+                    : "Message sending and automatic ACKs are off. Reception alone never acknowledges or retransmits messages.")
+                return checks
+            }
             let f = s.ferrite ?? .init()
             if let permission = s.bluetoothPermission {
                 add("bluetooth-permission", "Bluetooth permission", permission == .allowed ? .passed : permission == .notRequested ? .unknown : .attention, permission.rawValue)
@@ -181,11 +221,35 @@ struct RadioDiagnosticReport: Sendable {
             let fresh = s.connected == true && f.stateAt.map { (0..<12).contains(now.timeIntervalSince($0)) } == true
             add("state", "Live slot state", fresh ? .passed : f.stateAt == nil ? .unknown : .waiting,
                 fresh ? "A validated A/B/C state record arrived within 12 seconds. This does not prove RF reception or a GPS position." : f.stateAt == nil ? "No validated live state has arrived." : "Only an older state is available; it must be displayed as Last read.")
-            add("ownership", "Current radio use", .passed, "Only app-owned read-only state sessions are enabled. USB and BLE share a physical identity after verification; no tuning, configuration writes or transmit commands are available.")
+            add("ownership", "Current radio use", .passed, "This endpoint is observed by its app-owned Link session. Reviewed VFO tuning acquires a separate control reservation. USB KISS reception requires this USB endpoint to be free; a different Bluetooth Link endpoint may continue observing.")
             if f.rejectedFrames > 0 { add("frames", "Rejected protocol frames", .attention, "\(f.rejectedFrames) malformed or damaged frames were discarded. No raw content is retained.") }
-            if symptom == .settings || symptom == .packets || symptom == .gps || symptom == .audio {
+            if symptom == .gps || (symptom == .overview && s.activity == .gps) {
+                let currentFix = fresh && s.fixAt.map { (0...30).contains(now.timeIntervalSince($0)) } == true
+                add("gps", "Native radio GPS", currentFix ? .passed : .waiting,
+                    currentFix ? "A current native GPS position is available; its coordinates are excluded."
+                        : "No current native GPS fix is confirmed. \(s.gpsRecords.map { "\($0) binary GPS records observed." } ?? "GPS observation has not been started on this Link.")",
+                    currentFix ? nil : "On Mac select Radtel USB GPS or Radtel Bluetooth GPS in GNSS Lab, using a verified Link opened in Receiver Setup. Enable GPS on the handheld and give it a clear view of the sky. KISS cannot share that endpoint; the other transport may remain in Link. Fixed or phone-supplied positions are not native radio GPS.")
+                add("gps-details", "Satellite details and receiver UTC", .unavailable,
+                    "The supported binary records provide position, fix status, age and a reported satellite count. Per-satellite sky/signal data, altitude, accuracy and GPS UTC are not exposed by this reader. No NMEA stream is inferred.")
+            }
+            if symptom == .audio || (symptom == .overview && s.activity == .audio) {
+                let supported = s.connection == .ferriteUSB && f.cableAudioAdvertised
+                let receiving = supported && s.connected == true && (s.audioFrames ?? 0) > 0 && s.lastAudioAt.map { (0...2).contains(now.timeIntervalSince($0)) } == true
+                add("audio", "Cable receive audio", !supported ? .unavailable : receiving ? .passed : .waiting,
+                    !supported ? "Ferrite cable audio requires a USB Link advertising receive audio. Bluetooth Link carries no audio."
+                    : receiving ? "The existing USB session received decoded audio samples recently. Audible playback is not verified. Samples: \(s.audioFrames ?? 0)."
+                    : "No recent audio samples are confirmed. A connected Link or advertised capability alone is not audio evidence; closed squelch can be normal.",
+                    receiving ? nil : "Open the radio's USB Link in Receiver Setup with KISS off Cable, then Start Audio in Receiver Desk. Check the radio's receive activity and squelch without changing any transmitting settings.")
+                add("audio-format", "Audio format / I/Q", supported ? .passed : .unavailable,
+                    supported ? "The supported stream is 12 kHz mono G.711 mu-law, decoded for listening and WAV recording. It is receive audio, not RF I/Q; no remote relay or digital decoder is enabled here."
+                    : "No supported cable receive-audio capability is available on this connection.")
+                if let missing = s.audioMissingSequences, missing > 0 {
+                    add("audio-continuity", "Audio sequence continuity", .attention, "\(missing) sequence numbers were missing. This is a lower bound on observed interruptions, not a complete measurement of radio-side drops. Recording splits at detected gaps and source changes.")
+                }
+            }
+            if symptom == .settings || symptom == .packets {
                 add("feature", symptom.rawValue, .unavailable,
-                    "This foundation exposes read-only identity and slot state. APRS, configuration writes, GNSS Lab and audio workflows are not enabled here. Cable audio capability, when advertised, does not mean audio is being captured. Bluetooth provides no receive-audio stream through this interface.")
+                    "Link exposes identity, live slot state, native GPS reads, reviewed VFO tuning and supported Mac USB receive audio. Mac USB / Bluetooth and iPhone Bluetooth APRS use a separate KISS session in the APRS Map/tab. Broad configuration writes are not enabled here.")
             }
             return checks
         }

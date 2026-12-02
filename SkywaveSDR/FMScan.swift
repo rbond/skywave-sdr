@@ -430,11 +430,21 @@ final class RadioSession: ObservableObject {
 
     var deskGain: ReceiverGainSettings {
         guard let receiver = listeningReceiver else { return ReceiverGainSettings() }
-        return deskSettings.gainByReceiver[receiver.identity] ?? ReceiverGainSettings()
+        return gainSettings(for: receiver)
+    }
+
+    func gainSettings(for receiver: RadioDevice) -> ReceiverGainSettings {
+        let gain = deskSettings.gainByReceiver[receiver.identity] ?? ReceiverGainSettings()
+        return gain.valid ? gain : ReceiverGainSettings()
     }
 
     func setDeskGain(_ gain: ReceiverGainSettings) {
         guard !listeningBusy, let receiver = listeningReceiver else { return }
+        setGainSettings(gain, for: receiver)
+    }
+
+    func setGainSettings(_ gain: ReceiverGainSettings, for receiver: RadioDevice) {
+        guard gain.valid else { return }
         deskSettings.gainByReceiver[receiver.identity] = gain
         saveDeskSettings()
         applyDeskSettings()
@@ -469,11 +479,43 @@ final class RadioSession: ObservableObject {
         if let data = try? JSONEncoder().encode(deskSettings) { preferences.set(data, forKey: Self.deskSettingsKey) }
     }
 
-    private func applyDeskSettings() {
+    func applyDeskSettings() {
         let bandwidths = Dictionary(uniqueKeysWithValues: ReceiverMode.allCases.compactMap { mode in
             deskBandwidth(for: mode).map { (mode.rawValue, $0) }
         })
         radio.setDeskControls(gain: deskGain, bandwidths: bandwidths)
+        radio.setSignalControls(deskSignalSettings)
+        // Other receivers can keep playing while the desk selects a different radio.
+        for route in deskReceiverSessions.values where !route.isUsing(radio) {
+            route.radio.setDeskControls(gain: deskSettings.gainByReceiver[route.device.identity] ?? ReceiverGainSettings(), bandwidths: bandwidths)
+            route.radio.setSignalControls(signalSettings(for: route.device))
+        }
+        for route in phoneReceiverSessions.values where !route.isUsing(radio) {
+            route.radio.setDeskControls(gain: deskSettings.gainByReceiver[route.device.identity] ?? ReceiverGainSettings(), bandwidths: bandwidths)
+            route.radio.setSignalControls(signalSettings(for: route.device))
+        }
+    }
+
+    var deskSignalSettings: ReceiverSignalSettings {
+        listeningReceiver.map { signalSettings(for: $0) } ?? ReceiverSignalSettings()
+    }
+    func signalSettings(for receiver: RadioDevice) -> ReceiverSignalSettings {
+        let settings = deskSettings.signalByReceiver[receiver.identity] ?? ReceiverSignalSettings()
+        return settings.valid ? settings : ReceiverSignalSettings()
+    }
+    func setDeskSignalSettings(_ settings: ReceiverSignalSettings) {
+        guard !listeningBusy, let receiver = listeningReceiver else { return }
+        setSignalSettings(settings, for: receiver)
+    }
+    func setSignalSettings(_ settings: ReceiverSignalSettings, for receiver: RadioDevice) {
+        guard settings.valid else { return }
+        deskSettings.signalByReceiver[receiver.identity] = settings
+        saveDeskSettings(); applyDeskSettings()
+    }
+    func setRemoteChannelBandwidth(_ bandwidth: Int?, for mode: ReceiverMode) {
+        guard let range = mode.deskFilterRange, bandwidth.map(range.contains) ?? true else { return }
+        deskSettings.bandwidthByMode[mode.rawValue] = bandwidth
+        saveDeskSettings(); applyDeskSettings()
     }
 
     func receptionIssue(_ frequency: UInt32, mode: ReceiverMode, receiver: RadioDevice? = nil,

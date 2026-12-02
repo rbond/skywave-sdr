@@ -44,7 +44,7 @@ import Network
             if case .hello = message {
                 handshaken.insert(peer.id)
                 peer.send(.hello(version: SkywaveRemote.version, name: name, capabilities:
-                    [SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability] + (satelliteLibrary == nil ? [] : [SkywaveRemote.satelliteCapability] + (satelliteLocationsSupported ? [SkywaveRemote.satelliteLocationsCapability] : []))))
+                    [SkywaveRemote.signalControlsCapability, SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability] + (satelliteLibrary == nil ? [] : [SkywaveRemote.satelliteCapability] + (satelliteLocationsSupported ? [SkywaveRemote.satelliteLocationsCapability] : []))))
                 peer.send(.status(status))
             } else if case .satelliteCatalogRequest(let id, let index) = message,
                       let satelliteLibrary, !dropSatelliteRequests {
@@ -146,6 +146,71 @@ import Network
             throw error
         }
         precondition(client.kenwoodListeningSupported)
+        precondition(client.signalControlsSupported)
+        let signalBaseline = server.status
+        let controls = RemoteSignalControls(receiverID: "sdr:test", mode: "Broadcast FM", frequency: 94_900_000,
+            settings: ReceiverSignalSettings(), channelBandwidth: nil, channelMinimum: 120_000, channelMaximum: 240_000,
+            channelDefault: 200_000, hardwareBandwidths: [300_000, 600_000, 1_000_000, 1_500_000, 2_000_000],
+            hardwareBandwidthSupported: true, sdrplay: false, highZ: false, voice: false, blankerSupported: true)
+        server.status.signalControls = controls
+        try await wait("signal controls status") { client.radio?.signalControls != nil }
+        server.messages = []
+        var edited = controls; edited.settings.audio.highPass = 300
+        client.setSignalControls(edited)
+        edited.settings.audio.lowPass = 3_200
+        client.setSignalControls(edited)
+        precondition(client.radio?.signalControls?.settings == edited.settings, "Signal controls must update optimistically")
+        try await wait("debounced signal command") { server.messages.contains { if case .setSignalControls(let value) = $0 { value.settings == edited.settings } else { false } } }
+        precondition(server.messages.filter { if case .setSignalControls = $0 { true } else { false } }.count == 1,
+            "Slider edits must coalesce into one final command")
+        server.status.signalControls = edited
+        try await Task.sleep(for: .milliseconds(250))
+        precondition(client.radio?.signalControls == edited, "Server acknowledgement must preserve filter edits")
+        var stale = edited; stale.frequency += 100
+        let count = server.messages.count
+        client.setSignalControls(stale)
+        try await Task.sleep(for: .milliseconds(200))
+        precondition(server.messages.dropFirst(count).allSatisfy { if case .setSignalControls = $0 { false } else { true } },
+            "Client must not send settings from another tuning context")
+        var withGain = edited
+        withGain.gain = RemoteReceiverGain(settings: ReceiverGainSettings(rtlManualGain: 125), maximumLNA: 8,
+            rtlTunerGains: [0, 125, 297, 496], error: nil, overload: false)
+        server.status.signalControls = withGain
+        try await wait("gain metadata") { client.radio?.signalControls?.gain != nil }
+        server.messages = []
+        var gainEdit = withGain; gainEdit.gain?.settings.rtlManualGain = 297
+        client.setSignalControls(gainEdit, updateGain: true)
+        try await wait("gain edit command") { server.messages.contains { if case .setSignalControls(let value) = $0 { value.gain?.settings.rtlManualGain == 297 } else { false } } }
+        try await Task.sleep(for: .milliseconds(200))
+        precondition(client.radio?.signalControls?.gain?.settings.rtlManualGain == 297,
+            "A stale filter-only acknowledgement must not revert an optimistic gain edit")
+        server.status.signalControls = gainEdit
+        try await Task.sleep(for: .milliseconds(250))
+        var newMacGain = gainEdit; newMacGain.gain?.settings.rtlManualGain = 496
+        server.status.signalControls = newMacGain
+        server.messages = []
+        var filterOnly = gainEdit; filterOnly.settings.audio.highPass = 500
+        client.setSignalControls(filterOnly)
+        try await wait("filter edit without gain write") { server.messages.contains { if case .setSignalControls(let value) = $0 { value.settings.audio.highPass == 500 && value.gain == nil } else { false } } }
+        newMacGain.settings = filterOnly.settings
+        server.status.signalControls = newMacGain
+        try await wait("Mac gain preserved after filter edit") { client.radio?.signalControls?.gain?.settings.rtlManualGain == 496 }
+        var legacyGainJSON = try JSONSerialization.jsonObject(with: JSONEncoder().encode(newMacGain)) as! [String: Any]
+        legacyGainJSON.removeValue(forKey: "gain")
+        let withoutGain = try JSONDecoder().decode(RemoteSignalControls.self, from: JSONSerialization.data(withJSONObject: legacyGainJSON))
+        precondition(withoutGain.valid && withoutGain.gain == nil, "Build-34 filter status must remain compatible")
+        server.status.signalControls = withoutGain
+        try await wait("old Mac without gain") { client.radio?.signalControls?.gain == nil }
+        let gainCommandCount = server.messages.count
+        client.setSignalControls(gainEdit, updateGain: true)
+        try await Task.sleep(for: .milliseconds(200))
+        precondition(server.messages.dropFirst(gainCommandCount).allSatisfy { if case .setSignalControls = $0 { false } else { true } },
+            "Gain edits must not be sent to a Mac without gain metadata")
+        print("PASS: gain metadata, RTL gain commands, optimistic gain acknowledgement, filter-only gain preservation and build-34 compatibility")
+        server.status = signalBaseline
+        try await wait("legacy status without filters") { client.radio?.signalControls == nil }
+        print("PASS: filter capability negotiation, bounded settings, optimistic slider edits, debounce, acknowledgement and stale-tune guard")
+
         let heard = APRSPacket(tnc2: "N0PEER>APRS,N0DIGI*,WIDE2-1:>Relay inspection QA")!
         let heardHeader = APRSReceptionHeader(packet: heard)
         let relay = RemoteAPRSState(revision: -1, receiver: "TH-D74 · Bluetooth", status: "Connected · read-only relay", connected: true,

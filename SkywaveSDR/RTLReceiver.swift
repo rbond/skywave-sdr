@@ -90,6 +90,7 @@ final class RTLReceiver: IQReceiverBackend, @unchecked Sendable {
         let tunerGains = try? symbol("rtlsdr_get_tuner_gains", RTLConnection.GetGains.self)
         let bandwidth = try? symbol("rtlsdr_set_tuner_bandwidth", RTLConnection.SetUnsigned.self)
         let biasT = try? symbol("rtlsdr_set_bias_tee", RTLConnection.SetGain.self)
+        let tunerType = try? symbol("rtlsdr_get_tuner_type", RTLConnection.DeviceOperation.self)
         var handle: OpaquePointer?
         let index = try rtlDeviceIndex(for: device)
         guard open(&handle, index) == 0, let handle else {
@@ -97,7 +98,7 @@ final class RTLReceiver: IQReceiverBackend, @unchecked Sendable {
         }
         return RTLConnection(handle: handle, close: close, rate: rate, tune: tune, gain: gain,
                              reset: reset, read: read, cancel: cancel, usbStrings: usbStrings,
-                             tunerGain: tunerGain, tunerGains: tunerGains, bandwidth: bandwidth, biasT: biasT)
+                             tunerGain: tunerGain, tunerGains: tunerGains, bandwidth: bandwidth, biasT: biasT, tunerType: tunerType?(handle) ?? 0)
     }
 
     deinit { if let library { dlclose(library) } }
@@ -137,6 +138,7 @@ private final class RTLConnection: IQReceiverConnection, @unchecked Sendable {
         guard getTunerGains(handle, &gains) == count else { return [] }
         return Array(Set(gains.map(Int.init))).sorted()
     }()
+    let tunerBandwidthSupported: Bool
     private let setBandwidth: SetUnsigned?
     private let setBiasT: SetGain?
     private let biasLock = NSLock()
@@ -147,7 +149,7 @@ private final class RTLConnection: IQReceiverConnection, @unchecked Sendable {
     init(handle: OpaquePointer, close: DeviceOperation, rate: SetUnsigned, tune: SetUnsigned,
          gain: SetGain, reset: DeviceOperation, read: Read, cancel: DeviceOperation,
          usbStrings: USBStrings?, tunerGain: SetGain?, tunerGains: GetGains?,
-         bandwidth: SetUnsigned?, biasT: SetGain?) {
+         bandwidth: SetUnsigned?, biasT: SetGain?, tunerType: Int32) {
         self.handle = handle
         closeDevice = close
         setRate = rate
@@ -159,6 +161,7 @@ private final class RTLConnection: IQReceiverConnection, @unchecked Sendable {
         self.usbStrings = usbStrings
         setTunerGain = tunerGain
         getTunerGains = tunerGains
+        tunerBandwidthSupported = bandwidth != nil && [1, 5, 6].contains(tunerType)
         setBandwidth = bandwidth
         setBiasT = biasT
     }
@@ -209,6 +212,16 @@ private final class RTLConnection: IQReceiverConnection, @unchecked Sendable {
         guard setGain(handle, 1) == 0, setTunerGain(handle, Int32(requested)) == 0 else {
             _ = setGain(handle, 0)
             throw RadioError.message("Couldn’t set the RTL-SDR gain. Automatic gain was requested.")
+        }
+    }
+
+    func applyHardwareFilters(_ settings: ReceiverHardwareFilters) throws {
+        guard tunerBandwidthSupported else {
+            if settings.bandwidth != 0 { throw RadioError.message("This RTL-SDR tuner does not offer adjustable bandwidth.") }
+            return
+        }
+        guard setBandwidth?(handle, UInt32(settings.bandwidth)) == 0 else {
+            throw RadioError.message("Couldn’t set the RTL-SDR tuner bandwidth. Select Automatic or a wider bandwidth.")
         }
     }
 

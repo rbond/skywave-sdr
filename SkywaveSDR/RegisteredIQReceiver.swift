@@ -22,6 +22,8 @@ final class RegisteredIQReceiver: IQReceiverConnection, @unchecked Sendable {
     deinit { close() }
     var gainUpdatesDuringRead: Bool { base.gainUpdatesDuringRead }
     var rtlTunerGains: [Int] { base.rtlTunerGains }
+    var tunerBandwidthSupported: Bool { base.tunerBandwidthSupported }
+    func applyHardwareFilters(_ settings: ReceiverHardwareFilters) throws { try base.applyHardwareFilters(settings) }
     var hardwareOverload: Bool? { base.hardwareOverload }
     func configure(frequency: UInt32, sampleRate: UInt32) throws { try base.configure(frequency: frequency, sampleRate: sampleRate) }
     func configureAircraft(frequency: UInt32, sampleRate: UInt32) throws -> IQSampleFormat { try base.configureAircraft(frequency: frequency, sampleRate: sampleRate) }

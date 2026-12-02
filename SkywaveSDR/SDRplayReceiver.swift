@@ -120,6 +120,13 @@ private final class SDRplayConnection: IQReceiverConnection, @unchecked Sendable
         return .signed16
     }
 
+    var tunerBandwidthSupported: Bool { true }
+
+    func applyHardwareFilters(_ settings: ReceiverHardwareFilters) throws {
+        try SDRplayReceiver.check(sky_rsp_set_filters(handle, settings.broadcastNotch && antenna != .highZ ? 1 : 0,
+            UInt32(settings.bandwidth), settings.dcCorrection ? 1 : 0, settings.iqCorrection ? 1 : 0), action: "adjust receiver filters")
+    }
+
     var hardwareOverload: Bool? { sky_rsp_overload(handle) != 0 }
 
     func applyDeskGain(_ settings: ReceiverGainSettings) throws {

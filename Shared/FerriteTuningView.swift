@@ -10,6 +10,7 @@ import SwiftUI
     @State private var mhz = ""
     @State private var mode = FerriteReceiveMode.fm
     @State private var inputError: String?
+    @State private var showsSquelch = false
 
     init(session: FerriteRadioSession) {
         self.session = session; _model = ObservedObject(wrappedValue: session.tuning)
@@ -27,6 +28,8 @@ import SwiftUI
                     }.pickerStyle(.segmented).disabled(model.busy)
                     Text("Select the slot to edit. The radio’s active slot stays as it is.")
                         .font(.caption).foregroundStyle(.secondary)
+                    Button("Squelch…") { model.cancelReview(); showsSquelch = true }
+                        .disabled(model.busy || session.phase != .live)
                     TextField("Frequency in MHz", text: $mhz).textFieldStyle(.roundedBorder)
                         #if os(iOS)
                         .keyboardType(.decimalPad)
@@ -66,6 +69,7 @@ import SwiftUI
         .frame(width: 460, height: 620)
         #endif
         .interactiveDismissDisabled(model.applying)
+        .sheet(isPresented: $showsSquelch) { FerriteSquelchView(session: session, slot: slot) }
         .onAppear { fillFromRadio() }
         .onChange(of: slot) { _, _ in changed(); fillFromRadio() }
         .onChange(of: mhz) { _, _ in changed() }
@@ -102,5 +106,76 @@ import SwiftUI
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(4)
         }
+    }
+}
+
+/// Uses standard UI/KEY, not the optional terminal/line-command capability.
+/// VFO-only: a channel squelch edit can save that channel. Active band changes
+/// are temporary, independently read back and restored before finishing.
+@MainActor struct FerriteSquelchView: View {
+    @ObservedObject var session: FerriteRadioSession
+    let slot: Int
+    @ObservedObject private var model: FerriteSquelchModel
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var level = 4
+    init(session: FerriteRadioSession, slot: Int) {
+        self.session = session; self.slot = slot; _model = ObservedObject(wrappedValue: session.squelch)
+    }
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("Band \(["A","B","C"][slot]) · \(session.endpoint.kind == .usbSerial ? "USB Link" : "Bluetooth Link")").font(.headline)
+                    Text("Leave the handheld on Home with VOX and latched Monitor off. Close other control clients and do not use its keys during Read or Apply. Skywave temporarily selects Band \(["A","B","C"][slot]), opens Quick Settings and verifies the Squelch row, then restores the original active band and Home screen.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Text("Saved-channel, scanning, APRS-held and broadcast bands are not adjusted here. This changes radio squelch; Mac Mute and playback volume are separate.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button(model.busy ? (model.applying ? "Applying & verifying…" : "Reading…") : "Read Current Squelch") { model.read(slot: slot) }
+                        .disabled(model.busy || session.phase != .live || scenePhase != .active)
+                    if model.busy { ProgressView().controlSize(.small) }
+                    if let reading = model.reading {
+                        Text("Last read · \(reading.level == 0 ? "0 (open)" : String(reading.level))").font(.callout)
+                        Picker("Squelch", selection: $level) {
+                            ForEach(0...9, id: \.self) { Text($0 == 0 ? "0 · Open" : String($0)).tag($0) }
+                        }.disabled(model.busy)
+                        Text("0 opens squelch; higher levels reject weaker signals. Receive tones and the radio's monitor state can also affect what you hear.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Button("Review Squelch…") { model.prepare(level: level) }.disabled(model.busy)
+                    }
+                    if let review = model.review {
+                        GroupBox("Review · Band \(review.reading.input.slotLabel)") {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("Squelch \(review.reading.level) → \(review.level == 0 ? "0 (open)" : String(review.level))").font(.headline)
+                                Text("Applies to this VFO only. Skywave temporarily selects Band \(review.reading.input.slotLabel), then restores Band \(["A","B","C"][review.reading.fingerprint.activeSlot]). Frequency and mode are verified unchanged. The applied level remains set after closing this sheet.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                TimelineView(.periodic(from: .now, by: 1)) { context in
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        Text("Read/review expires in \(max(0,Int(review.reading.expiresAt.timeIntervalSince(context.date)))) s").font(.caption)
+                                        Button("Apply Reviewed Squelch") { model.apply(review) }
+                                            .buttonStyle(.borderedProminent)
+                                            .disabled(model.busy || context.date >= review.reading.expiresAt || scenePhase != .active || session.phase != .live)
+                                    }
+                                }
+                            }.frame(maxWidth: .infinity, alignment: .leading).padding(4)
+                        }
+                    }
+                    if let result = model.result { Text(result).font(.callout).textSelection(.enabled) }
+                }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .navigationTitle("Radio Squelch")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.disabled(model.busy) } }
+        }
+        #if os(macOS)
+        .frame(width: 460, height: 610)
+        #endif
+        .interactiveDismissDisabled(model.busy)
+        .onChange(of: model.reading?.id) { _, _ in if let reading = model.reading { level = reading.level } }
+        .onChange(of: level) { _, _ in model.cancelReview() }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { session.invalidateTuning(); model.dismiss() } }
+        .onDisappear { model.dismiss() }
     }
 }

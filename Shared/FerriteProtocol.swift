@@ -19,12 +19,12 @@ enum FerriteError: Error, LocalizedError, Equatable {
         case .malformed: "The radio returned an incomplete or invalid Ferrite record."
         case .identity: "The radio has not reported a valid hardware identity. Wait for startup, then reconnect."
         case .inventory: "The saved radio inventory is unavailable or full. Existing records have been preserved."
-        case .timeout: "No Ferrite reply arrived. Check cable contact, close other clients, and select Auto/Link instead of KISS or Terminal on this connection."
+        case .timeout: "No Ferrite reply arrived. Check cable contact and close other clients. For USB Connect & Read, turn KISS off and explicitly select Cable Port → Link (0 9 2 3), rather than Auto. KISS must not own the connection used for Link."
         case .disconnected: "The radio connection closed. Connect again to read its current state."
         case .transport: "The connection could not be opened or completed. Check the cable, Bluetooth access and other radio clients."
         case .authentication: "The Bluetooth PIN was refused. Check it on the radio before trying again."
         case .locked: "The radio is temporarily refusing PIN attempts. Wait before trying again."
-        case .refused: "The radio refused this read-only request in its current mode."
+        case .refused: "The radio refused this request in its current mode."
         case .busy: "The radio is busy. Stop the other operation before reconnecting."
         }
     }
@@ -32,8 +32,47 @@ enum FerriteError: Error, LocalizedError, Equatable {
 
 enum FerriteReadRequest: UInt8, Sendable {
     case hello = 0x01, info = 0x02, authenticate = 0x04, slot = 0x16, state = 0x34
+    case aprsRead = 0x10, aprsWrite = 0x11, aprsCommand = 0x31
+    case cableBaud = 0x20, cableAudio = 0x56
+    case squelchKey = 0x30, squelchUI = 0x33, squelchMore = 0x32
     // SLOT reads have exactly one slot byte. A separately reviewed tuning path
-    // may use only FREQ | MODE | VFO, never KEY/CMD/WRITE/BEACON/packet sends.
+    // may use only FREQ | MODE | VFO. Dedicated APRS setup has its own constrained
+    // record/command entry points. Squelch has a private Menu/Back/bounded-knob
+    // route guarded by UI readback; no PTT, BEACON or arbitrary terminal path.
+}
+
+/// Standard user-firmware AUDIO_DATA, never the bench-only raw stream. Source
+/// metadata dates an audio block; it does not establish its RF frequency.
+struct FerriteAudioBlock: Sendable {
+    static let sampleRate = 12_000
+    static let samplesPerBlock = 192
+    let sequence: UInt16
+    let slot: Int?
+    let flags: UInt8
+    let samples: [Float]
+    var quiet: Bool { samples.isEmpty }
+    var sourceKey: String { "\(slot ?? -1):\(flags & 6)" }
+    var sourceLabel: String {
+        if flags & 4 != 0 { return "HF receiver" }
+        guard let slot else { return "No audio source" }
+        return "Band \(["A","B","C"][slot])\(flags & 2 != 0 ? " · Broadcast" : "")"
+    }
+    init(_ payload: [UInt8]) throws {
+        guard payload.count == 4 || payload.count == 196 else { throw FerriteError.malformed }
+        let slot = payload[2], flags = payload[3]
+        guard slot < 3 || slot == 255, flags & ~7 == 0, flags & 6 != 6,
+              flags & 4 == 0 || slot == 255,
+              flags & 2 == 0 || slot < 3,
+              payload.count == 4 || (flags & 1 != 0 && (slot < 3 || flags & 4 != 0)) else { throw FerriteError.malformed }
+        sequence = UInt16(payload[0]) | UInt16(payload[1]) << 8
+        self.slot = slot == 255 ? nil : Int(slot); self.flags = flags
+        samples = payload.dropFirst(4).map { Float(Self.decode($0)) / 32768 }
+    }
+    static func decode(_ code: UInt8) -> Int16 {
+        let u = ~code
+        let t = ((Int(u & 15) << 3) + 0x84) << Int((u >> 4) & 7)
+        return Int16(u & 0x80 != 0 ? 0x84 - t : t - 0x84)
+    }
 }
 
 struct FerriteFrame: Equatable, Sendable {
@@ -129,6 +168,7 @@ struct FerriteHello: Equatable, Sendable {
     let firmware: String
     let authorised: Bool
     let supportsCableAudio: Bool
+    let supportsLineCommands: Bool
     init(_ bytes: [UInt8]) throws {
         var r = FerriteReader(bytes: bytes)
         guard try r.byte() == 1, try r.byte() == 240 else { throw FerriteError.incompatible }
@@ -137,7 +177,9 @@ struct FerriteHello: Equatable, Sendable {
         authorised = auth == 1
         firmware = try r.text()
         _ = try r.byte() // build flags, not the git commit
-        supportsCableAudio = try r.byte() & 2 != 0
+        let capabilities = try r.byte()
+        supportsCableAudio = capabilities & 2 != 0
+        supportsLineCommands = capabilities & 4 != 0
         _ = try r.take(6) // data layouts and lists generation
         guard firmware.hasPrefix("v"), firmware.count <= 32 else { throw FerriteError.incompatible }
     }
@@ -146,20 +188,21 @@ struct FerriteHello: Equatable, Sendable {
 struct FerriteIdentity: Equatable, Sendable {
     let firmware: String
     let uid: [UInt8]
+    let callsign: String
     var hardwareIdentity: String? {
         guard uid.count == 12, uid.contains(where: { $0 != 0 }), uid.contains(where: { $0 != 255 }) else { return nil }
         return uid.map { String(format: "%02x", $0) }.joined()
     }
-    init(firmware: String, uid: [UInt8]) { self.firmware = firmware; self.uid = uid }
+    init(firmware: String, uid: [UInt8]) { self.firmware = firmware; self.uid = uid; callsign = "" }
     init(_ bytes: [UInt8]) throws {
         var r = FerriteReader(bytes: bytes)
         firmware = try r.text()
         _ = try r.take(8)
-        _ = try r.text() // callsign is intentionally not retained in this reader
+        callsign = try r.text() // APRS setup only; never included in diagnostics/logs
         _ = try r.byte()
         uid = try r.take(12)
         _ = try r.take(2)
-        guard firmware.count <= 32, hardwareIdentity != nil else { throw FerriteError.identity }
+        guard firmware.count <= 32, callsign.utf8.count <= 16, hardwareIdentity != nil else { throw FerriteError.identity }
     }
 }
 

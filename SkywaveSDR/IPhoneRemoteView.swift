@@ -24,8 +24,23 @@ struct IPhoneRemoteView: View {
             }
             Section("Connected phones") {
                 if remote.connectedPhones.isEmpty { Text("No phones connected").foregroundStyle(.secondary) }
-                ForEach(Array(remote.connectedPhones.enumerated()), id: \.offset) { _, name in
-                    Label(name, systemImage: "iphone")
+                ForEach(remote.connectedPhones) { phone in
+                    HStack {
+                        Label(phone.name, systemImage: "iphone")
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 3) {
+                            Label(phone.throughputLabel, systemImage: "arrow.up")
+                                .monospacedDigit()
+                            Text("To iPhone").font(.caption).foregroundStyle(.secondary)
+                        }
+                        .fixedSize()
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("To \(phone.name): \(phone.throughputLabel)")
+                    }
+                }
+                if !remote.connectedPhones.isEmpty {
+                    Text("Recent outbound app data, averaged over about 2 seconds. Includes audio, spectrum and other messages; excludes network overhead and retransmissions.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
             Section {

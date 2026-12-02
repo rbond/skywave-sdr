@@ -12,8 +12,11 @@ enum GPSSignalIQFormat: String, CaseIterable, Identifiable {
 
 enum GNSSLiveSource: String, CaseIterable, Identifiable {
     case sdr = "SDR receiver", kenwood = "Kenwood USB GPS", kenwoodBluetooth = "Kenwood Bluetooth GPS"
+    case radtel = "Radtel USB GPS", radtelBluetooth = "Radtel Bluetooth GPS"
     var id: Self { self }
-    var isKenwood: Bool { self != .sdr }
+    var isKenwood: Bool { self == .kenwood || self == .kenwoodBluetooth }
+    var isRadtel: Bool { self == .radtel || self == .radtelBluetooth }
+    var isRadio: Bool { isKenwood || isRadtel }
 }
 
 enum GPSSignalPocketSDR {
@@ -107,6 +110,8 @@ final class GPSSignalReceiver: ObservableObject {
         case live = "RTL-SDR · Live", sdrplay = "SDRplay · Live", iq = "I/Q recording",
              nmea = "Imported NMEA", example = "Example data", kenwood = "Kenwood USB GPS · Live",
              kenwoodBluetooth = "Kenwood Bluetooth GPS · Live"
+        case radtel = "Radtel USB GPS · Live", radtelBluetooth = "Radtel Bluetooth GPS · Live"
+        var isRadtel: Bool { self == .radtel || self == .radtelBluetooth }
     }
 
     @Published private(set) var busy = false
@@ -138,11 +143,26 @@ final class GPSSignalReceiver: ObservableObject {
     private var externalAntenna: ReceiverAntenna?
     private var externalBiasT = false
     let bluetoothGPS: KenwoodBluetoothGPS
+    let radtelGPS: RadtelGPS
     private var bluetoothObserver: AnyCancellable?
+    private var radtelObserver: AnyCancellable?
 
-    init(bluetoothGPS: KenwoodBluetoothGPS? = nil) {
+    init(bluetoothGPS: KenwoodBluetoothGPS? = nil, radtelGPS: RadtelGPS? = nil) {
         self.bluetoothGPS = bluetoothGPS ?? KenwoodBluetoothGPS()
+        self.radtelGPS = radtelGPS ?? RadtelGPS()
         bluetoothObserver = self.bluetoothGPS.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        radtelObserver = self.radtelGPS.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        self.radtelGPS.onUpdate = { [weak self] in
+            guard let self, self.source?.isRadtel == true else { return }
+            self.busy = self.radtelGPS.active
+            self.status = self.radtelGPS.status; self.problem = self.radtelGPS.failed
+            self.diagnosticFixAt = self.radtelGPS.fix?.timestamp
+            self.fix = self.radtelGPS.fix.map {
+                .init(latitude: $0.latitude, longitude: $0.longitude, altitude: nil, hdop: nil, satellitesUsed: 0, utc: "")
+            }
+            self.utcClock = nil; self.satellites = []
+            if !self.busy { self.stopping = false }
+        }
         self.bluetoothGPS.onUpdate = { [weak self] lines, fix in
             guard let self, self.source == .kenwoodBluetooth else { return }
             self.updateKenwood(lines: lines, fix: fix)
@@ -160,6 +180,12 @@ final class GPSSignalReceiver: ObservableObject {
         guard !busy else { return }
         reset(source: .kenwoodBluetooth, constellation: .gps)
         bluetoothGPS.start(id)
+    }
+
+    func startRadtel(_ endpoint: RadioEndpoint) {
+        guard !busy else { return }
+        reset(source: endpoint.kind == .bluetoothLE ? .radtelBluetooth : .radtel, constellation: .gps)
+        radtelGPS.start(endpoint)
     }
 
     func setSDRplayGain(_ gain: ReceiverGainSettings) {
@@ -456,6 +482,7 @@ final class GPSSignalReceiver: ObservableObject {
     func stop() {
         guard busy, !stopping else { return }
         stopping = true
+        if source?.isRadtel == true { radtelGPS.stop(); return }
         if source == .kenwoodBluetooth { bluetoothGPS.stop(); return }
         if source == .kenwood {
             KenwoodUseMonitor.shared.update(kenwoodRun, phase: .stopping)

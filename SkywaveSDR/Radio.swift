@@ -75,6 +75,8 @@ struct RadioSnapshot: Sendable {
     var rtlTunerGains: [Int] = []
     var receiverGain: ReceiverGainSettings?
     var receiverAntenna: ReceiverAntenna?
+    var filterError: String?
+    var tunerBandwidthSupported = false
     var gainError: String?
     var rfOverload = false
 }
@@ -100,6 +102,7 @@ protocol ScanRadio: RadioSource {
     func transmissionCapture(epoch: Int) -> TransmissionCapture?
     func setPersonalSquelch(_ threshold: Float)
     func setDeskControls(gain: ReceiverGainSettings, bandwidths: [String: Int])
+    func setSignalControls(_ settings: ReceiverSignalSettings)
     func suspendDeskControls(_ suspended: Bool)
     func setServiceGain(_ gain: ReceiverGainSettings?)
     func scanTune(_ frequency: UInt32, mode: ReceiverMode) -> Int
@@ -124,6 +127,7 @@ extension ScanRadio { func setCBSquelch(_ threshold: Float) {}
     func transmissionCapture(epoch: Int) -> TransmissionCapture? { nil }
     func setPersonalSquelch(_ threshold: Float) {}
     func setDeskControls(gain: ReceiverGainSettings, bandwidths: [String: Int]) {}
+    func setSignalControls(_ settings: ReceiverSignalSettings) {}
     func suspendDeskControls(_ suspended: Bool) {}
     func setServiceGain(_ gain: ReceiverGainSettings?) {}
 }
@@ -143,6 +147,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
     private var activeTransmissionCapture: (epoch: Int, buffer: TransmissionCapture)?
     private var deskGain = ReceiverGainSettings()
     private var deskBandwidths: [String: Int] = [:]
+    private var signalSettings = ReceiverSignalSettings()
     private var deskControlsSuspended = false
     private var serviceGain: ReceiverGainSettings?
     private var externalLeases: [UInt32: UUID] = [:]
@@ -177,6 +182,11 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
             deskGain = gain
             deskBandwidths = bandwidths
         }
+    }
+
+    func setSignalControls(_ settings: ReceiverSignalSettings) {
+        guard settings.valid else { return }
+        lock.withLock { signalSettings = settings }
     }
 
     func suspendDeskControls(_ suspended: Bool) {
@@ -312,6 +322,8 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
         state.streamFailure = nil
         state.spectrum = []; state.activitySpectrum = []
         state.gainError = nil
+        state.filterError = nil
+        state.tunerBandwidthSupported = false
         state.receiverGain = nil
         state.rfOverload = false
         activeDeviceID = device
@@ -323,7 +335,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
             do {
                 let connection = try backend.open(device: device, antenna: selectedAntenna)
                 let tunerGains = connection.rtlTunerGains
-                update { $0.deskGainDevice = device; $0.rtlTunerGains = tunerGains; $0.receiverAntenna = device >= SDRplayReceiver.firstDeviceID ? selectedAntenna : nil }
+                update { $0.deskGainDevice = device; $0.rtlTunerGains = tunerGains; $0.tunerBandwidthSupported = connection.tunerBandwidthSupported; $0.receiverAntenna = device >= SDRplayReceiver.firstDeviceID ? selectedAntenna : nil }
                 SkywaveLog.event(.receiver, "\(family) device opened.")
                 lock.lock(); activeConnection = connection; lock.unlock()
                 defer {
@@ -371,6 +383,8 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                         lock.unlock()
                         playback?.stop()
                     }
+                    let audioFilters = ListeningAudioFilters()
+                    var appliedAudioFilters: ListeningFilterSettings?
                     var decoder = FMDemodulator(mode:currentMode,frequency:tuned)
                     var aircraft = isAircraft ? AircraftSignalDecoder() : nil
                     var ais = isAIS ? AISSignalDecoder() : nil
@@ -390,6 +404,22 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                     var appliedGain = ReceiverGainSettings()
                     var appliedBandwidth: Int?
                     var gainAfterRead: ReceiverGainSettings?
+                    var hardwareAfterRead: ReceiverHardwareFilters?
+                    var appliedHardware: ReceiverHardwareFilters?
+                    func requestedFilters() -> ReceiverSignalSettings {
+                        let enabled = !deskControlsSuspended && !scanMuted && !measuringRF && audioTapForEpoch == nil
+                        return enabled ? signalSettings.effective(mode: currentMode, frequency: tuned, antenna: selectedAntenna,
+                            sdrplay: device >= SDRplayReceiver.firstDeviceID) : ReceiverSignalSettings()
+                    }
+                    func applyHardware(_ filters: ReceiverHardwareFilters) {
+                        appliedHardware = filters
+                        do {
+                            try connection.applyHardwareFilters(filters)
+                            update { $0.filterError = nil }
+                        } catch {
+                            update { $0.filterError = error.localizedDescription }
+                        }
+                    }
                     func applyGain(_ gain: ReceiverGainSettings) {
                         appliedGain = gain
                         do {
@@ -418,6 +448,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                         let gain = lock.withLock { requestedGain }
                         if gain != appliedGain { applyGain(gain) }
                     }
+                    applyHardware(lock.withLock { requestedFilters().hardware })
                     let receive: (UnsafeMutablePointer<UInt8>, Int) -> Bool = { [self] pointer, length in
                         lock.lock()
                         let shouldCancel = stopping || requestedFrequency != tuned || requestedMode != currentMode || requestedEpoch != epoch
@@ -431,6 +462,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                         let remoteTap = scanMuted || measuringRF ? nil : remoteAudioTap
                         let gain = requestedGain
                         let bandwidth = deskControlsSuspended ? nil : deskBandwidths[currentMode.rawValue]
+                        let filters = requestedFilters()
                         lock.unlock()
                         if shouldCancel { return false }
                         guard length >= 2048, length % (signedAircraftIQ ? 4 : 2) == 0 else { return true }
@@ -440,6 +472,19 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                                 return false
                             }
                             applyGain(gain)
+                        }
+                        if filters.hardware != appliedHardware {
+                            if !connection.gainUpdatesDuringRead {
+                                hardwareAfterRead = filters.hardware
+                                return false
+                            }
+                            applyHardware(filters.hardware)
+                        }
+                        if filters.audio != appliedAudioFilters {
+                            appliedAudioFilters = filters.audio
+                            decoder.setListeningFilters(filters.audio)
+                            audioFilters.configure(filters.audio, voice: currentMode.supportsVoiceCleanup)
+                            if let error = audioFilters.error { update { $0.filterError = error } }
                         }
                         if bandwidth != appliedBandwidth {
                             appliedBandwidth = bandwidth
@@ -501,6 +546,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                                 carrierMargin=currentMode.isPersonalFM ? VoiceSignalMeter.margin(detailed) : AMScanSignal.margin(detailed)
                                 audio=squelch.process(audio,margin:carrierMargin,threshold:threshold)
                             }
+                            if currentMode.supportsListeningFilters { audio = audioFilters.process(audio) }
                             playback?.write(audio,volume:currentVolume)
                             remoteTap?(audio, Int(currentMode.audioRate))
                         }
@@ -543,11 +589,13 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                     var result: Result<Void, Error>
                     repeat {
                         gainAfterRead = nil
+                        hardwareAfterRead = nil
                         result = Result { try connection.read(receive) }
-                        if let gain = gainAfterRead, case .success = result,
+                        if (gainAfterRead != nil || hardwareAfterRead != nil), case .success = result,
                            lock.withLock({ !stopping && requestedEpoch == epoch &&
                                requestedFrequency == tuned && requestedMode == currentMode }) {
-                            applyGain(gain)
+                            if let gain = gainAfterRead { applyGain(gain) }
+                            if let filters = hardwareAfterRead { applyHardware(filters) }
                         } else {
                             break
                         }

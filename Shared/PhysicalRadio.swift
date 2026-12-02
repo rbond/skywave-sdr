@@ -30,6 +30,18 @@ struct PhysicalRadio: Identifiable, Codable, Equatable, Sendable {
     var evidence: RadioIdentityEvidence? = nil
     var identityAliases: [String]? = nil
 
+    /// The first Ferrite inventory schema stored the reported MCU ID and its
+    /// matching endpoint key, but omitted `evidence`. Preserve that historical
+    /// proof when loading those records; names or adapter IDs cannot qualify.
+    var hasFerriteHardwareIdentity: Bool {
+        guard driver == PhysicalRadioDriver.ferrite.rawValue,
+              evidence == nil || evidence == .reportedHardware else { return false }
+        let bytes = Array(hardwareIdentity.utf8)
+        return bytes.count == 24 && bytes.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+            && bytes.contains { $0 != 48 } && bytes.contains { $0 != 102 }
+            && endpoints.contains { $0.identityKey == hardwareIdentity }
+    }
+
     var resolvedKenwood: Bool {
         driver == PhysicalRadioDriver.kenwood.rawValue && evidence == .explicitAssociation &&
         endpoints.contains { $0.kind == .usbSerial } && endpoints.contains { [.bluetoothClassic, .bbLink].contains($0.kind) }
@@ -67,6 +79,9 @@ struct PhysicalRadioInventory: Codable, Equatable, Sendable {
             if let e = radios[i].endpoints.firstIndex(where: { $0.id == endpoint.id }) { radios[i].endpoints[e] = endpoint }
             else { radios[i].endpoints.append(endpoint) }
             if !firmware.isEmpty { radios[i].firmware = firmware }
+            // A new verified INFO read upgrades old Ferrite metadata without
+            // replacing the stable radio UUID or any endpoint preferences.
+            if driver == .ferrite, evidence == .reportedHardware { radios[i].evidence = .reportedHardware }
             return radios[i].id
         }
         let radio = PhysicalRadio(id: UUID(), driver: driver.rawValue, hardwareIdentity: identity,

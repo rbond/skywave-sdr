@@ -86,7 +86,13 @@ struct ReceiverSetupView: View {
                     .foregroundStyle(.secondary)
                 if source == .radtel {
                     receiverPicker
-                    FerriteRadioPanel(hub: ferrite, refreshUSB: { FerriteMacDiscovery.refresh() })
+                    FerriteRadioPanel(hub: ferrite, refreshUSB: { FerriteMacDiscovery.refresh() }, openAPRS: { radioID in
+                        UserDefaults.standard.set(radioID.uuidString, forKey: "radtelAPRSRadioID")
+                        openWindow(id: "radtel-aprs")
+                    })
+                    Button("Open GNSS Lab", systemImage: "location.circle") { openWindow(id: "gps-lab") }
+                    Text("GNSS Lab can read native Radtel GPS through an already-open USB or Bluetooth Link. The other transport may keep receiving KISS APRS.")
+                        .font(.caption).foregroundStyle(.secondary)
                 } else {
                     hardware
                     if usesKenwood { kenwoodFeatures } else { findStation }

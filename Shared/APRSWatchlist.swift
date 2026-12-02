@@ -13,6 +13,7 @@ struct APRSWatchAlert: Identifiable, Equatable, Sendable {
         case .bluetooth: "Bluetooth APRS"
         case .usb: "USB APRS"
         case .sdr: "SDR APRS"
+        case .radtel: "Radtel APRS"
         }
     }
     var summary: String { "\(returning ? "Heard again after quiet" : "First heard since alerts started") · \(sourceLabel)" }
@@ -43,6 +44,7 @@ struct APRSWatchlistArchive: Codable {
     @Published private(set) var lastHeard: [String: Date] = [:]
     var writable: Bool { loadIssue == nil }
     private let preferences: UserDefaults
+    private let preferenceKey: String
     private let now: () -> Date
     private let notify: (APRSWatchAlert) -> Void
     private let requestPermission: () async -> Bool
@@ -53,10 +55,12 @@ struct APRSWatchlistArchive: Codable {
 
     init(preferences: UserDefaults = .standard, now: @escaping () -> Date = Date.init,
          notify: @escaping (APRSWatchAlert) -> Void = { APRSWatchNotifications.post($0) },
-         requestPermission: @escaping () async -> Bool = { await APRSMessageNotifications.requestPermission() }) {
+         requestPermission: @escaping () async -> Bool = { await APRSMessageNotifications.requestPermission() },
+         preferenceKey: String = APRSWatchlist.storageKey) {
         self.preferences = preferences; self.now = now; self.notify = notify; self.requestPermission = requestPermission
-        guard preferences.object(forKey: Self.storageKey) != nil else { return }
-        if let data = preferences.data(forKey: Self.storageKey), data.count <= 16_384,
+        self.preferenceKey = preferenceKey
+        guard preferences.object(forKey: preferenceKey) != nil else { return }
+        if let data = preferences.data(forKey: preferenceKey), data.count <= 16_384,
            let saved = try? JSONDecoder().decode(APRSWatchlistArchive.self, from: data), saved.valid {
             settings = saved
         } else {
@@ -117,7 +121,7 @@ struct APRSWatchlistArchive: Codable {
         guard updated.valid else { throw APRSOperationError.invalid("Use up to 100 unique station callsigns and a supported quiet interval.") }
         let data = try JSONEncoder().encode(updated)
         guard data.count <= 16_384 else { throw APRSOperationError.invalid("The watchlist is too large.") }
-        preferences.set(data, forKey: Self.storageKey); settings = updated; loadIssue = nil
+        preferences.set(data, forKey: preferenceKey); settings = updated; loadIssue = nil
     }
 
     /// Call only at a live, accepted receive boundary, never for saved history,
@@ -152,8 +156,10 @@ enum APRSWatchNotifications {
         content.userInfo = ["aprsSource": alert.callsign, "aprsOrigin": alert.origin.rawValue]
         return content
     }
-    static func post(_ alert: APRSWatchAlert) {
-        let request = UNNotificationRequest(identifier: "aprs-watch-\(alert.id)", content: content(alert), trigger: nil)
+    static func post(_ alert: APRSWatchAlert, radioID: UUID? = nil) {
+        let message = content(alert)
+        if let radioID { message.userInfo["aprsRadioID"] = radioID.uuidString }
+        let request = UNNotificationRequest(identifier: "aprs-watch-\(alert.id)", content: message, trigger: nil)
         UNUserNotificationCenter.current().add(request) { _ in }
     }
 }

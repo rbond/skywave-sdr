@@ -1,6 +1,28 @@
 import Combine
 import Foundation
 
+/// Cancellation and freshness are checked synchronously at the final worker
+/// boundary, including after dequeue but before any serial bytes are written.
+private final class SerialPacketWriteGrant: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    private var started = false
+    let deadline: ContinuousClock.Instant
+    let position: APRSPositionFix?
+    let maximumAge: TimeInterval
+    init(deadline: ContinuousClock.Instant, position: APRSPositionFix?, maximumAge: TimeInterval) {
+        self.deadline = deadline; self.position = position; self.maximumAge = maximumAge
+    }
+    func cancel() { lock.withLock { if !started { cancelled = true } } }
+    func begin() -> Bool {
+        lock.withLock {
+            guard !cancelled, !started, ContinuousClock.now < deadline,
+                  position?.problem(at: .now, maximumAge: maximumAge, movement: maximumAge <= 30) == nil else { return false }
+            started = true; return true
+        }
+    }
+}
+
 /// Historical radio read-back, never a live frequency inferred from APRS packets.
 struct APRSRadioFrequency: Equatable, Sendable {
     let hertz: UInt32
@@ -55,6 +77,18 @@ final class APRSSerialInput: ObservableObject {
             try await self.sendAX25(frame)
         }
     }
+    func positionBeaconSender() -> APRSPositionPacketSender? {
+        guard canTransmit else { return nil }
+        let token = transmissionSession
+        return { [weak self] packet, position, maximumAge in
+            guard let self, self.canTransmit, self.transmissionSession == token,
+                  (1...120).contains(maximumAge), position.source != .manual,
+                  position.problem(at: .now, maximumAge: maximumAge, movement: maximumAge <= 30) == nil else {
+                throw APRSOperationError.invalid("The position, connection or transmit permission changed.")
+            }
+            try await self.sendAX25(packet.ax25, position: position, maximumAge: maximumAge)
+        }
+    }
     private var task: Task<Void, Never>?
     private var run: UUID?
     private let discover: @Sendable () -> [SerialPacketPort]
@@ -68,6 +102,7 @@ final class APRSSerialInput: ObservableObject {
         let frame: [UInt8]
         let completion: CheckedContinuation<Void, Error>
         let deadline: ContinuousClock.Instant
+        let grant: SerialPacketWriteGrant
     }
     private var outgoing: [Transmission] = []
     private var onDisconnect: (@MainActor () -> Void)?
@@ -120,7 +155,7 @@ final class APRSSerialInput: ObservableObject {
     func start(portID: String, source: APRSInputSource, baud: Int, allowTransmit: Bool = false,
                onDisconnect: @escaping @MainActor () -> Void = {},
                onPacket: @escaping @MainActor (APRSPacket) -> Void) {
-        guard !isRunning, source != .sdr, source != .kenwoodBluetooth else { return }
+        guard !isRunning, source != .sdr, source != .kenwoodBluetooth, source != .radtel else { return }
         guard !KenwoodUseMonitor.shared.isShuttingDown else {
             status = "Skywave is quitting; wait for radio restoration to finish."
             return
@@ -169,6 +204,10 @@ final class APRSSerialInput: ObservableObject {
                     var parser = APRSPacketInput(source: source)
                     while !Task.isCancelled {
                         if let request = await self?.nextTransmission(token: token) {
+                            guard request.grant.begin() else {
+                                request.completion.resume(throwing: APRSOperationError.invalid("Queued packet cancelled or its position expired before submission."))
+                                continue
+                            }
                             do {
                                 try Task.checkCancellation()
                                 try connection.write(request.frame)
@@ -295,20 +334,28 @@ final class APRSSerialInput: ObservableObject {
     }
 
     /// Encodes only a KISS data frame; this API cannot send TNC configuration commands.
-    func sendAX25(_ frame: [UInt8]) async throws {
+    func sendAX25(_ frame: [UInt8], position: APRSPositionFix? = nil, maximumAge: TimeInterval = 120) async throws {
         guard canTransmit else { throw APRSOperationError.invalid("Connect KISS TNC with Enable KISS transmit selected first.") }
         guard frame.count <= 512, APRSPacket(ax25: frame, time: .now) != nil else {
             throw APRSOperationError.invalid("Invalid APRS AX.25 frame.")
         }
         guard outgoing.count < 16 else { throw APRSOperationError.invalid("The TNC transmit queue is full. Try again shortly.") }
         let id = UUID()
+        var deadline = ContinuousClock.now.advanced(by: transmissionLifetime)
+        if let position {
+            if let problem = position.problem(at: .now, maximumAge: maximumAge, movement: maximumAge <= 30) { throw APRSOperationError.invalid(problem) }
+            let remaining = max(0,maximumAge-Date.now.timeIntervalSince(position.timestamp))
+            deadline = min(deadline, ContinuousClock.now.advanced(by: .seconds(min(10,remaining))))
+        }
+        let grant = SerialPacketWriteGrant(deadline: deadline, position: position, maximumAge: maximumAge)
         try await withTaskCancellationHandler {
             try Task.checkCancellation()
             try await withCheckedThrowingContinuation { completion in
                 outgoing.append(Transmission(id: id, frame: KISSFrame.data(frame), completion: completion,
-                                             deadline: ContinuousClock.now.advanced(by: transmissionLifetime)))
+                                             deadline: grant.deadline, grant: grant))
             }
         } onCancel: {
+            grant.cancel()
             Task { @MainActor [weak self] in self?.cancelTransmission(id) }
         }
     }
@@ -331,13 +378,13 @@ final class APRSSerialInput: ObservableObject {
 
     private func cancelTransmission(_ id: UUID) {
         if let index = outgoing.firstIndex(where: { $0.id == id }) {
-            outgoing.remove(at: index).completion.resume(throwing: CancellationError())
+            let request = outgoing.remove(at: index); request.grant.cancel(); request.completion.resume(throwing: CancellationError())
         }
     }
 
     private func failOutgoing() {
         let requests = outgoing
         outgoing.removeAll()
-        for request in requests { request.completion.resume(throwing: APRSOperationError.invalid("The USB connection closed before the packet was handed to the TNC.")) }
+        for request in requests { request.grant.cancel(); request.completion.resume(throwing: APRSOperationError.invalid("The USB connection closed before the packet was handed to the TNC.")) }
     }
 }

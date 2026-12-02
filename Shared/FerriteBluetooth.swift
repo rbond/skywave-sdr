@@ -60,19 +60,26 @@ import Foundation
     private static var retiring: [UUID: FerriteBLETransport] = [:]
     var onEvent: ((RadioByteEvent) -> Void)?
     private let identifier: UUID?
+    private let waitsForConfirmedClose: Bool
+    private let maximumWriteBytes: Int
     private var central: CBCentralManager?
     private var peripheral: CBPeripheral?
     private var characteristic: CBCharacteristic?
     private var closing = false
+    private var closed = false
     private var opening = false
     private var opened = false
     private var closeCallbacks: [() -> Void] = []
     private var writer: Task<Void, Never>?
     private var closeDeadline: Task<Void, Never>?
     private var writeCompletion: ((Bool) -> Void)?
-    init(identifier: String) { self.identifier = UUID(uuidString: identifier) }
+    init(identifier: String, waitsForConfirmedClose: Bool = false, maximumWriteBytes: Int = FerriteWire.maxWire + 1) {
+        self.identifier = UUID(uuidString: identifier)
+        self.waitsForConfirmedClose = waitsForConfirmedClose
+        self.maximumWriteBytes = min(4_100, max(1, maximumWriteBytes))
+    }
     func connect() {
-        guard central == nil, let identifier, Self.retiring[identifier] == nil else { onEvent?(.closed); return }
+        guard !closing, !closed, central == nil, let identifier, Self.retiring[identifier] == nil else { signalFailure(); return }
         opening = true
         central = CBCentralManager(delegate: self, queue: .main)
     }
@@ -82,15 +89,15 @@ import Foundation
             return
         }
         guard opening else {
-            if central.state != .poweredOn { onEvent?(.closed) }
+            if central.state != .poweredOn { signalFailure() }
             return
         }
         switch central.state {
         case .unknown, .resetting: return
         case .poweredOn:
-            guard let identifier, let found = central.retrievePeripherals(withIdentifiers: [identifier]).first else { onEvent?(.closed); return }
+            guard let identifier, let found = central.retrievePeripherals(withIdentifiers: [identifier]).first else { signalFailure(); return }
             opening = false; peripheral = found; found.delegate = self; central.connect(found)
-        default: onEvent?(.closed)
+        default: signalFailure()
         }
     }
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
@@ -99,28 +106,28 @@ import Foundation
     }
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         guard self.peripheral === peripheral, !closing else { return }
-        guard error == nil, let service = peripheral.services?.first(where: { $0.uuid == FerriteBluetoothDiscovery.service }) else { onEvent?(.closed); return }
+        guard error == nil, let service = peripheral.services?.first(where: { $0.uuid == FerriteBluetoothDiscovery.service }) else { signalFailure(); return }
         peripheral.discoverCharacteristics([CBUUID(string: "FFE1")], for: service)
     }
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
         guard self.peripheral === peripheral, !closing else { return }
         guard error == nil, let ch = service.characteristics?.first(where: { $0.uuid == CBUUID(string: "FFE1") }),
-              ch.properties.contains(.notify), ch.properties.contains(.writeWithoutResponse) else { onEvent?(.closed); return }
+              ch.properties.contains(.notify), ch.properties.contains(.writeWithoutResponse) else { signalFailure(); return }
         characteristic = ch; peripheral.setNotifyValue(true, for: ch)
     }
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
         guard self.peripheral === peripheral, self.characteristic === characteristic, !closing else { return }
-        guard error == nil, characteristic.isNotifying else { onEvent?(.closed); return }
+        guard error == nil, characteristic.isNotifying else { signalFailure(); return }
         guard !opened else { return }
         opened = true; onEvent?(.opened)
     }
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard self.peripheral === peripheral, self.characteristic === characteristic, opened, !closing else { return }
-        guard error == nil, let data = characteristic.value else { onEvent?(.closed); return }
+        guard error == nil, let data = characteristic.value else { signalFailure(); return }
         onEvent?(.bytes(Array(data)))
     }
     func write(_ bytes: [UInt8], completion: @escaping (Bool) -> Void) {
-        guard opened, !closing, writer == nil, bytes.count <= FerriteWire.maxWire + 1,
+        guard opened, !closing, writer == nil, !bytes.isEmpty, bytes.count <= maximumWriteBytes,
               let peripheral, let characteristic else { completion(false); return }
         writeCompletion = completion
         writer = Task { [weak self, weak peripheral] in
@@ -139,18 +146,25 @@ import Foundation
             self.completeWrite(offset == bytes.count && !Task.isCancelled && !self.closing)
         }
     }
+    private func signalFailure() {
+        opening = false; opened = false
+        writer?.cancel(); completeWrite(false)
+        onEvent?(.closed)
+    }
     private func completeWrite(_ success: Bool) {
         let callback = writeCompletion; writeCompletion = nil; writer = nil; callback?(success)
     }
     func disconnect(completion: @escaping () -> Void) {
+        if closed { completion(); return }
         closeCallbacks.append(completion)
         if closing { return }
         closing = true; opening = false; writer?.cancel(); writer = nil; completeWrite(false)
-        guard let peripheral, let central else { finished(); return }
+        guard let peripheral, let central, central.state != .poweredOff, central.state != .unauthorized else { finished(); return }
         Self.retiring[peripheral.identifier] = self
         central.cancelPeripheralConnection(peripheral)
         // UI shutdown is bounded. Retain the retiring channel until the OS
         // confirms closure; a new connection to this UUID stays blocked meanwhile.
+        guard !waitsForConfirmedClose else { return }
         closeDeadline = Task { [weak self] in
             try? await Task.sleep(for: .seconds(5))
             guard !Task.isCancelled, let self else { return }
@@ -162,13 +176,15 @@ import Foundation
     private func ended(_ peripheral: CBPeripheral) {
         guard self.peripheral === peripheral else { return }
         let notify = !closing; finished()
-        if notify { onEvent?(.closed) }
+        if notify { signalFailure() }
     }
     private func completeCloseCallbacks() {
         let callbacks = closeCallbacks; closeCallbacks.removeAll(); callbacks.forEach { $0() }
     }
     private func finished() {
-        if let identifier { Self.retiring.removeValue(forKey: identifier) }
+        if let identifier, Self.retiring[identifier] === self { Self.retiring.removeValue(forKey: identifier) }
+        closed = true; closing = true; opening = false; opened = false
+        writer?.cancel(); completeWrite(false)
         closeDeadline?.cancel(); closeDeadline = nil
         peripheral?.delegate = nil; peripheral = nil; characteristic = nil; opened = false
         completeCloseCallbacks()

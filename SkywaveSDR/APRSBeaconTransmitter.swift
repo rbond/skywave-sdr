@@ -4,6 +4,8 @@ import Foundation
 /// Owned by the shared APRS session; window lifecycle explicitly ends Mac schedules.
 @MainActor
 final class APRSBeaconTransmitter: ObservableObject {
+    let navigation = APRSBeaconNavigation()
+    private var navigationObservation: AnyCancellable?
     @Published private(set) var isAutomatic = false
     @Published private(set) var isSending = false
     @Published private(set) var nextBeaconAt: Date?
@@ -18,12 +20,14 @@ final class APRSBeaconTransmitter: ObservableObject {
     init(minuteDuration: Duration = .seconds(60), latenessTolerance: Duration = .seconds(30)) {
         self.minuteDuration = minuteDuration
         self.latenessTolerance = latenessTolerance
+        navigation.radioUnavailable = "Kenwood USB radio GPS is a one-time import using Use Radio GPS below; it pauses KISS and cannot supply a continuous movement source. Device location can track without interrupting KISS."
+        navigationObservation = navigation.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
     }
 
     deinit { task?.cancel() }
 
     func sendOnce(_ packet: APRSOutboundPacket, send: @escaping APRSPacketSender) {
-        guard !isAutomatic, !isSending else { return }
+        guard !isAutomatic, !isSending, !navigation.armed else { return }
         generation = UUID()
         let token = generation
         isSending = true
@@ -37,7 +41,7 @@ final class APRSBeaconTransmitter: ObservableObject {
         guard (1...1_440).contains(minutes) else {
             throw APRSOperationError.invalid("Choose an automatic beacon interval from 1 to 1440 whole minutes.")
         }
-        guard !isAutomatic, !isSending else {
+        guard !isAutomatic, !isSending, !navigation.armed, navigation.source == .manual else {
             throw APRSOperationError.invalid("Stop the current beacon operation before starting another schedule.")
         }
         generation = UUID()
@@ -65,6 +69,7 @@ final class APRSBeaconTransmitter: ObservableObject {
     }
 
     func stop(reason: String = "Automatic beaconing stopped.") {
+        navigation.stop(reason)
         guard isAutomatic || isSending || task != nil else { return }
         let automatic = isAutomatic
         generation = UUID()
@@ -72,6 +77,20 @@ final class APRSBeaconTransmitter: ObservableObject {
         isAutomatic = false; isSending = false; nextBeaconAt = nil; intervalMinutes = nil
         status = reason
         if automatic { SkywaveLog.event(.receiver, "APRS automatic beaconing stopped.") }
+    }
+
+    func reviewMovement(template: APRSBeaconTemplate, label: String = "USB KISS", connection: @escaping @MainActor () -> String?, send: @escaping APRSPacketSender,
+                        positionSend: APRSPositionPacketSender? = nil) {
+        navigation.configure(template: template, label: label, context: connection, busy: { [weak self] in
+            guard let self else { return "Beacon service unavailable." }
+            return self.isAutomatic || self.isSending ? "Another beacon operation is running." : nil
+        }, send: { [weak self] packet, fix in
+            guard let self, self.navigation.armed, self.navigation.sending,
+                  self.navigation.positionProblem(movement: true) == nil, fix.problem(at: .now, maximumAge: 30, movement: true) == nil else { throw CancellationError() }
+            try Task.checkCancellation()
+            if let positionSend { try await positionSend(packet,fix,30) }
+            else { try await send(packet.ax25) }
+        })
     }
 
     private func transmit(_ packet: APRSOutboundPacket, send: APRSPacketSender, token: UUID) async -> Bool {

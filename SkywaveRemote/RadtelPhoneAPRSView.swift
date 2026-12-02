@@ -1,0 +1,231 @@
+import MapKit
+import SwiftUI
+
+enum PhoneAPRSSource: String, CaseIterable, Identifiable {
+    case mac, bbLink, radtel
+    var id: Self { self }
+    var label: String { switch self { case .mac: "Through Mac"; case .bbLink: "B.B. Link"; case .radtel: "Radtel" } }
+}
+
+@MainActor struct RadtelPhoneRadioSetupView: View {
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading) {
+                NavigationLink { RadtelPhoneAPRSView().navigationTitle("Radtel APRS") } label: { Label("Open Radtel APRS", systemImage: "map") }.padding()
+                FerriteRadioPanel(allowsTuning: true).padding()
+            }
+        }.navigationTitle("Direct Radtel")
+    }
+}
+
+@MainActor struct RadtelPhoneAPRSView: View {
+    @ObservedObject private var hub = FerriteRadioHub.shared
+    @ObservedObject private var manager = RadtelAPRSManager.shared
+    @ObservedObject private var route = APRSMessageRoute.shared
+    @AppStorage("radtelAPRSRadioID") private var radioID = ""
+    @State private var setup = false
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Picker("Radio", selection: $radioID) {
+                    Text("Select Radtel").tag("")
+                    ForEach(hub.radios) { Text("\($0.name) · \($0.hardwareIdentity.suffix(6).uppercased())").tag($0.id.uuidString) }
+                }.disabled(!manager.activeReceivers.isEmpty)
+                Button("Setup", systemImage: "slider.horizontal.3") { setup = true }
+            }.padding(.horizontal)
+            if let id = UUID(uuidString: radioID), let receiver = manager.receiver(for: id) {
+                RadtelPhoneContent(receiver: receiver).id(id)
+            } else {
+                ContentUnavailableView("Verify the Radtel first", systemImage: "antenna.radiowaves.left.and.right",
+                    description: Text("With KISS off, use Setup → Scan Bluetooth → Connect & Read to identify this radio. Stop that Link session before selecting KISS / Bluetooth."))
+            }
+        }
+        .sheet(isPresented: $setup) {
+            NavigationStack {
+                ScrollView { FerriteRadioPanel(openAPRS: { id in radioID = id.uuidString; setup = false }).padding() }
+                    .navigationTitle("Radtel Setup")
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { setup = false } } }
+            }
+        }
+        .onAppear { selectRadio() }
+        .onChange(of: route.event) { _, _ in selectRadio() }
+    }
+    private func selectRadio() {
+        if route.origin == .radtel, let id = route.radioID, hub.radios.contains(where: { $0.id == id }) { radioID = id.uuidString }
+        else if let active = manager.activeReceivers.first { radioID = active.radioID.uuidString }
+        else if !hub.radios.contains(where: { $0.id.uuidString == radioID }) { radioID = hub.radios.first?.id.uuidString ?? "" }
+    }
+}
+
+@MainActor struct RadtelPhoneContent: View {
+    @ObservedObject var receiver: RadtelAPRS
+    @ObservedObject private var tools: APRSLocalToolsStore
+    @ObservedObject private var hub: FerriteRadioHub
+    @ObservedObject private var activity = RemoteAPRSLiveActivity.shared
+    @ObservedObject private var route = APRSMessageRoute.shared
+    @State private var endpoint = ""
+    @State private var confirmsKISS = false
+    @State private var allowBeacons = false
+    @State private var allowMessages = false
+    @State private var panel = Panel.map
+    @State private var showTools = false
+    @State private var tool = APRSDirectTool.history
+    @State private var recipient = ""
+    @State private var station: String?
+    @State private var camera: MapCameraPosition = .automatic
+    @State private var selectedStation: String?
+    @State private var reception: APRSReceptionRecord?
+    @State private var diagnostics = false
+    @State private var aprsSetup = false
+    private enum Panel: String, CaseIterable { case map = "Map", stations = "Stations", packets = "Packets", beacon = "Beacon" }
+    init(receiver: RadtelAPRS) { self.receiver = receiver; tools = receiver.tools; hub = receiver.hub }
+    private var stations: [APRSStationHistory.Station] { Array(tools.history.stations.values.sorted { $0.packet.time > $1.packet.time }.prefix(80)) }
+    var body: some View {
+        List {
+            Section("Direct Radtel · Bluetooth KISS") {
+                Text(receiver.status).foregroundStyle(receiver.phase == .attention ? Color.orange : .secondary)
+                APRSMovementStatusView(navigation: receiver.navigation)
+                if receiver.active {
+                    Button(receiver.phase == .stopping ? "Closing Bluetooth…" : "Stop Radtel APRS", role: .destructive) { receiver.stop() }.disabled(receiver.phase == .stopping)
+                    Text(receiver.accessLabel).font(.caption)
+                } else {
+                    Picker("Bluetooth radio", selection: $endpoint) {
+                        Text("Select verified Bluetooth").tag("")
+                        ForEach(receiver.packetEndpoints.filter { $0.kind == .bluetoothLE }) { Text($0.label).tag($0.id) }
+                    }
+                    if hub.sessions[endpoint]?.active == true {
+                        Text("Bluetooth Link owns this endpoint. Stop it, then select KISS / Bluetooth on the handheld.").font(.caption)
+                        Button("Stop Bluetooth State Session") { hub.stop(endpoint); confirmsKISS = false }
+                    }
+                    Toggle("This is my selected radio with KISS / Bluetooth enabled", isOn: $confirmsKISS)
+                    Toggle("Enable reviewed beacons for this connection", isOn: $allowBeacons).disabled(receiver.beaconRecoveryRequired)
+                    Toggle("Enable messages for this connection", isOn: $allowMessages).disabled(receiver.beaconRecoveryRequired)
+                    Button("Start Bluetooth KISS") {
+                        UserDefaults.standard.set(PhoneAPRSSource.radtel.rawValue, forKey: "remoteAPRSSource")
+                        receiver.start(endpointID: endpoint, confirmsCableAndKISS: confirmsKISS, allowBeaconTransmit: allowBeacons, allowMessageTransmit: allowMessages)
+                    }.disabled(endpoint.isEmpty || !confirmsKISS || receiver.startBlocker(endpointID: endpoint) != nil)
+                    if !endpoint.isEmpty, let blocker = receiver.startBlocker(endpointID: endpoint) { Text(blocker).font(.caption).foregroundStyle(.orange) }
+                }
+                Text("\(receiver.packetCount) packets this connection · \(tools.history.stations.count) saved stations").font(.caption)
+                Text("No Mac or B.B. Link required. Reception can continue while locked or using another app. Sending and automatic ACKs require the foreground; transmit access resets in the background. KISS cannot verify current radio settings.").font(.caption).foregroundStyle(.secondary)
+                Toggle("Show APRS Live Activity", isOn: $activity.enabled)
+                if let notice = activity.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
+                Button("APRS Tools · History, Messages & Health", systemImage: "tray.full") { tool = .history; station = nil; showTools = true }
+                Button("Messages & Contacts", systemImage: "text.bubble") { tool = .messages; station = nil; showTools = true }
+                Button("Reviewed APRS Setup & Handoff", systemImage: "slider.horizontal.3") { aprsSetup = true }
+                Button("Diagnostics & Support", systemImage: "stethoscope") { diagnostics = true }
+                DisclosureGroup("Radio setup") { Text(RadtelAPRS.bluetoothSetupGuide).font(.caption) }
+            }
+            Section {
+                Picker("APRS view", selection: $panel) { ForEach(Panel.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden()
+                if !receiver.connected { Text("Saved history · reception is not active.").font(.caption).foregroundStyle(.secondary) }
+            }
+            switch panel {
+            case .map:
+                Section {
+                    Map(position: $camera, selection: $selectedStation) {
+                        ForEach(stations.filter { $0.position != nil }) { station in
+                            if let position = station.position {
+                                Marker(station.id, coordinate: .init(latitude: position.latitude, longitude: position.longitude)).tint(.cyan).tag(station.id)
+                                if station.trail.count > 1 { MapPolyline(coordinates: station.trail.map { .init(latitude: $0.position.latitude, longitude: $0.position.longitude) }).stroke(.cyan.opacity(0.7), lineWidth: 2) }
+                            }
+                        }
+                    }.frame(height: 310).mapControls { MapCompass(); MapScaleView() }
+                    Button("Fit Stations") { camera = .automatic }
+                }
+            case .stations:
+                Section("Heard stations") {
+                    ForEach(stations) { station in
+                        Button { self.station = station.id; tool = .stations; showTools = true } label: {
+                            VStack(alignment: .leading) { Text(station.id).bold(); Text(station.packet.body).font(.caption).lineLimit(2).foregroundStyle(.secondary) }
+                        }
+                    }
+                }
+            case .packets:
+                Section("Recent packets") {
+                    ForEach(tools.history.recent.prefix(60)) { packet in
+                        Button { reception = .init(packet: packet, recent: tools.history.recent) } label: {
+                            VStack(alignment: .leading) { Text(packet.source).bold(); Text(packet.body).font(.caption.monospaced()).foregroundStyle(.secondary) }
+                        }
+                    }
+                }
+            case .beacon: RadtelPhoneBeaconFields(receiver: receiver)
+            }
+        }.listStyle(.inset)
+        .onAppear { endpoint = receiver.endpointID ?? receiver.packetEndpoints.first { $0.kind == .bluetoothLE }?.id ?? ""; openRoute() }
+        .onChange(of: endpoint) { _, _ in confirmsKISS = false; allowBeacons = false; allowMessages = false }
+        .onChange(of: receiver.active) { _, active in if !active { confirmsKISS = false; allowBeacons = false; allowMessages = false } }
+        .onChange(of: selectedStation) { _, id in if let id { station = id; tool = .stations; showTools = true } }
+        .onChange(of: route.event) { _, _ in openRoute() }
+        .onDisappear { receiver.cancelBeaconOperation() }
+        .sheet(item: $reception) { APRSReceptionInspectorView(record: $0) }
+        .sheet(isPresented: $showTools, onDismiss: { selectedStation = nil; route.clear() }) { RadtelPhoneToolsView(receiver: receiver, panel: tool, recipient: recipient, initialStation: station).id(route.event) }
+        .sheet(isPresented: $diagnostics) { RadioDiagnosticsView(targets: hub.diagnosticTargets, showsDone: true) }
+        .sheet(isPresented: $aprsSetup) { FerriteAPRSSetupView(hub: hub, radioID: receiver.radioID) }
+        .sheet(item: Binding(get: { receiver.beaconPreview }, set: { if $0 == nil { receiver.cancelBeaconReview() } })) { RadtelBeaconReviewView(receiver: receiver, preview: $0) }
+    }
+    private func openRoute() {
+        guard route.event != nil, route.origin == .radtel, route.radioID == receiver.radioID else { return }
+        tool = route.destination == .messages ? .messages : .stations
+        recipient = route.source; station = tool == .stations ? route.source : nil; showTools = true
+    }
+}
+
+@MainActor private struct RadtelPhoneBeaconFields: View {
+    @ObservedObject var receiver: RadtelAPRS
+    var body: some View {
+        Section("Reviewed position beacon") {
+            Toggle("Enable reviewed beacons", isOn: Binding(get: { receiver.beaconTransmitEnabled }, set: receiver.setBeaconAccess))
+                .disabled(!receiver.connected || !receiver.beaconWriteCapable || receiver.beaconRecoveryRequired)
+            TextField("My callsign / SSID", text: $receiver.beaconDraft.callsign).autocorrectionDisabled().textInputAutocapitalization(.characters).disabled(receiver.messageStationLocked)
+            TextField("Path · blank for direct RF", text: $receiver.beaconDraft.path).autocorrectionDisabled().textInputAutocapitalization(.characters).disabled(receiver.messageStationLocked)
+            APRSBeaconNavigationView(navigation: receiver.navigation,
+                latitude: $receiver.beaconDraft.latitude, longitude: $receiver.beaconDraft.longitude,
+                review: receiver.reviewMovementSession)
+            TextField("Latitude · north + / south −", text: $receiver.beaconDraft.latitude).keyboardType(.numbersAndPunctuation)
+            TextField("Longitude · east + / west −", text: $receiver.beaconDraft.longitude).keyboardType(.numbersAndPunctuation)
+            Picker("Symbol", selection: $receiver.beaconDraft.symbol) { Text("Station").tag("-"); Text("Vehicle").tag(">"); Text("Person").tag("[") }
+            TextField("Comment · up to 43 ASCII characters", text: $receiver.beaconDraft.comment)
+            if let blocker = receiver.beaconBlocker { Text(blocker).font(.caption).foregroundStyle(.orange) }
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                Button("Review Beacon…") { receiver.reviewBeacon() }.disabled(receiver.beaconBlocker != nil)
+            }
+            Text("Check the position and radio settings before sending. Automatic movement beacons need the separate reviewed arm and remain foreground-only on iPhone.").font(.caption).foregroundStyle(.secondary)
+            if let result = receiver.beaconResult { Text(result).font(.callout).textSelection(.enabled) }
+            RadtelPhoneRecoveryView(receiver: receiver)
+        }
+        .onDisappear { receiver.cancelBeaconOperation(preserveMovement: true) }
+    }
+}
+
+@MainActor struct RadtelPhoneToolsView: View {
+    @ObservedObject var receiver: RadtelAPRS
+    @State var panel = APRSDirectTool.history
+    @State var recipient = ""
+    var initialStation: String?
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                Picker("APRS tools", selection: $panel) { ForEach(APRSDirectTool.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).padding()
+                APRSDataToolsButtons(link: receiver.tools).padding(.bottom, 8)
+                switch panel {
+                case .history: APRSDirectHistoryView(link: receiver.tools)
+                case .stations: APRSDirectStationsView(link: receiver.tools, initialStationID: initialStation) { recipient = $0; panel = .messages }
+                case .messages: RadtelPhoneMessagesView(receiver: receiver, recipient: $recipient)
+                case .health: RadtelAPRSHealthView(receiver: receiver)
+                }
+            }.navigationTitle("Radtel APRS Tools").toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+    }
+}
+
+@MainActor struct RadtelPhoneRecoveryView: View {
+    @ObservedObject var receiver: RadtelAPRS
+    var body: some View {
+        if receiver.beaconRecoveryRequired {
+            Text("An earlier packet write failed or was interrupted. Stop reception, restart the radio and restore KISS / Bluetooth before acknowledging recovery.").font(.caption).foregroundStyle(.orange)
+            Button("I Restarted the Radio and Restored KISS / Bluetooth") { receiver.acknowledgeBeaconRecovery() }.disabled(receiver.active)
+        }
+    }
+}

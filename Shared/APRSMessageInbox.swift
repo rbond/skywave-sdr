@@ -43,6 +43,7 @@ final class APRSMessageInbox: ObservableObject {
     var onNewMessage: ((APRSMessageRecord) -> Void)?
     var hasPending: Bool { records.contains { $0.delivery == .waiting } }
     private var tasks: [UUID: Task<Void, Never>] = [:]
+    private var deadlines: [UUID: Task<Void, Never>] = [:]
     private var acknowledgements: [String: Task<Void, Never>] = [:]
     private var lastAcknowledged: [String: Date] = [:]
     private let historyURL: URL?
@@ -83,6 +84,7 @@ final class APRSMessageInbox: ObservableObject {
 
     deinit {
         for task in tasks.values { task.cancel() }
+        for task in deadlines.values { task.cancel() }
         for task in acknowledgements.values { task.cancel() }
     }
 
@@ -159,7 +161,7 @@ final class APRSMessageInbox: ObservableObject {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: delays.reduce(.zero, +))
         tasks[id] = Task { [weak self] in
-            defer { self?.tasks[id] = nil }
+            defer { self?.tasks[id] = nil; self?.deadlines.removeValue(forKey: id)?.cancel() }
             for delay in delays {
                 guard !Task.isCancelled, self?.isWaiting(id) == true else { return }
                 guard clock.now < deadline else {
@@ -180,16 +182,27 @@ final class APRSMessageInbox: ObservableObject {
             }
             if self?.isWaiting(id) == true { self?.update(id) { $0.delivery = .timedOut } }
         }
+        deadlines[id] = Task { [weak self] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            guard self?.isWaiting(id) == true else { return }
+            self?.tasks.removeValue(forKey: id)?.cancel()
+            self?.update(id) { $0.delivery = .timedOut; $0.detail = "The message retry window expired." }
+        }
         return id
     }
 
     func cancel(_ id: UUID, reason: String = "Further retries cancelled.") {
         tasks.removeValue(forKey: id)?.cancel()
+        deadlines.removeValue(forKey: id)?.cancel()
         if isWaiting(id) { update(id) { $0.delivery = .cancelled; $0.detail = reason } }
     }
 
     func cancelPending(reason: String = "Reception ended; further transmissions cancelled.") {
         for id in records.filter({ $0.delivery == .waiting }).map(\.id) { cancel(id, reason: reason) }
+        cancelAcknowledgements()
+    }
+
+    func cancelAcknowledgements() {
         for task in acknowledgements.values { task.cancel() }
         acknowledgements.removeAll()
     }
@@ -208,6 +221,7 @@ final class APRSMessageInbox: ObservableObject {
             $0.source == to && $0.addressee == from && $0.identifier == number
         }) else { return }
         tasks.removeValue(forKey: record.id)?.cancel()
+        deadlines.removeValue(forKey: record.id)?.cancel()
         update(record.id) { $0.delivery = delivery; $0.detail = nil }
     }
 

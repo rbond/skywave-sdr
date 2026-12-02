@@ -31,6 +31,7 @@ int sky_rsp_start_gps(SkyRSP *receiver, uint32_t frequency, uint32_t sample_rate
 int sky_rsp_start_balloon(SkyRSP *receiver, uint32_t frequency, int antenna);
 int sky_rsp_read(SkyRSP *receiver, uint8_t *buffer, unsigned bytes);
 int sky_rsp_set_gain(SkyRSP *receiver, int lna_state, int automatic_if, int if_reduction);
+int sky_rsp_set_filters(SkyRSP *receiver, int notch, uint32_t bandwidth, int dc, int iq);
 int sky_rsp_overload(SkyRSP *receiver);
 void sky_rsp_cancel(SkyRSP *receiver);
 void sky_rsp_finish(SkyRSP *receiver);

@@ -9,6 +9,7 @@ import SwiftUI
     var initialStationID: String? = nil
     var initialRecipient = ""
     private let library: APRSMessageLibrary
+    private let radtel: RadtelAPRS?
     @ObservedObject private var store: APRSLocalToolsStore
     @ObservedObject private var serial: APRSSerialInput
     @ObservedObject private var beacon: APRSBeaconTransmitter
@@ -19,21 +20,26 @@ import SwiftUI
     @Environment(\.openWindow) private var openWindow
 
     init(session: RadioSession, source: APRSInputSource, panel: APRSDirectTool = .history,
-         initialStationID: String? = nil, initialRecipient: String = "", library: APRSMessageLibrary? = nil) {
+         initialStationID: String? = nil, initialRecipient: String = "", library: APRSMessageLibrary? = nil,
+         radtel: RadtelAPRS? = nil) {
         self.session = session; self.source = source
         self.library = library ?? .shared
+        self.radtel = radtel
         _panel = State(initialValue: panel); self.initialStationID = initialStationID; self.initialRecipient = initialRecipient
-        store = source == .sdr ? session.sdrAPRSTools : session.kenwoodRemoteAPRS.tools
+        store = radtel?.tools ?? (source == .sdr ? session.sdrAPRSTools : session.kenwoodRemoteAPRS.tools)
         serial = session.kenwoodRemoteAPRS.serial; beacon = session.kenwoodRemoteAPRS.beacon
     }
     private var sender: APRSPacketSender? {
+        if let radtel { return radtel.messageSender() }
         guard source.supportsTransmission, serial.activity?.source == .kiss else { return nil }
         return serial.packetSender()
     }
     private var settingsLocked: Bool {
-        store.inbox.hasPending || beacon.isAutomatic || (serial.isRunning && serial.transmitEnabled)
+        if let radtel { return radtel.messageStationLocked }
+        return store.inbox.hasPending || beacon.isAutomatic || (serial.isRunning && serial.transmitEnabled)
     }
     private var blocker: String? {
+        if let radtel { return radtel.messageBlocker }
         guard source.supportsTransmission else { return "This input receives APRS only. It cannot send messages, acknowledgements or beacons." }
         guard let _ = sender else { return "Start the intended KISS USB connection with Enable KISS transmit selected to send." }
         return APRSOutboundPacket.stationProblem(callsign: callsign, path: path)
@@ -51,9 +57,9 @@ import SwiftUI
                     ForEach(APRSDirectTool.allCases) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.segmented).padding()
                 Button("Diagnostics & Support…", systemImage: "stethoscope") {
-                    MacDiagnosticsContext.shared.selectTarget(source == .sdr
+                    MacDiagnosticsContext.shared.selectTarget(radtel?.endpointID.map { "ferrite:\($0)" } ?? (source == .sdr
                         ? session.assignedReceiver(for: .aprs).map { "sdr:\($0.id)" }
-                        : "kenwood-usb")
+                        : "kenwood-usb"))
                     openWindow(id: "radio-diagnostics")
                 }.padding(.bottom, 8)
                 APRSDataToolsButtons(link: store).padding(.bottom, 8)
@@ -72,12 +78,18 @@ import SwiftUI
                             Text("Notifications are opt-in and apply to new messages addressed to your exact callsign/SSID. Saved packets and samples do not notify.")
                                 .font(.caption).foregroundStyle(.secondary)
                             if let notice = store.notificationNotice { Text(notice).font(.caption).foregroundStyle(.orange) }
+                            if let radtel {
+                                RadtelMessagesView(receiver: radtel, initialRecipient: recipient, library: library)
+                            } else {
                             APRSMessageView(inbox: store.inbox, callsign: $callsign, path: $path, source: source,
                                 settingsLocked: settingsLocked, transmitBlocker: blocker, send: sender,
-                                connection: source == .sdr ? nil : serial.packetConnection, initialRecipient: recipient, library: library)
+                                connection: source == .sdr || source == .radtel ? nil : serial.packetConnection, initialRecipient: recipient, library: library)
+                            }
                         }.padding()
                     }
-                case .health: health
+                case .health:
+                    if let radtel { RadtelAPRSHealthView(receiver: radtel) }
+                    else { health }
                 }
             }
             .navigationTitle("APRS Tools")

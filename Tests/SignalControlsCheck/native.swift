@@ -1,0 +1,266 @@
+import AppKit
+import Foundation
+import SwiftUI
+@testable import SkywaveSDR
+
+private final class SignalTestRadio: ScanRadio, @unchecked Sendable {
+    var devices: [RadioDevice] = []
+    var frequency: UInt32 = 7_100_000
+    var mode = ReceiverMode.amateurUSB
+    var running = false
+    var deviceID: UInt32?
+    var filters = ReceiverSignalSettings()
+    var gains = ReceiverGainSettings()
+    var bandwidths: [String: Int] = [:]
+    func discover() {}
+    func start(device: UInt32, frequency: UInt32) { deviceID = device; self.frequency = frequency; running = true }
+    func stop() { running = false }
+    func tune(_ value: UInt32) { frequency = value }
+    func tune(_ value: UInt32, mode: ReceiverMode?) { frequency = value; if let mode { self.mode = mode } }
+    func setMode(_ value: ReceiverMode) { mode = value }
+    func settings() -> (frequency: UInt32, mode: ReceiverMode, program: UInt32, running: Bool) { (frequency, mode, 0, running) }
+    func snapshot() -> RadioSnapshot {
+        RadioSnapshot(devices: devices, status: "Receiving test samples", running: running, spectrum: [-80, -40, -80],
+            tunedFrequency: frequency, mode: mode, deskGainDevice: deviceID, rtlTunerGains: deviceID == 0 ? [0, 125, 297, 496] : [], tunerBandwidthSupported: true)
+    }
+    func setSignalControls(_ value: ReceiverSignalSettings) { filters = value }
+    func setDeskControls(gain: ReceiverGainSettings, bandwidths: [String: Int]) { gains = gain; self.bandwidths = bandwidths }
+    func scanTune(_ value: UInt32, mode: ReceiverMode) -> Int { tune(value, mode: mode); return 1 }
+    func setScanMuted(_ value: Bool) {}
+    func selectHDProgram(_ value: UInt32) {}
+    func setForceMono(_ value: Bool) {}
+    func setAudio(volume: Float, muted: Bool) {}
+}
+
+private final class SignalIQConnection: IQReceiverConnection, @unchecked Sendable {
+    let lock = NSLock()
+    var cancelled = false
+    var reading = false
+    var filterWrites: [(ReceiverHardwareFilters, Bool)] = []
+    var captured: [Float] = []
+    var relayed: [Float] = []
+    var customRelayed: [Float] = []
+    var sample = 0
+    var gainUpdatesDuringRead: Bool { false }
+    var tunerBandwidthSupported: Bool { true }
+    func configure(frequency: UInt32, sampleRate: UInt32) throws {}
+    func applyHardwareFilters(_ settings: ReceiverHardwareFilters) throws {
+        lock.withLock { filterWrites.append((settings, reading)) }
+    }
+    func read(_ receive: @escaping (UnsafeMutablePointer<UInt8>, Int) -> Bool) throws {
+        lock.withLock { reading = true }; defer { lock.withLock { reading = false } }
+        while !lock.withLock({ cancelled }) {
+            var bytes = [UInt8](repeating: 128, count: 65_536)
+            for index in stride(from: 0, to: bytes.count, by: 2) {
+                let amplitude = 0.45 * (1 + 0.35 * sin(2 * Double.pi * 1_200 * Double(sample) / 2_048_000))
+                bytes[index] = UInt8(127.5 + amplitude * 128)
+                sample += 1
+            }
+            if !bytes.withUnsafeMutableBufferPointer({ receive($0.baseAddress!, $0.count) }) { return }
+            Thread.sleep(forTimeInterval: 0.001)
+        }
+    }
+    func cancel() { lock.withLock { cancelled = true } }
+    func close() {}
+}
+private struct SignalIQBackend: IQReceiverBackend {
+    let connection: SignalIQConnection
+    func discover() throws -> [RadioDevice] { [] }
+    func open(device: UInt32, antenna: ReceiverAntenna) throws -> any IQReceiverConnection { connection }
+}
+
+@_cdecl("signal_controls_native_main")
+func signalControlsNativeMain() -> Int32 {
+    MainActor.assumeIsolated {
+        _ = NSApplication.shared; NSApp.setActivationPolicy(.prohibited); NSApp.finishLaunching(); NSApp.appearance = NSAppearance(named: .aqua)
+        var result: Int32 = 1
+        var finished = false
+        Task { @MainActor in
+            defer { finished = true }
+            do {
+                let folder = URL(fileURLWithPath: ".build/signal-controls/native")
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let suite = "SignalControls-\(UUID())"
+                let preferences = UserDefaults(suiteName: suite)!
+                defer { preferences.removePersistentDomain(forName: suite) }
+                let rtl = RadioDevice(id: 0, name: "RTL-SDR Test", identity: "signal-rtl")
+                let rsp = RadioDevice(id: SDRplayReceiver.firstDeviceID, name: "SDRplay RSP2pro", family: .sdrplay, identity: "signal-rsp")
+                let radio = SignalTestRadio(); radio.devices = [rtl, rsp]
+                var engines: [SignalTestRadio] = []
+                let session = RadioSession(radio: radio, preferences: preferences,
+                    pinDatabaseURL: folder.appendingPathComponent("pins-\(UUID()).sqlite"), transmissionFolder: folder,
+                    independentRadioFactory: { _ in let engine = SignalTestRadio(); engine.devices = [rtl, rsp]; engines.append(engine); return engine })
+                session.updateReceiverSelection([rtl, rsp]); session.selectReceiver(rtl.id)
+                var first = ReceiverSignalSettings(); first.audio.highPass = 300; first.audio.lowPass = 3_200
+                session.setDeskSignalSettings(first)
+                precondition(radio.filters == first)
+                let phone = try session.acquirePhoneReceiver(rsp, owner: UUID())
+                phone.radio.tune(7_200_000, mode: .amateurUSB); phone.radio.start(device: rsp.id, frequency: 7_200_000)
+                var second = ReceiverSignalSettings(); second.audio.noiseReduction = .medium; second.hardware.broadcastNotch = true
+                session.setSignalSettings(second, for: rsp)
+                precondition(radio.filters == first && (phone.radio as! SignalTestRadio).filters == second,
+                    "Updating the phone receiver changed another receiver's filters")
+                let router = IPhoneReceiverRouter(session: session, findPorts: { [] }, findAudio: { [] })
+                let key = IPhoneReceiverRouter.key(rsp)
+                var request = router.signalControls(key)!
+                precondition(request.valid && request.settings == second && request.hardwareBandwidths == [300_000, 600_000, 1_536_000])
+                request.settings.audio.manualNotch = true; request.settings.audio.notchFrequency = 1_250
+                try router.setSignalControls(request, key: key)
+                precondition((phone.radio as! SignalTestRadio).filters == request.settings && radio.filters == first)
+                var rejected = false
+                do { try router.setSignalControls(request, key: IPhoneReceiverRouter.key(rtl)) } catch { rejected = true }
+                precondition(rejected, "Stale receiver controls must be rejected")
+                var stale = request; stale.frequency += 100
+                rejected = false; do { try router.setSignalControls(stale, key: key) } catch { rejected = true }
+                precondition(rejected, "Stale tuning controls must be rejected")
+                var invalid = request; invalid.channelMinimum = 5_000; invalid.channelMaximum = 100
+                precondition(!invalid.valid, "Invalid remote slider ranges must be rejected")
+                var narrow = request; narrow.settings.hardware.bandwidth = 200_000
+                rejected = false; do { try router.setSignalControls(narrow, key: key) } catch { rejected = true }
+                precondition(rejected, "Offset-incompatible hardware filters must be rejected")
+                precondition(request.gain?.settings == ReceiverGainSettings() && request.gain?.maximumLNA == 8)
+                request.gain?.settings.rspLNA = 3
+                request.gain?.settings.rspAutomaticIF = false
+                request.gain?.settings.rspIFReduction = 48
+                try router.setSignalControls(request, key: key)
+                let requestedRSPGain = request.gain!.settings
+                precondition((phone.radio as! SignalTestRadio).gains == requestedRSPGain && radio.gains == ReceiverGainSettings(),
+                    "Phone LNA/IF changes must target the selected physical receiver")
+                precondition(session.signalSettings(for: rsp) == request.settings, "Gain changes must preserve listening filters")
+                var legacyRequest = request; legacyRequest.gain = nil; legacyRequest.settings.audio.lowPass = 3_200
+                try router.setSignalControls(legacyRequest, key: key)
+                precondition(session.gainSettings(for: rsp) == requestedRSPGain, "Build-34 filter commands must preserve existing gains")
+                request = router.signalControls(key)!
+                var badLNA = request; badLNA.gain?.maximumLNA = 8; badLNA.gain?.settings.rspLNA = 8
+                phone.radio.tune(500_000_000, mode: .amateurFM)
+                badLNA.mode = ReceiverMode.amateurFM.rawValue; badLNA.frequency = 500_000_000
+                rejected = false; do { try router.setSignalControls(badLNA, key: key) } catch { rejected = true }
+                precondition(rejected, "The server must use the actual frequency/input LNA limit, not phone metadata")
+                phone.radio.tune(7_200_000, mode: .amateurUSB)
+                radio.start(device: rtl.id, frequency: 7_100_000)
+                let rtlKey = IPhoneReceiverRouter.key(rtl)
+                var rtlRequest = router.signalControls(rtlKey)!
+                precondition(rtlRequest.gain?.rtlTunerGains == [0, 125, 297, 496])
+                rtlRequest.gain?.settings.rtlManualGain = 297
+                try router.setSignalControls(rtlRequest, key: rtlKey)
+                precondition(radio.gains.rtlManualGain == 297 && (phone.radio as! SignalTestRadio).gains == requestedRSPGain,
+                    "RTL tuner gain must remain isolated from SDRplay gain")
+                var badRTL = rtlRequest; badRTL.gain?.rtlTunerGains.append(123); badRTL.gain?.settings.rtlManualGain = 123
+                rejected = false; do { try router.setSignalControls(badRTL, key: rtlKey) } catch { rejected = true }
+                precondition(rejected, "A phone must not invent RTL tuner gain steps")
+                rtlRequest.gain?.settings.rtlManualGain = nil
+                try router.setSignalControls(rtlRequest, key: rtlKey)
+                precondition(radio.gains.rtlManualGain == nil, "Automatic RTL tuner gain must be selectable")
+                phone.radio.tune(99_500_000, mode: .hdRadio)
+                var hdRequest = router.signalControls(key)!
+                hdRequest.gain?.settings.rspAutomaticIF = true
+                try router.setSignalControls(hdRequest, key: key)
+                precondition((phone.radio as! SignalTestRadio).gains.rspAutomaticIF, "HD Radio must retain adjustable receiver gain")
+                var hdFilter = hdRequest; hdFilter.settings.audio.highPass = 500
+                rejected = false; do { try router.setSignalControls(hdFilter, key: key) } catch { rejected = true }
+                precondition(rejected, "HD gain support must not enable unsupported decoder filters")
+                phone.radio.tune(7_200_000, mode: .amateurUSB)
+                request = router.signalControls(key)!
+                print("PASS: remote RTL tuner gain, SDRplay LNA/manual/automatic IF, receiver isolation, hardware-derived limits, HD gain and build-34 compatibility")
+                let encoded = try SkywaveRemote.frame(.setSignalControls(request))
+                let decoded = try JSONDecoder().decode(RemoteMessage.self, from: encoded.dropFirst(4))
+                guard case .setSignalControls(let copy) = decoded else { fatalError("Signal command roundtrip") }
+                precondition(copy == request)
+                let saved = try JSONDecoder().decode(ReceiverDeskSettings.self, from: preferences.data(forKey: "ReceiverDeskSignalSettings")!)
+                precondition(saved.signalByReceiver[rtl.identity] == first && saved.signalByReceiver[rsp.identity] == request.settings)
+
+                // Verify the production acquisition path, including driver writes after read drains.
+                let iq = SignalIQConnection()
+                let receiver = ReceiverRadio(backend: SignalIQBackend(connection: iq), monitorAudio: false)
+                var cleanup = ReceiverSignalSettings()
+                cleanup.audio.manualNotch = true; cleanup.audio.notchFrequency = 1_200
+                cleanup.audio.blanker = true; cleanup.hardware.bandwidth = 300_000
+                receiver.setSignalControls(cleanup); receiver.setMode(.aviationAM)
+                receiver.setAudioTap(epoch: 0) { samples, _ in iq.lock.withLock { iq.captured += samples } }
+                receiver.setRemoteAudioTap { samples, _ in
+                    iq.lock.withLock {
+                        iq.relayed += samples
+                        if iq.filterWrites.last?.0.bandwidth == 300_000 { iq.customRelayed += samples }
+                    }
+                }
+                receiver.start(device: 0, frequency: 122_800_000)
+                @MainActor func waitFor(_ predicate: () -> Bool) async throws {
+                    let deadline = Date().addingTimeInterval(10)
+                    while !predicate() {
+                        guard Date() < deadline else { throw NSError(domain: "Acquisition check timed out", code: 1) }
+                        try await Task.sleep(for: .milliseconds(10))
+                    }
+                }
+                try await waitFor { iq.lock.withLock { iq.captured.count >= 24_000 } }
+                precondition(iq.lock.withLock {
+                    let count = min(iq.captured.count, iq.relayed.count)
+                    return count > 0 && iq.captured.prefix(count) == iq.relayed.prefix(count)
+                }, "Decoder taps must receive the same unprocessed audio as bypassed playback")
+                precondition(iq.lock.withLock { iq.filterWrites.allSatisfy { $0.0 == ReceiverHardwareFilters() && !$0.1 } },
+                    "Decoder capture must bypass listening hardware overrides and never write during a driver callback")
+                receiver.clearAudioTap()
+                try await waitFor { iq.lock.withLock { iq.customRelayed.count >= 24_000 } }
+                receiver.stop(); await receiver.waitUntilStopped()
+                precondition(iq.lock.withLock { iq.filterWrites.contains { $0.0.bandwidth == 300_000 } && iq.filterWrites.allSatisfy { !$0.1 } },
+                    "Live tuner filtering must drain asynchronous USB reading before control transfers")
+                let (rawAudio, processedAudio) = iq.lock.withLock { (Array(iq.captured.suffix(12_000)), Array(iq.customRelayed.suffix(12_000))) }
+                let rawEnergy = rawAudio.reduce(0.0) { $0 + Double($1 * $1) }
+                let processedEnergy = processedAudio.reduce(0.0) { $0 + Double($1 * $1) }
+                precondition(rawEnergy > 0.01 && processedEnergy < rawEnergy * 0.1, "The selected notch must affect actual remote listening after decoder capture ends")
+                print("PASS: actual acquisition bypasses cleanup for decoder taps, applies listening notch before remote relay and drains USB reads for live hardware updates")
+
+                // Render the production pane at its actual narrow desk width.
+                radio.stop()
+                session.selectReceiver(rsp.id)
+                precondition(session.listeningReceiver?.id == rsp.id)
+                let host = NSHostingView(rootView: ReceiverDeskControlsView(session: session, state: phone.radio.snapshot(),
+                    mode: .amateurUSB, frequency: 7_200_000, docked: false)
+                    .environment(\.colorScheme, .light).background(Color.white))
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 255, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false; window.contentView = host
+                try? await Task.sleep(for: .milliseconds(250)); host.layoutSubtreeIfNeeded()
+                @MainActor func render(_ name: String) throws {
+                    let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
+                    host.cacheDisplay(in: host.bounds, to: bitmap)
+                    try bitmap.representation(using: .png, properties: [:])!.write(to: folder.appendingPathComponent(name))
+                }
+                try render("pane-top.png")
+                @MainActor func scrolls(_ view: NSView) -> [NSScrollView] {
+                    (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrolls)
+                }
+                let scrolling = scrolls(host)
+                precondition(!scrolling.isEmpty, "Signal Controls must expose a native scroll view")
+                if let scroll = scrolling.first, let document = scroll.documentView {
+                    precondition(document.bounds.height > scroll.contentView.bounds.height, "New controls must extend below the pane")
+                    document.scroll(NSPoint(x: 0, y: document.isFlipped ? document.bounds.height : 0))
+                    scroll.reflectScrolledClipView(scroll.contentView)
+                }
+                try? await Task.sleep(for: .milliseconds(200)); host.layoutSubtreeIfNeeded(); try render("pane-bottom.png")
+                let help = NSHostingView(rootView: SignalControlsHelpView().environment(\.colorScheme, .light).background(Color.white))
+                window.setContentSize(NSSize(width: 640, height: 680)); window.contentView = help
+                try? await Task.sleep(for: .milliseconds(200)); help.layoutSubtreeIfNeeded()
+                let helpImage = help.bitmapImageRepForCachingDisplay(in: help.bounds)!
+                help.cacheDisplay(in: help.bounds, to: helpImage)
+                try helpImage.representation(using: .png, properties: [:])!.write(to: folder.appendingPathComponent("help.png"))
+                for rspGain in [true, false] {
+                    var demo = ReceiverGainSettings(rtlManualGain: 297, rspLNA: 3, rspAutomaticIF: false, rspIFReduction: 48)
+                    let binding = Binding(get: { demo }, set: { demo = $0 })
+                    let gainHost = NSHostingView(rootView: ScrollView {
+                        ReceiverGainControlView(settings: binding, sdrplay: rspGain,
+                            maximumLNA: 8, rtlTunerGains: [0, 125, 297, 496]).padding()
+                    }.frame(width: 360, height: 420).environment(\.colorScheme, .light).background(Color.white))
+                    window.setContentSize(NSSize(width: 360, height: 420)); window.contentView = gainHost
+                    try? await Task.sleep(for: .milliseconds(150)); gainHost.layoutSubtreeIfNeeded()
+                    let image = gainHost.bitmapImageRepForCachingDisplay(in: gainHost.bounds)!
+                    gainHost.cacheDisplay(in: gainHost.bounds, to: image)
+                    try image.representation(using: .png, properties: [:])!.write(to: folder.appendingPathComponent(rspGain ? "phone-rsp-gain.png" : "phone-rtl-gain.png"))
+                }
+                window.close()
+                print("PASS: per-receiver persistence and phone isolation, routed filter commands, stale receiver/tune rejection, constrained hardware bandwidth, protocol roundtrip and scrollable production pane/help renders")
+                result = 0
+            } catch { print("FAIL: \(error)") }
+        }
+        while !finished { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        return result
+    }
+}

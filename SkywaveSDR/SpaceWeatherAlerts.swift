@@ -278,7 +278,8 @@ final class SpaceWeatherAlerts: NSObject, ObservableObject, UNUserNotificationCe
            let source = response.notification.request.content.userInfo["aprsSource"] as? String {
             let origin = (response.notification.request.content.userInfo["aprsOrigin"] as? String).flatMap(APRSMessageOrigin.init(rawValue:)) ?? .bluetooth
             let station = response.notification.request.content.categoryIdentifier == APRSWatchNotifications.category
-            await APRSMessageRoute.shared.open(source, origin: origin, destination: station ? .stations : .messages)
+            let radioID = (response.notification.request.content.userInfo["aprsRadioID"] as? String).flatMap(UUID.init(uuidString:))
+            await APRSMessageRoute.shared.open(source, origin: origin, destination: station ? .stations : .messages, radioID: radioID)
         } else if response.notification.request.content.categoryIdentifier == SatellitePassReminder.category {
             await SatellitePassAlerts.shared.openNotification(savedPassID: response.notification.request.content.userInfo["savedPassID"] as? String)
         } else if response.notification.request.content.categoryIdentifier == Self.category {

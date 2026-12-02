@@ -185,6 +185,15 @@ final class RadioRegistry: @unchecked Sendable {
             return try acquire(endpointID: parent.endpointID, driver: .ferrite, access: .control, parentID: parentID)
         }
     }
+    /// Routing needs the other endpoint closed and blocks new observers until
+    /// readback (or confirmed transport closure) releases this child lease.
+    func acquireFerriteRouting(parentID: UUID, expectedRadioID: UUID) throws -> UUID {
+        try lock.withLock {
+            guard let parent = reservations[parentID], parent.radioID == expectedRadioID,
+                  parent.driver == .ferrite, parent.access == .observation else { throw RadioRegistryError.identity }
+            return try acquire(endpointID: parent.endpointID, driver: .ferrite, access: .exclusive, parentID: parentID)
+        }
+    }
     func release(_ id: UUID?) {
         guard let id else { return }
         lock.withLock {

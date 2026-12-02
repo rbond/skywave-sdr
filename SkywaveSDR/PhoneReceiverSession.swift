@@ -91,6 +91,7 @@ extension RadioSession {
         if !engine.snapshot().running { engine.setAntenna(antenna) }
         engine.setDeskControls(gain: deskSettings.gainByReceiver[device.identity] ?? ReceiverGainSettings(),
             bandwidths: Dictionary(uniqueKeysWithValues: ReceiverMode.allCases.compactMap { mode in deskBandwidth(for: mode).map { (mode.rawValue, $0) } }))
+        engine.setSignalControls(signalSettings(for: device))
         let route = PhoneReceiverSession(device: device, radio: engine, antenna: antenna)
         route.owners.insert(owner)
         phoneReceiverSessions[device.physicalIdentity] = route

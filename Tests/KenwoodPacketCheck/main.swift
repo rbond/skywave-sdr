@@ -1,5 +1,11 @@
 import Foundation
 
+@MainActor private final class KenwoodPosition: APRSDevicePositionTracking {
+    var update: (@MainActor (Result<APRSPositionFix,Error>) -> Void)?
+    func start(_ update: @escaping @MainActor (Result<APRSPositionFix,Error>) -> Void) { self.update = update }
+    func stop() { update = nil }
+}
+
 @main @MainActor struct KenwoodPacketChecks {
     static func wait(_ condition: @MainActor () -> Bool) async throws {
         for _ in 0..<800 { if condition() { return }; try await Task.sleep(for: .milliseconds(5)) }
@@ -103,6 +109,23 @@ import Foundation
                     try await wait { serial.packetCount == 1 }
                     try await serial.sendAX25(outbound.ax25)
                     precondition(radio.packetWrites == [KISSFrame.data(outbound.ax25)] && radio.band == band.rawValue)
+                    if band == .a {
+                        let transmitter = APRSBeaconTransmitter(), location = KenwoodPosition()
+                        transmitter.navigation.deviceProvider = location
+                        transmitter.navigation.select(.device); transmitter.navigation.startTracking()
+                        let fix = try APRSPositionFix(source:.device,provider:"synthetic-mac",latitude:35,longitude:-84,
+                            timestamp:.now,receivedAt:.now,accuracy:5,speed:20,course:90)
+                        location.update?(.success(fix))
+                        let template = APRSBeaconTemplate(callsign:"N0TEST",path:"",symbol:">",comment:"Moving USB",messaging:true)
+                        transmitter.reviewMovement(template:template,connection:{ serial.canTransmit ? serial.transmissionIdentity.uuidString : nil },send:serial.packetSender()!,positionSend:serial.positionBeaconSender())
+                        precondition(transmitter.navigation.preview != nil && radio.packetWrites.count == 1, "Review cannot send")
+                        transmitter.navigation.arm(transmitter.navigation.preview!.id,confirmed:true)
+                        try await wait { radio.packetWrites.count == 2 }
+                        let expectedMovement = try template.packet(at:fix)
+                        precondition(radio.packetWrites.last == KISSFrame.data(expectedMovement.ax25), "Movement uses the proven Kenwood USB sender")
+                        transmitter.stop()
+                        precondition(!transmitter.navigation.armed && !transmitter.navigation.tracking, "USB beacon Stop cancels movement and location")
+                    }
                 } else {
                     radio.enqueuePacket(Array("\(position.source)>\(position.destination):\(position.body)\r".utf8))
                     try await wait { serial.packetCount == 1 }

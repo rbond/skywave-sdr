@@ -19,13 +19,15 @@ import UserNotifications
            let source = response.notification.request.content.userInfo["aprsSource"] as? String {
             let origin = (response.notification.request.content.userInfo["aprsOrigin"] as? String).flatMap(APRSMessageOrigin.init(rawValue:)) ?? .bluetooth
             let station = response.notification.request.content.categoryIdentifier == APRSWatchNotifications.category
-            await APRSMessageRoute.shared.open(source, origin: origin, destination: station ? .stations : .messages)
+            let radioID = (response.notification.request.content.userInfo["aprsRadioID"] as? String).flatMap(UUID.init(uuidString:))
+            await APRSMessageRoute.shared.open(source, origin: origin, destination: station ? .stations : .messages, radioID: radioID)
             return
         }
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
               response.notification.request.content.categoryIdentifier == SatellitePassReminder.category else { return }
         await SatellitePassAlerts.shared.openNotification(savedPassID: response.notification.request.content.userInfo["savedPassID"] as? String)
     }
+    func applicationWillTerminate(_ application: UIApplication) { RadtelAPRSManager.shared.stopAll() }
 }
 
 @main
@@ -41,18 +43,24 @@ struct SkywaveRemoteApp: App {
                 .onChange(of: scenePhase) { _, phase in
                     if phase != .active { FerriteRadioHub.shared.cancelTuningReviews() }
                     if phase == .active {
+                        RadtelAPRSManager.shared.setForeground(true)
                         BBLinkAPRSSession.shared.setForeground(true)
                         aprsActivity.refresh()
                         client.activate(startDiscovery: false); SatellitePassAlerts.shared.refresh()
                         SatelliteWidgetPublisher.shared.refresh()
                     }
                     if phase == .background {
+                        RadtelAPRSManager.shared.setForeground(false)
                         FerriteRadioHub.shared.stopAll()
                         client.suspend()
                         BBLinkAPRSSession.shared.setForeground(false)
                         aprsActivity.refresh()
                     }
-                    if phase == .inactive { BBLinkAPRSSession.shared.cancelReview(); BBLinkAPRSSession.shared.packetSetup.cancelPreview() }
+                    if phase == .inactive {
+                        RadtelAPRSManager.shared.cancelReviews()
+                        BBLinkAPRSSession.shared.navigation.stop("iPhone is inactive; movement beaconing and location tracking stopped.")
+                        BBLinkAPRSSession.shared.cancelReview(); BBLinkAPRSSession.shared.packetSetup.cancelPreview()
+                    }
                 }
         }
     }

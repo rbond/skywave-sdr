@@ -76,7 +76,7 @@ extension APRSStationHistory {
 }
 
 enum APRSMessageOrigin: String, Sendable {
-    case bluetooth, usb, sdr
+    case bluetooth, usb, sdr, radtel
 }
 
 enum APRSMessageNotifications {
@@ -84,13 +84,14 @@ enum APRSMessageNotifications {
     static func requestPermission() async -> Bool {
         (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
     }
-    static func post(_ record: APRSMessageRecord, origin: APRSMessageOrigin = .bluetooth) {
+    static func post(_ record: APRSMessageRecord, origin: APRSMessageOrigin = .bluetooth, radioID: UUID? = nil) {
         let content = UNMutableNotificationContent()
         content.title = "APRS · \(record.source)"
         content.body = record.text
         content.sound = .default
         content.categoryIdentifier = category
         content.userInfo = ["aprsSource": record.source, "aprsOrigin": origin.rawValue]
+        if let radioID { content.userInfo["aprsRadioID"] = radioID.uuidString }
         let request = UNNotificationRequest(identifier: "aprs-\(origin.rawValue)-\(record.id)", content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request) { _ in }
     }
@@ -103,9 +104,10 @@ enum APRSMessageNotifications {
     private(set) var source = ""
     private(set) var origin = APRSMessageOrigin.bluetooth
     private(set) var destination = Destination.messages
-    func open(_ source: String, origin: APRSMessageOrigin = .bluetooth, destination: Destination = .messages) {
+    private(set) var radioID: UUID?
+    func open(_ source: String, origin: APRSMessageOrigin = .bluetooth, destination: Destination = .messages, radioID: UUID? = nil) {
         guard let address = try? APRSAddress(source) else { return }
-        self.source = address.text; self.origin = origin; self.destination = destination; event = UUID()
+        self.source = address.text; self.origin = origin; self.destination = destination; self.radioID = radioID; event = UUID()
     }
     func clear() { event = nil }
 }

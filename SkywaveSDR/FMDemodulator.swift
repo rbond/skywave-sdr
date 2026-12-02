@@ -20,6 +20,10 @@ struct FMDemodulator {
                                  personal: mode.isPersonalFM, sideband: mode.sideband,
                                  channelBandwidth: mode == .amateurAM ? mode.defaultDeskBandwidth(at: frequency) : nil)
     }
+    private var blanker = ImpulseNoiseBlanker()
+    mutating func setListeningFilters(_ settings: ListeningFilterSettings) {
+        blanker.configure(settings, rate: 2_048_000)
+    }
     private var narrow = NFMDemodulator()
     private var rds = RDSDecoder()
     var rdsInfo: RDSInfo { rds.info }
@@ -47,8 +51,8 @@ struct FMDemodulator {
         var output: [Float] = []
         output.reserveCapacity(count / 40)
         for index in stride(from: 0, to: count - 1, by: 2) {
-            let real = (Float(bytes[index]) - 127.5) / 128
-            let imag = (Float(bytes[index+1]) - 127.5) / 128
+            let (real, imag) = blanker.process(i: (Float(bytes[index]) - 127.5) / 128,
+                                                q: (Float(bytes[index+1]) - 127.5) / 128)
             if mode.tunerOffset != 0 {
                 let c = Self.mixerCos[mixerPhase], s = Self.mixerSin[mixerPhase]
                 iRing[position] = real*c-imag*s; qRing[position] = real*s+imag*c

@@ -2,6 +2,7 @@ import Foundation
 
 enum APRSInputSource: String, CaseIterable, Identifiable, Sendable {
     case sdr, kenwood, kiss, kenwoodBluetooth
+    case radtel = "radtelUSB"
 
     var id: String { rawValue }
     var label: String {
@@ -10,11 +11,13 @@ enum APRSInputSource: String, CaseIterable, Identifiable, Sendable {
         case .kenwood: "Kenwood APRS output"
         case .kiss: "KISS TNC (USB)"
         case .kenwoodBluetooth: "Kenwood Bluetooth (direct)"
+        case .radtel: "Radtel USB / Bluetooth (KISS)"
         }
     }
 
-    var supportsTransmission: Bool { self == .kiss }
-    var activityPanels: [APRSActivityPanel] { supportsTransmission || self == .kenwoodBluetooth ? APRSActivityPanel.allCases : [.packets, .messages] }
+    var supportsTransmission: Bool { self == .kiss || self == .radtel }
+    var usesKISSFraming: Bool { self == .kiss || self == .radtel }
+    var activityPanels: [APRSActivityPanel] { supportsTransmission || self == .kenwoodBluetooth || self == .radtel ? APRSActivityPanel.allCases : [.packets, .messages] }
 
     func supportedPanel(_ panel: APRSActivityPanel) -> APRSActivityPanel {
         activityPanels.contains(panel) ? panel : .packets
@@ -39,10 +42,11 @@ struct APRSPacketInput {
     mutating func append(_ bytes: [UInt8], at time: Date) -> [APRSPacket] {
         var packets: [APRSPacket] = []
         for byte in bytes {
-            if source == .kiss {
+            if source.usesKISSFraming {
                 if byte == 0xC0 {
                     if collecting, !discarding, !escaped, let command = buffer.first,
                        command & 0x0F == 0,
+                       (source != .radtel || command == 0),
                        let packet = APRSPacket(ax25: Array(buffer.dropFirst()), time: time) {
                         packets.append(packet)
                     }

@@ -162,6 +162,9 @@ import SwiftUI
 extension GPSSignalReceiver {
     /// GNSS imports/examples are intentionally excluded from live diagnostics.
     func diagnosticSnapshot(fallback: DiagnosticConnection? = nil) -> RadioDiagnosticSnapshot? {
+        if source?.isRadtel == true, let endpoint = radtelGPS.endpoint {
+            return radtelGPS.hub.diagnosticSnapshot(endpoint)
+        }
         let connection: DiagnosticConnection
         switch busy ? source : nil {
         case .kenwood: connection = .kenwoodUSB

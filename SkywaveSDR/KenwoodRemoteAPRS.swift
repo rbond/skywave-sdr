@@ -178,7 +178,7 @@ final class KenwoodRemoteAPRS {
                 sourceIdentity = identity; history = APRSStationHistory(); positionDates.removeAll(); revision += 1
             }
         }
-        let next = "\(sourceIdentity)|\(active != nil)|\(active?.isConnected ?? false)|\(serial.canTransmit)|\(callsign)|\(path)|\(beacon.isAutomatic)|\(beacon.isSending)|\(paused)|\(serial.packetConnection?.id.uuidString ?? "unverified")"
+        let next = "\(sourceIdentity)|\(active != nil)|\(active?.isConnected ?? false)|\(serial.canTransmit)|\(callsign)|\(path)|\(beacon.isAutomatic)|\(beacon.navigation.armed)|\(beacon.navigation.source.rawValue)|\(beacon.navigation.fix?.timestamp.timeIntervalSince1970 ?? 0)|\(beacon.isSending)|\(paused)|\(serial.packetConnection?.id.uuidString ?? "unverified")"
         if next != signature {
             signature = next; context = UUID(); approvals.clear(); prepared.removeAll(); revision += 1
         }
@@ -208,6 +208,10 @@ final class KenwoodRemoteAPRS {
             return "Start a KISS connection with reviewed beacons enabled to transmit."
         }
         if let problem = APRSOutboundPacket.stationProblem(callsign: callsign, path: path) { return problem }
+        if beacon.navigation.armed {
+            let source = beacon.navigation.fix.map { $0.summary(at: .now) } ?? "Position unavailable"
+            return "Movement beaconing is armed on the Mac · \(source). Stop it on the Mac before reviewing a phone beacon."
+        }
         if beacon.isAutomatic || beacon.isSending || sending { return "A beacon operation is already active. Stop it or wait on the Mac." }
         return nil
     }

@@ -18,6 +18,23 @@ extension FerriteRadioHub {
         }
     }
     func diagnosticSnapshot(_ endpoint: RadioEndpoint) -> RadioDiagnosticSnapshot {
+        if let packets = packetActivities[endpoint.id] {
+            var snapshot = RadioDiagnosticSnapshot(connection: endpoint.kind == .bluetoothLE ? .ferriteBluetooth : .ferriteUSB)
+            snapshot.detected = packets.connected || candidates.contains { $0.id == endpoint.id }
+            snapshot.running = true; snapshot.connected = packets.connected
+            snapshot.activity = .packets; snapshot.packetCount = packets.packetCount
+            snapshot.lastDataAt = packets.lastDataAt; snapshot.lastPacketAt = packets.lastPacketAt
+            snapshot.reviewedBeaconEnabled = packets.beaconTransmitEnabled
+            snapshot.beaconHandoffs = packets.beaconHandoffs
+            snapshot.beaconRecoveryRequired = packets.beaconRecoveryRequired
+            snapshot.messageTransmitEnabled = packets.messageTransmitEnabled
+            snapshot.automaticAcknowledgements = packets.automaticAcknowledgements
+            snapshot.messageHandoffs = packets.messageHandoffs
+            snapshot.acknowledgementHandoffs = packets.acknowledgementHandoffs
+            snapshot.stream = packets.stopping ? .stopping : packets.connected ? .receiving : .starting
+            if endpoint.kind == .bluetoothLE { snapshot.bluetoothPermission = ferriteBluetoothPermission }
+            return snapshot
+        }
         let session = sessions[endpoint.id]
         var snapshot = RadioDiagnosticSnapshot(connection: endpoint.kind == .usbSerial ? .ferriteUSB : .ferriteBluetooth)
         snapshot.detected = candidates.contains { $0.id == endpoint.id }
@@ -43,14 +60,31 @@ extension FerriteRadioHub {
             stateAt: session?.state?.readAt, rejectedFrames: session?.rejectedFrames ?? 0,
             cableAudioAdvertised: session?.hello?.supportsCableAudio == true)
         if endpoint.kind == .bluetoothLE {
-            switch CBManager.authorization {
-            case .allowedAlways: snapshot.bluetoothPermission = .allowed
-            case .denied: snapshot.bluetoothPermission = .denied
-            case .restricted: snapshot.bluetoothPermission = .restricted
-            case .notDetermined: snapshot.bluetoothPermission = .notRequested
-            @unknown default: snapshot.bluetoothPermission = .unknown
-            }
+            snapshot.bluetoothPermission = ferriteBluetoothPermission
+        }
+        if let gps = gpsActivities[endpoint.id], session?.phase == .live {
+            snapshot.activity = .gps
+            snapshot.gpsRecords = gps.readCount
+            snapshot.fixAt = gps.fixAt
+            snapshot.lastDataAt = gps.lastReadAt
+            snapshot.stream = gps.readCount > 0 ? .receiving : .starting
+        }
+        if let audio = audioActivities[endpoint.id], session?.active == true {
+            snapshot.activity = .audio
+            snapshot.audioFrames = audio.sampleFrames; snapshot.audioMissingSequences = audio.missingSequences
+            snapshot.audioRecording = audio.recording
+            snapshot.lastAudioAt = audio.lastAudioAt
+            snapshot.stream = audio.stopping ? .stopping : audio.lastAudioAt.map { (0...2).contains(Date.now.timeIntervalSince($0)) } == true ? .receiving : .starting
         }
         return snapshot
+    }
+    private var ferriteBluetoothPermission: DiagnosticPermission {
+        switch CBManager.authorization {
+        case .allowedAlways: .allowed
+        case .denied: .denied
+        case .restricted: .restricted
+        case .notDetermined: .notRequested
+        @unknown default: .unknown
+        }
     }
 }

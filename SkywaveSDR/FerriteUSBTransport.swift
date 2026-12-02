@@ -3,15 +3,16 @@ import Foundation
 /// One worker owns the descriptor for its entire lifetime. Main-actor writes
 /// enter a bounded queue; Stop waits for the worker to restore/close the port.
 private final class FerriteSerialQueue: @unchecked Sendable {
+    enum Command { case bytes([UInt8]), baud(Int, UUID) }
     private let lock = NSLock()
-    private var outgoing: [[UInt8]] = []
+    private var outgoing: [Command] = []
     private var cancelled = false
-    func enqueue(_ bytes: [UInt8]) -> Bool {
+    func enqueue(_ command: Command) -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard !cancelled, outgoing.count < 4 else { return false }
-        outgoing.append(bytes); return true
+        outgoing.append(command); return true
     }
-    func next() -> [UInt8]? {
+    func next() -> Command? {
         lock.lock(); defer { lock.unlock() }
         return outgoing.isEmpty ? nil : outgoing.removeFirst()
     }
@@ -26,6 +27,7 @@ private final class FerriteSerialQueue: @unchecked Sendable {
     private var worker: Task<Void, Never>?
     private var closeCallbacks: [() -> Void] = []
     private var closing = false
+    private var baudCallbacks: [UUID: (Bool) -> Void] = [:]
     init(port: SerialPacketPort) { self.port = port }
     func connect() {
         guard worker == nil, !closing else { return }
@@ -36,7 +38,14 @@ private final class FerriteSerialQueue: @unchecked Sendable {
                 do {
                     await self?.opened()
                     while !queue.stopped, !Task.isCancelled {
-                        while let bytes = queue.next() { try connection.write(bytes) }
+                        while let command = queue.next() {
+                            switch command {
+                            case .bytes(let bytes): try connection.write(bytes)
+                            case .baud(let rate, let token):
+                                try connection.changeBaud(rate)
+                                await self?.configured(token, success: true)
+                            }
+                        }
                         if let bytes = try connection.read() { await self?.received(bytes) }
                     }
                 } catch { connection.close(); throw error }
@@ -48,14 +57,22 @@ private final class FerriteSerialQueue: @unchecked Sendable {
     private func opened() { if !closing { onEvent?(.opened) } }
     private func received(_ bytes: [UInt8]) { if !closing { onEvent?(.bytes(bytes)) } }
     func write(_ bytes: [UInt8], completion: @escaping (Bool) -> Void) {
-        completion(!closing && bytes.count <= FerriteWire.maxWire + 1 && queue.enqueue(bytes))
+        completion(!closing && bytes.count <= FerriteWire.maxWire + 1 && queue.enqueue(.bytes(bytes)))
     }
+    func changeCableBaud(_ rate: Int, completion: @escaping (Bool) -> Void) {
+        let token = UUID()
+        guard !closing, worker != nil, [115_200,230_400].contains(rate) else { completion(false); return }
+        baudCallbacks[token] = completion
+        if !queue.enqueue(.baud(rate, token)) { configured(token, success: false) }
+    }
+    private func configured(_ token: UUID, success: Bool) { baudCallbacks.removeValue(forKey: token)?(success && !closing) }
     func disconnect(completion: @escaping () -> Void) {
         closeCallbacks.append(completion); closing = true; queue.stop(); worker?.cancel()
         if worker == nil { finished() }
     }
     private func finished() {
         worker = nil
+        let baud = baudCallbacks.values; baudCallbacks.removeAll(); baud.forEach { $0(false) }
         let callbacks = closeCallbacks; closeCallbacks.removeAll()
         if !closing { onEvent?(.closed) }
         callbacks.forEach { $0() }

@@ -14,7 +14,6 @@ struct BBLinkAPRSView: View {
     @State private var toolsStation: String?
     @State private var toolsRecipient = ""
     @ObservedObject private var messageRoute = APRSMessageRoute.shared
-    @StateObject private var location = RemoteBeaconLocation()
     @State private var allowTransmit = false
     @State private var panel = Panel.map
     @State private var messagesOnly = false
@@ -32,12 +31,6 @@ struct BBLinkAPRSView: View {
         guard let lat = Double(latitude), let lon = Double(longitude), lat.isFinite, lon.isFinite,
               (-90...90).contains(lat), (-180...180).contains(lon) else { return nil }
         return (lat, lon)
-    }
-    private var staleFix: Bool {
-        guard let fix = location.fix,
-              latitude == String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), fix.coordinate.latitude),
-              longitude == String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), fix.coordinate.longitude) else { return false }
-        return abs(fix.timestamp.timeIntervalSinceNow) > 120
     }
 
     var body: some View {
@@ -77,6 +70,9 @@ struct BBLinkAPRSView: View {
                     Section("Review RF beacon") {
                         Text(model.adapterName).font(.headline)
                         Text(preview.packet.tnc2).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                        if let position = preview.position {
+                            TimelineView(.periodic(from: .now, by: 1)) { timeline in Text(position.summary(at: timeline.date)).font(.caption) }
+                        } else { Text("Manual / saved position · GPS freshness is not known.").font(.caption) }
                         Text("This packet will be sent through B.B. Link and its paired Kenwood. Confirm the callsign, position, path and the packet band set on the radio.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
@@ -94,20 +90,18 @@ struct BBLinkAPRSView: View {
             }
             .frame(minWidth: 300, minHeight: 300)
         }
-        .onChange(of: location.fix) { _, fix in
-            guard let fix else { return }
-            latitude = String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), fix.coordinate.latitude)
-            longitude = String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), fix.coordinate.longitude)
-        }
-        .onChange(of: model.running) { _, _ in allowTransmit = false; location.cancel() }
+        .onChange(of: model.running) { _, _ in allowTransmit = false }
+        .onChange(of: comment) { _, _ in model.navigation.disarm("Beacon comment changed; review movement again."); model.cancelReview() }
+        .onChange(of: symbol) { _, _ in model.navigation.disarm("Beacon symbol changed; review movement again."); model.cancelReview() }
         .onDisappear {
-            location.cancel(); model.cancelReview()
+            model.navigation.stop("APRS page closed; movement session stopped."); model.cancelReview()
             if model.scanning { model.stop(reason: "Scan stopped. Scan again when ready.") }
         }
     }
 
     private var connectionSection: some View {
         Section("Kenwood · B.B. Link") {
+            APRSMovementStatusView(navigation: model.navigation)
             Label(model.status, systemImage: model.radioConnected ? "antenna.radiowaves.left.and.right" : "antenna.radiowaves.left.and.right.slash")
             if model.stopping {
                 ProgressView("Disconnecting B.B. Link…")
@@ -220,9 +214,8 @@ struct BBLinkAPRSView: View {
             if let blocker = model.beaconBlocker { Text(blocker).font(.callout).foregroundStyle(.orange) }
             TextField("Latitude in decimal degrees", text: $latitude).keyboardType(.numbersAndPunctuation)
             TextField("Longitude in decimal degrees", text: $longitude).keyboardType(.numbersAndPunctuation)
-            Button(location.locating ? "Getting location…" : "Use this device's GPS") { location.request() }
-                .disabled(location.locating || model.sending)
-            if !location.status.isEmpty { Text(location.status).font(.caption).foregroundStyle(.secondary) }
+            APRSBeaconNavigationView(navigation: model.navigation, latitude: $latitude, longitude: $longitude,
+                review: { model.reviewMovementSession(symbol: symbol, comment: comment) })
             Picker("Symbol", selection: $symbol) {
                 Text("Person").tag("["); Text("Vehicle").tag(">"); Text("House").tag("-")
             }
@@ -230,11 +223,9 @@ struct BBLinkAPRSView: View {
             TimelineView(.periodic(from: .now, by: 1)) { _ in
                 Button(model.sending ? "Submitting to Bluetooth…" : "Review Beacon") {
                     if let coordinates {
-                        location.cancel()
                         model.review(latitude: coordinates.0, longitude: coordinates.1, symbol: symbol, comment: comment)
                     }
-                }.disabled(model.beaconBlocker != nil || coordinates == nil || staleFix || location.locating)
-                if staleFix { Text("Refresh the GPS fix before reviewing.").font(.caption).foregroundStyle(.orange) }
+                }.disabled(model.beaconBlocker != nil || coordinates == nil)
             }
         }
     }

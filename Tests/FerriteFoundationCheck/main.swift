@@ -49,6 +49,8 @@ enum Fixtures {
 @main struct FerriteFoundationCheck {
     @MainActor static func main() async throws {
         _ = try await checkFerriteTuning()
+        _ = try await checkFerriteSquelch()
+        _ = try await checkFerriteAPRSSetup()
         var count = 0
         func check(_ value: @autoclosure () -> Bool, _ message: String) {
             count += 1; precondition(value(), message)
@@ -151,6 +153,18 @@ enum Fixtures {
         check(firstSession === hub.sessions[usb.id], "Second view cannot duplicate an active endpoint session")
         hub.stop(usb.id)
         check(hub.sessions[usb.id]?.phase == .stopped && hub.sessions[ble.id]?.phase == .live, "Stopping one endpoint leaves the other radio session active")
+        hub.setPacketActivity(.init(connected: true, stopping: false, packetCount: 2, lastDataAt: now, lastPacketAt: now, status: "USB KISS"), endpointID: usb.id)
+        let requestsBeforeKISS = firstTransport.requests.count
+        hub.connect(usb); hub.connectUSBLinkAfterModeChange(usb)
+        check(firstTransport.requests.count == requestsBeforeKISS && hub.usbKISSSelected(usb), "Active KISS ownership blocks normal and confirmed Link reads without sending bytes")
+        hub.setPacketActivity(nil, endpointID: usb.id)
+        let savedKISS = FerriteRadioHub(defaults: prefs)
+        check(savedKISS.usbKISSSelected(usb) && savedKISS.sessions.isEmpty && !savedKISS.usbKISSSelected(ble), "KISS selection survives relaunch as a USB-only hint without auto-connecting")
+        hub.connect(usb)
+        check(firstTransport.requests.count == requestsBeforeKISS, "Stopped KISS receiver does not imply the handheld returned to Link")
+        hub.connectUSBLinkAfterModeChange(usb)
+        check(hub.sessions[usb.id]?.phase == .live && !hub.usbKISSSelected(usb), "Explicit return to Link clears KISS hint only after verified INFO")
+        check(hub.sessions[ble.id]?.phase == .live, "USB mode guidance and return-to-Link leave Bluetooth session running")
         hub.stopAll()
         let reopened = FerriteRadioHub(defaults: prefs)
         check(reopened.inventory == hub.inventory && reopened.sessions.isEmpty, "Reopening restores identity metadata without reconnecting")

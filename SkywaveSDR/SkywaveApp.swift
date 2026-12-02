@@ -10,15 +10,18 @@ final class SkywaveAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard terminationTask == nil else { return .terminateLater }
-        guard !KenwoodUseMonitor.shared.uses.isEmpty || FerriteRadioHub.shared.sessions.values.contains(where: \.active) else { return .terminateNow }
+        guard !KenwoodUseMonitor.shared.uses.isEmpty || FerriteRadioHub.shared.sessions.values.contains(where: \.active) || !RadtelAPRSManager.shared.activeReceivers.isEmpty || !RadtelAudioManager.shared.activeReceivers.isEmpty else { return .terminateNow }
         terminationTask = Task {
+            RadtelAPRSManager.shared.stopAll()
+            let audioClosed = await RadtelAudioManager.shared.closeForTermination()
             let restored = await KenwoodUseMonitor.shared.prepareForTermination()
             let ferriteClosed = await FerriteRadioHub.shared.closeForTermination()
+            let packetsClosed = await RadtelAPRSManager.shared.closeForTermination()
             terminationTask = nil
-            sender.reply(toApplicationShouldTerminate: restored && ferriteClosed)
-            if !restored || !ferriteClosed {
+            sender.reply(toApplicationShouldTerminate: restored && ferriteClosed && packetsClosed && audioClosed)
+            if !restored || !ferriteClosed || !packetsClosed || !audioClosed {
                 KenwoodUseMonitor.shared.cancelTermination()
-                SkywaveLog.event(.receiver, "Quit cancelled while Kenwood restoration is still pending.", level: .error)
+                SkywaveLog.event(.receiver, "Quit cancelled while radio shutdown or restoration is still pending.", level: .error)
                 let alert = NSAlert()
                 alert.messageText = "Radio shutdown is still in progress"
                 alert.informativeText = "Skywave stayed open because a radio connection did not finish closing or restoring. Check its connection and status before quitting again."
@@ -30,7 +33,11 @@ final class SkywaveAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { _ in
-            Task { @MainActor in FerriteRadioHub.shared.stopAll() }
+            Task { @MainActor in
+                RadtelAPRSManager.shared.stopAll()
+                _ = await RadtelAudioManager.shared.closeForTermination()
+                FerriteRadioHub.shared.stopAll()
+            }
         }
         spaceWeatherAlerts.start()
         SatellitePassAlerts.shared.start(store: .shared)
@@ -47,6 +54,8 @@ final class SkywaveAppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         if let sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver) }
         FerriteRadioHub.shared.stopAll()
+        RadtelAudioManager.shared.stopAll()
+        RadtelAPRSManager.shared.stopAll()
         SkywaveLog.event(.app, "Skywave quitting.")
         SkywaveLog.shared.flush()
     }
@@ -64,6 +73,7 @@ struct SkywaveApp: App {
     @State private var noaaChannel = WeatherChannel.all[0]
     @Environment(\.openWindow) private var openWindow
     init() {
+        RadtelAPRSManager.shared.usbProvider = RadtelUSBPacketConnection.provider()
         let session = RadioSession()
         _session = State(initialValue: session)
         _iPhoneRemote = StateObject(wrappedValue: IPhoneRemoteServer(session: session))
@@ -126,6 +136,9 @@ struct SkywaveApp: App {
             .defaultSize(width: 1080, height: 760)
         Window("Local APRS Map", id: "aprs-map") { APRSMapView(session: session) }
             .defaultSize(width: 1060, height: 740)
+            .windowResizability(.contentMinSize)
+        Window("Radtel APRS Map", id: "radtel-aprs") { RadtelAPRSMapView(session: session, allowsSourceSelection: false) }
+            .defaultSize(width: 1050, height: 760)
             .windowResizability(.contentMinSize)
         Window("Aircraft Data Inbox", id: "vdl-inbox") { VDLInboxView(session: session) }
             .defaultSize(width: 1000, height: 720)
@@ -241,16 +254,21 @@ struct ReceiverView: View {
     let receiverSelector: AnyView
     var compactReceiverSelector: AnyView = AnyView(EmptyView())
     var readOnlyRadioPanel: AnyView? = nil
+    var radioStatusBar: AnyView? = nil
+    @ObservedObject private var radtelAPRS: RadtelAPRSManager
+    @ObservedObject private var radtelAudio = RadtelAudioManager.shared
     var inspectedReceiverID: UInt32? = nil
 
     init(session: RadioSession, spaceWeatherAlerts: SpaceWeatherAlerts, kenwood: KenwoodDeskModel,
          usesKenwood: Bool, receiverSelector: AnyView, compactReceiverSelector: AnyView = AnyView(EmptyView()),
-         readOnlyRadioPanel: AnyView? = nil,
-         inspectedReceiverID: UInt32? = nil) {
+         readOnlyRadioPanel: AnyView? = nil, radioStatusBar: AnyView? = nil,
+         inspectedReceiverID: UInt32? = nil, radtelAPRS: RadtelAPRSManager = .shared) {
         self.session = session; self.spaceWeatherAlerts = spaceWeatherAlerts; self.kenwood = kenwood
         self.usesKenwood = usesKenwood; self.receiverSelector = receiverSelector
         self.compactReceiverSelector = compactReceiverSelector; self.inspectedReceiverID = inspectedReceiverID
         self.readOnlyRadioPanel = readOnlyRadioPanel
+        self.radioStatusBar = radioStatusBar
+        self.radtelAPRS = radtelAPRS
         self._externalTelemetry = ObservedObject(wrappedValue: session.externalReceiverTelemetry)
     }
     @Environment(\.openWindow) private var openWindow
@@ -329,7 +347,7 @@ struct ReceiverView: View {
     }
 
     private enum ActivityBanner: Identifiable {
-        case sdr(ScanBand), aprs(APRSSerialActivity), kenwoodBluetooth(MacKenwoodBluetoothActivity), kenwood(KenwoodDigitalActivity), external(String), phone(PhoneReceiverActivity), desk(DeskReceiverActivity), deskKenwood, phoneKenwood(KenwoodPortUse), kenwoodData(KenwoodPortUse)
+        case sdr(ScanBand), aprs(APRSSerialActivity), kenwoodBluetooth(MacKenwoodBluetoothActivity), kenwood(KenwoodDigitalActivity), external(String), phone(PhoneReceiverActivity), desk(DeskReceiverActivity), deskKenwood, phoneKenwood(KenwoodPortUse), kenwoodData(KenwoodPortUse), radtel(RadtelAPRS), radtelAudio(RadtelCableAudio)
         var id: String {
             switch self {
             case .sdr(let band): "sdr:\(band)"
@@ -342,11 +360,15 @@ struct ReceiverView: View {
             case .deskKenwood: "kenwood-desk-audio"
             case .phoneKenwood(let use): "phone-kenwood:\(use.id)"
             case .kenwoodData(let use): "kenwood-data:\(use.id)"
+            case .radtel(let receiver): "radtel-aprs:\(receiver.radioID)"
+            case .radtelAudio(let receiver): "radtel-audio:\(receiver.radioID)"
             }
         }
     }
     private var activityBanners: [ActivityBanner] {
         var banners = session.receiverActivities.map(ActivityBanner.sdr)
+        banners += radtelAPRS.activeReceivers.map(ActivityBanner.radtel)
+        banners += radtelAudio.activeReceivers.map(ActivityBanner.radtelAudio)
         if let activity = session.usbAPRSActivity { banners.append(.aprs(activity)) }
         if let activity = session.kenwoodBluetoothActivity { banners.append(.kenwoodBluetooth(activity)) }
         banners += session.kenwoodDigitalActivities.map(ActivityBanner.kenwood)
@@ -368,6 +390,7 @@ struct ReceiverView: View {
             case .deskKenwood: usesKenwood
             case .phoneKenwood: usesKenwood
             case .kenwoodData: usesKenwood
+            case .radtel, .radtelAudio: readOnlyRadioPanel != nil
             }
         }
         return banners.sorted { isSelected($0) && !isSelected($1) }
@@ -404,7 +427,7 @@ struct ReceiverView: View {
                 HStack(spacing: 10) {
                     receiverSelector
                     Spacer()
-                    Text("Radio state & tuning").font(.caption).foregroundStyle(.secondary)
+                    Text("Radio state, tuning, cable audio & APRS").font(.caption).foregroundStyle(.secondary)
                 }.padding(.horizontal, 18).padding(.vertical, 10)
             } else { receiverPickerBar(activity: activity) }
             Divider()
@@ -434,8 +457,11 @@ struct ReceiverView: View {
             }
             Divider()
             if readOnlyRadioPanel != nil {
-                Text("Radtel / Ferrite · Live state and reviewed tuning · No audio or I/Q capture")
+                if let radioStatusBar { radioStatusBar }
+                else {
+                Text("Radtel / Ferrite · Live state, reviewed tuning and USB cable audio · No RF I/Q")
                     .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                }
             } else if usesKenwood, bluetoothDeskSelected { MacKenwoodBluetoothStatusBar(link: session.kenwoodBluetoothAPRS.link) }
             else if usesKenwood { kenwoodStatusBar }
             else { receiverStatusBar(activity: activity) }
@@ -486,6 +512,13 @@ struct ReceiverView: View {
                         recipient: aprsMessageRoute.destination == .messages ? aprsMessageRoute.source : "",
                         initialStationID: aprsMessageRoute.destination == .stations ? aprsMessageRoute.source : nil,
                         onDiagnostics: { MacDiagnosticsContext.shared.selectTarget("kenwood-bluetooth") })
+                } else if aprsMessageRoute.origin == .radtel {
+                    if let id = aprsMessageRoute.radioID, let receiver = RadtelAPRSManager.shared.receiver(for: id) {
+                        APRSLocalToolsView(session: session, source: .radtel,
+                            panel: aprsMessageRoute.destination == .stations ? .stations : .messages,
+                            initialStationID: aprsMessageRoute.destination == .stations ? aprsMessageRoute.source : nil,
+                            initialRecipient: aprsMessageRoute.destination == .messages ? aprsMessageRoute.source : "", radtel: receiver)
+                    } else { Text("The Radtel associated with this notification is not in Receiver Setup.").padding() }
                 } else {
                     APRSLocalToolsView(session: session, source: aprsMessageRoute.origin == .sdr ? .sdr : session.kenwoodRemoteAPRS.serial.activity?.source ?? .kiss,
                         panel: aprsMessageRoute.destination == .stations ? .stations : .messages,
@@ -560,6 +593,8 @@ struct ReceiverView: View {
                             case .deskKenwood: kenwoodDeskPlaybackBanner
                             case .phoneKenwood(let use): phoneKenwoodBanner(use)
                             case .kenwoodData(let use): kenwoodDataBanner(use)
+                            case .radtel(let receiver): RadtelAPRSActivityBanner(receiver: receiver)
+                            case .radtelAudio(let receiver): RadtelCableAudioActivityBanner(receiver: receiver)
                             }
                         }
                     }

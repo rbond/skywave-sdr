@@ -11,6 +11,7 @@ enum SkywaveRemote {
     static let digitalCapability = "digital-v1"
     static let kenwoodListeningCapability = "kenwood-listening-band-v1"
     static let dstarListeningCapability = "kenwood-dstar-audio-v1"
+    static let signalControlsCapability = "signal-controls-v1"
     static let satelliteCapability = "satellite-planner-v1"
     static let satelliteLocationsCapability = "satellite-locations-v1"
 
@@ -60,6 +61,7 @@ enum RemoteMessage: Codable, Sendable {
     case beaconResult(RemoteBeaconResult)
     case setAPRSService(id: UUID, running: Bool, allowTransmit: Bool)
     case aprsServiceResult(RemoteBeaconResult)
+    case setSignalControls(RemoteSignalControls)
     case selectReceiver(String)
     case selectKenwoodListeningBand(Int)
     case startKenwoodListening
@@ -102,6 +104,7 @@ struct RemoteRadioStatus: Codable, Sendable {
     var packetConnection: RemoteAPRSPacketConnection? = nil
     var listeningBand: Int? = nil
     var pinFilter: RemotePinFilter? = nil
+    var signalControls: RemoteSignalControls? = nil
     var dstarAudio: RemoteDStarAudioStatus? = nil
 }
 

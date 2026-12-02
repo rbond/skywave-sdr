@@ -114,6 +114,71 @@ final class IPhoneReceiverRouter {
         return session.phoneSession(for: device)?.radio ?? session.deskSession(for: device)?.radio
             ?? (session.listeningReceiver?.physicalIdentity == device.physicalIdentity ? session.radio : nil)
     }
+    func signalControls(_ key: String?) -> RemoteSignalControls? {
+        guard let device = device(key) else { return nil }
+        let tuning = settings(key)
+        guard let mode = ReceiverMode(rawValue: tuning.mode) else { return nil }
+        let state = snapshot(key)
+        let rsp = device.family == .sdrplay
+        let antenna = state.receiverAntenna ?? session.phoneSession(for: device)?.antenna ?? session.deskSession(for: device)?.antenna ?? session.selectedAntenna
+        let maximumLNA = ReceiverGainSettings.rspMaximumLNA(at: tuning.frequency + mode.tunerOffset, antenna: antenna)
+        var gain = session.gainSettings(for: device)
+        if rsp { gain.rspLNA = gain.rspLNA.map { min(maximumLNA, $0) } }
+        let tunerGains = state.deskGainDevice == device.id ? state.rtlTunerGains : []
+        return RemoteSignalControls(receiverID: Self.key(device), mode: mode.rawValue, frequency: tuning.frequency,
+            settings: session.signalSettings(for: device), channelBandwidth: session.deskBandwidth(for: mode),
+            channelMinimum: mode.deskFilterRange?.lowerBound, channelMaximum: mode.deskFilterRange?.upperBound,
+            channelDefault: mode.defaultDeskBandwidth(at: tuning.frequency), hardwareBandwidths: mode.hardwareBandwidths(sdrplay: rsp),
+            hardwareBandwidthSupported: rsp || state.running && state.tunerBandwidthSupported,
+            sdrplay: rsp, highZ: antenna == .highZ, voice: mode.supportsVoiceCleanup,
+            blankerSupported: mode.supportsListeningFilters, error: state.filterError,
+            gain: RemoteReceiverGain(settings: gain, maximumLNA: maximumLNA, rtlTunerGains: tunerGains,
+                error: state.gainError, overload: state.running ? state.rfOverload : nil))
+    }
+
+    func setSignalControls(_ request: RemoteSignalControls, key: String?) throws {
+        guard request.valid, request.receiverID == key, let device = device(key),
+              let current = signalControls(key), request.mode == current.mode, request.frequency == current.frequency,
+              let mode = ReceiverMode(rawValue: current.mode) else {
+            throw RadioError.message("Signal controls changed receiver or tuning. Read the current controls and try again.")
+        }
+        if let issue = issue(key) { throw RadioError.message(issue) }
+        guard mode.supportsListeningFilters || (request.settings == current.settings && request.channelBandwidth == current.channelBandwidth) else {
+            throw RadioError.message("This decoder mode keeps its required filters. Gain remains adjustable.")
+        }
+        guard request.channelBandwidth.map({ mode.deskFilterRange?.contains($0) == true }) ?? true else {
+            throw RadioError.message("Choose a supported channel filter width.")
+        }
+        // Metadata supplied by a phone is never used as hardware capability evidence.
+        if request.settings.hardware.bandwidth != current.settings.hardware.bandwidth {
+            guard request.settings.hardware.bandwidth == 0
+                  || current.hardwareBandwidthSupported && current.hardwareBandwidths.contains(request.settings.hardware.bandwidth) else {
+                throw RadioError.message("This receiver or mode does not support the requested hardware bandwidth.")
+            }
+        }
+        var changedGain: ReceiverGainSettings?
+        if let requested = request.gain?.settings, let supported = current.gain, requested != supported.settings {
+            var gain = session.gainSettings(for: device)
+            if device.family == .sdrplay {
+                guard requested.rspLNA.map({ (0...supported.maximumLNA).contains($0) }) ?? true else {
+                    throw RadioError.message("Choose an LNA state supported by this frequency and antenna input.")
+                }
+                gain.rspLNA = requested.rspLNA
+                gain.rspAutomaticIF = requested.rspAutomaticIF
+                gain.rspIFReduction = requested.rspIFReduction
+            } else {
+                guard requested.rtlManualGain.map({ supported.rtlTunerGains.contains($0) }) ?? true else {
+                    throw RadioError.message("Start reception and choose a gain step reported by this RTL-SDR tuner.")
+                }
+                gain.rtlManualGain = requested.rtlManualGain
+            }
+            changedGain = gain
+        }
+        if let gain = changedGain { session.setGainSettings(gain, for: device) }
+        if request.settings != current.settings { session.setSignalSettings(request.settings, for: device) }
+        if request.channelBandwidth != current.channelBandwidth { session.setRemoteChannelBandwidth(request.channelBandwidth, for: mode) }
+    }
+
     func snapshot(_ key: String?) -> RadioSnapshot {
         if isDStar(key) {
             let model = dstarModel(key)
