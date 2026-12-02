@@ -1,5 +1,16 @@
 # Checkpoint — November 6, 2026
 
+## Verified build 62 installers from main — December 1, 2026
+
+Created both **macOS 0.6.0 (62)** installers from the exact release-preparation checkpoint **`3559b934ccbf53147b8958f2ab8ca76b0ac23012`** on `main`, after merging the Radtel and SDR signal-control work and preserving the remote roadmap bookmark. Only Mac build metadata and installer notes changed for packaging; iPhone remains the already uploaded **Skywave Remote 0.1.0 (35)**. That phone build supplies the matching receiver gain/filter controls. No new iPhone upload or shared behavior change was needed for these Mac packages.
+
+**Only M2/RTL-SDR without ATSC was submitted to Apple.** Its app was exported through the existing Xcode Developer ID notarization workflow, retrieved after approval, stapled and accepted by Gatekeeper, then copied unchanged into the final signed DMG. M1/RSP2pro with ATSC is Developer ID signed only; no M1 submission or notarization records were created. The DMG container itself is signed; Apple approval/stapling applies to the bundled M2 app.
+
+Both optimized Release builds, all nested Hardened Runtime signatures and signed FT8/FT4/WSPR samples (**14/15/9 decodes**) passed; M1 also passed its offline ATSC graph. Both read-only mounted images passed exact version/build/source, arm64/macOS 27.2, installer notes, edition-specific runtime contents, bundled SpeexDSP license, signatures and all-Mac WeatherKit provisioning. M2's decoder samples passed again from the notarized export. All **4319 tracked source/resource hashes** stayed unchanged through packaging and final verification. Verified at **December 1, 2026 at 8:56 PM Eastern**.
+
+Final images are **275.5 MB (M1)** and **87.7 MB (M2)**. Installers, SHA256SUMS, source/release manifests, individual verification receipts and feature notes are under `.build/releases/0.6.0-build-62/`. Byte-for-byte verified durable copies are in **`/Users/bbond/Documents/Misc/Skywave Installers/0.6.0-build-62/`**. The source checkpoint is preserved separately from this documentation-only completion record. Packaging did not replace/restart installed apps, alter saved preferences, open a physical receiver or transmit RF. Installation/launch on another Mac and real-radio/physical-phone gain behavior remain user checks.
+
+
 ## iPhone receiver gain parity — build 35 · December 1, 2026
 
 **Skywave Remote 0.1.0 (35)** was archived, validated and uploaded at the owner's request using **TestFlight Internal Only**. At **December 1, 2026 at 8:24 PM Eastern**, Xcode confirmed **Upload succeeded**, **EXPORT SUCCEEDED** and **Uploaded package is processing**. Personal Testing availability/installation have not been independently verified; existing automatic internal distribution remains configured.
