@@ -1,6 +1,6 @@
 # Kenwood APRS on iPhone
 
-**Current upload: 0.1.0 (41)** — internal-only TestFlight, uploaded December 2, 2026 at 6:39 PM Eastern from source `6f8b29732fc146f16db297d5a8ddd1d0cc06964a`; Apple processing confirmed. Use matching Mac **0.6.0 (63)** or rebuild/rerun that source from Xcode, then reconnect. **APRS → Through Mac → Kenwood/Radtel** includes Messages; Radtel also offers verified Start/Stop. Personal Testing availability and native phone/radio behavior remain unverified. M1 is signed-only; only M2 is notarized.
+**Current upload: 0.1.0 (42)** — internal-only TestFlight, uploaded December 4, 2026 at 5:53 PM Eastern from source `335a101109b2e311c4da9da68ff7e22494c3c79a`; Apple processing confirmed. Use matching Mac **0.6.0 (64)**, then reconnect. Includes APRS origin/sending-route metadata, history and movement/beacon policy updates and map/inspector improvements. Personal Testing availability and native phone/radio behavior remain unverified. M1 is signed-only; only M2 is notarized.
 
 ## APRS origins and sending routes — December 4, 2026 development
 
