@@ -7,6 +7,7 @@ struct BBLinkBeaconPreview: Identifiable {
     let packet: APRSOutboundPacket
     let expiresAt: Date
     var position: APRSPositionFix? = nil
+    var route: APRSTransmitRoute? = nil
 }
 
 /// One direct packet service per app, independent of the Mac remote protocol.
@@ -28,14 +29,27 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
     @Published private(set) var adapterName = "B.B. Link"
     @Published private(set) var status = "Scan for your paired B.B. Link adapter. No Mac connection is needed."
     @Published private(set) var result: String?
-    @Published private(set) var history = APRSStationHistory()
-    @Published private(set) var packetCount = 0
+    @Published private var localHistory = APRSStationHistory()
+    @Published private var localPacketCount = 0
+    var history: APRSStationHistory { sharedSavedHistory?.history ?? localHistory }
+    var packetCount: Int { sharedSavedHistory?.packetCount ?? localPacketCount }
+    var historyScopeDescription: String? { sharedSavedHistory?.scopeDescription }
+    private var sharedSavedHistory: APRSSavedHistory?
+    private var savedHistoryObservation: AnyCancellable?
     @Published private(set) var preview: BBLinkBeaconPreview?
     @Published private(set) var foreground = true
     @Published private(set) var startedAt: Date?
-    @Published private(set) var lastPacketAt: Date?
+    @Published private var localLastPacketAt: Date?
+    var lastPacketAt: Date? {
+        if let sharedSavedHistory { return sharedSavedHistory.lastPacketAt }
+        return localLastPacketAt
+    }
     private(set) var lastSessionPacketAt: Date?
-    @Published private(set) var lastSource: String?
+    @Published private var localLastSource: String?
+    var lastSource: String? {
+        if let sharedSavedHistory { return sharedSavedHistory.history.recent.first?.source }
+        return localLastSource
+    }
     @Published private(set) var checkingRadio = false
     @Published private(set) var packetSettings: PacketRadioSettings?
     @Published private(set) var configuringRadio = false
@@ -43,7 +57,11 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
     @Published private(set) var reconnectAttempt = 0
     @Published private(set) var autoReconnect: Bool
     @Published private(set) var favorites: Set<String>
-    @Published private(set) var storageError: String?
+    @Published private var localStorageError: String?
+    var storageError: String? {
+        if let sharedSavedHistory { return sharedSavedHistory.storageError }
+        return localStorageError
+    }
     @Published private(set) var messageNotifications: Bool
     @Published private(set) var automaticAcknowledgements = false
     @Published private(set) var lastBytesAt: Date?
@@ -105,9 +123,9 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
         }
         if let data = preferences.data(forKey: "directAPRSHistory") {
             if data.count <= 4_000_000, let archive = try? JSONDecoder().decode(APRSDirectArchive.self, from: data), archive.valid {
-                history = archive.history; packetCount = archive.packetCount
-                lastPacketAt = history.recent.first?.time; lastSource = history.recent.first?.source
-            } else { storageError = "Saved APRS history could not be loaded. Export or clear it before starting a new archive." }
+                localHistory = archive.history; localPacketCount = archive.packetCount
+                localLastPacketAt = history.recent.first?.time; localLastSource = history.recent.first?.source
+            } else { localStorageError = "Saved APRS history could not be loaded. Export or clear it before starting a new archive." }
         }
         inbox.recoverTerminatedMessages(from: history.recent)
         inbox.onNewMessage = { [weak self] record in
@@ -312,7 +330,7 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
                 latitude: position?.latitude ?? latitude, longitude: position?.longitude ?? longitude, symbol: symbol, comment: comment)
             navigation.stop("Position frozen for this one-shot review; restart updates for movement beaconing.")
             let ttl = min(60,position.map { max(0,120-now().timeIntervalSince($0.timestamp)) } ?? 60)
-            preview = BBLinkBeaconPreview(connection: context, packet: packet, expiresAt: now().addingTimeInterval(ttl), position: position)
+            preview = BBLinkBeaconPreview(connection: context, packet: packet, expiresAt: now().addingTimeInterval(ttl), position: position, route: transmitRoute)
         } catch { result = error.localizedDescription }
     }
 
@@ -376,11 +394,15 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
                 if usesAdapterStatus, frame.command == 0x06, frame.payload.first == BBLinkProtocol.pairedRadio {
                     acceptRadioStatus(frame.payload)
                 } else if frame.command & 0x0F == 0, radioConnected,
-                          let packet = APRSPacket(ax25: frame.payload, time: now()) {
-                    history.receive(packet); packetCount = min(1_000_000_000, packetCount + 1)
+                          let decoded = APRSPacket(ax25: frame.payload, time: now()) {
+                    let packet = decoded.received(on: .init(kind: usesAdapterStatus ? .bbLink : .kenwoodBluetooth, radioID: physicalRadioID))
+                    if let sharedSavedHistory { sharedSavedHistory.receive(packet) }
+                    else {
+                        localHistory.receive(packet); localPacketCount = min(1_000_000_000, localPacketCount + 1)
+                        localLastPacketAt = packet.time; localLastSource = packet.source
+                    }
                     if sessionPacketCount == 0 { RadioDiagnosticEvents.shared.record(.firstPacket, for: diagnosticConnection, at: now()) }
                     sessionPacketCount += 1; packetTimes.append(packet.time); packetTimes = Array(packetTimes.filter { now().timeIntervalSince($0) < 60 }.suffix(6_000))
-                    lastPacketAt = packet.time; lastSource = packet.source
                     lastSessionPacketAt = packet.time
                     watchlist.receive(packet, origin: .bluetooth)
                     inbox.receive(packet, localCallsign: callsign, path: path, acknowledge: automaticAcknowledgements,
@@ -580,7 +602,12 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
     }
     func sendMessage(to recipient: String, text: String) throws {
         if let blocker = beaconBlocker { throw APRSOperationError.invalid(blocker) }
-        try inbox.sendMessage(from: callsign, to: recipient, path: path, text: text, send: packetSender(allowBackground: false))
+        try inbox.sendMessage(from: callsign, to: recipient, path: path, text: text, route: transmitRoute, send: packetSender(allowBackground: false))
+    }
+    var transmitRoute: APRSTransmitRoute? {
+        guard running, radioConnected else { return nil }
+        return .init(via: .init(kind: usesAdapterStatus ? .bbLink : .kenwoodBluetooth, radioID: physicalRadioID),
+            callsign: callsign, path: path, connection: activitySessionID)
     }
     func toggleFavorite(_ station: String) {
         if favorites.contains(station) { favorites.remove(station) }
@@ -591,10 +618,22 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
         history.filteredStations(filter, favorites: favorites, search: search, at: date)
     }
     func packetsPerMinute(at date: Date) -> Int { packetTimes.filter { date.timeIntervalSince($0) >= 0 && date.timeIntervalSince($0) < 60 }.count }
+    /// Mac-only wiring: iPhone direct sessions continue using their own archive.
+    func shareSavedHistory(_ archive: APRSSavedHistory) {
+        guard sharedSavedHistory !== archive else { return }
+        archiveTask?.cancel(); archiveTask = nil
+        archive.mergeLegacyArchive(forKey: "directAPRSHistory",
+            current: localStorageError == nil ? APRSDirectArchive(version: 1, history: localHistory, packetCount: localPacketCount) : nil)
+        sharedSavedHistory = archive
+        savedHistoryObservation = archive.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        objectWillChange.send()
+    }
     func clearSavedHistory() {
-        history = APRSStationHistory(); packetCount = 0; lastPacketAt = nil; lastSource = nil; flushHistory()
+        if let sharedSavedHistory { sharedSavedHistory.clear(); return }
+        localHistory = APRSStationHistory(); localPacketCount = 0; localLastPacketAt = nil; localLastSource = nil; flushHistory()
     }
     private func saveHistorySoon() {
+        guard sharedSavedHistory == nil else { return }
         if !foreground { flushHistory(); return }
         guard archiveTask == nil else { return }
         archiveTask = Task { [weak self] in
@@ -605,10 +644,11 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
     }
     func flushHistory() {
         archiveTask?.cancel(); archiveTask = nil
+        if let sharedSavedHistory { sharedSavedHistory.flush(); return }
         do {
             let data = try JSONEncoder().encode(APRSDirectArchive(version: 1, history: history, packetCount: packetCount))
             guard data.count <= 4_000_000 else { throw APRSOperationError.invalid("Archive limit reached") }
-            preferences.set(data, forKey: "directAPRSHistory"); storageError = nil
-        } catch { storageError = "Could not save APRS history. Export the current packets before closing Skywave." }
+            preferences.set(data, forKey: "directAPRSHistory"); localStorageError = nil
+        } catch { localStorageError = "Could not save APRS history. Export the current packets before closing Skywave." }
     }
 }

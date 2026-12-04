@@ -91,8 +91,12 @@ struct RemoteAPRSStation: Codable, Identifiable, Sendable {
     let weather: String
     var trail: [RemoteAPRSTrailPoint]? = nil
     var reception: APRSReceptionHeader? = nil
+    var receivedVia: APRSReceiveSource? = nil
+    var lastRFHeardAt: Date? = nil
+    var lastInternetHeardAt: Date? = nil
     var valid: Bool {
         id.utf8.count <= 80 && source.utf8.count <= 40 && detail.utf8.count <= 256 && weather.utf8.count <= 160
+            && (lastRFHeardAt?.timeIntervalSince1970.isFinite ?? true) && (lastInternetHeardAt?.timeIntervalSince1970.isFinite ?? true)
             && heardAt.timeIntervalSince1970.isFinite
             && (positionAt?.timeIntervalSince1970.isFinite ?? true)
             && ((latitude == nil && longitude == nil) || RemoteBeaconDraft.validPosition(latitude, longitude))
@@ -110,11 +114,12 @@ struct RemoteAPRSPacket: Codable, Identifiable, Sendable {
     var reception: APRSReceptionHeader? = nil
     /// Complete relevant body only, never reconstructed from a truncated line.
     var dataBody: String? = nil
+    var receivedVia: APRSReceiveSource? = nil
     var dataPacket: APRSPacket? {
         guard valid, let body = dataBody, let header = reception,
               let packet = APRSPacket(source: header.outer.source, destination: header.outer.destination,
                 path: header.outer.path, body: body, time: time, id: id), APRSReceptionHeader(packet: packet) == header else { return nil }
-        return packet
+        var result = packet; result.receivedVia = receivedVia; return result
     }
     var valid: Bool {
         time.timeIntervalSince1970.isFinite && source.utf8.count <= 40 && line.utf8.count <= 512
@@ -206,10 +211,10 @@ extension RemoteAPRSState {
     /// Header/data inspection is optional enrichment. Preserve legacy history/control
     /// fields if a full snapshot would exceed the existing 256 KiB wire budget.
     func boundingReceptionMetadata() -> Self {
-        guard stations.contains(where: { $0.reception != nil }) || packets.contains(where: { $0.reception != nil || $0.dataBody != nil }),
+        guard stations.contains(where: { $0.reception != nil || $0.receivedVia != nil || $0.lastRFHeardAt != nil || $0.lastInternetHeardAt != nil }) || packets.contains(where: { $0.reception != nil || $0.dataBody != nil || $0.receivedVia != nil }),
               (try? SkywaveRemote.frame(.aprs(self))) == nil else { return self }
-        let leanStations = stations.map { item in var copy = item; copy.reception = nil; return copy }
-        let leanPackets = packets.map { item in var copy = item; copy.reception = nil; copy.dataBody = nil; return copy }
+        let leanStations = stations.map { item in var copy = item; copy.reception = nil; copy.receivedVia = nil; copy.lastRFHeardAt = nil; copy.lastInternetHeardAt = nil; return copy }
+        let leanPackets = packets.map { item in var copy = item; copy.reception = nil; copy.dataBody = nil; copy.receivedVia = nil; return copy }
         return Self(revision: revision, receiver: receiver, status: status, connected: connected,
             callsign: callsign, path: path, beaconBlocker: beaconBlocker, stations: leanStations, packets: leanPackets,
             service: service, kenwoodBands: kenwoodBands, packetConnection: packetConnection,
@@ -255,8 +260,9 @@ struct RemoteBeaconPreview: Codable, Identifiable, Sendable {
     let positionDescription: String
     var packetConnection: RemoteAPRSPacketConnection? = nil
     var radtelContext: UUID? = nil
+    var route: APRSTransmitRoute? = nil
     var valid: Bool {
-        tnc2.utf8.count <= 512 && expiresAt.timeIntervalSince1970.isFinite && positionDescription.utf8.count <= 160 && (packetConnection?.valid ?? true)
+        tnc2.utf8.count <= 512 && expiresAt.timeIntervalSince1970.isFinite && positionDescription.utf8.count <= 160 && (packetConnection?.valid ?? true) && (route?.valid ?? true)
     }
 }
 
@@ -308,6 +314,7 @@ struct RemoteRadtelAPRSState: Codable, Sendable {
                     && (row.identifier?.utf8.count ?? 0) <= 5 && (row.detail?.utf8.count ?? 0) <= 512
                     && row.time.timeIntervalSince1970.isFinite && row.lastHeard.timeIntervalSince1970.isFinite
                     && (0...4).contains(row.attempts) && (0...1_000_000_000).contains(row.copies)
+                    && (row.transmitRoute?.valid ?? true)
             }
     }
 }
@@ -327,8 +334,9 @@ struct RemoteRadtelMessagePreview: Codable, Identifiable, Sendable {
     let recipient: String
     let text: String
     let expiresAt: Date
+    var route: APRSTransmitRoute? = nil
     var valid: Bool {
-        station.utf8.count <= 40 && path.utf8.count <= 160 && expiresAt.timeIntervalSince1970.isFinite
+        station.utf8.count <= 40 && path.utf8.count <= 160 && expiresAt.timeIntervalSince1970.isFinite && (route?.valid ?? true)
             && (try? APRSOutboundPacket.message(from: station, to: recipient, path: path, text: text, identifier: "00001")) != nil
     }
 }

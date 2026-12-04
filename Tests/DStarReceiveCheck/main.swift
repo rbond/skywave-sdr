@@ -117,7 +117,7 @@ private func changes(_ commands: [String]) -> [String] {
     let blockedAPRS = await aprsSetup.execute(portID: port.id, baud: 115_200, apply: false)
     precondition(blockedSetup == nil && blockedAPRS == nil)
     precondition(setupRadio.commands.isEmpty && aprsSetupRadio.commands.isEmpty)
-    precondition(setup.status.contains("Restore USB Controls") && aprsSetup.status.contains("Restore USB Controls"))
+    precondition(setup.status.contains("Review Radio Control Recovery") && aprsSetup.status.contains("Review Radio Control Recovery"))
     let dataOwner = UUID()
     precondition(KenwoodUseMonitor.shared.begin(id: dataOwner, portID: port.id, owner: .dstarData))
     precondition(!KenwoodUseMonitor.shared.canAcknowledgeControlMode)

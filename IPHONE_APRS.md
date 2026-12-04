@@ -2,6 +2,12 @@
 
 **Current upload: 0.1.0 (41)** — internal-only TestFlight, uploaded December 2, 2026 at 6:39 PM Eastern from source `6f8b29732fc146f16db297d5a8ddd1d0cc06964a`; Apple processing confirmed. Use matching Mac **0.6.0 (63)** or rebuild/rerun that source from Xcode, then reconnect. **APRS → Through Mac → Kenwood/Radtel** includes Messages; Radtel also offers verified Start/Stop. Personal Testing availability and native phone/radio behavior remain unverified. M1 is signed-only; only M2 is notarized.
 
+## APRS origins and sending routes — December 4, 2026 development
+
+Direct B.B. Link/Radtel reception now records the actual input. Shared packet lists group matching copies without discarding raw receptions, and station details distinguish RF and Internet reception times. Message/beacon composers and reviews show the outgoing radio/transport, callsign/SSID and path; sent-message history retains its original route. Through Mac snapshots and reviews add optional origin, reception-time and route metadata. Old peers/archives remain readable; an older Mac can omit these labels rather than having the phone invent a route or input. Oversized snapshots may omit optional reception metadata to preserve the existing frame bound.
+
+Existing foreground rules, radio ownership, remote commands, transmit permissions, retry limits and peer ACK semantics remain in force. No APRS-IS connection or Internet/RF fallback is added. Both app targets build with the iOS Simulator SDK; actual iPhone interaction, notifications and radio/RF behavior still need device checks. These source changes are not included in the build-41 upload above. See [validation](Tests/APRSOriginsCheck/README.md).
+
 ## Kenwood Messages through Mac — December 2, 2026
 
 Added a shared **Messages** screen under **APRS → Through Mac → Kenwood**, for both the existing USB service and the Mac's native Bluetooth connection. It reuses the Radtel conversation/composer UI, phone-local contacts and quick messages, Reply with scroll/focus, a single-use 60-second review, the actual Mac inbox and matching peer ACK/rejection delivery state. Cancel stops further attempts; submission alone does not establish RF delivery. USB follows its existing four-attempt/330-second policy; Bluetooth keeps one attempt and a 120-second ACK wait.
@@ -262,7 +268,7 @@ The iPhone connects to Skywave on your Mac over the existing paired local-networ
 
 ## One-time Mac setup
 
-1. **Open Local APRS Map.** Select the TH-D74 USB port and **KISS TNC (USB)**. The selected port and baud are saved.
+1. **Open Local APRS Map.** Choose **Source → Kenwood USB / Bluetooth → Connection → USB → USB mode → KISS**, then select the TH-D74 USB port. The selected port and baud are saved.
 2. **Configure KISS on the radio.** Use **Configure radio for KISS**, choose packet data band A or B, inspect the proposed settings, and apply them. The phone starts the USB service using this setup; it does not retune the radio or switch its TNC mode.
 3. **Set your callsign/SSID and path.** Configure these in Messages or Beacon if you want to send beacons. A blank path means direct RF.
 4. **Enable iPhone Remote on the Mac.** Pair the phone as usual. Remote access starts off when Skywave launches.
@@ -277,7 +283,7 @@ The iPhone connects to Skywave on your Mac over the existing paired local-networ
 
 Leaving the iPhone app or closing the Mac APRS window leaves USB reception running. Phone disconnects discard pending beacon reviews. Quit Skywave or use Stop Listening/Stop Kenwood APRS to end the service. Opening the Mac window attaches to that same serial connection and shared inbox. Closing it still stops automatic schedules started in that window.
 
-Normal **Kenwood APRS output** remains available for receive-only use started on the Mac. Phone startup specifically uses the saved **KISS TNC (USB)** setup. Older Mac versions retain the build 4 APRS views but show an update notice for Start/Stop controls.
+Normal **Kenwood APRS output** remains available for receive-only use started on the Mac. Phone startup specifically uses the saved **Kenwood → USB → KISS** setup. The Mac’s grouped USB/Bluetooth selector retains the existing connection engines, through-Mac transport identification and phone controls; direct iPhone B.B. Link is unchanged. Older Mac versions retain the build 4 APRS views but show an update notice for Start/Stop controls.
 
 With the Band A/B update, **Packet connection** on APRS and Radio shows the verified band, frequency, RF packet speed, reported power and verification time. Start checks these settings on the same USB connection used to receive packets. It sends no RF packet and does not poll settings during reception. The Start sheet's **Last read** hint is historical until verification succeeds. Change the packet band on the Mac using **Stop → Configure/Apply → Start**. A reconnect checks again and refuses changed settings until explicitly restarted. A connection change cancels an open beacon review; review a new packet before transmitting. Radio configuration remains Mac-only because the phone controls the shared packet service rather than the radio's configuration library. Optional protocol fields preserve older clients' existing APRS behavior.
 

@@ -110,15 +110,17 @@ struct APRSRouteInspection: Sendable {
 /// but require equal outer source/destination and exact stored UTF-8 payload text.
 struct APRSReceptionRecord: Identifiable, Sendable {
     struct Variant: Identifiable, Sendable {
-        var id: String { path.map { "\($0.utf8.count):\($0)" }.joined(separator: "|") }
+        var id: String { (receivedVia.map { $0.kind.rawValue + ($0.radioID?.uuidString ?? "") } ?? "unknown") + "|" + path.map { "\($0.utf8.count):\($0)" }.joined(separator: "|") }
         let path: [String]
         let copies: Int
         let firstAt: Date
         let lastAt: Date
+        var receivedVia: APRSReceiveSource? = nil
     }
     let id: UUID
     let recordedAt: Date
     let header: APRSReceptionHeader
+    let receivedVia: APRSReceiveSource?
     let isSample: Bool
     let matchingCopies: Int?
     let variants: [Variant]
@@ -127,6 +129,7 @@ struct APRSReceptionRecord: Identifiable, Sendable {
 
     init(packet: APRSPacket, recent: [APRSPacket], isSample: Bool = false) {
         id = packet.id; recordedAt = packet.time; header = .init(packet: packet); self.isSample = isSample
+        receivedVia = packet.receivedVia
         var candidates = Array(recent.prefix(400)).filter {
             $0.source == packet.source && $0.destination == packet.destination
                 && abs($0.time.timeIntervalSince(packet.time)) <= Self.copyWindow
@@ -137,13 +140,14 @@ struct APRSReceptionRecord: Identifiable, Sendable {
         var ids: Set<UUID> = []
         candidates = candidates.filter { ids.insert($0.id).inserted }
         matchingCopies = candidates.count
-        let grouped = Dictionary(grouping: candidates, by: \.path)
+        struct Route: Hashable { let path: [String]; let source: APRSReceiveSource? }
+        let grouped = Dictionary(grouping: candidates) { Route(path: $0.path, source: $0.receivedVia) }
         var all: [Variant] = []
         for group in grouped.values {
             guard let first = group.first else { continue }
             let firstAt = group.reduce(first.time) { min($0, $1.time) }
             let lastAt = group.reduce(first.time) { max($0, $1.time) }
-            all.append(Variant(path: first.path, copies: group.count, firstAt: firstAt, lastAt: lastAt))
+            all.append(Variant(path: first.path, copies: group.count, firstAt: firstAt, lastAt: lastAt, receivedVia: first.receivedVia))
         }
         all.sort { left, right in
             if left.lastAt == right.lastAt { return left.id < right.id }
@@ -154,12 +158,40 @@ struct APRSReceptionRecord: Identifiable, Sendable {
 
     /// Through Mac supplies bounded header facts, not an abbreviated payload
     /// from which duplicate/matching-copy claims could be guessed.
-    init(id: UUID = UUID(), header: APRSReceptionHeader, recordedAt: Date) {
+    init(id: UUID = UUID(), header: APRSReceptionHeader, recordedAt: Date, receivedVia: APRSReceiveSource? = nil) {
         self.id = id; self.header = header; self.recordedAt = recordedAt; isSample = false
         matchingCopies = nil; variants = []; omittedVariants = 0
+        self.receivedVia = receivedVia
     }
     var title: String {
         if isSample { return "Sample packet" }
         return header.thirdParty ? "Third-party packet" : APRSRouteInspection(header.outer).kind.rawValue
+    }
+}
+
+/// Display grouping only. Every reception remains in the archive and live
+/// counters/ACK handling still see each original packet.
+struct APRSPacketGroup: Identifiable {
+    let packet: APRSPacket
+    var packets: [APRSPacket]
+    var id: UUID { packet.id }
+    var copies: Int { packets.count }
+    var sourceLabels: [String] { Array(Set(packets.map { $0.receivedVia?.receptionLabel ?? "Input not recorded" })).sorted() }
+    static func grouped(_ recent: [APRSPacket]) -> [Self] {
+        struct Key: Hashable { let source: String; let destination: String; let payload: Data }
+        var groups: [Self] = []
+        var bucket: [Key: Int] = [:]
+        var ids: Set<UUID> = []
+        for packet in recent.prefix(400).sorted(by: { $0.time > $1.time }) {
+            guard ids.insert(packet.id).inserted else { continue }
+            let key = Key(source: packet.source, destination: packet.destination, payload: Data(packet.body.utf8))
+            if let index = bucket[key], abs(groups[index].packet.time.timeIntervalSince(packet.time)) <= APRSReceptionRecord.copyWindow {
+                groups[index].packets.append(packet)
+            } else {
+                bucket[key] = groups.count
+                groups.append(.init(packet: packet, packets: [packet]))
+            }
+        }
+        return groups
     }
 }

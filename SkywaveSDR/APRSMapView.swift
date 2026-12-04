@@ -18,6 +18,9 @@ private struct LocalAPRSMapView: View {
     @AppStorage("aprsInputSource") private var inputSource = APRSInputSource.sdr
     @AppStorage("aprsSerialPortID") private var serialPortID = ""
     @AppStorage("aprsSerialBaud") private var serialBaud = 9_600
+    @AppStorage(MacAPRSSelection.kissRadioKey) private var kissRadioSource = ""
+    @AppStorage("aprsKenwoodSerialPortID") private var kenwoodSerialPortID = ""
+    @AppStorage("aprsOtherKISSSerialPortID") private var otherSerialPortID = ""
     @AppStorage("aprsStationCallsign") private var stationCallsign = ""
     @AppStorage("aprsTransmitPath") private var transmitPath = ""
     @ObservedObject private var serialInput: APRSSerialInput
@@ -35,7 +38,10 @@ private struct LocalAPRSMapView: View {
     @StateObject private var kenwoodSetup = KenwoodSetupModel()
     @StateObject private var kenwoodGPS = KenwoodGPSModel()
     @State private var showKenwoodSetup = false
+    @State private var showBluetoothSetup = false
+    @State private var showBluetoothTools = false
     @State private var bluetoothRecipient = ""
+    @State private var messageRecipient = ""
     @State private var setupTarget: KenwoodTNCMode?
     @State private var setupBusy = false
     @AppStorage("aprsAllowKISSTransmit") private var allowKISSTransmit = false
@@ -72,6 +78,13 @@ private struct LocalAPRSMapView: View {
 
     private var selectedPanel: APRSActivityPanel { inputSource.supportedPanel(panel) }
     private var selectedSerialPort: SerialPacketPort? { serialInput.ports.first { $0.id == serialPortID } }
+    private var radioSource: MacAPRSRadioSource {
+        MacAPRSSelection.radioSource(input: inputSource, kissRadio: kissRadioSource, isKenwoodPort: selectedSerialPort?.isKenwood)
+    }
+    private var serialPorts: [SerialPacketPort] {
+        serialInput.ports.filter { radioSource == .kenwood ? $0.isKenwood : !$0.isKenwood }
+    }
+    private var selectionBusy: Bool { listening || setupBusy || bluetoothLink.configuringRadio }
 
     private var packetSender: APRSPacketSender? {
         guard inputSource.supportsTransmission, serialInput.canTransmit else { return nil }
@@ -92,7 +105,7 @@ private struct LocalAPRSMapView: View {
     private var startBlocker: String? {
         if inputSource == .kenwoodBluetooth { return bluetooth.startBlocker }
         if inputSource == .sdr { return device == nil ? "No SDR receiver is available for APRS." : nil }
-        guard serialInput.ports.contains(where: { $0.id == serialPortID }) else {
+        guard serialPorts.contains(where: { $0.id == serialPortID }) else {
             return "Select a connected USB radio, or use Refresh Ports to find it."
         }
         if selectedSerialPort?.supportsKenwoodSetup == true, let blocker = kenwoodUse.startBlocker(for: serialPortID) { return blocker }
@@ -101,9 +114,24 @@ private struct LocalAPRSMapView: View {
         }
         return nil
     }
+    /// Bluetooth owns its connection warning/action in its controls. USB setup
+    /// errors belong to the USB source and must not reappear after switching.
+    private var displayedStatus: String? {
+        if inputSource == .kenwoodBluetooth {
+            guard bluetooth.connectionIssue == nil else { return nil }
+            return sample ? "Sample packets · preview only" : bluetoothLink.status
+        }
+        return configurationError ?? (!listening ? startBlocker : nil)
+            ?? (sample ? "Sample packets · preview only" : inputSource == .sdr ? session.aprsStatus : serialInput.status)
+    }
+    private var statusIsWarning: Bool {
+        if inputSource == .kenwoodBluetooth { return sample }
+        return configurationError != nil || (!listening && startBlocker != nil) || sample
+    }
+
     private var transmitBlocker: String? {
         guard inputSource.supportsTransmission else { return "This source supports reception only." }
-        guard allowKISSTransmit else { return "Select Enable KISS transmit before starting the connection." }
+        guard allowKISSTransmit else { return "Select Enable APRS transmit before starting the connection." }
         if let problem = APRSOutboundPacket.stationProblem(callsign: stationCallsign, path: transmitPath) { return problem }
         guard serialInput.isRunning else { return "Start Listening to connect the KISS TNC before sending." }
         guard serialInput.isConnected else { return "Wait for the KISS TNC USB connection to open." }
@@ -129,8 +157,12 @@ private struct LocalAPRSMapView: View {
             if serialInput.isRunning { sample = false }
             antenna = session.selectedAntenna == .highZ ? .a : session.selectedAntenna
             if inputSource != .kenwoodBluetooth { refreshSerialPorts() }
+            followActiveUSBSelection()
+            selectSerialPortForRadio()
             panel = selectedPanel
         }
+        .onChange(of: serialInput.isRunning) { _, running in if running { followActiveUSBSelection() } }
+        .onChange(of: serialInput.activity?.kenwoodPortID) { _, _ in followActiveUSBSelection() }
         .onChange(of: listening) { _, listening in
             if !listening {
                 if inputSource == .sdr { run = nil; sdrTools.endSession() }
@@ -173,6 +205,7 @@ private struct LocalAPRSMapView: View {
         .onChange(of: serialPortID) { _, _ in
             beacon.stop(reason: "Beaconing stopped because the USB radio changed.")
             configurationError = nil; kenwoodSetup.reset(); kenwoodGPS.reset()
+            rememberSerialPort()
         }
         .onChange(of: showKenwoodSetup) { _, shown in
             session.kenwoodRemoteAPRS.setPaused(shown || setupBusy)
@@ -180,6 +213,7 @@ private struct LocalAPRSMapView: View {
         }
         .onChange(of: setupBusy) { _, busy in session.kenwoodRemoteAPRS.setPaused(busy || showKenwoodSetup) }
         .onChange(of: selection) { _, station in
+            if let station, stations[station] != nil { panel = .packets }
             if let station, let location = stations[station]?.position {
                 camera = .region(MKCoordinateRegion(center: coordinate(location),
                                                      latitudinalMeters: 18_000, longitudinalMeters: 18_000))
@@ -202,6 +236,10 @@ private struct LocalAPRSMapView: View {
         .sheet(isPresented: $showLocalTools) {
             APRSLocalToolsView(session: session, source: localToolsSource, panel: localToolsPanel, initialStationID: localToolsStation)
         }
+        .sheet(isPresented: $showBluetoothTools) {
+            APRSDirectToolsView(link: bluetoothLink, onDiagnostics: { MacDiagnosticsContext.shared.selectTarget("kenwood-bluetooth") })
+        }
+        .sheet(isPresented: $showBluetoothSetup) { BBLinkPacketSetupView(session: bluetoothLink) }
         .sheet(item: $reception) { APRSReceptionInspectorView(record: $0) }
         .sheet(isPresented: $showKenwoodSetup) {
             if let port = selectedSerialPort {
@@ -218,18 +256,13 @@ private struct LocalAPRSMapView: View {
             else if inputSource == .kiss { APRSMovementStatusView(navigation: beacon.navigation) }
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Label("Local APRS Map", systemImage: "antenna.radiowaves.left.and.right").font(.title2.bold())
+                    Label(radioSource == .kenwood ? "Local APRS Map · Kenwood" : "Local APRS Map", systemImage: "antenna.radiowaves.left.and.right").font(.title2.bold())
                     Text(inputSource == .sdr ? "144.390 MHz · North American VHF packet radio"
                          : inputSource == .kenwoodBluetooth ? "Kenwood Bluetooth · Direct · \(bluetoothLink.transmitEnabled ? "Reviewed beacons enabled" : "Receive only")"
                          : serialInput.packetConnection?.summary ?? (allowKISSTransmit ? "USB packet radio · KISS transmit enabled" : "USB packet radio · receive only"))
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Diagnostics…", systemImage: "stethoscope") {
-                    MacDiagnosticsContext.shared.selectTarget(inputSource == .kenwoodBluetooth ? "kenwood-bluetooth"
-                        : inputSource == .sdr ? device.map { "sdr:\($0.id)" } : "kenwood-usb:\(serialPortID)")
-                    openWindow(id: "radio-diagnostics")
-                }.labelStyle(.iconOnly).help("Diagnostics & Support")
                 Button("Load Sample Packets", action: loadSamples).disabled(listening || setupBusy)
                 Button(listening ? "Stop Listening" : inputSource == .kenwoodBluetooth ? "Refresh Paired Kenwoods" : "Start Listening",
                        systemImage: listening ? "stop.fill" : "dot.radiowaves.left.and.right") {
@@ -247,15 +280,10 @@ private struct LocalAPRSMapView: View {
                 .help(listening ? "Stop this APRS input." : startBlocker ?? "Connect the selected APRS input.")
             }
             HStack(spacing: 14) {
-                Picker("Source", selection: Binding(get: { inputSource }, set: { source in
-                    inputSource = source
-                    if source != .kenwoodBluetooth { refreshSerialPorts() }
-                    offerKenwoodConfiguration()
-                })) {
-                    ForEach(APRSInputSource.allCases) { source in Text(source.label).tag(source) }
-                }
-                .fixedSize()
-                .disabled(listening || setupBusy)
+                MacAPRSSourcePicker(input: $inputSource, isKenwoodPort: selectedSerialPort?.isKenwood,
+                    disabled: selectionBusy, activeUSB: serialInput.isRunning ? serialInput.activity?.source : nil,
+                    activeUSBIsKenwood: serialInput.activity?.kenwoodPortID != nil,
+                    bluetoothActive: bluetooth.active, didSelect: selectionChanged)
                 if inputSource == .sdr {
                     let assigned = session.assignedReceiver(for: .aprs)
                     ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned)
@@ -264,12 +292,6 @@ private struct LocalAPRSMapView: View {
                     }
                 } else if inputSource != .kenwoodBluetooth, selectedSerialPort?.supportsKenwoodSetup == true {
                     KenwoodBatteryIndicator(portID: serialPortID)
-                    Button("Kenwood Setup…", systemImage: "slider.horizontal.3") {
-                        setupTarget = nil
-                        kenwoodSetup.useManualSetup()
-                        showKenwoodSetup = true
-                    }
-                        .disabled(setupBusy)
                 }
             }
             if inputSource != .sdr {
@@ -281,24 +303,13 @@ private struct LocalAPRSMapView: View {
                     }
                 }
             }
-            if inputSource != .kenwoodBluetooth {
-                HStack {
-                    Button("APRS Tools · History, Stations, Messages & Health…", systemImage: "tray.full") {
-                        localToolsSource = inputSource; localToolsPanel = .history; localToolsStation = nil; showLocalTools = true
-                    }
-                    if !listening, !sample, !displayHistory.recent.isEmpty {
-                        Text("Saved history · reception stopped").font(.caption).foregroundStyle(.secondary)
-                    }
-                    if sample { Text("Tools show saved reception; samples are preview-only.").font(.caption).foregroundStyle(.secondary) }
-                }
-            }
             if inputSource == .sdr, let receiver = session.assignedReceiver(for: .aprs) ?? device {
                 ServiceReceiverGainControls(session: session, band: .aprs, receiver: receiver,
                     tunerFrequency: APRSDecoder.frequency + ReceiverMode.amateurFM.tunerOffset, antenna: antenna,
                     gain: Binding(get: { session.aprsGain(for: receiver) }, set: { session.setAPRSGain($0, for: receiver) }))
             }
             if inputSource == .kenwoodBluetooth {
-                MacKenwoodBluetoothConnectionControls(service: bluetooth)
+                MacKenwoodBluetoothConnectionControls(service: bluetooth, isLocalMap: true)
             } else if inputSource != .sdr {
                 serialControls
                 if selectedSerialPort?.supportsKenwoodSetup == true {
@@ -309,12 +320,15 @@ private struct LocalAPRSMapView: View {
                     }
                 }
             }
-            Text(configurationError ?? (!listening ? startBlocker : nil) ?? (sample ? "Sample packets · preview only" : inputSource == .sdr ? session.aprsStatus : inputSource == .kenwoodBluetooth ? bluetoothLink.status : serialInput.status))
-                .font(.callout).foregroundStyle(configurationError != nil || (!listening && startBlocker != nil) || sample ? Color.orange : Color.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            if let status = displayedStatus {
+                Text(status).font(.callout).foregroundStyle(statusIsWarning ? Color.orange : Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if inputSource != .sdr, inputSource != .kenwoodBluetooth, selectedSerialPort?.supportsKenwoodSetup == true {
                 KenwoodControlRecoveryView()
             }
+            mapActions
+            if sample { Text("Tools show saved reception; samples are preview-only.").font(.caption).foregroundStyle(.secondary) }
             HSplitView {
                 map.frame(minWidth: 430)
                 VStack(alignment: .leading, spacing: 9) {
@@ -339,7 +353,8 @@ private struct LocalAPRSMapView: View {
                         } else {
                         APRSMessageView(inbox: inputSource == .sdr ? sdrTools.inbox : inbox, callsign: $stationCallsign, path: $transmitPath,
                                         source: inputSource, settingsLocked: stationSettingsLocked,
-                                        transmitBlocker: transmitBlocker, send: packetSender, connection: serialInput.packetConnection)
+                                        transmitBlocker: transmitBlocker, send: packetSender, connection: serialInput.packetConnection,
+                                        transmitRoute: serialInput.transmitRoute(callsign: stationCallsign, path: transmitPath), initialRecipient: messageRecipient)
                         }
                     case .beacon:
                         if inputSource == .kenwoodBluetooth {
@@ -347,7 +362,8 @@ private struct LocalAPRSMapView: View {
                         } else {
                         APRSBeaconView(beacon: beacon, callsign: $stationCallsign, path: $transmitPath,
                                        settingsLocked: stationSettingsLocked, transmitBlocker: transmitBlocker, send: packetSender,
-                                       connection: serialInput.packetConnection, readRadioGPS: selectedSerialPort?.supportsKenwoodSetup == true ? { await readBeaconGPS() } : nil,
+                                       connection: serialInput.packetConnection, transmitRoute: serialInput.transmitRoute(callsign: stationCallsign, path: transmitPath),
+                                       readRadioGPS: selectedSerialPort?.supportsKenwoodSetup == true ? { await readBeaconGPS() } : nil,
                                        transmissionID: { inputSource == .kiss && serialInput.canTransmit ? serialInput.transmissionIdentity : nil },
                                        positionSend: serialInput.positionBeaconSender(),
                                        radioGPSStatus: kenwoodGPS.status)
@@ -355,22 +371,24 @@ private struct LocalAPRSMapView: View {
                     case .packets:
                         if let selection, let station = stations[selection] { details(station) }
                         Text("Recent Packets").font(.headline)
-                        List(recent) { packet in
-                            HStack {
-                            Button { selection = packet.station } label: {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(packet.station).font(.callout.weight(.semibold))
-                                    Text(packet.body).font(.caption.monospaced()).lineLimit(1)
-                                        .foregroundStyle(.secondary)
+                        List(APRSPacketGroup.grouped(recent)) { group in
+                            let packet = group.packet
+                            VStack(alignment: .leading, spacing: 6) {
+                                Button { selection = packet.station } label: {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(packet.station).font(.callout.weight(.semibold))
+                                        APRSReceiveGroupLabel(group: group)
+                                        Text(packet.body).font(.caption.monospaced()).lineLimit(2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
                                 }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            Button("Inspect Reception", systemImage: "arrow.triangle.branch") {
-                                reception = .init(packet: packet, recent: recent, isSample: sample)
-                            }.labelStyle(.iconOnly).buttonStyle(.borderless).help("Inspect this packet's reception path")
-                            }
+                                .buttonStyle(.plain)
+                                APRSInspectReceptionButton {
+                                    reception = .init(packet: packet, recent: recent, isSample: sample)
+                                }
+                            }.frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .overlay {
                             if recent.isEmpty {
@@ -397,6 +415,28 @@ private struct LocalAPRSMapView: View {
         .padding(18)
     }
 
+    private var mapActions: some View {
+        let packetCount = inputSource == .kenwoodBluetooth ? bluetoothLink.packetCount
+            : inputSource == .sdr ? sdrTools.packetCount : serialInput.packetCount
+        let setupDisabled = inputSource == .kenwoodBluetooth
+            ? bluetooth.ending || bluetoothLink.stopping || bluetoothLink.sending
+            : setupBusy || selectedSerialPort?.supportsKenwoodSetup != true
+        return APRSMapActionsView(summary: "\(packetCount) packets · \(stations.count) retained stations",
+                showsSetup: inputSource != .sdr,
+                setupDisabled: setupDisabled,
+                openTools: {
+                    if inputSource == .kenwoodBluetooth { showBluetoothTools = true }
+                    else { localToolsSource = inputSource; localToolsPanel = .history; localToolsStation = nil; showLocalTools = true }
+                }, openSetup: {
+                    if inputSource == .kenwoodBluetooth { showBluetoothSetup = true }
+                    else { setupTarget = nil; kenwoodSetup.useManualSetup(); showKenwoodSetup = true }
+                }, openDiagnostics: {
+                    MacDiagnosticsContext.shared.selectTarget(inputSource == .kenwoodBluetooth ? "kenwood-bluetooth"
+                        : inputSource == .sdr ? device.map { "sdr:\($0.id)" } : "kenwood-usb:\(serialPortID)")
+                    openWindow(id: "radio-diagnostics")
+                })
+    }
+
     private var serialControls: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 12) {
@@ -405,7 +445,10 @@ private struct LocalAPRSMapView: View {
                     offerKenwoodConfiguration()
                 })) {
                     Text("Select a USB radio").tag("")
-                    ForEach(serialInput.ports) { port in
+                    if !serialPortID.isEmpty, !serialPorts.contains(where: { $0.id == serialPortID }) {
+                        Text("Saved USB connection (unavailable)").tag(serialPortID)
+                    }
+                    ForEach(serialPorts) { port in
                         Text("\(port.name) · \(URL(fileURLWithPath: port.path).lastPathComponent)").tag(port.id)
                     }
                 }
@@ -440,7 +483,7 @@ private struct LocalAPRSMapView: View {
             }
             if inputSource == .kiss {
                 HStack(spacing: 14) {
-                    Toggle("Enable KISS transmit", isOn: $allowKISSTransmit)
+                    Toggle("Enable APRS transmit", isOn: $allowKISSTransmit)
                     Toggle("Auto-ack messages to my callsign", isOn: $acknowledgeMessages)
                         .disabled(!allowKISSTransmit)
                 }
@@ -461,7 +504,7 @@ private struct LocalAPRSMapView: View {
         case .kenwood:
             "TH-D74: use Configure radio for APRS to read the radio and review the mode, 1200 bps and 144.390 MHz settings before applying them. Kenwood Setup remains available for manual adjustments. Select VFO on the handheld first if a frequency change is needed. Set Menu 980 to COM + AF/IF Output, Menu 982 (PC Output APRS) to USB, and Menu 580 (PC Output) to Raw Packets on the handheld. For the TH-D74 USB connection, leave Baud at 9600."
         case .kiss:
-            "TH-D74: use Configure radio for KISS to read and preview settings for local North American APRS, then Apply to Radio. Kenwood Setup remains available for manual adjustments. Select VFO first if the data-band frequency needs changing. Set Menu 980 to COM + AF/IF Output and Menu 983 (KISS TNC) to USB on the handheld. KISS is receive-only unless Enable KISS transmit is selected before starting. Messages, acknowledgements and beacons use KISS; start automatic beaconing separately on the Beacon tab. The inbox also works with Kenwood APRS output and SDR reception. Normal GPS/APRS PC output is suspended in KISS mode. Other USB KISS TNCs must already be in KISS mode; choose their configured serial baud rate."
+            "TH-D74: use Configure radio for KISS to read and preview settings for local North American APRS, then Apply to Radio. Kenwood Setup remains available for manual adjustments. Select VFO first if the data-band frequency needs changing. Set Menu 980 to COM + AF/IF Output and Menu 983 (KISS TNC) to USB on the handheld. KISS is receive-only unless Enable APRS transmit is selected before starting. Messages, acknowledgements and beacons use KISS; start automatic beaconing separately on the Beacon tab. The inbox also works with Kenwood APRS output and SDR reception. Normal GPS/APRS PC output is suspended in KISS mode. Other USB KISS TNCs must already be in KISS mode; choose their configured serial baud rate."
         case .kenwoodBluetooth:
             "Pair the TH-D74 directly with the Mac in System Settings → Bluetooth. Power off B.B. Link so it does not hold the radio's Bluetooth connection. Keep Menu 983 (KISS) on Bluetooth. Refresh paired radios and explicitly connect here or in Receiver Desk; both windows share one native RFCOMM connection. Select KISS 12/96 on the handheld before connecting; Read Packet Settings verifies tuning and returns to KISS. Packet Setup applies reviewed FM VFO presets, including Call/memory-to-VFO with recovery. There is no audio or I/Q on this packet connection. Closing a window keeps reception running; Stop, link loss, Mac sleep or quitting ends it without automatic reconnect or packet retries."
         case .radtel: RadtelAPRS.setupGuide
@@ -470,9 +513,47 @@ private struct LocalAPRSMapView: View {
 
     private func refreshSerialPorts() {
         serialInput.refreshPorts()
-        if !serialInput.ports.contains(where: { $0.id == serialPortID }) {
-            serialPortID = serialInput.ports.first(where: \.isKenwood)?.id ?? ""
+        if serialPortID.isEmpty {
+            if inputSource == .kiss, kissRadioSource.isEmpty {
+                serialPortID = (serialInput.ports.first(where: \.isKenwood) ?? serialInput.ports.first)?.id ?? ""
+            } else { serialPortID = serialPorts.first?.id ?? "" }
         }
+        rememberSerialPort()
+    }
+
+    private func followActiveUSBSelection() {
+        if serialInput.isRunning, serialInput.activity?.kenwoodPortID != nil, inputSource == .kiss {
+            kissRadioSource = MacAPRSRadioSource.kenwood.rawValue
+        }
+    }
+
+    private func rememberSerialPort() {
+        guard let port = selectedSerialPort else { return }
+        if port.isKenwood { kenwoodSerialPortID = port.id }
+        else { otherSerialPortID = port.id }
+    }
+
+    private func selectSerialPortForRadio() {
+        guard inputSource == .kiss || inputSource == .kenwood, !serialInput.isRunning else { return }
+        if serialPorts.contains(where: { $0.id == serialPortID }) { rememberSerialPort(); return }
+        let saved = radioSource == .kenwood ? kenwoodSerialPortID : otherSerialPortID
+        // Preserve a disconnected saved port instead of silently choosing another radio.
+        if !saved.isEmpty { serialPortID = saved }
+        else if selectedSerialPort != nil || serialPortID.isEmpty { serialPortID = serialPorts.first?.id ?? "" }
+    }
+
+    private func selectionChanged() {
+        guard !serialInput.isRunning, !bluetooth.active, !setupBusy else { return }
+        allowKISSTransmit = false
+        bluetoothLink.setBeaconAccess(false)
+        bluetoothLink.navigation.stop("APRS connection selection changed; movement session stopped.")
+        beacon.stop(reason: "APRS connection selection changed; review beaconing again.")
+        inbox.cancelPending(); configurationError = nil; sample = false
+        if inputSource == .kiss || inputSource == .kenwood {
+            serialInput.refreshPorts()
+            selectSerialPortForRadio()
+        }
+        panel = selectedPanel
     }
 
     private func startSerial() {
@@ -582,10 +663,11 @@ private struct LocalAPRSMapView: View {
                     MapPolyline(coordinates: station.trail.map { coordinate($0.position) }).stroke(.cyan.opacity(0.65), lineWidth: 2)
                 }
                 if let location = station.position {
-                    Marker(station.packet.station, systemImage: station.weather == nil ? "antenna.radiowaves.left.and.right" : "cloud.sun.fill",
-                           coordinate: coordinate(location))
-                        .tint(station.weather == nil ? .cyan : .orange)
-                        .tag(station.packet.station)
+                    Annotation(station.packet.station, coordinate: coordinate(location)) {
+                        APRSStationMapIcon(isWeather: station.weather != nil,
+                            isSelected: selection == station.packet.station)
+                    }
+                    .tag(station.packet.station)
                 }
             }
         }
@@ -602,39 +684,20 @@ private struct LocalAPRSMapView: View {
     }
 
     private func details(_ station: APRSStationHistory.Station) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(station.packet.station).font(.headline)
-            Text(station.packet.time, style: .time).font(.caption).foregroundStyle(.secondary)
-            Button("Inspect Reception…", systemImage: "arrow.triangle.branch") {
+        MacAPRSStationSelectionView(station: station,
+            isFavorite: inputSource == .kenwoodBluetooth ? bluetoothLink.favorites.contains(station.id) : localTools.favorites.contains(station.id),
+            actionsEnabled: !sample,
+            showsMessage: inputSource != .sdr,
+            inspect: {
                 reception = .init(packet: station.packet, recent: recent, isSample: sample)
-            }.font(.caption)
-            if inputSource == .kenwoodBluetooth {
-                HStack {
-                    Button(bluetoothLink.favorites.contains(station.id) ? "Unfavorite" : "Favorite") { bluetoothLink.toggleFavorite(station.id) }
-                    Button("Message") { bluetoothRecipient = station.packet.source; panel = .messages }
-                }.font(.caption)
-            } else if !sample {
-                HStack {
-                    Button(localTools.favorites.contains(station.id) ? "Unfavorite" : "Favorite") { localTools.toggleFavorite(station.id) }
-                    Button("Station Tools…") {
-                        localToolsSource = inputSource; localToolsPanel = .stations; localToolsStation = station.id; showLocalTools = true
-                    }
-                }.font(.caption)
-            }
-            Text(station.packet.path.isEmpty ? "No relay path reported" : station.packet.path.joined(separator: " → "))
-                .font(.caption.monospaced()).textSelection(.enabled)
-            if let weather = station.weather {
-                HStack {
-                    if let value = weather.temperatureF { Label("\(value) °F", systemImage: "thermometer.medium") }
-                    if let value = weather.humidity { Label("\(value)%", systemImage: "humidity") }
-                    if let value = weather.windMPH { Label("\(value) mph", systemImage: "wind") }
-                }
-                .font(.caption)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
+            }, toggleFavorite: {
+                if inputSource == .kenwoodBluetooth { bluetoothLink.toggleFavorite(station.id) }
+                else { localTools.toggleFavorite(station.id) }
+            }, message: {
+                if inputSource == .kenwoodBluetooth { bluetoothRecipient = station.packet.source }
+                else { messageRecipient = station.packet.source }
+                panel = .messages
+            })
     }
 
     private func coordinate(_ position: APRSPosition) -> CLLocationCoordinate2D {

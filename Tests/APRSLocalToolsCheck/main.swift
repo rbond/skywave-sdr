@@ -61,7 +61,7 @@ private func packetAudio(_ packet: APRSOutboundPacket) -> [Float] {
         var finished = false
         Task { @MainActor in
             do {
-                var checks = 0
+                var checks = try await checkKenwoodHistory(sdr: LocalSDR(.rtlSDR))
                 func check(_ value: @autoclosure () -> Bool, _ message: String) { checks += 1; precondition(value(), message) }
                 func wait(_ condition: () -> Bool) async throws {
                     for _ in 0..<800 { if condition() { return }; try await Task.sleep(for: .milliseconds(5)) }

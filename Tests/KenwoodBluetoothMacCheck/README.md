@@ -12,3 +12,9 @@ The Mac beacon-pane regression reproduces valid coordinates plus transmit access
 
 
 The shared offline Radio Setup overview and Kenwood, Radtel/Ferrite, RTL-SDR Blog V4 and SDRplay RSP2pro pages are also rendered at 390-point widths. These verify compact layout bounds and readable wrapping without opening hardware. They do not validate native iPhone toolbar/menu placement or VoiceOver/Dynamic Type; the Mac app does not expose a new setup-guide menu.
+
+The recovery-blocked map and compact connection renders cover the single Bluetooth warning with its Review Radio Control Recovery action. Simulated checks retain the persistent D-STAR interlock, ensure viewing recovery opens no transport or sends data, and verify that explicit acknowledgement enables Connect without starting a radio.
+
+The unified Mac Beacon checks also render the USB editor at 320 × 720 and the shared single-use review at 568 × 580, with injected senders that fail on any submission. All four Mac transports use the same Beacon field and review components; transport-specific verification and the USB fixed-position scheduler remain. The Mac transmit toggle appears only in Local APRS Map, and Tools/Setup/Diagnostics share one row above the map. Shared movement policy tests, including Indefinite, run in `Tests/APRSNavigationCheck`.
+
+Grouped Kenwood source controls render USB KISS, USB receive-only APRS output, Bluetooth, and Other USB KISS TNC at 780 × 100 points. A USB-flavored shortcut follows the active native Bluetooth session without opening a transport or issuing commands. The existing Desk and Receiver Setup captures cover the updated entry points; saved USB/audio preferences remain checked. `Tests/MacAPRSSelectionCheck` covers legacy source classification, retained station/baud preferences, generic-TNC isolation, remembered USB mode and active-owner precedence.

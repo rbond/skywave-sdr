@@ -126,7 +126,7 @@ final class KenwoodRemoteAPRS {
         else if KenwoodUseMonitor.shared.isShuttingDown { issue = "Skywave is shutting down." }
         else if serial.isRunning { issue = "An APRS USB session is already running." }
         else if preferences.string(forKey: "aprsInputSource") != APRSInputSource.kiss.rawValue {
-            issue = "One-time setup on Mac: choose KISS TNC (USB) in Local APRS Map and configure the TH-D74 for KISS over USB."
+            issue = "One-time setup on Mac: in Local APRS Map choose Kenwood USB / Bluetooth, Connection → USB, USB mode → KISS, and configure the TH-D74 for KISS over USB."
         } else if port == nil { issue = "Connect the saved TH-D74 USB radio, or select its port in Local APRS Map on the Mac." }
         else { issue = KenwoodUseMonitor.shared.startBlocker(for: port!.id) }
         return RemoteAPRSServiceState(running: activity != nil, canStart: issue == nil,
@@ -207,7 +207,7 @@ final class KenwoodRemoteAPRS {
     private var blocker: String? {
         if paused { return "Finish Kenwood setup on the Mac before reviewing a phone beacon." }
         guard let activity else { return "Start the Kenwood APRS service before reviewing a beacon." }
-        guard activity.source == .kiss else { return "On the Mac, choose KISS TNC (USB) to send beacons." }
+        guard activity.source == .kiss else { return "On the Mac, choose Kenwood USB / Bluetooth → Connection → USB → USB mode → KISS to send beacons." }
         guard activity.isConnected, serial.canTransmit else {
             return "Start a KISS connection with beacon and message transmit enabled to transmit."
         }
@@ -257,14 +257,15 @@ final class KenwoodRemoteAPRS {
                 latitude: station.position?.latitude, longitude: station.position?.longitude, positionAt: positionDates[station.packet.station],
                 detail: Self.bounded(station.packet.body, 256), weather: weather.joined(separator: " · "),
                 trail: station.trail.suffix(8).map { .init(latitude: $0.position.latitude, longitude: $0.position.longitude, time: $0.time) },
-                reception: APRSReceptionHeader(packet: station.packet).portable)
+                reception: APRSReceptionHeader(packet: station.packet).portable, receivedVia: station.packet.receivedVia,
+                lastRFHeardAt: station.lastRFHeardAt, lastInternetHeardAt: station.lastInternetHeardAt)
         }.filter(\.valid)
         let packets = history.recent.prefix(60).map { packet in
             let message = APRSMessage.parse(packet).map { "\($0.source) → \($0.addressee): \($0.text)" }
             return RemoteAPRSPacket(id: packet.id, time: packet.time, source: Self.bounded(packet.source, 40),
                 line: Self.bounded("\(packet.source)>\(packet.destination)\(packet.path.map { "," + $0 }.joined()):\(packet.body)", 512),
                 message: message.map { Self.bounded($0, 256) }, reception: APRSReceptionHeader(packet: packet).portable,
-                dataBody: APRSDataDecoder.portableBody(packet))
+                dataBody: APRSDataDecoder.portableBody(packet), receivedVia: packet.receivedVia)
         }
         return RemoteAPRSState(revision: revision, receiver: Self.bounded(activity?.receiverName ?? "Kenwood APRS", 256),
             status: Self.bounded(activity?.status ?? (serial.activity == nil ? serial.status : "Kenwood APRS is stopped; another USB APRS source is active on the Mac."), 512),
@@ -285,7 +286,7 @@ final class KenwoodRemoteAPRS {
         prepared[owner] = (entry.token, packet, sender)
         return RemoteBeaconPreview(id: draft.id, token: entry.token, tnc2: packet.tnc2,
             expiresAt: entry.expiresAt, positionDescription: draft.positionDescription,
-            packetConnection: serial.packetConnection?.remoteStatus)
+            packetConnection: serial.packetConnection?.remoteStatus, route: serial.transmitRoute(callsign: callsign, path: path))
     }
 
     func send(token: UUID, owner: UUID) async -> RemoteBeaconResult {

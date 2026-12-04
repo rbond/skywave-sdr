@@ -12,6 +12,7 @@ struct RadtelBeaconReview: Identifiable {
     let expiresAt: Date
     let deadline: ContinuousClock.Instant
     var position: APRSPositionFix? = nil
+    var route: APRSTransmitRoute? = nil
 }
 
 /// One bounded write grant. Cancelling while queued prevents a later write;

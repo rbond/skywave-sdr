@@ -11,6 +11,8 @@ import Foundation
         var station = RemoteAPRSStation(id: "N0TEST", source: "N0TEST", heardAt: now, latitude: nil, longitude: nil, positionAt: nil,
             detail: packet.body, weather: "", reception: header)
         var remotePacket = RemoteAPRSPacket(id: packet.id, time: now, source: "N0TEST", line: "N0TEST>APRS,N0DIGI*,WIDE2-1:>Inspector wire QA", message: nil, reception: header)
+        let input = APRSReceiveSource(kind: .kenwoodUSB)
+        station.receivedVia = input; station.lastRFHeardAt = now; remotePacket.receivedVia = input
         func state(_ stations: [RemoteAPRSStation], _ packets: [RemoteAPRSPacket]) -> RemoteAPRSState {
             .init(revision: 1, receiver: "TH-D74", status: "Connected", connected: true, callsign: "N0USER", path: "", beaconBlocker: nil,
                   stations: stations, packets: packets, origin: "usb", packetsPerMinute: 1)
@@ -20,15 +22,20 @@ import Foundation
         let encoded = try JSONEncoder().encode(normal)
         let decoded = try JSONDecoder().decode(RemoteAPRSState.self, from: encoded)
         check(decoded.stations[0].reception == header && decoded.packets[0].reception == header, "Both station and packet facts survive the production Codable format")
+        check(decoded.stations[0].receivedVia == input && decoded.stations[0].lastRFHeardAt == now && decoded.packets[0].receivedVia == input,
+              "Actual input and RF freshness survive the relay separately from path markings")
         struct LegacyStation: Decodable { let id: String; let source: String; let detail: String }
         struct LegacyPacket: Decodable { let id: UUID; let source: String; let line: String }
         struct LegacySnapshot: Decodable { let revision: Int; let stations: [LegacyStation]; let packets: [LegacyPacket] }
         let oldClient = try JSONDecoder().decode(LegacySnapshot.self, from: encoded)
         check(oldClient.stations[0].source == "N0TEST" && oldClient.packets[0].line.contains("N0DIGI*"), "An old decoder ignores the enrichment without losing existing content")
-        station.reception = nil; remotePacket.reception = nil
+        station.reception = nil; station.receivedVia = nil; station.lastRFHeardAt = nil
+        remotePacket.reception = nil; remotePacket.receivedVia = nil
         let oldMac = try JSONDecoder().decode(RemoteAPRSState.self, from: JSONEncoder().encode(state([station], [remotePacket])))
         check(oldMac.valid && oldMac.stations[0].reception == nil && oldMac.packets[0].reception == nil,
             "Absent metadata stays unavailable rather than defaulting to an empty/direct path")
+        check(oldMac.stations[0].receivedVia == nil && oldMac.stations[0].lastRFHeardAt == nil && oldMac.packets[0].receivedVia == nil,
+              "Older Mac snapshots do not acquire invented radio-input or freshness evidence")
         station.reception = APRSReceptionHeader(packet: APRSPacket(tnc2: "N0OTHER>APRS:>Different source")!)
         check(!station.valid, "A station's reception header cannot silently refer to a different origin")
         remotePacket.reception = station.reception
@@ -63,11 +70,13 @@ import Foundation
         check(base.valid, "Worst-case base history remains within field bounds")
         let baseFrame = try SkywaveRemote.frame(.aprs(base))
         check(baseFrame.count <= SkywaveRemote.maximumFrameSize + 4, "Legacy content fits before enrichment")
-        let enrichedStations = stations.map { item in var copy = item; copy.reception = largeHeader; return copy }
-        let enrichedPackets = packets.map { item in var copy = item; copy.reception = largeHeader; return copy }
+        let enrichedStations = stations.map { item in var copy = item; copy.reception = largeHeader; copy.receivedVia = input; copy.lastRFHeardAt = now; return copy }
+        let enrichedPackets = packets.map { item in var copy = item; copy.reception = largeHeader; copy.receivedVia = input; return copy }
         let enriched = state(enrichedStations, enrichedPackets)
         check(enriched.valid && (try? SkywaveRemote.frame(.aprs(enriched))) == nil, "Optional enrichment can exceed the transport's total budget despite valid individual fields")
         let lean = enriched.boundingReceptionMetadata()
+        check(lean.stations.allSatisfy { $0.receivedVia == nil && $0.lastRFHeardAt == nil } && lean.packets.allSatisfy { $0.receivedVia == nil },
+              "Optional provenance is shed with oversized enrichment before core radio/control data")
         check(lean.valid && lean.stations.allSatisfy { $0.reception == nil } && lean.packets.allSatisfy { $0.reception == nil }, "Oversized enrichment is omitted conservatively")
         let leanFrame = try SkywaveRemote.frame(.aprs(lean))
         check(leanFrame.count <= SkywaveRemote.maximumFrameSize + 4 && lean.stations.map(\.id) == base.stations.map(\.id)

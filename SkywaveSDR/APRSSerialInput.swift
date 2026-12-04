@@ -100,6 +100,11 @@ final class APRSSerialInput: ObservableObject {
             try await self.sendAX25(frame)
         }
     }
+    func transmitRoute(callsign: String, path: String) -> APRSTransmitRoute? {
+        guard let receiver = activityReceiver else { return nil }
+        return .init(via: .init(kind: receiver.isKenwood ? .kenwoodUSB : .usbTNC),
+            callsign: callsign, path: path, connection: transmissionIdentity)
+    }
     func positionBeaconSender() -> APRSPositionPacketSender? {
         guard canTransmit else { return nil }
         let token = transmissionSession
@@ -129,7 +134,7 @@ final class APRSSerialInput: ObservableObject {
     }
     private var outgoing: [Transmission] = []
     private var onDisconnect: (@MainActor () -> Void)?
-    private var activityReceiver: (id: String, name: String, source: APRSInputSource, supportsReadback: Bool)?
+    private var activityReceiver: (id: String, name: String, source: APRSInputSource, supportsReadback: Bool, isKenwood: Bool)?
     private var monitoredUseID: UUID?
     private var frequencyReadbacks: [String: APRSRadioFrequency] = [:]
 
@@ -194,7 +199,7 @@ final class APRSSerialInput: ObservableObject {
         let token = UUID()
         run = token
         self.onDisconnect = onDisconnect
-        activityReceiver = (port.id, port.name, source, port.supportsKenwoodSetup)
+        activityReceiver = (port.id, port.name, source, port.supportsKenwoodSetup, port.isKenwood)
         isRunning = true
         isConnected = false
         packetCount = 0
@@ -330,7 +335,8 @@ final class APRSSerialInput: ObservableObject {
         lastPacketAt = packets.last?.time
         status = packetConnection.map { "Receiving APRS · \($0.summary)" } ?? "Receiving APRS packets over USB."
         publishActivity()
-        for packet in packets { onPacket(packet) }
+        let source = APRSReceiveSource(kind: activityReceiver?.isKenwood == true ? .kenwoodUSB : .usbTNC)
+        for packet in packets { onPacket(packet.received(on: source)) }
     }
 
     private func recordBytes(_ count: Int, token: UUID) {
@@ -361,7 +367,7 @@ final class APRSSerialInput: ObservableObject {
 
     /// Encodes only a KISS data frame; this API cannot send TNC configuration commands.
     func sendAX25(_ frame: [UInt8], position: APRSPositionFix? = nil, maximumAge: TimeInterval = 120) async throws {
-        guard canTransmit else { throw APRSOperationError.invalid("Connect KISS TNC with Enable KISS transmit selected first.") }
+        guard canTransmit else { throw APRSOperationError.invalid("Connect KISS TNC with Enable APRS transmit selected first.") }
         guard frame.count <= 512, APRSPacket(ax25: frame, time: .now) != nil else {
             throw APRSOperationError.invalid("Invalid APRS AX.25 frame.")
         }

@@ -22,6 +22,14 @@ import SwiftUI
     var body: some View {
         NavigationStack {
             Form {
+                #if os(macOS)
+                Section("Skywave APRS station") {
+                    TextField("My callsign / SSID", text: $session.callsign)
+                    TextField("Digipeater path (blank = direct RF)", text: $session.path)
+                    Text("Used by Skywave’s beacons, messages and acknowledgements. These are separate from the radio’s native APRS settings.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }.disabled(model.busy || session.sending || session.stopping || session.inbox.hasPending)
+                #endif
                 Section("Read connected radio") {
                     Text("Reading briefly pauses APRS, leaves KISS for the radio's command interface, then resumes KISS. Setup sends no RF packet and turns reviewed beacons off.")
                         .font(.footnote).foregroundStyle(.secondary)

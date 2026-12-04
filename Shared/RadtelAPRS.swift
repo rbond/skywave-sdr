@@ -94,6 +94,11 @@ import Foundation
     var packetEndpoints: [RadioEndpoint] { radio?.endpoints.filter { [.usbSerial, .bluetoothLE].contains($0.kind) } ?? [] }
     var usesBluetooth: Bool { packetEndpoints.first { $0.id == endpointID }?.kind == .bluetoothLE }
     var transportLabel: String { usesBluetooth ? "Bluetooth" : "USB" }
+    var transmitRoute: APRSTransmitRoute? {
+        guard connected else { return nil }
+        return .init(via: .init(kind: usesBluetooth ? .radtelBluetooth : .radtelUSB, radioID: radioID),
+            callsign: beaconDraft.callsign, path: beaconDraft.path, connection: connectionID)
+    }
     var diagnosticConnection: DiagnosticConnection { usesBluetooth ? .ferriteBluetooth : .ferriteUSB }
     var packetSetupSummary: APRSSetupSummary {
         var summary = APRSSetupSummary(callsign: beaconDraft.callsign, path: beaconDraft.path,
@@ -339,7 +344,8 @@ import Foundation
         guard run == token, phase == .listening, !bytes.isEmpty else { return }
         lastDataAt = .now; byteCount = min(1_000_000_000, byteCount + bytes.count)
         let packets = parser.append(bytes, at: .now)
-        for packet in packets {
+        for decoded in packets {
+            let packet = decoded.received(on: .init(kind: usesBluetooth ? .radtelBluetooth : .radtelUSB, radioID: radioID))
             tools.receive(packet)
             inbox.receive(packet, localCallsign: beaconDraft.callsign, path: beaconDraft.path,
                           acknowledge: automaticAcknowledgements, send: acknowledgementSender())
@@ -385,7 +391,10 @@ import Foundation
         guard isForeground() else { return "Return to Skywave to review and send a beacon." }
         guard connected else { return "Start the Radtel KISS connection first." }
         guard !beaconRecoveryRequired else { return "Resolve the uncertain packet write before enabling transmit again." }
-        guard beaconWriteCapable, beaconTransmitEnabled else { return "Enable reviewed beacons before starting KISS, or enable access again on this writable connection." }
+        guard beaconWriteCapable, beaconTransmitEnabled else {
+            return requiresForegroundTransmit ? "Enable reviewed beacons before starting KISS, or enable access again on this writable connection."
+                : "Enable APRS transmit in Local APRS Map’s connection controls. Stop and reopen a receive-only connection."
+        }
         guard packetWrite == nil, waitingMessageWrites == 0 else { return "Wait for the current packet submissions to finish." }
         return APRSOutboundPacket.stationProblem(callsign: beaconDraft.callsign, path: beaconDraft.path)
     }
@@ -420,7 +429,7 @@ import Foundation
             beaconPreview = .init(connection: run, radioID: radioID, endpointID: endpointID,
                 hardwareIdentity: radio.hardwareIdentity, draft: beaconDraft, packet: packet,
                 createdAt: date, expiresAt: date.addingTimeInterval(lifetime),
-                deadline: ContinuousClock.now.advanced(by: .seconds(lifetime)), position: position)
+                deadline: ContinuousClock.now.advanced(by: .seconds(lifetime)), position: position, route: transmitRoute)
         } catch { beaconResult = error.localizedDescription }
     }
     func transmitBeacon(_ reviewID: UUID, confirmsRadioSettings: Bool) {
@@ -624,7 +633,10 @@ import Foundation
         guard !requiresForegroundTransmit || (foreground && isForeground()) else { return "Return to Skywave to enable messages or transmit." }
         guard connected else { return "Start the Radtel KISS connection first." }
         guard !beaconRecoveryRequired else { return "Resolve the uncertain packet write before enabling transmit again." }
-        guard beaconWriteCapable, messageTransmitEnabled else { return "Enable messages for this connection. A read-only connection must be stopped and reopened with transmit enabled." }
+        guard beaconWriteCapable, messageTransmitEnabled else {
+            return requiresForegroundTransmit ? "Enable messages for this connection. A read-only connection must be stopped and reopened with transmit enabled."
+                : "Enable APRS transmit in Local APRS Map’s connection controls. Stop and reopen a receive-only connection."
+        }
         return APRSOutboundPacket.stationProblem(callsign: beaconDraft.callsign, path: beaconDraft.path)
     }
     func setMessageAccess(_ enabled: Bool, reason: String = "Radtel message access changed; further transmissions cancelled.") {

@@ -1,5 +1,20 @@
 import SwiftUI
 
+struct APRSTransmitRouteView: View {
+    let route: APRSTransmitRoute?
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            if let route {
+                Label(route.summary, systemImage: "arrow.up.right").font(.caption.bold())
+                Text(route.path.isEmpty ? (route.via.isRF ? "Direct RF · no digipeaters" : "Internet only") : "Path: \(route.path)")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text("Connect the intended radio to establish a sending route.").font(.caption).foregroundStyle(.secondary)
+            }
+        }.fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 @MainActor struct APRSSetupSummaryView: View {
     let snapshot: () -> APRSSetupSummary
     var body: some View {

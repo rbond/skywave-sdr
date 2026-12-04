@@ -8,11 +8,9 @@ import SwiftUI
     var library: APRSMessageLibrary? = nil
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Toggle("Enable message sending", isOn: Binding(get: { receiver.messageTransmitEnabled }, set: { receiver.setMessageAccess($0) }))
-                .disabled(!receiver.connected || !receiver.beaconWriteCapable || receiver.beaconRecoveryRequired)
             Toggle("Auto-ack numbered messages to my exact callsign / SSID", isOn: Binding(get: { receiver.automaticAcknowledgements }, set: { receiver.setAutomaticAcknowledgements($0) }))
                 .disabled(receiver.messageBlocker != nil)
-            Text("Check the Radtel’s APRS frequency, modem, power and antenna; KISS cannot read those settings. Message sending and automatic ACKs are separate opt-ins. They may continue while Skywave is in the background with the Mac awake.")
+            Text("Enable APRS transmit in Local APRS Map’s connection controls to send beacons and messages. Automatic ACKs have their own opt-in. Check the Radtel’s APRS frequency, modem, power and antenna; KISS cannot read those settings. Messages may continue while Skywave is in the background with the Mac awake.")
                 .font(.caption).foregroundStyle(.secondary)
             if let blocker = receiver.messageBlocker { Text(blocker).font(.caption).foregroundStyle(.orange) }
             if receiver.beaconRecoveryRequired {
@@ -23,7 +21,7 @@ import SwiftUI
             }
             APRSMessageView(inbox: receiver.inbox, callsign: $receiver.beaconDraft.callsign, path: $receiver.beaconDraft.path,
                 source: .radtel, settingsLocked: receiver.messageStationLocked,
-                transmitBlocker: receiver.messageBlocker, send: receiver.messageSender(),
+                transmitBlocker: receiver.messageBlocker, send: receiver.messageSender(), transmitRoute: receiver.transmitRoute,
                 initialRecipient: initialRecipient, library: library)
                 .frame(minHeight: 520)
         }.textFieldStyle(.roundedBorder).padding(.trailing, 4)

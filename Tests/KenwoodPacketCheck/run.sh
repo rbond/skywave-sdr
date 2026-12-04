@@ -10,6 +10,7 @@ xcrun swiftc -parse-as-library -swift-version 6 -module-cache-path .build/module
   SkywaveSDR/SerialPacketPort.swift SkywaveSDR/APRSSerialInput.swift \
   SkywaveSDR/KenwoodControl.swift SkywaveSDR/KenwoodGPS.swift \
   SkywaveSDR/KenwoodRemoteAPRS.swift SkywaveSDR/RadioConfigurationStore.swift \
+  SkywaveSDR/MacAPRSSelection.swift \
   SkywaveSDR/SkywaveLog.swift Tests/Support/KenwoodRadio.swift \
   Tests/KenwoodPacketCheck/main.swift -lsqlite3 -o .build/kenwood-packet-check
 .build/kenwood-packet-check "$@"

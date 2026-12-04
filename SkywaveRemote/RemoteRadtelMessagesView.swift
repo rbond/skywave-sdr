@@ -51,6 +51,7 @@ import SwiftUI
                             VStack(alignment: .leading, spacing: 5) {
                                 Text("\(row.source) → \(row.addressee)").bold()
                                 Text(row.text).textSelection(.enabled)
+                                if let route = row.transmitRoute { Text(route.summary).font(.caption).foregroundStyle(.secondary) }
                                 Text(row.direction == .sent ? "\(row.delivery.label) · \(row.attempts) attempts" : "\(row.kind.rawValue.capitalized) · \(row.copies) copies").font(.caption).foregroundStyle(.secondary)
                                 if let detail = row.detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
                                 if row.direction == .received, row.kind == .text, (try? APRSOutboundPacket.messageRecipient(row.source)) != nil {
@@ -73,6 +74,7 @@ import SwiftUI
                     Form {
                         Section("Review RF message") {
                             Text("\(preview.station) → \(preview.recipient)").bold()
+                            if let route = preview.route { APRSTransmitRouteView(route: route) }
                             Text(preview.text).textSelection(.enabled)
                             Text(preview.path.isEmpty ? "Direct RF" : preview.path)
                             Text("\(model.state?.receiver ?? "Radio") · Through Mac. Check its APRS frequency, modem, power and antenna. Only a matching peer ACK confirms delivery.").font(.caption)

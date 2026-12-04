@@ -136,6 +136,20 @@ import Foundation
             radio.onEvent?(.bytes(KISSFrame.data(outbound.ax25)))
             check(received.count == 2, "Stopped Bluetooth ignores late bytes for alerts")
         }
+        var ingressDate = date, ingressAlerts: [APRSWatchAlert] = []
+        let ingressWatch = APRSWatchlist(preferences: prefs, now: { ingressDate }, notify: { ingressAlerts.append($0) },
+            requestPermission: { true }, preferenceKey: "RFIngressQA")
+        try ingressWatch.add("N0PEER-7"); await ingressWatch.setEnabled(true)
+        ingressWatch.receive(packet().received(on: .init(kind: .kenwoodUSB)), origin: .usb)
+        let lastRF = ingressWatch.lastHeard["N0PEER-7"]
+        check(ingressAlerts.count == 1 && lastRF == ingressDate, "Actual radio ingress updates the RF watchlist")
+        ingressDate += 60
+        ingressWatch.receive(packet().received(on: .init(kind: .aprsIS)), origin: .usb)
+        check(ingressAlerts.count == 1 && ingressWatch.lastHeard["N0PEER-7"] == lastRF,
+              "Known Internet ingress cannot refresh local-RF watch freshness or generate an RF alert")
+        ingressWatch.receive(packet().received(on: .init(kind: .radtelBluetooth)), origin: .radtel)
+        check(ingressWatch.lastHeard["N0PEER-7"] == ingressDate && ingressAlerts.count == 1,
+              "A later radio copy refreshes RF evidence without a duplicate quiet-window alert")
         print("PASS: \(checks) watchlist assertions; exact live-source matching, quiet windows, duplicates/cross-source copies, clocks, permissions/races, bounded persistence/corruption, safe notifications/routing and both Bluetooth receive hooks. No hardware, OS notifications or RF.")
     }
 }

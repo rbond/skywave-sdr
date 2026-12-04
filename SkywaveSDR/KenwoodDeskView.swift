@@ -233,7 +233,7 @@ struct KenwoodDeskView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if usesBluetooth {
-                MacKenwoodBluetoothDeskContent(service: session.kenwoodBluetoothAPRS, receiverSelector: receiverSelector, connectionSelector: AnyView(connectionPicker))
+                MacKenwoodBluetoothDeskContent(session: session, service: session.kenwoodBluetoothAPRS, receiverSelector: receiverSelector, connectionSelector: AnyView(connectionPicker))
             } else {
             tuningControls.fixedSize(horizontal: false, vertical: true)
             if let activity = externalActivity, activity.audioActivity == nil {
@@ -360,7 +360,10 @@ struct KenwoodDeskView: View {
                 Spacer()
                 connectionPicker.padding(.bottom, 3)
                 if let activity = externalActivity {
-                    Button(activity.openLabel) { openWindow(id: activity.windowID) }
+                    Button(activity.openLabel) {
+                        if let packets = activity.packetActivity { session.selectKenwoodAPRSForDisplay(preferred: packets.source) }
+                        openWindow(id: activity.windowID)
+                    }
                         .buttonStyle(.borderedProminent).padding(.bottom, 3)
                 } else {
                 Button(model.busy ? "Stop" : "Start") {

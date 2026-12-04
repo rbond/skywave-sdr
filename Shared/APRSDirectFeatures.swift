@@ -15,9 +15,87 @@ enum APRSStationFilter: String, CaseIterable, Identifiable {
     var favorites: Set<String> { get }
     var storageError: String? { get }
     var watchlist: APRSWatchlist { get }
+    var historyScopeDescription: String? { get }
     func toggleFavorite(_ station: String)
     func clearSavedHistory()
     func stations(filter: APRSStationFilter, search: String, at date: Date) -> [APRSStationHistory.Station]
+}
+
+extension APRSStationToolsSource {
+    var historyScopeDescription: String? { nil }
+}
+
+/// A single saved archive can serve multiple transports without sharing live health.
+@MainActor final class APRSSavedHistory: ObservableObject {
+    @Published private(set) var history = APRSStationHistory()
+    @Published private(set) var packetCount = 0
+    @Published private(set) var storageError: String?
+    var lastPacketAt: Date? { history.recent.first?.time }
+    let didClear = PassthroughSubject<Void, Never>()
+    var scopeDescription: String?
+    private let preferences: UserDefaults
+    private let key: String
+    private var writable = true
+    private var pendingLegacyKeys: Set<String> = []
+    private var saveTask: Task<Void, Never>?
+
+    init(preferences: UserDefaults, key: String) {
+        self.preferences = preferences; self.key = key
+        if let data = preferences.data(forKey: key) {
+            if let archive = Self.decode(data) {
+                history = archive.history; packetCount = archive.packetCount
+            } else { markUnreadable() }
+        }
+    }
+    deinit { saveTask?.cancel() }
+
+    private static func decode(_ data: Data) -> APRSDirectArchive? {
+        guard data.count <= 4_000_000,
+              let archive = try? JSONDecoder().decode(APRSDirectArchive.self, from: data), archive.valid else { return nil }
+        return archive
+    }
+    private func markUnreadable() {
+        writable = false
+        storageError = "Saved history could not be loaded. Export current observations, then Clear Saved Station History to replace the damaged archive."
+    }
+    /// Keep the old archive as a backup, but never import it again after a clear/restart.
+    func mergeLegacyArchive(forKey legacyKey: String, current: APRSDirectArchive? = nil) {
+        guard !preferences.bool(forKey: key + ".merged." + legacyKey) else { return }
+        pendingLegacyKeys.insert(legacyKey)
+        let stored = preferences.data(forKey: legacyKey)
+        if let stored, Self.decode(stored) == nil { markUnreadable(); return }
+        if let archive = current ?? stored.flatMap(Self.decode), archive.valid {
+            let overlap = Set(history.recent.map(\.id)).intersection(archive.history.recent.map(\.id)).count
+            history.merge(archive.history)
+            packetCount = max(history.recent.count, min(1_000_000_000, packetCount + archive.packetCount - overlap))
+        }
+        flush()
+    }
+    func receive(_ packet: APRSPacket) {
+        history.receive(packet); packetCount = min(1_000_000_000, packetCount + 1)
+        guard saveTask == nil else { return }
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
+            self?.flush()
+        }
+    }
+    func clear() {
+        history = APRSStationHistory(); packetCount = 0; writable = true; flush(); didClear.send()
+    }
+    func flush() {
+        saveTask?.cancel(); saveTask = nil
+        guard writable else { return }
+        do {
+            let archive = APRSDirectArchive(version: 1, history: history, packetCount: packetCount)
+            guard archive.valid else { throw APRSOperationError.invalid("Invalid APRS history") }
+            let data = try JSONEncoder().encode(archive)
+            guard data.count <= 4_000_000 else { throw APRSOperationError.invalid("APRS history exceeds its storage bound") }
+            preferences.set(data, forKey: key)
+            for legacyKey in pendingLegacyKeys { preferences.set(true, forKey: key + ".merged." + legacyKey) }
+            pendingLegacyKeys.removeAll(); storageError = nil
+        } catch { storageError = "Could not save APRS history. Export current observations before closing the app." }
+    }
 }
 
 extension APRSStationHistory {
@@ -54,6 +132,8 @@ extension APRSStationHistory {
             && stations.allSatisfy { key, station in
                 key == station.id && key.utf8.count <= 160 && valid(station.packet)
                     && (station.position?.valid ?? true) && station.trail.count <= 32
+                    && (station.lastRFHeardAt?.timeIntervalSince1970.isFinite ?? true)
+                    && (station.lastInternetHeardAt?.timeIntervalSince1970.isFinite ?? true)
                     && station.trail.allSatisfy { $0.position.valid && $0.time.timeIntervalSince1970.isFinite }
             }
     }
@@ -67,11 +147,17 @@ extension APRSStationHistory {
             return "\"" + safe.replacingOccurrences(of: "\"", with: "\"\"") + "\""
         }
         let date = ISO8601DateFormatter()
-        return "Station,Last heard UTC,Latitude,Longitude,Weather,Latest packet\n" + stations.values.sorted { $0.id < $1.id }.map {
-            [$0.id, date.string(from: $0.packet.time), $0.position.map { String($0.latitude) } ?? "",
-             $0.position.map { String($0.longitude) } ?? "", $0.weatherSummary, $0.packet.body]
-                .enumerated().map { field($0.element, protectFormula: $0.offset != 2 && $0.offset != 3) }.joined(separator: ",")
-        }.joined(separator: "\n") + "\n"
+        let header = "Station,Last heard UTC,Latitude,Longitude,Weather,Latest packet,Input,Last RF reception UTC,Last Internet reception UTC\n"
+        let rows = stations.values.sorted { $0.id < $1.id }.map { station -> String in
+            let latitude = station.position.map { String($0.latitude) } ?? ""
+            let longitude = station.position.map { String($0.longitude) } ?? ""
+            let rfDate = station.lastRFHeardAt.map { date.string(from: $0) } ?? ""
+            let internetDate = station.lastInternetHeardAt.map { date.string(from: $0) } ?? ""
+            let fields: [String] = [station.id, date.string(from: station.packet.time), latitude, longitude,
+                station.weatherSummary, station.packet.body, station.packet.receivedVia?.label ?? "Not recorded", rfDate, internetDate]
+            return fields.enumerated().map { field($0.element, protectFormula: $0.offset != 2 && $0.offset != 3) }.joined(separator: ",")
+        }
+        return header + rows.joined(separator: "\n") + "\n"
     }
 }
 
@@ -85,6 +171,8 @@ enum APRSMessageNotifications {
         (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
     }
     static func post(_ record: APRSMessageRecord, origin: APRSMessageOrigin = .bluetooth, radioID: UUID? = nil) {
+        guard notificationCopies.accept(from: record.source, to: record.addressee,
+            text: record.text, identifier: record.identifier) else { return }
         let content = UNMutableNotificationContent()
         content.title = "APRS · \(record.source)"
         content.body = record.text
@@ -95,6 +183,7 @@ enum APRSMessageNotifications {
         let request = UNNotificationRequest(identifier: "aprs-\(origin.rawValue)-\(record.id)", content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request) { _ in }
     }
+    private static let notificationCopies = APRSMessageNotificationCopies()
 }
 
 @MainActor final class APRSMessageRoute: ObservableObject {

@@ -86,12 +86,14 @@ struct APRSMovementPolicy: Equatable, Sendable {
     var stationarySeconds: TimeInterval = 1_800
     var minimumMeters: Double = 100
     var turnDegrees: Double = 45
-    var sessionMinutes = 60
+    /// Nil keeps the reviewed session armed until explicitly stopped or invalidated.
+    var sessionMinutes: Int? = 60
+    var sessionDescription: String { sessionMinutes.map { "\($0) minutes" } ?? "Indefinite (until stopped)" }
     var valid: Bool {
         minimumSeconds.isFinite && movingSeconds.isFinite && stationarySeconds.isFinite && minimumMeters.isFinite && turnDegrees.isFinite &&
         (60...600).contains(minimumSeconds) && (minimumSeconds...1_800).contains(movingSeconds) &&
         (movingSeconds...7_200).contains(stationarySeconds) && (50...5_000).contains(minimumMeters) &&
-        (20...180).contains(turnDegrees) && (5...120).contains(sessionMinutes)
+        (20...180).contains(turnDegrees) && (sessionMinutes.map { (5...120).contains($0) } ?? true)
     }
     func reason(fix: APRSPositionFix, last: APRSPositionFix?, lastTime: Date?, lastCourse: Double?, at date: Date) -> String? {
         guard valid else { return nil }

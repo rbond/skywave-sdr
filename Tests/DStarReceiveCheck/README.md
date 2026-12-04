@@ -1,6 +1,6 @@
 # D-STAR receive controls
 
-The post-text/data regression also exercises the two independent `KenwoodSetupModel` readers used by Receiver Setup and Local APRS Map. The persistent data-mode guard must reject both without serial traffic, direct the user to Restore USB Controls, refuse acknowledgement while a data connection is active, display available controls after acknowledgement instead of a stale blocker, and allow both injected readers after explicit manual-control confirmation. No real radio is opened by this check.
+The post-text/data regression also exercises the two independent `KenwoodSetupModel` readers used by Receiver Setup and Local APRS Map. The persistent data-mode guard must reject both without serial traffic, direct the user to Review Radio Control Recovery, refuse acknowledgement while a data connection is active, display available controls after acknowledgement instead of a stale blocker, and allow both injected readers after explicit manual-control confirmation. No real radio is opened by this check.
 
 Build Mac Debug into `.build/Xcode`, then run `zsh Tests/DStarReceiveCheck/run.sh`. The harness links the production module and uses a simulated TH-D74; it never opens physical hardware. Run `zsh Tests/DStarListeningCheck/run.sh` as well for audio/ownership integration, including Stop while a control write is awaiting a reply.
 

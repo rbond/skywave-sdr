@@ -1,5 +1,38 @@
 import Foundation
 
+/// A frozen description of the sender selected by a connection. This metadata
+/// never chooses a writer or authorizes transmission; existing senders do that.
+struct APRSTransmitRoute: Codable, Equatable, Sendable {
+    let via: APRSReceiveSource
+    let callsign: String
+    let path: String
+    var connection: UUID? = nil
+    var valid: Bool {
+        APRSOutboundPacket.stationProblem(callsign: callsign, path: path) == nil
+            && via.kind != .sdr
+            && (via.kind != .aprsIS || path.isEmpty)
+    }
+    var summary: String { "Send via \(via.label) · \((try? APRSAddress(callsign).text) ?? (callsign.isEmpty ? "Station not set" : callsign))" }
+}
+
+/// Cross-input notification coalescing is independent of each radio's inbox,
+/// message retries and ACK handling. Saved history never enters this cache.
+final class APRSMessageNotificationCopies: @unchecked Sendable {
+    private struct Key: Hashable { let from: String; let to: String; let text: String; let identifier: String? }
+    private let lock = NSLock()
+    private var seen: [Key: Date] = [:]
+    func accept(from: String, to: String, text: String, identifier: String?, at date: Date = .now) -> Bool {
+        lock.withLock {
+            let key = Key(from: from, to: to, text: text, identifier: identifier)
+            let window: TimeInterval = identifier == nil ? 30 : 1_800
+            if let old = seen[key], abs(date.timeIntervalSince(old)) < window { return false }
+            seen = seen.filter { abs(date.timeIntervalSince($0.value)) < 1_800 }
+            if seen.count >= 1_000, let oldest = seen.min(by: { $0.value < $1.value }) { seen.removeValue(forKey: oldest.key) }
+            seen[key] = date; return true
+        }
+    }
+}
+
 enum APRSOperationError: LocalizedError {
     case invalid(String)
     var errorDescription: String? { if case .invalid(let message) = self { message } else { nil } }

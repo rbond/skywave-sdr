@@ -68,13 +68,14 @@ import Foundation
                 latitude: station.position?.latitude, longitude: station.position?.longitude, positionAt: station.positionAt,
                 detail: bound(station.packet.body, 256), weather: bound(station.weatherSummary, 160),
                 trail: station.trail.suffix(8).map { .init(latitude: $0.position.latitude, longitude: $0.position.longitude, time: $0.time) },
-                reception: APRSReceptionHeader(packet: station.packet).portable)
+                reception: APRSReceptionHeader(packet: station.packet).portable, receivedVia: station.packet.receivedVia,
+                lastRFHeardAt: station.lastRFHeardAt, lastInternetHeardAt: station.lastInternetHeardAt)
         }.filter(\.valid)
         let packets = history.recent.prefix(60).map { packet in
             RemoteAPRSPacket(id: packet.id, time: packet.time, source: bound(packet.source, 40),
                 line: bound("\(packet.source)>\(packet.destination)\(packet.path.map { "," + $0 }.joined()):\(packet.body)", 512),
                 message: APRSMessage.parse(packet).map { bound("\($0.source) → \($0.addressee): \($0.text)", 256) },
-                reception: APRSReceptionHeader(packet: packet).portable, dataBody: APRSDataDecoder.portableBody(packet))
+                reception: APRSReceptionHeader(packet: packet).portable, dataBody: APRSDataDecoder.portableBody(packet), receivedVia: packet.receivedVia)
         }
         let setup = receiver?.packetSetupSummary ?? APRSSetupSummary(callsign: "", path: "", transport: "Radtel",
             connected: false, transmitAccess: "Unavailable")
@@ -155,7 +156,7 @@ import Foundation
         let review = try receiver.makeRemoteBeaconReview(draft), token = UUID()
         approvals[owner] = .init(request: draft.id, token: token, context: context, deadline: review.deadline, beacon: review, message: nil)
         return .init(id: draft.id, token: token, tnc2: review.packet.tnc2, expiresAt: review.expiresAt,
-            positionDescription: draft.positionDescription, radtelContext: context)
+            positionDescription: draft.positionDescription, radtelContext: context, route: receiver.transmitRoute)
     }
     func sendBeacon(_ token: UUID, owner: UUID) async -> RemoteBeaconResult {
         synchronize()
@@ -184,7 +185,7 @@ import Foundation
         let token = UUID(), expires = Date().addingTimeInterval(60)
         approvals[owner] = .init(request: draft.id, token: token, context: context, deadline: .now.advanced(by: .seconds(60)), beacon: nil, message: draft)
         return .init(id: draft.id, token: token, context: context, station: receiver.beaconDraft.callsign,
-            path: receiver.beaconDraft.path, recipient: draft.recipient, text: draft.text, expiresAt: expires)
+            path: receiver.beaconDraft.path, recipient: draft.recipient, text: draft.text, expiresAt: expires, route: receiver.transmitRoute)
     }
     func sendMessage(_ token: UUID, owner: UUID) -> RemoteBeaconResult {
         synchronize()
@@ -195,7 +196,7 @@ import Foundation
             let receiver = try receiver(expected: approval.context, owner: owner)
             guard let sender = receiver.messageSender() else { throw APRSOperationError.invalid(receiver.messageBlocker ?? "Message access is unavailable.") }
             let id = try receiver.inbox.sendMessage(from: receiver.beaconDraft.callsign, to: draft.recipient,
-                path: receiver.beaconDraft.path, text: draft.text, send: sender)
+                path: receiver.beaconDraft.path, text: draft.text, route: receiver.transmitRoute, send: sender)
             var ids = (messages[owner]?.1 ?? []).filter { saved in receiver.inbox.records.contains { $0.id == saved && $0.delivery == .waiting } }; ids.insert(id); messages[owner] = (receiver, ids)
             return .init(id: approval.request, message: "Message queued on the Mac with up to four bounded attempts. Only a matching peer ACK confirms delivery. Leaving Through Mac or disconnecting cancels further retries.")
         } catch { return .init(id: approval.request, message: error.localizedDescription) }

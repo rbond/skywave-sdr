@@ -5,20 +5,25 @@ import SwiftUI
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Reviewed \(receiver.transportLabel) Beacon").font(.headline)
-                Toggle("Enable reviewed beacons", isOn: Binding(get: { receiver.beaconTransmitEnabled }, set: { receiver.setBeaconAccess($0) }))
-                    .disabled(!receiver.connected || !receiver.beaconWriteCapable || receiver.beaconRecoveryRequired || receiver.beaconSending)
+                Text("Position Beacon").font(.headline)
+                APRSTransmitRouteView(route: receiver.transmitRoute)
+                Text("Enable APRS transmit in Local APRS Map’s connection controls.").font(.caption).foregroundStyle(.secondary)
+                APRSStationFields(callsign: $receiver.beaconDraft.callsign, path: $receiver.beaconDraft.path,
+                    locked: receiver.messageStationLocked || receiver.beaconSending)
                 if !receiver.beaconWriteCapable {
-                    Text("Before starting KISS, enable reviewed beacons or messages for this connection above. Receive-only connections must be stopped and reopened to allow writes.")
+                    Text("Enable APRS transmit in Local APRS Map’s connection controls. Receive-only connections must be stopped and reopened to allow writes.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 APRSBeaconNavigationView(navigation: receiver.navigation,
                     latitude: $receiver.beaconDraft.latitude, longitude: $receiver.beaconDraft.longitude,
                     review: receiver.reviewMovementSession)
-                fields.disabled(receiver.beaconSending)
+                APRSBeaconPositionFields(latitude: $receiver.beaconDraft.latitude, longitude: $receiver.beaconDraft.longitude,
+                    symbol: $receiver.beaconDraft.symbol, comment: $receiver.beaconDraft.comment)
+                    .disabled(receiver.beaconSending)
+                APRSBeaconPacketPreview(packet: try? receiver.beaconDraft.packet(messagingCapable: receiver.messageTransmitEnabled))
                 if let blocker = receiver.beaconBlocker { Text(blocker).font(.caption).foregroundStyle(.orange) }
                 Button("Review Beacon…") { receiver.reviewBeacon() }.disabled(receiver.beaconBlocker != nil)
-                Text("A manual review sends one report. Movement beaconing needs its own reviewed arm above. Messages and automatic ACKs have separate opt-ins. Check the radio’s APRS frequency, modem and power; KISS cannot read those settings.")
+                Text("A one-shot review sends one packet. Movement beaconing uses its own reviewed arm and live position source above. Automatic message acknowledgements have a separate opt-in in APRS Tools.")
                     .font(.caption).foregroundStyle(.secondary)
                 if let result = receiver.beaconResult { Text(result).font(.callout).textSelection(.enabled) }
                 if receiver.beaconRecoveryRequired {
@@ -32,24 +37,6 @@ import SwiftUI
         .onDisappear { receiver.cancelBeaconOperation(preserveMovement: true) }
         .sheet(item: Binding(get: { receiver.beaconPreview }, set: { if $0 == nil { receiver.cancelBeaconReview() } })) { preview in
             RadtelBeaconReviewView(receiver: receiver, preview: preview)
-        }
-    }
-    private var fields: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            TextField("My callsign / SSID", text: $receiver.beaconDraft.callsign)
-                .disabled(receiver.messageStationLocked)
-            TextField("Digipeater path (blank = direct RF)", text: $receiver.beaconDraft.path)
-                .disabled(receiver.messageStationLocked)
-            TextField("Latitude (north +, south −)", text: $receiver.beaconDraft.latitude)
-            TextField("Longitude (east +, west −)", text: $receiver.beaconDraft.longitude)
-            Text("Decimal degrees · west longitudes need a minus sign.").font(.caption).foregroundStyle(.secondary)
-            Picker("Symbol", selection: $receiver.beaconDraft.symbol) {
-                Text("Fixed station").tag("-")
-                Text("Vehicle").tag(">")
-                Text("Person").tag("[")
-            }
-            TextField("Comment (optional)", text: $receiver.beaconDraft.comment)
-            Text("\(receiver.beaconDraft.comment.utf8.count)/43 ASCII characters").font(.caption).foregroundStyle(.secondary)
         }
     }
 }

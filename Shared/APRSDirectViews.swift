@@ -119,6 +119,7 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
                 LabeledContent("Packets received", value: "\(link.packetCount)")
                 Text("History survives disconnects and app restarts. The archive keeps the latest 400 packets, up to 500 stations and 32 position reports per station. Counts can include earlier connections and frequencies.")
                     .font(.caption).foregroundStyle(.secondary)
+                if let scope = link.historyScopeDescription { Text(scope).font(.caption).foregroundStyle(.secondary) }
                 if let date = link.lastPacketAt { LabeledContent("Last heard", value: date.formatted()) }
                 Button("Export Recent Packets…") { csv = false; export = true }.disabled(link.history.recent.isEmpty)
                 Button("Export Stations as CSV…") { csv = true; export = true }.disabled(link.history.stations.isEmpty)
@@ -128,13 +129,16 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
                 if let exportError { Text(exportError).foregroundStyle(.orange) }
             }
             Section("Latest packets") {
-                ForEach(link.history.recent.prefix(80)) { packet in
+                ForEach(APRSPacketGroup.grouped(link.history.recent).prefix(80)) { group in
+                    let packet = group.packet
                     VStack(alignment: .leading, spacing: 4) {
                         HStack { Text(packet.source).bold(); Spacer(); Text(packet.time, style: .time).font(.caption) }
+                        APRSReceiveSourceLabel(source: packet.receivedVia)
+                        if group.copies > 1 { Text("\(group.copies) matching copies · \(group.sourceLabels.joined(separator: ", "))").font(.caption).foregroundStyle(.secondary) }
                         Text(packet.body).font(.caption.monospaced()).textSelection(.enabled)
-                        Button("Inspect Reception", systemImage: "arrow.triangle.branch") {
+                        APRSInspectReceptionButton {
                             reception = .init(packet: packet, recent: link.history.recent)
-                        }.font(.caption).buttonStyle(.borderless).accessibilityLabel("Inspect reception for \(packet.source)")
+                        }
                     }
                 }
             }
@@ -145,7 +149,10 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
         }
         .confirmationDialog("Clear saved stations, trails and packets?", isPresented: $clear, titleVisibility: .visible) {
             Button("Clear History", role: .destructive) { link.clearSavedHistory() }
-        } message: { Text("Reception continues. Favorites and message conversations are kept.") }
+        } message: {
+            if let scope = link.historyScopeDescription { Text(scope) }
+            Text("Reception continues. Favorites and message conversations are kept.")
+        }
         .sheet(item: $reception) { APRSReceptionInspectorView(record: $0) }
     }
 }
@@ -226,7 +233,9 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
             if let position = current.position {
                 Section {
                     Map {
-                        Marker(current.id, coordinate: .init(latitude: position.latitude, longitude: position.longitude))
+                        Annotation(current.id, coordinate: .init(latitude: position.latitude, longitude: position.longitude)) {
+                            APRSStationMapIcon(isWeather: current.weather != nil, isSelected: false)
+                        }
                         if current.trail.count > 1 {
                             MapPolyline(coordinates: current.trail.map { .init(latitude: $0.position.latitude, longitude: $0.position.longitude) }).stroke(.cyan, lineWidth: 3)
                         }
@@ -239,6 +248,9 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
             }
             Section("Station") {
                 LabeledContent("Last heard", value: current.packet.time.formatted())
+                APRSReceiveSourceLabel(source: current.packet.receivedVia)
+                if let date = current.lastRFHeardAt { LabeledContent("Last RF reception", value: date.formatted()) }
+                if let date = current.lastInternetHeardAt { LabeledContent("Last Internet reception", value: date.formatted()) }
                 if !current.weatherSummary.isEmpty { Text(current.weatherSummary) }
                 Button(link.favorites.contains(station.id) ? "Remove Favorite" : "Add Favorite") { link.toggleFavorite(station.id) }
                 APRSWatchStationButton(watchlist: link.watchlist, callsign: current.packet.source)
@@ -247,7 +259,7 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
             }
             Section("Latest packet") {
                 APRSReceptionBadge(header: .init(packet: current.packet))
-                Button("Inspect Reception…", systemImage: "arrow.triangle.branch") {
+                APRSInspectReceptionButton {
                     reception = .init(packet: current.packet, recent: link.history.recent)
                 }
                 Text(current.packet.body).font(.callout.monospaced()).textSelection(.enabled)
@@ -298,6 +310,7 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Send a message") {
+                    APRSTransmitRouteView(route: link.transmitRoute)
                     APRSMessageAidsView(library: library, recipient: $recipient, text: $draft)
                     TextField("Recipient callsign / SSID", text: $recipient).autocorrectionDisabled()
                         .id(composerID)
@@ -321,6 +334,7 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
                         VStack(alignment: .leading, spacing: 5) {
                             HStack { Text("\(record.source) → \(record.addressee)").bold(); Spacer(); Text(record.lastHeard, style: .time).font(.caption) }
                             Text(record.text).textSelection(.enabled)
+                            if let route = record.transmitRoute { Text(route.summary).font(.caption).foregroundStyle(.secondary) }
                             Text(record.direction == .sent ? record.delivery.label : record.kind.rawValue.capitalized).font(.caption).foregroundStyle(.secondary)
                             if let detail = record.detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
                             HStack {
@@ -369,6 +383,7 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
     @State private var connection: UUID?
     @State private var station = ""
     @State private var path = ""
+    @State private var route: APRSTransmitRoute?
     @State private var consumed = false
     @Environment(\.dismiss) private var dismiss
     var body: some View {
@@ -376,15 +391,16 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
             Form {
                 Section("Review RF message") {
                     Text("\(link.callsign) → \(recipient.uppercased())").font(.headline)
+                    APRSTransmitRouteView(route: route)
                     Text(text).textSelection(.enabled)
-                    Text(link.path.isEmpty ? "Direct RF" : link.path).font(.caption)
+                    if route == nil { Text(path.isEmpty ? "Direct RF" : path).font(.caption) }
                     TimelineView(.periodic(from: .now, by: 1)) { timeline in
                         Button("Send Message Once") {
-                            guard !consumed, connection == link.activitySessionID, station == link.callsign, path == link.path,
+                            guard !consumed, route == link.transmitRoute, connection == link.activitySessionID, station == link.callsign, path == link.path,
                                   Date().timeIntervalSince(created) < 60, link.beaconBlocker == nil else { return }
                             consumed = true; submit()
                         }
-                            .disabled(consumed || connection != link.activitySessionID || station != link.callsign || path != link.path
+                            .disabled(consumed || route != link.transmitRoute || connection != link.activitySessionID || station != link.callsign || path != link.path
                                       || timeline.date.timeIntervalSince(created) >= 60 || link.beaconBlocker != nil)
                     }
                     Text("Review expires in 60 seconds and is valid only for this connection and station. The recipient's acknowledgement is separate from Bluetooth submission.").font(.caption).foregroundStyle(.secondary)
@@ -393,7 +409,7 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
             .navigationTitle("Message Preview")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
         }
-        .onAppear { connection = link.activitySessionID; station = link.callsign; path = link.path }
+        .onAppear { connection = link.activitySessionID; station = link.callsign; path = link.path; route = link.transmitRoute }
         #if os(macOS)
         .frame(minWidth: 520, minHeight: 350)
         #endif

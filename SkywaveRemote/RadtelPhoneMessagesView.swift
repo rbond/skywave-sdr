@@ -19,6 +19,7 @@ import SwiftUI
         let draft: APRSMessageDraft
         let station: String
         let path: String
+        let route: APRSTransmitRoute?
         let connection: UUID?
         let access: UUID
         let deadline = ContinuousClock.now.advanced(by: .seconds(60))
@@ -50,6 +51,7 @@ import SwiftUI
                     RadtelPhoneRecoveryView(receiver: receiver)
                 }
                 Section("Send a message") {
+                    APRSTransmitRouteView(route: receiver.transmitRoute)
                     APRSMessageAidsView(library: .shared, recipient: $recipient, text: $text)
                     TextField("Recipient callsign / SSID", text: $recipient).autocorrectionDisabled().textInputAutocapitalization(.characters)
                         .id(composerID)
@@ -59,7 +61,7 @@ import SwiftUI
                     if let validation, !text.isEmpty { Text(validation).font(.caption).foregroundStyle(.secondary) }
                     Button("Review Message…") {
                         do {
-                            review = Review(draft: try .init(recipient: recipient, text: text), station: receiver.beaconDraft.callsign, path: receiver.beaconDraft.path, connection: receiver.connectionID, access: receiver.messageAccessID)
+                            review = Review(draft: try .init(recipient: recipient, text: text), station: receiver.beaconDraft.callsign, path: receiver.beaconDraft.path, route: receiver.transmitRoute, connection: receiver.connectionID, access: receiver.messageAccessID)
                             error = nil
                         } catch { self.error = error.localizedDescription }
                     }.disabled(receiver.messageBlocker != nil || validation != nil)
@@ -73,6 +75,7 @@ import SwiftUI
                         VStack(alignment: .leading, spacing: 5) {
                             Text("\(record.source) → \(record.addressee)").bold()
                             Text(record.text).textSelection(.enabled)
+                            if let route = record.transmitRoute { Text(route.summary).font(.caption).foregroundStyle(.secondary) }
                             Text(record.direction == .sent ? "\(record.delivery.label) · \(record.attempts) attempts" : "\(record.kind.rawValue.capitalized) · \(record.copies) copies").font(.caption).foregroundStyle(.secondary)
                             if let detail = record.detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
                             if record.direction == .received && record.kind == .text,
@@ -100,15 +103,16 @@ import SwiftUI
                     Form {
                         Section("Review RF message") {
                             Text("\(frozen.station) → \(frozen.draft.recipient)").bold()
+                            APRSTransmitRouteView(route: frozen.route)
                             Text(frozen.draft.text).textSelection(.enabled)
-                            Text(frozen.path.isEmpty ? "Direct RF" : frozen.path)
+                            if frozen.route == nil { Text(frozen.path.isEmpty ? "Direct RF" : frozen.path) }
                             Text("Radtel · direct Bluetooth KISS. Check its APRS frequency, modem, power and antenna. Sending arms up to four bounded attempts; Cancel retries stops further submissions.").font(.caption)
                             TimelineView(.periodic(from: .now, by: 1)) { _ in
                                 Button("Send Message") {
                                     guard valid(frozen), let sender = receiver.messageSender() else { return }
                                     consumedReview = frozen.id
                                     review = nil
-                                    do { try inbox.sendMessage(from: frozen.station, to: frozen.draft.recipient, path: frozen.path, text: frozen.draft.text, send: sender); text = ""; error = nil }
+                                    do { try inbox.sendMessage(from: frozen.station, to: frozen.draft.recipient, path: frozen.path, text: frozen.draft.text, route: frozen.route, send: sender); text = ""; error = nil }
                                     catch { self.error = error.localizedDescription }
                                 }.disabled(!valid(frozen))
                             }
@@ -126,6 +130,6 @@ import SwiftUI
         }
     }
     private func valid(_ frozen: Review) -> Bool {
-        consumedReview != frozen.id && receiver.messageBlocker == nil && frozen.connection == receiver.connectionID && frozen.access == receiver.messageAccessID && frozen.station == receiver.beaconDraft.callsign && frozen.path == receiver.beaconDraft.path && ContinuousClock.now < frozen.deadline
+        consumedReview != frozen.id && receiver.messageBlocker == nil && frozen.route == receiver.transmitRoute && frozen.connection == receiver.connectionID && frozen.access == receiver.messageAccessID && frozen.station == receiver.beaconDraft.callsign && frozen.path == receiver.beaconDraft.path && ContinuousClock.now < frozen.deadline
     }
 }

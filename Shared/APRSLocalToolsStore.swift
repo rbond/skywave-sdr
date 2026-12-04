@@ -6,14 +6,16 @@ import UIKit
 import Combine
 import Foundation
 
-/// Persistent receive-side state. USB and SDR use separate archives/inboxes;
+/// Receive-side tools with independent live health and a shared saved archive;
 /// neither this model nor the shared station/history views can tune or transmit.
 @MainActor final class APRSLocalToolsStore: ObservableObject, APRSStationToolsSource {
-    @Published private(set) var history = APRSStationHistory()
-    @Published private(set) var packetCount = 0
-    @Published private(set) var lastPacketAt: Date?
+    let savedHistory: APRSSavedHistory
+    var history: APRSStationHistory { savedHistory.history }
+    var packetCount: Int { savedHistory.packetCount }
+    var lastPacketAt: Date? { savedHistory.lastPacketAt }
+    var historyScopeDescription: String? { savedHistory.scopeDescription }
     @Published private(set) var favorites: Set<String>
-    @Published private(set) var storageError: String?
+    var storageError: String? { savedHistory.storageError }
     @Published private(set) var messageNotifications: Bool
     @Published private(set) var notificationNotice: String?
     @Published private(set) var isReceiving = false
@@ -29,9 +31,7 @@ import Foundation
     private let prefix: String
     private let now: () -> Date
     private var packetTimes: [Date] = []
-    private var archiveTask: Task<Void, Never>?
     private var observers: Set<AnyCancellable> = []
-    private var archiveWritable = true
     private let notify: (APRSMessageRecord, APRSMessageOrigin) -> Void
     private let requestNotifications: () async -> Bool
 
@@ -47,14 +47,9 @@ import Foundation
         prefix = "localAPRS.\(storageNamespace ?? origin.rawValue)."
         favorites = Set((preferences.stringArray(forKey: prefix + "favorites") ?? []).prefix(500))
         messageNotifications = preferences.bool(forKey: prefix + "messageNotifications")
-        if let data = preferences.data(forKey: prefix + "history") {
-            if data.count <= 4_000_000, let saved = try? JSONDecoder().decode(APRSDirectArchive.self, from: data), saved.valid {
-                history = saved.history; packetCount = saved.packetCount; lastPacketAt = saved.history.recent.first?.time
-            } else {
-                archiveWritable = false
-                storageError = "Saved history could not be loaded. Export current observations, then Clear Saved Station History to replace the damaged archive."
-            }
-        }
+        savedHistory = APRSSavedHistory(preferences: preferences, key: prefix + "history")
+        savedHistory.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &observers)
+        savedHistory.didClear.sink { [weak self] in self?.onClearHistory?() }.store(in: &observers)
         inbox.recoverTerminatedMessages(from: history.recent)
         inbox.onNewMessage = { [weak self] record in
             guard let self, self.messageNotifications, self.isReceiving, record.kind == .text,
@@ -76,7 +71,6 @@ import Foundation
             #endif
         }
     }
-    deinit { archiveTask?.cancel() }
 
     func beginSession() {
         isReceiving = true; sessionPacketCount = 0; lastLivePacketAt = nil
@@ -89,16 +83,9 @@ import Foundation
     func receive(_ packet: APRSPacket) {
         guard isReceiving else { return }
         watchlist.receive(packet, origin: origin)
-        history.receive(packet); packetCount = min(1_000_000_000, packetCount + 1)
-        lastPacketAt = packet.time; lastLivePacketAt = packet.time; sessionPacketCount += 1
+        savedHistory.receive(packet)
+        lastLivePacketAt = packet.time; sessionPacketCount += 1
         packetTimes = Array((packetTimes + [packet.time]).filter { now().timeIntervalSince($0) >= 0 && now().timeIntervalSince($0) < 60 }.suffix(6_000))
-        if archiveTask == nil {
-            archiveTask = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(1))
-                guard !Task.isCancelled else { return }
-                self?.archiveTask = nil; self?.flushHistory()
-            }
-        }
     }
     func packetsPerMinute(at date: Date) -> Int {
         guard isReceiving else { return 0 }
@@ -114,24 +101,10 @@ import Foundation
         history.filteredStations(filter, favorites: favorites, search: search, at: date)
     }
     func clearSavedHistory() {
-        history = APRSStationHistory(); packetCount = 0; lastPacketAt = nil
-        archiveWritable = true; flushHistory()
-        onClearHistory?()
+        savedHistory.clear()
         // Current-session health, favorites and inbox survive this display action.
     }
-    func flushHistory() {
-        archiveTask?.cancel(); archiveTask = nil
-        guard archiveWritable else { return }
-        do {
-            let saved = APRSDirectArchive(version: 1, history: history, packetCount: packetCount)
-            guard saved.valid else { throw APRSOperationError.invalid("Invalid APRS history") }
-            let data = try JSONEncoder().encode(saved)
-            guard data.count <= 4_000_000 else { throw APRSOperationError.invalid("APRS history exceeds its storage bound") }
-            preferences.set(data, forKey: prefix + "history"); storageError = nil
-        } catch {
-            storageError = "Could not save APRS history. Export current observations before closing the app."
-        }
-    }
+    func flushHistory() { savedHistory.flush() }
     func setMessageNotifications(_ enabled: Bool) async {
         messageNotifications = enabled ? await requestNotifications() : false
         preferences.set(messageNotifications, forKey: prefix + "messageNotifications")

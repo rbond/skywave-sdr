@@ -94,6 +94,9 @@ private final class ReadOnlySwitchUSB: SerialPacketTransport, @unchecked Sendabl
     receiveWire.onEvent?(.bytes(Array(frame.dropFirst(8))))
     try await wait("BLE position") { model.packetCount == 1 }
     check(model.tools.history.stations["N0PEER-7"]?.position != nil && receiveWire.frames.isEmpty, "BLE AX.25 uses existing map/history with no RF writes")
+    check(model.tools.history.recent.first?.receivedVia == .init(kind: .radtelBluetooth, radioID: id)
+          && model.tools.history.stations["N0PEER-7"]?.lastRFHeardAt != nil,
+          "Production BLE receive boundary records physical-radio provenance and RF freshness")
     let message = try APRSOutboundPacket.message(from: "N0PEER-7", to: "N0USER-9", path: "", text: "Bluetooth message", identifier: "BT001")
     receiveWire.onEvent?(.bytes(KISSFrame.data(message.ax25)))
     try await wait("BLE message") { model.packetCount == 2 }
@@ -111,6 +114,7 @@ private final class ReadOnlySwitchUSB: SerialPacketTransport, @unchecked Sendabl
     check(second.startBlocker(endpointID: usb.id)?.contains("already has an APRS") == true, "A second packet session on a free endpoint is blocked for the same radio")
     usbOwner = try hub.registry.acquire(endpointID: usb.id, driver: .ferrite, access: .observation)
     try await render(RadtelAPRSContent(session: RadioSession(radio: EmptyBluetoothSDR(), preferences: prefs), receiver: model), "bluetooth-map", .init(width: 1050, height: 760), prefs)
+    try await render(RadtelBeaconView(receiver: model), "bluetooth-beacon", .init(width: 320, height: 720), prefs)
     try await render(FerriteRadioPanel(hub: hub, refreshUSB: {}, openAPRS: { _ in }), "bluetooth-setup-owned", .init(width: 690, height: 760), prefs)
     try await render(RadtelAPRSHealthView(receiver: model), "bluetooth-health", .init(width: 700, height: 740), prefs)
     check(receiveWire.frames.isEmpty && receiveWire.opened == 1, "Viewing map, tools, setup and diagnostics adds no connections or writes")

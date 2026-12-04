@@ -1,6 +1,16 @@
 import Combine
 import Foundation
 
+struct APRSUSBBeaconReview: Identifiable {
+    let id = UUID()
+    let packet: APRSOutboundPacket
+    let position: APRSPositionFix?
+    let connection: UUID
+    let expiresAt: Date
+    let deadline: ContinuousClock.Instant
+    var route: APRSTransmitRoute? = nil
+}
+
 /// Owned by the shared APRS session; window lifecycle explicitly ends Mac schedules.
 @MainActor
 final class APRSBeaconTransmitter: ObservableObject {
@@ -12,22 +22,65 @@ final class APRSBeaconTransmitter: ObservableObject {
     @Published private(set) var intervalMinutes: Int?
     @Published private(set) var sentCount = 0
     @Published private(set) var status = ""
+    @Published private(set) var preview: APRSUSBBeaconReview?
+    private var reviewedSender: APRSPacketSender?
+    private var reviewedConnection: (@MainActor () -> UUID?)?
+    private let now: () -> Date
+    private let clock: () -> ContinuousClock.Instant
     private var task: Task<Void, Never>?
     private var generation = UUID()
     private let minuteDuration: Duration
     private let latenessTolerance: Duration
 
-    init(minuteDuration: Duration = .seconds(60), latenessTolerance: Duration = .seconds(30)) {
+    init(minuteDuration: Duration = .seconds(60), latenessTolerance: Duration = .seconds(30),
+         now: @escaping () -> Date = Date.init, clock: @escaping () -> ContinuousClock.Instant = { .now }) {
         self.minuteDuration = minuteDuration
         self.latenessTolerance = latenessTolerance
+        self.now = now; self.clock = clock
         navigation.radioUnavailable = "Kenwood USB radio GPS is a one-time import using Use Radio GPS below; it pauses KISS and cannot supply a continuous movement source. Device location can track without interrupting KISS."
         navigationObservation = navigation.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
     }
 
     deinit { task?.cancel() }
 
+    func reviewOnce(_ packet: APRSOutboundPacket, position: APRSPositionFix? = nil, route: APRSTransmitRoute? = nil,
+                    connection: @escaping @MainActor () -> UUID?, send: @escaping APRSPacketSender) {
+        cancelReview()
+        guard !isAutomatic, !isSending, !navigation.armed, let identity = connection() else {
+            status = "Start a transmit-enabled KISS connection and stop other beacon operations before reviewing."; return
+        }
+        if let problem = position?.problem(at: now()) { status = problem; return }
+        if let route, !route.valid || route.connection != identity || (try? APRSAddress(route.callsign).text) != packet.source.text
+            || (try? APRSOutboundPacket.route(route.path)) != packet.path {
+            status = "The sending route or station changed. Review this beacon again."; return
+        }
+        navigation.stop("Position frozen for this one-shot review; restart updates for movement beaconing.")
+        let lifetime = min(60, position.map { max(0, 120 - now().timeIntervalSince($0.timestamp)) } ?? 60)
+        preview = .init(packet: packet, position: position, connection: identity,
+            expiresAt: now().addingTimeInterval(lifetime), deadline: clock().advanced(by: .seconds(lifetime)), route: route)
+        reviewedSender = send; reviewedConnection = connection
+    }
+
+    var reviewCanTransmit: Bool {
+        guard let preview else { return false }
+        return !isAutomatic && !isSending && !navigation.armed && preview.connection == reviewedConnection?()
+            && now() < preview.expiresAt && clock() < preview.deadline && preview.position?.problem(at: now()) == nil
+    }
+
+    func transmitReviewed(_ id: UUID, confirmed: Bool) {
+        guard let preview, preview.id == id else { return }
+        let allowed = confirmed && reviewCanTransmit
+        let send = reviewedSender
+        cancelReview()
+        guard allowed, let send else { status = "The beacon review was not confirmed, expired or its connection changed. Review again."; return }
+        sendOnce(preview.packet, send: send)
+    }
+
+    func cancelReview() { preview = nil; reviewedSender = nil; reviewedConnection = nil }
+
     func sendOnce(_ packet: APRSOutboundPacket, send: @escaping APRSPacketSender) {
         guard !isAutomatic, !isSending, !navigation.armed else { return }
+        cancelReview()
         generation = UUID()
         let token = generation
         isSending = true
@@ -44,6 +97,7 @@ final class APRSBeaconTransmitter: ObservableObject {
         guard !isAutomatic, !isSending, !navigation.armed, navigation.source == .manual else {
             throw APRSOperationError.invalid("Stop the current beacon operation before starting another schedule.")
         }
+        cancelReview()
         generation = UUID()
         let token = generation
         let interval = minuteDuration * minutes
@@ -69,6 +123,7 @@ final class APRSBeaconTransmitter: ObservableObject {
     }
 
     func stop(reason: String = "Automatic beaconing stopped.") {
+        cancelReview()
         navigation.stop(reason)
         guard isAutomatic || isSending || task != nil else { return }
         let automatic = isAutomatic
@@ -81,6 +136,7 @@ final class APRSBeaconTransmitter: ObservableObject {
 
     func reviewMovement(template: APRSBeaconTemplate, label: String = "USB KISS", connection: @escaping @MainActor () -> String?, send: @escaping APRSPacketSender,
                         positionSend: APRSPositionPacketSender? = nil) {
+        cancelReview()
         navigation.configure(template: template, label: label, context: connection, busy: { [weak self] in
             guard let self else { return "Beacon service unavailable." }
             return self.isAutomatic || self.isSending ? "Another beacon operation is running." : nil

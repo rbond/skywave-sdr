@@ -84,7 +84,8 @@ import Foundation
         let review = Review(draft: draft, token: UUID(), deadline: .now.advanced(by: .seconds(60)))
         reviews[owner] = review
         return .init(id: draft.id, token: review.token, context: context, station: station.callsign, path: station.path,
-            recipient: draft.recipient, text: draft.text, expiresAt: .now.addingTimeInterval(60))
+            recipient: draft.recipient, text: draft.text, expiresAt: .now.addingTimeInterval(60),
+            route: usesBluetooth ? bluetooth.link.transmitRoute : usb.serial.transmitRoute(callsign: usb.callsign, path: usb.path))
     }
     func send(_ token: UUID, owner: UUID) -> RemoteBeaconResult {
         synchronize()
@@ -99,7 +100,8 @@ import Foundation
             let source = setup, targetInbox = inbox
             let sender = try usesBluetooth ? bluetooth.link.reviewedMessageSender() : usb.reviewedMessageSender()
             let expected = context
-            let id = try targetInbox.sendMessage(from: source.callsign, to: review.draft.recipient, path: source.path, text: review.draft.text) { [weak self] frame in
+            let route = usesBluetooth ? bluetooth.link.transmitRoute : usb.serial.transmitRoute(callsign: usb.callsign, path: usb.path)
+            let id = try targetInbox.sendMessage(from: source.callsign, to: review.draft.recipient, path: source.path, text: review.draft.text, route: route) { [weak self] frame in
                 guard let self else { throw CancellationError() }
                 try Task.checkCancellation()
                 try self.validate(expected, owner: owner)

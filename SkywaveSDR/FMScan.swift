@@ -179,6 +179,8 @@ final class RadioSession: ObservableObject {
             inbox: APRSMessageInbox(historyURL: nil, preferences: preferences, preferenceKey: "localAPRSMessages.sdr"),
             preferences: preferences, watchlist: watchlist)
         self.kenwoodBluetoothAPRS = kenwoodBluetoothAPRS ?? MacKenwoodBluetoothAPRS(preferences: preferences, watchlist: watchlist)
+        self.kenwoodRemoteAPRS.tools.savedHistory.scopeDescription = "Kenwood APRS output, USB KISS and Bluetooth share this Mac’s saved stations, trails and packets. Clearing history clears all three."
+        self.kenwoodBluetoothAPRS.link.shareSavedHistory(self.kenwoodRemoteAPRS.tools.savedHistory)
         self.sdrplayRecovery = sdrplayRecovery
         if let data = preferences.data(forKey: "HFAviationReceiverGains"),
            let saved = try? JSONDecoder().decode([String: ReceiverGainSettings].self, from: data) {
@@ -850,10 +852,11 @@ final class RadioSession: ObservableObject {
     func startLocalSDRAPRS(receiverID: UInt32? = nil, antenna: ReceiverAntenna? = nil) -> Bool {
         guard !sdrAPRSTools.isReceiving else { return false }
         let token = UUID()
-        let decoder = APRSDecoder { [weak self] packet in
+        let decoder = APRSDecoder { [weak self] decoded in
             Task { @MainActor [weak self] in
                 guard let self, self.localAPRSRun == token, self.sdrAPRSTools.isReceiving,
                       self.receiverActivities.contains(.aprs) else { return }
+                let packet = decoded.received(on: .init(kind: .sdr))
                 self.sdrAPRSTools.receive(packet)
                 self.sdrAPRSTools.inbox.receive(packet,
                     localCallsign: self.preferences.string(forKey: "aprsStationCallsign") ?? "",

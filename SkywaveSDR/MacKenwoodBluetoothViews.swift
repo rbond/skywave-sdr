@@ -17,10 +17,13 @@ import SwiftUI
 @MainActor struct MacKenwoodBluetoothConnectionControls: View {
     @ObservedObject var service: MacKenwoodBluetoothAPRS
     @ObservedObject private var link: BBLinkAPRSSession
+    var isLocalMap: Bool
     @State private var allowTransmit = false
     @State private var showSetup = false
     @State private var showTools = false
-    init(service: MacKenwoodBluetoothAPRS) { self.service = service; link = service.link }
+    init(service: MacKenwoodBluetoothAPRS, isLocalMap: Bool = false) {
+        self.service = service; link = service.link; self.isLocalMap = isLocalMap
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -28,29 +31,34 @@ import SwiftUI
             if service.active {
                 LabeledContent("Bluetooth", value: link.radioConnected ? "Connected" : "Connecting")
                 LabeledContent("Radio", value: link.adapterName)
-                Toggle("Enable APRS transmit", isOn: Binding(get: { link.transmitEnabled }, set: { link.setBeaconAccess($0) }))
-                    .disabled(link.configuringRadio || link.sending || service.ending || link.stopping)
+                if isLocalMap {
+                    Toggle("Enable APRS transmit", isOn: Binding(get: { link.transmitEnabled }, set: { link.setBeaconAccess($0) }))
+                        .disabled(link.configuringRadio || link.sending || service.ending || link.stopping)
+                }
                 Button(service.ending || link.stopping ? "Disconnecting…" : "Disconnect Kenwood Bluetooth") { service.stop() }
                     .disabled(service.ending || link.stopping)
             } else {
-                TextField("My callsign / SSID", text: $link.callsign)
-                TextField("Digipeater path (blank = direct RF)", text: $link.path)
-                Toggle("Enable APRS transmit", isOn: $allowTransmit)
+                if isLocalMap { Toggle("Enable APRS transmit", isOn: $allowTransmit) }
                 Button(link.scanning ? "Stop Scan" : "Refresh Paired Kenwoods") {
                     if link.scanning { service.stop(reason: "Scan stopped. Scan again when ready.") }
                     else { service.scan() }
                 }
                 ForEach(link.devices.prefix(8)) { device in
-                    Button("Connect \(device.name)") { service.connect(device, allowTransmit: allowTransmit) }
+                    Button("Connect \(device.name)") { service.connect(device, allowTransmit: isLocalMap && allowTransmit) }
                         .disabled(service.blocker(for: device) != nil)
                 }
-                if let blocker = service.startBlocker { Text(blocker).font(.caption).foregroundStyle(.orange) }
             }
-            Button("Packet Setup & Presets…", systemImage: "slider.horizontal.3") { showSetup = true }
-                .disabled(service.ending || link.stopping || link.sending)
-            Button("APRS Tools…", systemImage: "tray.full") { showTools = true }
-            if let problem = service.problem { Text(problem).font(.caption).foregroundStyle(.orange) }
-            if let result = link.result { Text(result).font(.caption).textSelection(.enabled) }
+            if !isLocalMap {
+                Button("APRS Setup…", systemImage: "slider.horizontal.3") { showSetup = true }
+                    .disabled(service.ending || link.stopping || link.sending)
+                Button("APRS Tools…", systemImage: "tray.full") { showTools = true }
+                Text("Enable APRS transmit in Local APRS Map’s connection controls.").font(.caption).foregroundStyle(.secondary)
+            }
+            if let issue = service.connectionIssue {
+                Text(issue).font(.caption).foregroundStyle(.orange)
+                KenwoodControlRecoveryView(ownership: service.ownership, showsMessage: false, bluetooth: true)
+            }
+            if let result = link.result, result != service.connectionIssue { Text(result).font(.caption).textSelection(.enabled) }
             Text("Pair the TH-D74 in macOS System Settings → Bluetooth first. Power off B.B. Link while using the Mac directly. Set Menu 983 to Bluetooth and select KISS 12/96 on the radio before connecting. Read Packet Settings verifies tuning. This connection carries packets, with no audio or I/Q.")
                 .font(.caption).foregroundStyle(.secondary)
         }
@@ -92,12 +100,14 @@ import SwiftUI
 
 /// Occupies the existing Kenwood content area; USB's spectrum and control layout are untouched.
 @MainActor struct MacKenwoodBluetoothDeskContent: View {
+    let session: RadioSession
     @ObservedObject var service: MacKenwoodBluetoothAPRS
     @ObservedObject private var link: BBLinkAPRSSession
     var receiverSelector: AnyView
     var connectionSelector: AnyView
     @Environment(\.openWindow) private var openWindow
-    init(service: MacKenwoodBluetoothAPRS, receiverSelector: AnyView, connectionSelector: AnyView) {
+    init(session: RadioSession, service: MacKenwoodBluetoothAPRS, receiverSelector: AnyView, connectionSelector: AnyView) {
+        self.session = session
         self.service = service; link = service.link; self.receiverSelector = receiverSelector; self.connectionSelector = connectionSelector
     }
     var body: some View {
@@ -113,7 +123,7 @@ import SwiftUI
                 Spacer()
                 connectionSelector.padding(.bottom, 3)
                 Button("Open APRS Map") {
-                    UserDefaults.standard.set(APRSInputSource.kenwoodBluetooth.rawValue, forKey: "aprsInputSource")
+                    session.selectKenwoodAPRSForDisplay(preferred: .kenwoodBluetooth)
                     openWindow(id: "aprs-map")
                 }.buttonStyle(.borderedProminent).padding(.bottom, 3)
             }
@@ -169,6 +179,7 @@ struct KenwoodBluetoothBeaconInput {
     @ObservedObject private var setup: BBLinkPacketSetupModel
     @AppStorage("KenwoodBluetoothBeaconLatitude") private var latitude = ""
     @AppStorage("KenwoodBluetoothBeaconLongitude") private var longitude = ""
+    @AppStorage("KenwoodBluetoothBeaconSymbol") private var symbol = "["
     @AppStorage("KenwoodBluetoothBeaconComment") private var comment = ""
     init(link: BBLinkAPRSSession) { self.link = link; setup = link.packetSetup }
     private var input: KenwoodBluetoothBeaconInput { .init(latitude: latitude, longitude: longitude, comment: comment) }
@@ -176,24 +187,23 @@ struct KenwoodBluetoothBeaconInput {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Reviewed position beacon").font(.headline)
-                Text("\(link.callsign) · \(link.path.isEmpty ? "Direct RF" : link.path)").font(.caption)
-                verification
-                Toggle("Enable APRS transmit", isOn: Binding(get: { link.transmitEnabled }, set: { link.setBeaconAccess($0) }))
-                    .disabled(setup.busy || link.sending || link.stopping)
+                Text("Position Beacon").font(.headline)
+                APRSTransmitRouteView(route: link.transmitRoute)
+                Text("Enable APRS transmit in Local APRS Map’s connection controls.").font(.caption).foregroundStyle(.secondary)
+                APRSStationFields(callsign: $link.callsign, path: $link.path,
+                    locked: link.sending || link.configuringRadio || link.stopping || link.inbox.hasPending)
                 APRSBeaconNavigationView(navigation: link.navigation, latitude: $latitude, longitude: $longitude,
-                    review: { link.reviewMovementSession(symbol: "[", comment: comment) })
-                TextField("Latitude (north +, south −)", text: $latitude)
-                TextField("Longitude (east +, west −)", text: $longitude)
-                Text("Decimal degrees · west longitudes need a minus sign.").font(.caption).foregroundStyle(.secondary)
+                    review: { link.reviewMovementSession(symbol: symbol, comment: comment) })
+                verification
+                APRSBeaconPositionFields(latitude: $latitude, longitude: $longitude, symbol: $symbol, comment: $comment)
+                    .disabled(link.sending || link.configuringRadio)
                 if let position = input.positionSummary { Text(position).font(.caption.monospaced()) }
-                TextField("Comment (optional)", text: $comment)
-                Text("\(comment.utf8.count)/43 ASCII characters").font(.caption).foregroundStyle(.secondary)
+                APRSBeaconPacketPreview(packet: beaconPacket)
                 if let blocker = input.reviewBlocker(for: link) {
                     Text(blocker).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                 }
                 Button("Review Beacon…") {
-                    if let (lat, lon) = input.coordinates { link.review(latitude: lat, longitude: lon, symbol: "[", comment: comment) }
+                    if let (lat, lon) = input.coordinates { link.review(latitude: lat, longitude: lon, symbol: symbol, comment: comment) }
                 }.disabled(input.reviewBlocker(for: link) != nil)
                 Text("A one-shot review sends one packet. Movement beaconing uses its own reviewed arm and live position source above. Automatic message acknowledgements have a separate opt-in in APRS Tools.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -203,23 +213,21 @@ struct KenwoodBluetoothBeaconInput {
         .textFieldStyle(.roundedBorder)
         .onChange(of: latitude) { _, _ in link.cancelReview() }
         .onChange(of: longitude) { _, _ in link.cancelReview() }
+        .onChange(of: symbol) { _, _ in link.navigation.disarm("Beacon symbol changed; review movement again."); link.cancelReview() }
         .onChange(of: comment) { _, _ in link.navigation.disarm("Beacon comment changed; review movement again."); link.cancelReview() }
         .onDisappear { if !link.navigation.armed { link.navigation.stop("Beacon editor closed; position tracking stopped.") }; link.cancelReview() }
         .sheet(item: Binding(get: { link.preview }, set: { if $0 == nil { link.cancelReview() } })) { preview in
-            VStack(alignment: .leading, spacing: 16) {
-                Text("Review Beacon").font(.title2)
-                Text(preview.packet.tnc2).font(.system(.body, design: .monospaced)).textSelection(.enabled)
-                if let position = preview.position {
-                    TimelineView(.periodic(from: .now, by: 1)) { timeline in Text(position.summary(at: timeline.date)).font(.caption) }
-                } else { Text("Manual / saved position · GPS freshness is not known.").font(.caption) }
-                Text("Check the radio band, frequency and position. This submits one RF beacon; Bluetooth submission does not confirm reception by another station.")
-                TimelineView(.periodic(from: .now, by: 1)) { timeline in
-                    Button("Transmit Beacon Once") { link.transmit() }
-                        .disabled(timeline.date >= preview.expiresAt || link.beaconBlocker != nil)
-                }
-                Button("Cancel") { link.cancelReview() }
-            }.padding(24).frame(width: 520)
+            MacAPRSBeaconReviewView(radioLabel: "Kenwood · \(link.adapterName) · Bluetooth KISS",
+                radioDetail: "Packet settings were read on this connection. Keep the handheld’s APRS frequency, modem and power correct.",
+                packet: preview.packet, position: preview.position, expiresAt: preview.expiresAt,
+                route: preview.route,
+                canTransmit: { link.beaconBlocker == nil && link.preview?.id == preview.id },
+                transmit: { if $0 { link.transmit() } }, cancel: link.cancelReview)
         }
+    }
+    private var beaconPacket: APRSOutboundPacket? {
+        guard let (lat, lon) = input.coordinates else { return nil }
+        return try? APRSOutboundPacket.beacon(from: link.callsign, path: link.path, latitude: lat, longitude: lon, symbol: symbol, comment: comment)
     }
     private var verification: some View {
         VStack(alignment: .leading, spacing: 6) {

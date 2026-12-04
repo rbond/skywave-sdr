@@ -70,6 +70,7 @@ struct BBLinkAPRSView: View {
                     Section("Review RF beacon") {
                         Text(model.adapterName).font(.headline)
                         Text(preview.packet.tnc2).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                        if let route = preview.route { APRSTransmitRouteView(route: route) }
                         if let position = preview.position {
                             TimelineView(.periodic(from: .now, by: 1)) { timeline in Text(position.summary(at: timeline.date)).font(.caption) }
                         } else { Text("Manual / saved position · GPS freshness is not known.").font(.caption) }
@@ -160,7 +161,7 @@ struct BBLinkAPRSView: View {
                     }
                     if let position = station.position {
                         Annotation(station.packet.station, coordinate: CLLocationCoordinate2D(latitude: position.latitude, longitude: position.longitude)) {
-                            Image(systemName: "antenna.radiowaves.left.and.right").padding(6).background(.cyan, in: Circle())
+                            APRSStationMapIcon(isWeather: station.weather != nil, isSelected: false)
                         }
                     }
                 }
@@ -197,14 +198,16 @@ struct BBLinkAPRSView: View {
         }
         Section("Latest packets · up to 60") {
             let packets = Array(model.history.recent.filter { !messagesOnly || APRSMessage.parse($0) != nil }.prefix(60))
-            ForEach(packets) { packet in
+            ForEach(APRSPacketGroup.grouped(packets)) { group in
+                let packet = group.packet
                 VStack(alignment: .leading, spacing: 4) {
                     HStack { Text(packet.source).font(.headline); Spacer(); Text(packet.time, style: .time).font(.caption) }
+                    APRSReceiveGroupLabel(group: group)
                     Text("\(packet.source)>\(packet.destination)\(packet.path.map { "," + $0 }.joined()):\(packet.body)")
                         .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                    Button("Inspect Reception", systemImage: "arrow.triangle.branch") {
+                    APRSInspectReceptionButton {
                         reception = .init(packet: packet, recent: model.history.recent)
-                    }.font(.caption)
+                    }
                 }
             }
             if packets.isEmpty { Text("No matching packets received yet.").foregroundStyle(.secondary) }

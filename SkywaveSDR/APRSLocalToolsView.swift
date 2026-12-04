@@ -41,7 +41,7 @@ import SwiftUI
     private var blocker: String? {
         if let radtel { return radtel.messageBlocker }
         guard source.supportsTransmission else { return "This input receives APRS only. It cannot send messages, acknowledgements or beacons." }
-        guard let _ = sender else { return "Start the intended KISS USB connection with Enable KISS transmit selected to send." }
+        guard let _ = sender else { return "Start the intended KISS USB connection with Enable APRS transmit selected to send." }
         return APRSOutboundPacket.stationProblem(callsign: callsign, path: path)
     }
     var body: some View {
@@ -83,7 +83,8 @@ import SwiftUI
                             } else {
                             APRSMessageView(inbox: store.inbox, callsign: $callsign, path: $path, source: source,
                                 settingsLocked: settingsLocked, transmitBlocker: blocker, send: sender,
-                                connection: source == .sdr || source == .radtel ? nil : serial.packetConnection, initialRecipient: recipient, library: library)
+                                connection: source == .sdr || source == .radtel ? nil : serial.packetConnection,
+                                transmitRoute: serial.transmitRoute(callsign: callsign, path: path), initialRecipient: recipient, library: library)
                             }
                         }.padding()
                     }

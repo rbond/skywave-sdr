@@ -26,9 +26,40 @@ import Foundation
         try await failures()
         try await reconnect()
         try await phoneApprovals()
+        try await groupedPhoneControl()
         print("PASS: Band A/B APRS/KISS verification, packet context, ownership, reconnect, cancellation and reviewed beacons")
         if CommandLine.arguments.contains("--live-band-a-receive") { try await liveReceive() }
     }
+    static func groupedPhoneControl() async throws {
+        let radio = TestKenwoodTransport(); radio.mode = 2; radio.band = 0
+        let serial = input(radio)
+        let suite = "GroupedKenwoodPhone-\(UUID())", prefs = UserDefaults(suiteName: suite)!
+        defer { prefs.removePersistentDomain(forName: suite) }
+        prefs.set("N0TEST-7", forKey: "aprsStationCallsign")
+        prefs.set("", forKey: "aprsTransmitPath")
+        MacAPRSSelection.openKenwood(preferred: .kiss, activeUSB: nil, usbIsKenwood: false,
+            bluetoothActive: false, preferences: prefs, preferredUSBPort: serial.ports[0].id)
+        let bridge = KenwoodRemoteAPRS(serial: serial, inbox: APRSMessageInbox(historyURL: nil), preferences: prefs)
+        precondition(bridge.snapshot().service?.canStart == true && prefs.string(forKey: "aprsInputSource") == "kiss",
+            "Grouped USB/KISS selection must retain iPhone Start eligibility")
+        _ = try bridge.setRemoteRunning(true, allowTransmit: false)
+        try await wait { serial.isConnected }
+        let identity = serial.transmissionIdentity, commands = radio.commands.count
+        precondition(bridge.snapshot().valid && bridge.snapshot().service?.canStop == true && !serial.canTransmit,
+            "Phone Start remains receive-only after Mac grouping")
+        _ = try bridge.setRemoteRunning(true, allowTransmit: true)
+        precondition(!serial.canTransmit && serial.transmissionIdentity == identity && radio.commands.count == commands,
+            "Repeated phone Start cannot replace the connection or upgrade transmit permission")
+        MacAPRSSelection.openKenwood(preferred: .kenwoodBluetooth, activeUSB: .kiss, usbIsKenwood: true,
+            bluetoothActive: false, preferences: prefs)
+        precondition(prefs.string(forKey: "aprsInputSource") == "kiss" && serial.transmissionIdentity == identity,
+            "A Mac Bluetooth shortcut follows the phone-owned USB session")
+        _ = try bridge.setRemoteRunning(false, allowTransmit: false)
+        try await wait { !serial.isRunning && radio.closed }
+        precondition(!serial.canTransmit && radio.packetWrites.isEmpty, "Phone Stop closes the same engine without RF")
+        print("PASS: grouped Kenwood USB selection preserves iPhone Start/Stop, receive-only defaults, ownership and no repeated-Start permission upgrade")
+    }
+
     static func liveReceive() async throws {
         guard let port = SerialPacketPort.discover().first(where: \.supportsKenwoodSetup) else { throw SerialPacketError.unavailable }
         func session() throws -> KenwoodControlSession {

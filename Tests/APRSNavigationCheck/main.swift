@@ -37,6 +37,11 @@ import Foundation
         check(abs(a.bearing(to:b)-90) < 1, "Dateline bearing")
         let policy = APRSMovementPolicy(), initial = try fix()
         check(policy.valid, "Conservative default policy")
+        var indefinite = policy; indefinite.sessionMinutes = nil
+        check(indefinite.valid && indefinite.sessionDescription.contains("Indefinite"), "Indefinite is an explicit valid session choice")
+        for minutes in [-1, 0, 4, 121, Int.max] {
+            var bad = policy; bad.sessionMinutes = minutes; check(!bad.valid, "Finite session lengths remain bounded")
+        }
         for value in [0.0, 59, 601, .nan] { var bad = policy; bad.minimumSeconds = value; check(!bad.valid, "Bounded minimum interval") }
         check(policy.reason(fix: initial, last: nil, lastTime: nil, lastCourse: nil, at: date) != nil, "First beacon requires an armed session")
         let turned = try fix(34.01,-84,course: 180)
@@ -110,6 +115,28 @@ import Foundation
         advance(11); nav.tick(); check(!nav.armed && !nav.sending, "Submission watchdog stops a blocked sender instead of hanging an armed session")
         held?.resume(throwing:CancellationError()); held = nil
         nav.stop()
+        nav.policy.sessionMinutes = nil
+        nav.startTracking(); provider.update?(.success(try fix()))
+        prepare(); nav.arm(nav.preview!.id, confirmed: true)
+        check(nav.armed && nav.sessionEndsAt == nil, "Indefinite session has no fabricated expiry date")
+        nav.tick(); await settle()
+        let indefiniteCount = frames.count
+        advance(10_800); nav.tick(); await settle()
+        check(nav.armed && nav.status.contains("Paused") && frames.count == indefiniteCount,
+              "Indefinite session remains armed past two hours but stale GPS still pauses RF")
+        provider.update?(.success(try fix())); nav.tick(); await settle()
+        check(nav.armed && frames.count == indefiniteCount + 1, "Fresh GPS resumes one indefinite-session submission without a backlog")
+        context = nil; nav.tick()
+        check(!nav.armed && nav.sessionEndsAt == nil, "Connection/access loss still ends an indefinite session")
+        context = "connection-three"
+        prepare(); nav.arm(nav.preview!.id, confirmed: true); nav.stop()
+        nav.tick(); await settle()
+        check(!nav.armed && !nav.tracking && frames.count == indefiniteCount + 1, "Explicit Stop cancels an indefinite session and prevents replay")
+        nav.startTracking(); provider.update?(.success(try fix())); prepare(); nav.arm(nav.preview!.id, confirmed: true)
+        nav.policy.sessionMinutes = 15
+        check(!nav.armed, "Changing an indefinite policy requires a fresh review")
+        nav.stop()
         print("APRS navigation: \(checks) checks passed; synthetic positions/transports only, no permission request or RF.")
+        _ = try await checkUSBBeaconReviews()
     }
 }

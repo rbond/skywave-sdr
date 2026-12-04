@@ -64,7 +64,7 @@ import Foundation
         s.connection = .kenwoodUSB; s.otherOwner = true
         check(state(result(s), "ownership") == .attention, "Ownership conflicts are explained without stopping sessions")
         s.controlModeBlocked = true
-        check(state(result(s), "control-mode") == .attention && result(s).text().contains("Restore USB Controls"), "D-STAR control recovery gets the correct USB guidance")
+        check(state(result(s), "control-mode") == .attention && result(s).text().contains("Review Radio Control Recovery"), "D-STAR control recovery gets the transport-aware recovery guidance")
         s.audioDeviceDetected = false
         check(state(result(s), "audio") == .attention, "Missing USB audio is distinguished from Bluetooth's unsupported audio")
         s.connection = .rtlSDR; s.runtimePresent = false

@@ -37,12 +37,15 @@ import SwiftUI
                     Text("While moving: 2–30 minutes, adjusted for speed. Stationary: 30 minutes. A turn of 45° after at least 100 m can trigger a beacon. Accuracy-sized movement is ignored. At least 60 seconds between automatic submissions.")
                         .font(.caption).foregroundStyle(.secondary)
                     Picker("Session length", selection: $navigation.policy.sessionMinutes) {
-                        Text("15 minutes").tag(15); Text("30 minutes").tag(30); Text("1 hour").tag(60); Text("2 hours").tag(120)
+                        Text("15 minutes").tag(Optional(15)); Text("30 minutes").tag(Optional(30))
+                        Text("1 hour").tag(Optional(60)); Text("2 hours").tag(Optional(120))
+                        Text("Indefinite (until stopped)").tag(Int?.none)
                     }.disabled(navigation.armed)
                 }
                 if navigation.armed {
                     Button("Stop Movement Beaconing", role: .destructive) { navigation.disarm() }
                     if let end = navigation.sessionEndsAt { Text("Armed until \(end.formatted(date: .omitted, time: .standard)) · \(navigation.submitted) submitted").font(.caption) }
+                    else { Text("Armed until stopped · \(navigation.submitted) submitted").font(.caption) }
                 } else {
                     Button("Review Movement Session…", action: review)
                         .disabled(!navigation.tracking || navigation.positionProblem(movement: true) != nil)
@@ -99,7 +102,7 @@ import SwiftUI
                     Text("\(review.template.callsign) · \(review.template.path.isEmpty ? "Direct RF" : review.template.path)").font(.headline)
                     Text("Position source: \(review.source.rawValue)")
                     Text(review.position.summary(at: .now)).font(.caption)
-                    Text("Session: \(review.policy.sessionMinutes) minutes. Moving 2–30 min; stationary 30 min; turns ≥45° with ≥100 m movement. Minimum 60 s between submissions. GPS age must stay ≤30 s; reported accuracy must be ≤100 m.")
+                    Text("Session: \(review.policy.sessionDescription). Moving 2–30 min; stationary 30 min; turns ≥45° with ≥100 m movement. Minimum 60 s between submissions. GPS age must stay ≤30 s; reported accuracy must be ≤100 m.")
                     if let packet = try? review.template.packet(at: review.position) {
                         Text("Example at review time; later beacons use fresh positions:").font(.caption)
                         Text(packet.tnc2).font(.caption.monospaced()).textSelection(.enabled)

@@ -85,8 +85,33 @@ func bbLinkMacCheckMain() -> Int32 {
                 window.contentView = nil; window.close()
             }
 
+            for (input, kenwoodPort, hint, name) in [
+                (APRSInputSource.kiss, true, "kenwood", "grouped-source-usb-kiss"),
+                (.kenwood, true, "kenwood", "grouped-source-usb-output"),
+                (.kenwoodBluetooth, false, "kenwood", "grouped-source-bluetooth"),
+                (.kiss, false, "otherKISS", "grouped-source-other-tnc")
+            ] {
+                uiPrefs.set(hint, forKey: MacAPRSSelection.kissRadioKey)
+                await render(MacAPRSSourcePicker(input: .constant(input), isKenwoodPort: kenwoodPort).padding(12),
+                    name: name, width: 780, height: 100)
+            }
+            uiPrefs.set("kenwood", forKey: MacAPRSSelection.kissRadioKey)
             service.scan()
             check(link.devices.count == 1, "Mac discovery uses the shared transport")
+            ownership.requireDataModeAcknowledgement()
+            let recoveryIssue = service.connectionIssue
+            check(recoveryIssue?.contains("D-STAR") == true && !service.active,
+                  "Stopped Bluetooth presents the actual persistent recovery blocker")
+            service.connect(device, allowTransmit: false)
+            check(!link.running && !service.active && service.connectionIssue == recoveryIssue && radio.commands.isEmpty,
+                  "Recovery presentation preserves ownership interlock and opens no transport")
+            await render(APRSMapView(session: session), name: "aprs-map-recovery-blocked", width: 1320, height: 940)
+            await render(MacKenwoodBluetoothConnectionControls(service: service), name: "connection-recovery-compact", width: 320, height: 650)
+            check(ownership.dataModeNeedsAcknowledgement && radio.commands.isEmpty && radio.dataPackets == 0,
+                  "Viewing recovery never clears acknowledgement or probes/transmits on the radio")
+            ownership.acknowledgeControlMode(); service.scan()
+            check(service.connectionIssue == nil && !ownership.dataModeNeedsAcknowledgement && !link.running,
+                  "Explicit recovery acknowledgement enables Connect without starting it")
             let usbID = UUID()
             check(ownership.begin(id: usbID, portID: "usb-qa", owner: .receiverDesk), "Reserve simulated USB receiver")
             service.connect(device, allowTransmit: false)
@@ -94,6 +119,11 @@ func bbLinkMacCheckMain() -> Int32 {
             ownership.end(usbID)
             service.connect(device, allowTransmit: false)
             await wait { session.kenwoodBluetoothActivity?.connected == true }
+            let beforeShortcut = radio.commands.count
+            session.selectKenwoodAPRSForDisplay(preferred: .kiss, preferences: prefs)
+            check(prefs.string(forKey: "aprsInputSource") == APRSInputSource.kenwoodBluetooth.rawValue
+                  && service.active && radio.commands.count == beforeShortcut && radio.dataPackets == 0,
+                  "USB-flavored Desk/Setup shortcuts follow the active Bluetooth owner without connecting, reconfiguring or transmitting")
             let entry = KenwoodBluetoothBeaconInput(latitude: " 39.7\n", longitude: " −105.0 ", comment: "")
             check(entry.coordinates?.0 == 39.7 && entry.coordinates?.1 == -105 && entry.validationMessage == nil,
                   "Beacon coordinates accept surrounding whitespace and a pasted minus sign; comment is optional")
@@ -122,6 +152,20 @@ func bbLinkMacCheckMain() -> Int32 {
             check(entry.reviewBlocker(for: link) == nil && radio.dataPackets == 0,
                   "Review becomes available after verification, transmit opt-in and valid coordinates")
             await render(MacKenwoodBluetoothBeaconView(link: link), name: "beacon-ready", width: 320, height: 400)
+            uiPrefs.set("39.7", forKey: "aprsBeaconLatitude")
+            uiPrefs.set("-105.0", forKey: "aprsBeaconLongitude")
+            let usbBeacon = APRSBeaconTransmitter(), usbReviewConnection = UUID()
+            await render(APRSBeaconView(beacon: usbBeacon, callsign: .constant("N0CALL-1"), path: .constant(""),
+                settingsLocked: false, transmitBlocker: nil,
+                send: { _ in preconditionFailure("Rendering the USB Beacon editor submitted RF") },
+                transmissionID: { usbReviewConnection }), name: "beacon-usb", width: 320, height: 720)
+            let reviewedPacket = try! APRSOutboundPacket.beacon(from: "N0CALL-1", path: "", latitude: 39.7, longitude: -105, symbol: ">", comment: "UI QA")
+            await render(MacAPRSBeaconReviewView(radioLabel: "Kenwood · USB KISS", radioDetail: "Simulated review · no radio attached",
+                packet: reviewedPacket, expiresAt: .now.addingTimeInterval(60), canTransmit: { true },
+                transmit: { _ in preconditionFailure("Rendering the common review submitted RF") }, cancel: {}),
+                name: "beacon-common-review", width: 568, height: 580)
+            check(usbBeacon.preview == nil && !usbBeacon.isSending && !usbBeacon.isAutomatic,
+                  "Opening the unified USB Beacon editor does not review, arm or transmit")
             link.setBeaconAccess(false)
             let packet = try! APRSOutboundPacket.beacon(from: "N0RX-7", path: "", latitude: 39.7, longitude: -105.0, symbol: "[", comment: "QA")
             radio.onEvent?(.bytes(KISSFrame.data(packet.ax25)))
@@ -147,6 +191,8 @@ func bbLinkMacCheckMain() -> Int32 {
             let relay = session.remoteAPRSSnapshot()
             check(relay.valid && relay.connected && relay.origin == "kenwoodBluetooth" && relay.stations.count == 1 && relay.packets.count == 1,
                   "Native Bluetooth relay carries real stations and packets over the shared remote models")
+            check(relay.packets[0].receivedVia?.kind == .kenwoodBluetooth && relay.stations[0].lastRFHeardAt != nil,
+                  "Native Bluetooth input and RF freshness reach iPhone without inferring them from packet paths")
             check(relay.stations.first?.reception?.outer.source == "N0RX-7" && relay.packets.first?.reception?.outer.path.isEmpty == true,
                   "Native Bluetooth relays original header facts instead of inferring paths from truncated previews")
             let directRecord = APRSReceptionRecord(packet: link.history.recent[0], recent: link.history.recent)

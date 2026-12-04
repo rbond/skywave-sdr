@@ -1205,7 +1205,10 @@ struct ReceiverView: View {
             }
             KenwoodPacketReadbackView(activity: activity)
             Text("\(activity.packetCount) packets").font(.caption.monospacedDigit())
-            Button("Open APRS Map") { openWindow(id: "aprs-map") }
+            Button("Open APRS Map") {
+                session.selectKenwoodAPRSForDisplay(preferred: activity.source)
+                openWindow(id: "aprs-map")
+            }
         }
         .padding(9)
         .background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
@@ -1222,7 +1225,7 @@ struct ReceiverView: View {
                 .foregroundStyle(activity.connected ? Color.green : .orange).fixedSize()
             Button("Stop") { session.kenwoodBluetoothAPRS.stop() }.disabled(activity.phase == "Stopping")
             Button("Open APRS Map") {
-                UserDefaults.standard.set(APRSInputSource.kenwoodBluetooth.rawValue, forKey: "aprsInputSource")
+                session.selectKenwoodAPRSForDisplay(preferred: .kenwoodBluetooth)
                 openWindow(id: "aprs-map")
             }
         }.padding(9).background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))

@@ -129,7 +129,11 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
                     Map(position: $camera, selection: $selectedStation) {
                         ForEach(stations.filter { $0.position != nil }) { station in
                             if let position = station.position {
-                                Marker(station.id, coordinate: .init(latitude: position.latitude, longitude: position.longitude)).tint(.cyan).tag(station.id)
+                                Annotation(station.id, coordinate: .init(latitude: position.latitude, longitude: position.longitude)) {
+                                    APRSStationMapIcon(isWeather: station.weather != nil,
+                                        isSelected: selectedStation == station.id)
+                                }
+                                .tag(station.id)
                                 if station.trail.count > 1 { MapPolyline(coordinates: station.trail.map { .init(latitude: $0.position.latitude, longitude: $0.position.longitude) }).stroke(.cyan.opacity(0.7), lineWidth: 2) }
                             }
                         }
@@ -146,9 +150,15 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
                 }
             case .packets:
                 Section("Recent packets") {
-                    ForEach(tools.history.recent.prefix(60)) { packet in
-                        Button { reception = .init(packet: packet, recent: tools.history.recent) } label: {
-                            VStack(alignment: .leading) { Text(packet.source).bold(); Text(packet.body).font(.caption.monospaced()).foregroundStyle(.secondary) }
+                    ForEach(APRSPacketGroup.grouped(tools.history.recent).prefix(60)) { group in
+                        let packet = group.packet
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(packet.source).bold()
+                            APRSReceiveGroupLabel(group: group)
+                            Text(packet.body).font(.caption.monospaced()).foregroundStyle(.secondary)
+                            APRSInspectReceptionButton {
+                                reception = .init(packet: packet, recent: tools.history.recent)
+                            }
                         }
                     }
                 }
@@ -181,6 +191,7 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
     @State private var locationProblem: String?
     var body: some View {
         Section("Reviewed position beacon") {
+            APRSTransmitRouteView(route: receiver.transmitRoute)
             Toggle("Enable reviewed beacons", isOn: Binding(get: { receiver.beaconTransmitEnabled }, set: receiver.setBeaconAccess))
                 .disabled(!receiver.connected || !receiver.beaconWriteCapable || receiver.beaconRecoveryRequired)
             TextField("My callsign / SSID", text: $receiver.beaconDraft.callsign).autocorrectionDisabled().textInputAutocapitalization(.characters).disabled(receiver.messageStationLocked)

@@ -30,7 +30,7 @@ struct MacKenwoodBluetoothActivity: Equatable {
     @Published private(set) var ending = false
     @Published private(set) var problem: String?
     var onActivity: ((MacKenwoodBluetoothActivity?) -> Void)?
-    private let ownership: KenwoodUseMonitor
+    let ownership: KenwoodUseMonitor
     private let preferences: UserDefaults
     private var reservation: UUID?
     private var observers: Set<AnyCancellable> = []
@@ -62,6 +62,7 @@ struct MacKenwoodBluetoothActivity: Equatable {
     }
 
     var active: Bool { link.running || link.stopping || link.reconnecting || ending }
+    var connectionIssue: String? { problem ?? (active ? nil : startBlocker) }
     var startBlocker: String? {
         if link.devices.contains(where: { blocker(for: $0) == nil }) { return nil }
         return blocker(for: link.devices.first)
@@ -138,13 +139,14 @@ struct MacKenwoodBluetoothActivity: Equatable {
                 latitude: station.position?.latitude, longitude: station.position?.longitude, positionAt: station.positionAt,
                 detail: bound(station.packet.body, 256), weather: bound(station.weatherSummary, 160),
                 trail: station.trail.suffix(8).map { .init(latitude: $0.position.latitude, longitude: $0.position.longitude, time: $0.time) },
-                reception: APRSReceptionHeader(packet: station.packet).portable)
+                reception: APRSReceptionHeader(packet: station.packet).portable, receivedVia: station.packet.receivedVia,
+                lastRFHeardAt: station.lastRFHeardAt, lastInternetHeardAt: station.lastInternetHeardAt)
         }.filter(\.valid)
         let packets = link.history.recent.prefix(60).map { packet in
             RemoteAPRSPacket(id: packet.id, time: packet.time, source: bound(packet.source, 40),
                 line: bound("\(packet.source)>\(packet.destination)\(packet.path.map { "," + $0 }.joined()):\(packet.body)", 512),
                 message: APRSMessage.parse(packet).map { bound("\($0.source) → \($0.addressee): \($0.text)", 256) },
-                reception: APRSReceptionHeader(packet: packet).portable, dataBody: APRSDataDecoder.portableBody(packet))
+                reception: APRSReceptionHeader(packet: packet).portable, dataBody: APRSDataDecoder.portableBody(packet), receivedVia: packet.receivedVia)
         }
         let service = RemoteAPRSServiceState(running: active, canStart: false, canStop: false, portName: "Kenwood Bluetooth · Mac",
             startBlocker: "This phone views the Mac's Bluetooth session. Connect, stop and transmit on the Mac.", transmitEnabled: false)

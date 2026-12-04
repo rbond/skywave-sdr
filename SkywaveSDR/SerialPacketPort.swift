@@ -126,7 +126,7 @@ struct KenwoodPortUse: Identifiable, Equatable {
             }
             return RadioRegistryError.busy.localizedDescription
         }
-        if dataModeNeedsAcknowledgement && !dataMode { return "Kenwood USB controls are paused after D-STAR digital-data use. Restore USB PC control on the handheld, then choose Restore USB Controls on the Mac in Receiver Setup, Local APRS Map or D-STAR Text/Data." }
+        if dataModeNeedsAcknowledgement && !dataMode { return "Kenwood controls are paused by a saved D-STAR digital-data recovery reminder. Check the handheld, then choose Review Radio Control Recovery to confirm the configuration for your USB or Bluetooth connection." }
         return nil
     }
 

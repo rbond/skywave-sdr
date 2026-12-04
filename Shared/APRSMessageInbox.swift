@@ -31,6 +31,7 @@ struct APRSMessageRecord: Identifiable, Codable, Sendable {
     var delivery: Delivery
     var attempts: Int
     var copies: Int
+    var transmitRoute: APRSTransmitRoute? = nil
     var detail: String?
 }
 
@@ -125,6 +126,7 @@ final class APRSMessageInbox: ObservableObject {
         guard acknowledge, let send, let local, message.addressee == local,
               message.source != local, message.kind == .text, !message.text.hasPrefix("?"),
               !["ALL", "QST", "CQ"].contains(message.addressee),
+              packet.receivedVia?.isRF != false,
               let identifier = message.identifier,
               let response = try? APRSOutboundPacket.acknowledgement(from: local, to: message.source, path: path, identifier: identifier) else { return }
         let key = "\(local):\(message.source):\(APRSMessage.parts(identifier).number)"
@@ -146,7 +148,13 @@ final class APRSMessageInbox: ObservableObject {
     }
 
     @discardableResult
-    func sendMessage(from: String, to: String, path: String, text: String, send: @escaping APRSPacketSender) throws -> UUID {
+    func sendMessage(from: String, to: String, path: String, text: String, route: APRSTransmitRoute? = nil, send: @escaping APRSPacketSender) throws -> UUID {
+        if let route {
+            guard route.valid, (try? APRSAddress(from).text) == (try? APRSAddress(route.callsign).text),
+                  (try? APRSOutboundPacket.route(path)) == (try? APRSOutboundPacket.route(route.path)) else {
+                throw APRSOperationError.invalid("The sending route or station changed. Review this message again.")
+            }
+        }
         guard records.filter({ $0.delivery == .waiting }).count < 5 else {
             throw APRSOperationError.invalid("Wait for or cancel an existing message before adding more than five pending messages.")
         }
@@ -158,7 +166,7 @@ final class APRSMessageInbox: ObservableObject {
         connectionMessages.insert(id)
         records.insert(APRSMessageRecord(id: id, time: now, lastHeard: now, source: packet.source.text,
                                          addressee: recipient, text: text, identifier: identifier, kind: .text,
-                                         direction: .sent, delivery: .waiting, attempts: 0, copies: 1), at: 0)
+                                         direction: .sent, delivery: .waiting, attempts: 0, copies: 1, transmitRoute: route), at: 0)
         trimAndSave()
         let delays = retryDelays
         let clock = ContinuousClock()

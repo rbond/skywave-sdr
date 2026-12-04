@@ -8,12 +8,18 @@ import SwiftUI
         #if os(iOS)
         NavigationStack { ScrollView { content }.navigationTitle("Beacon Preview") }
         #else
-        content.frame(width: 520)
+        MacAPRSBeaconReviewView(radioLabel: "Radtel RT-950 Pro · \(preview.hardwareIdentity.suffix(6).uppercased()) · \(receiver.transportLabel) KISS",
+            radioDetail: "Radio/endpoint identity was verified earlier through Link and selected by you. Current frequency, modem and power are not read over KISS.",
+            packet: preview.packet, position: preview.position, expiresAt: preview.expiresAt, deadline: preview.deadline,
+            route: preview.route,
+            canTransmit: { receiver.beaconBlocker == nil && receiver.beaconPreview?.id == preview.id },
+            transmit: { receiver.transmitBeacon(preview.id, confirmsRadioSettings: $0) }, cancel: receiver.cancelBeaconReview)
         #endif
     }
     private var content: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Review \(receiver.transportLabel) Beacon").font(.title2)
+            if let route = preview.route { APRSTransmitRouteView(route: route) }
             Text("Radtel RT-950 Pro · \(preview.hardwareIdentity.suffix(6).uppercased()) · \(receiver.transportLabel) KISS")
                 .font(.headline)
             Text("Radio/endpoint identity was verified earlier through Link and selected by you. Current frequency, modem and power are not read over KISS.")
@@ -22,7 +28,9 @@ import SwiftUI
             if let position = preview.position {
                 TimelineView(.periodic(from: .now, by: 1)) { timeline in Text(position.summary(at: timeline.date)).font(.caption) }
             } else { Text("Manual / saved position · GPS freshness is not known.").font(.caption).foregroundStyle(.secondary) }
-            Text("Path: \(preview.packet.path.isEmpty ? "Direct RF" : preview.packet.path.map(\.text).joined(separator: ","))").font(.caption)
+            if preview.route == nil {
+                Text("Path: \(preview.packet.path.isEmpty ? "Direct RF" : preview.packet.path.map(\.text).joined(separator: ","))").font(.caption)
+            }
             Toggle("I checked this position and the Radtel’s APRS frequency, modem, power and antenna", isOn: $confirmsRadioSettings)
             Text("This submits one beacon to the radio. Successful \(receiver.transportLabel) submission does not confirm RF transmission or reception by another station. A submission already in progress cannot be recalled.")
                 .font(.caption).foregroundStyle(.secondary)

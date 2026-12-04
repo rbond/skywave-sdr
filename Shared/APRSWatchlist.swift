@@ -128,7 +128,7 @@ struct APRSWatchlistArchive: Codable {
     /// samples, relay snapshots or outgoing submissions. Match the outer source
     /// only: paths, object names and wrapped origins are not direct sightings.
     func receive(_ packet: APRSPacket, origin: APRSMessageOrigin) {
-        guard writable, settings.enabled,
+        guard packet.receivedVia?.isRF != false, writable, settings.enabled,
               let call = try? APRSOutboundPacket.messageRecipient(packet.source).text,
               settings.callsigns.contains(call) else { return }
         let date = now()

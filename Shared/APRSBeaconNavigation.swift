@@ -20,7 +20,7 @@ struct APRSMovementReview: Identifiable {
     let deadline: ContinuousClock.Instant
 }
 
-/// One owner per packet service. A reviewed arm is temporary, never persisted
+/// One owner per packet service. A reviewed arm is session-only, never persisted
 /// or restored by reconnect. GPS loss pauses; a changed source/connection/opt-in
 /// invalidates the arm. The transport adapter retains its own final checks.
 @MainActor final class APRSBeaconNavigation: ObservableObject {
@@ -147,8 +147,12 @@ struct APRSMovementReview: Identifiable {
             disarm("The session, position or review changed/expired. Review again."); return
         }
         active = value; armed = true; submitted = 0; last = nil; lastTime = nil; lastCourse = nil; lastReason = nil
-        let duration = Double(policy.sessionMinutes) * 60
-        sessionEndsAt = now().addingTimeInterval(duration); deadline = clock().advanced(by: .seconds(duration))
+        if let minutes = policy.sessionMinutes {
+            let duration = Double(minutes) * 60
+            sessionEndsAt = now().addingTimeInterval(duration); deadline = clock().advanced(by: .seconds(duration))
+        } else {
+            sessionEndsAt = nil; deadline = nil
+        }
         generation = UUID(); let token = generation
         status = "Movement session armed. Only fresh positions will be submitted."
         if timers {
@@ -163,8 +167,13 @@ struct APRSMovementReview: Identifiable {
     func tick() {
         guard armed, let value = active else { return }
         guard value.context == context?(), value.sourceRevision == sourceRevision, value.source == source,
-              tracking, let deadline, clock() < deadline, let end = sessionEndsAt, now() < end else {
+              tracking else {
             disarm("Movement session ended or its connection changed. Review to arm again."); return
+        }
+        if value.policy.sessionMinutes != nil {
+            guard let deadline, clock() < deadline, let end = sessionEndsAt, now() < end else {
+                disarm("Movement session ended or its connection changed. Review to arm again."); return
+            }
         }
         if sending {
             if let submissionDeadline, clock() >= submissionDeadline { disarm("Packet submission timed out or is uncertain. Session stopped; no retry.") }

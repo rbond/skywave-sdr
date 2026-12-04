@@ -12,7 +12,7 @@ case "$variant" in
     *) usage >&2; exit 2 ;;
 esac
 version="${2:-0.6.0}"
-build="${3:-63}"
+build="${3:-64}"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build" =~ ^[0-9]+$ && $# -le 3 ]] || { usage >&2; exit 2; }
 skip_notarization="${SKYWAVE_SKIP_NOTARIZATION:-0}"
 [[ "$skip_notarization" == 0 || "$skip_notarization" == 1 ]] || { echo "SKYWAVE_SKIP_NOTARIZATION must be 0 or 1." >&2; exit 2; }
@@ -217,7 +217,7 @@ $receiver
 Digital Modes uses the bundled WSJT-X decoding helpers. The Nearby window can
 download FCC data after installation.
 
-iPhone companion: install Skywave Remote 0.1.0 (41) or newer from TestFlight
+iPhone companion: install Skywave Remote 0.1.0 (42) or newer from TestFlight
 for the current SDR controls and Kenwood/Radtel Through Mac messages and controls. Older builds retain
 their existing core features.
 Open Workspace → iPhone Remote on this Mac and enable remote access after each
@@ -265,7 +265,8 @@ and manual KISS confirmation, receive-only defaults and separate beacon/message
 permissions. Stopping ends the shared Mac/all-phones connection. Reviewed APRS setup reads normal user firmware; full writes/port
 handoff require firmware advertising the optional command capability. Link
 and KISS stay exclusive on each endpoint. Movement-aware beaconing requires
-reviewed, bounded permission and fresh positions; iPhone sends only while
+a reviewed session and fresh positions. Choose a timed session or Indefinite
+(until stopped); Stop, sleep and connection/source changes still end the arm. iPhone sends only while
 foregrounded and never restores a transmit arm automatically.
 
 Mac GNSS Lab can read the Ferrite radio's native GPS fix over verified Link,
@@ -279,7 +280,7 @@ blanking, automatic/manual audio notches, audio passband and voice presets.
 SDRplay also offers MW/FM broadcast notch, IF bandwidth and vendor DC/IQ
 corrections; supported RTL tuners offer hardware bandwidth. The selected
 receiver's tuner/LNA/IF gains and processing settings are shared with iPhone
-build 41. About Signal Controls explains custom Skywave DSP, SpeexDSP, Apple
+build 42. About Signal Controls explains custom Skywave DSP, SpeexDSP, Apple
 vDSP and hardware behavior. Reset Filters leaves receiver gain unchanged.
 Digital decoder inputs retain their required processing profiles.
 
@@ -288,6 +289,10 @@ from the local connection and matched peer ACK/rejection. Packet setup summaries
 show each source's settings and limits without reading/tuning the radio.
 iPhone Radio Setup and widget help are in the top-left hamburger menu. Radio
 Live Activity distinguishes a paused activity from confirmed Mac/audio state.
+
+Selected Mac stations show a compact action strip for Inspect Reception,
+Favorite/Unfavorite and Message. RTL-SDR/SDRplay show only Inspect and Favorite.
+Packet origins and sending routes identify the actual input/transmit transport.
 
 Current APRS Tools also include Diagnostics & Support, Reception Inspector,
 Contacts/Quick Messages, Station Watchlist Alerts, Telemetry and Bulletins.

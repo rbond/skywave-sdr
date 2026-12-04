@@ -1,5 +1,33 @@
 import SwiftUI
 
+struct APRSInspectReceptionButton: View {
+    let inspect: () -> Void
+
+    var body: some View {
+        Button("Inspect Reception", systemImage: "arrow.triangle.branch", action: inspect)
+            .labelStyle(.titleAndIcon)
+            .font(.caption)
+            .buttonStyle(.borderless)
+            .help("Inspect this packet's reception path and input")
+    }
+}
+
+struct APRSReceiveSourceLabel: View {
+    var source: APRSReceiveSource?
+    var body: some View {
+        Text(source?.receptionLabel ?? "Input not recorded in this saved packet")
+            .font(.caption).foregroundStyle(.secondary)
+    }
+}
+
+struct APRSReceiveGroupLabel: View {
+    let group: APRSPacketGroup
+    var body: some View {
+        Text(group.sourceLabels.joined(separator: "; ") + (group.copies > 1 ? " · \(group.copies) matching receptions" : ""))
+            .font(.caption).foregroundStyle(.secondary)
+    }
+}
+
 struct APRSReceptionBadge: View {
     let header: APRSReceptionHeader
     private var route: APRSRouteInspection { APRSRouteInspection(header.outer) }
@@ -20,6 +48,7 @@ struct APRSReceptionInspectorView: View {
             Form {
                 Section("This recorded copy") {
                     Label(record.title, systemImage: "arrow.triangle.branch").font(.headline)
+                    APRSReceiveSourceLabel(source: record.receivedVia)
                     LabeledContent("Recorded at", value: record.recordedAt.formatted(date: .abbreviated, time: .standard))
                     if record.isSample {
                         Text("Sample preview. These path markings illustrate the format; no RF reception is established.")
@@ -55,6 +84,7 @@ struct APRSReceptionInspectorView: View {
                             .font(.caption).foregroundStyle(.secondary)
                         ForEach(record.variants) { variant in
                             VStack(alignment: .leading, spacing: 5) {
+                                APRSReceiveSourceLabel(source: variant.receivedVia)
                                 HStack {
                                     Text(variant.path.isEmpty ? "Empty path" : variant.path.joined(separator: ","))
                                         .font(.caption.monospaced()).textSelection(.enabled)

@@ -211,6 +211,7 @@ struct RemoteAPRSContent: View {
                     Section("Review RF beacon") {
                         Text(preview.positionDescription)
                         if let connection = preview.packetConnection { RemoteAPRSPacketConnectionView(connection: connection) }
+                        if let route = preview.route { APRSTransmitRouteView(route: route) }
                         Text(preview.tnc2).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
                         Text("The position belongs to the callsign in this packet. Your Mac sends it through the radio shown in this session.")
                             .font(.footnote).foregroundStyle(.secondary)
@@ -299,9 +300,11 @@ struct RemoteAPRSContent: View {
                         MapPolyline(coordinates: trail.map { .init(latitude: $0.latitude, longitude: $0.longitude) }).stroke(.cyan.opacity(0.65), lineWidth: 2)
                     }
                     if let lat = station.latitude, let lon = station.longitude {
-                        Marker(station.id, systemImage: station.weather.isEmpty ? "antenna.radiowaves.left.and.right" : "cloud.sun.fill",
-                            coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon))
-                            .tint(station.weather.isEmpty ? .cyan : .orange).tag(station.id)
+                        Annotation(station.id, coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon)) {
+                            APRSStationMapIcon(isWeather: !station.weather.isEmpty,
+                                isSelected: selected == station.id)
+                        }
+                        .tag(station.id)
                     }
                 }
             }
@@ -355,12 +358,13 @@ struct RemoteAPRSContent: View {
             ForEach(packets) { packet in
                 VStack(alignment: .leading, spacing: 5) {
                     HStack { Text(packet.source).font(.headline); Spacer(); Text(packet.time, style: .time).font(.caption) }
+                    APRSReceiveSourceLabel(source: packet.receivedVia)
                     Text(messagesOnly ? packet.message ?? packet.line : packet.line)
                         .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                     if let header = packet.reception {
-                        Button("Inspect Reception", systemImage: "arrow.triangle.branch") {
-                            reception = .init(id: packet.id, header: header, recordedAt: packet.time)
-                        }.font(.caption)
+                        APRSInspectReceptionButton {
+                            reception = .init(id: packet.id, header: header, recordedAt: packet.time, receivedVia: packet.receivedVia)
+                        }
                     }
                 }
             }
@@ -429,7 +433,10 @@ private struct RemoteAPRSStationDetail: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(station.id).font(.headline)
-            Text("Heard \(station.heardAt.formatted(date: .abbreviated, time: .standard))").font(.caption)
+            Text("Last received \(station.heardAt.formatted(date: .abbreviated, time: .standard))").font(.caption)
+            APRSReceiveSourceLabel(source: station.receivedVia)
+            if let date = station.lastRFHeardAt { Text("Last RF reception: \(date.formatted())").font(.caption) }
+            if let date = station.lastInternetHeardAt { Text("Last Internet reception: \(date.formatted())").font(.caption) }
             if let lat = station.latitude, let lon = station.longitude {
                 Text(String(format: "%.5f, %.5f", lat, lon)).font(.system(.callout, design: .monospaced))
                 if let date = station.positionAt { Text("Position received \(date.formatted(date: .omitted, time: .standard))").font(.caption).foregroundStyle(.secondary) }
@@ -438,8 +445,8 @@ private struct RemoteAPRSStationDetail: View {
             Text(station.detail).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
             if let header = station.reception {
                 APRSReceptionBadge(header: header)
-                Button("Inspect Reception", systemImage: "arrow.triangle.branch") {
-                    reception = .init(header: header, recordedAt: station.heardAt)
+                APRSInspectReceptionButton {
+                    reception = .init(header: header, recordedAt: station.heardAt, receivedVia: station.receivedVia)
                 }.font(.caption)
             } else {
                 Text("Reception header not included in this Mac snapshot.").font(.caption).foregroundStyle(.secondary)

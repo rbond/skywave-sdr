@@ -270,8 +270,8 @@ struct RadioDiagnosticReport: Sendable {
             s.otherOwner ? "Another Skywave feature owns this connection." : "Activity: \(s.activity.rawValue). Diagnostics has not acquired the radio.",
             s.otherOwner ? "Return to the owning feature and stop it before starting a different use. Other apps' ownership cannot be inspected." : nil)
         if s.controlModeBlocked {
-            add("control-mode", "USB PC control", .attention, "Skywave is waiting for USB PC control to be restored after D-STAR Text/Data.",
-                "Restore USB PC control on the handheld, then choose Restore USB Controls in Receiver Setup, Local APRS Map or D-STAR Text/Data.")
+            add("control-mode", "Kenwood radio control", .attention, "A saved D-STAR Text/Data recovery reminder is blocking Kenwood control. This is not a live reading of the radio mode.",
+                "Check the handheld, then choose Review Radio Control Recovery in Receiver Setup, Local APRS Map or D-STAR Text/Data to confirm the configuration for your USB or Bluetooth connection.")
         }
         if let present = s.runtimePresent {
             add("runtime", "Receiver runtime file", present ? .passed : .attention,
