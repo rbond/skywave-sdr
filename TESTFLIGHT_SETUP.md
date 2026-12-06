@@ -1,5 +1,18 @@
 # Skywave Remote: from idea to TestFlight
 
+## Verified Mac build 65 with iPhone build 44 — December 5, 2026
+
+All current source, tests and release preparation were committed and pushed to `main` at **`eda7c3ca933bc2d12b13446b391dce4c396d8bfb`**. Both **Skywave SDR 0.6.0 (65)** installers were built from that clean checkpoint. **M1/RSP2pro/ATSC is Developer ID signed only; only M2/RTL-SDR was submitted to Apple, and its app is notarized, stapled and Gatekeeper accepted inside a signed DMG.** Sizes are **277.2 MB (M1)** and **88.3 MB (M2)**. Both passed mounted-image version/source/resource/edition checks, nested signatures, signed FT8/FT4/WSPR sample checks and all-Mac WeatherKit provisioning. M1 passed its offline ATSC graph; M2 decoder checks passed again after notarized export. All **4385 tracked-file source hashes** matched before recording the results.
+
+Includes Song Identification on Mac and Skywave Remote: the Receiver Desk music-note shortcut, separate Mac companion window, optional OpenAI key at the top of Mac Settings, and the phone music-note sheet. The paired Mac identifies its phone's selected physical SDR, independently of Receiver Desk, and retains the API key for on-demand song details. Bounded shared PCM capture preserves listening and isolates cancellation. Existing APRS, radio, decoder, Signal Controls and satellite features remain included. Behind the Signal maps ShazamKit/OpenAI and the existing decoder/receiver packages to the feature.
+
+**Skywave Remote 0.1.0 (44)** remains the current internal TestFlight release, uploaded earlier on December 5 at **9:56 PM Eastern**, with Apple processing confirmed. Its Radio screen puts Live Audio directly below Tune and includes build 43's song sheet. The original upload receipt/source checkpoint is preserved; this Mac packaging did not rebuild or re-upload the phone. All phone code/resource hashes match that upload; only the project's expected two Mac build-number settings changed from 64 to 65. Use the new Mac 65 installer, enable **Workspace → iPhone Remote**, then reconnect the phone.
+
+Feature-time macOS/iOS compilation, coordinator/shared-capture/provider, production DSP/audio-relay, Mac relay/routing and encrypted phone-client lifecycle/source/timeout/legacy checks passed. Release verification adds both Mac Release editions and the signed installer/decoder/provisioning/notarization checks above. Native iPhone presentation, physical receiver behavior, live OpenAI details and catalog matching under the final Developer ID signature remain device/service checks; the owner previously confirmed development-Mac Shazam matching. Packaging did not replace/restart an installed app or open a physical radio.
+
+Durable installers, checksums, source manifest, verification receipts, release notes and phone upload/test records are under **`/Users/bbond/Documents/Misc/Skywave Installers/0.6.0-build-65`**. Working artifacts are `.build/releases/0.6.0-build-65/`. The installer source remains `eda7c3ca933bc2d12b13446b391dce4c396d8bfb`; this later documentation records the verified results.
+
+
 ## Live Audio section order — iPhone build 44 · December 5, 2026
 
 **Skywave Remote 0.1.0 (44)** was uploaded using **TestFlight Internal Only** at **December 5, 2026 at 9:56 PM Eastern**. Xcode confirmed **Upload succeeded**, **EXPORT SUCCEEDED** and **Uploaded package is processing**. Personal Testing availability and physical-phone installation are not independently verified.
