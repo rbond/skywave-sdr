@@ -114,6 +114,27 @@ final class IPhoneReceiverRouter {
         return session.phoneSession(for: device)?.radio ?? session.deskSession(for: device)?.radio
             ?? (session.listeningReceiver?.physicalIdentity == device.physicalIdentity ? session.radio : nil)
     }
+    /// Resolves the phone's selected physical stream without acquiring a new
+    /// receiver lease, enabling playback, or taking over the Mac's Desk source.
+    func songIdentificationTarget(_ key: String) -> SongListeningTarget {
+        guard let device = device(key) else {
+            return SongListeningTarget(unavailableReason: "Song identification supports live SDR broadcast FM, AM and HD Radio through this Mac.")
+        }
+        if let reason = session.phoneReceiverIssue(device) {
+            return SongListeningTarget(unavailableReason: reason)
+        }
+        guard let radio = sdr(key), let audio = radio.songAudioState() else {
+            return SongListeningTarget(unavailableReason: "Start this receiver in broadcast FM, AM or HD Radio before identifying a song.")
+        }
+        let source = SongSourceContext(receiverID: device.physicalIdentity, receiverName: String(device.name.prefix(80)),
+            frequency: audio.frequency, mode: audio.mode.rawValue, program: audio.program, tuneEpoch: audio.generation)
+        let reason: String?
+        if audio.replaying { reason = "Choose Go Live on the Mac to identify the live broadcast." }
+        else if !audio.mode.supportsSongIdentification { reason = "Select broadcast FM, AM or HD Radio to identify a song." }
+        else if !audio.available { reason = "Start live reception on this receiver, then identify the song." }
+        else { reason = nil }
+        return SongListeningTarget(radio: radio, source: source, unavailableReason: reason)
+    }
     func signalControls(_ key: String?) -> RemoteSignalControls? {
         guard let device = device(key) else { return nil }
         let tuning = settings(key)

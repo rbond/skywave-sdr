@@ -57,6 +57,14 @@ final class RemoteClient: ObservableObject {
     private var signalControlsTask: Task<Void, Never>?
     private var signalControlsDeadline = Date.distantPast
     @Published private(set) var receiverSelectionSupported = false
+    @Published private(set) var songIdentificationSupported = false
+    @Published private(set) var songIdentification: RemoteSongIdentificationState?
+    private var songIdentificationVisible = false
+    private var songIdentificationRequest: RemoteSongIdentificationRequest?
+    private var songIdentificationTimeout: Task<Void, Never>?
+    private var songDetailsTimedOutRequestID: UUID?
+    private let songRecognitionTimeout: Duration
+    private let songDetailsTimeout: Duration
     private var aprsServiceTimeout: Task<Void, Never>?
     private var aprsVisible = false
     private var beaconTimeout: Task<Void, Never>?
@@ -82,9 +90,12 @@ final class RemoteClient: ObservableObject {
         }
     }
 
-    init(satelliteStore: SatellitePlannerStore? = nil, preferences: UserDefaults = .standard) {
+    init(satelliteStore: SatellitePlannerStore? = nil, preferences: UserDefaults = .standard,
+         songRecognitionTimeout: Duration = .seconds(30), songDetailsTimeout: Duration = .seconds(45)) {
         self.satelliteStore = satelliteStore ?? .shared
         self.aprsPreferences = preferences
+        self.songRecognitionTimeout = songRecognitionTimeout
+        self.songDetailsTimeout = songDetailsTimeout
         let source = preferences.string(forKey: "remoteAPRSRelaySource").flatMap(RemoteAPRSRelaySource.init(rawValue:)) ?? .kenwood
         preferredAPRSRelaySource = source; aprsRelaySource = source
         RemoteActivityActions.pause = { [weak self] sessionID in
@@ -114,6 +125,7 @@ final class RemoteClient: ObservableObject {
         foreground = true
         refreshLiveActivity()
         updateDisplaySubscriptions()
+        if songIdentificationVisible, songIdentificationRequest == nil { watchCurrentSongSource() }
         if startDiscovery { discoveryRequested = true }
         guard discoveryRequested || resumeMac != nil else { return }
         guard browser == nil else { return }
@@ -148,6 +160,7 @@ final class RemoteClient: ObservableObject {
 
     func suspend() {
         foreground = false
+        resetSongIdentification(sendClose: true)
         updateDisplaySubscriptions()
         // A live playback session may keep receiving audio while locked.
         // Disconnecting here releases the Mac's phone-only receiver.
@@ -183,7 +196,7 @@ final class RemoteClient: ObservableObject {
             peer.onReady = { [weak peer] in
                 let label = (UserDefaults.standard.string(forKey: "remotePhoneName") ?? UIDevice.current.name).trimmingCharacters(in: .whitespacesAndNewlines)
                 peer?.send(.hello(version: SkywaveRemote.version, name: label.isEmpty ? "iPhone" : String(label.prefix(80)),
-                    capabilities: [SkywaveRemote.signalControlsCapability, SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.aprsControlCapability, SkywaveRemote.kenwoodMessagesCapability, SkywaveRemote.radtelAPRSCapability, SkywaveRemote.radtelAPRSControlCapability, SkywaveRemote.aprsSourceChoiceCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability, SkywaveRemote.satelliteCapability, SkywaveRemote.satelliteLocationsCapability]))
+                    capabilities: [SkywaveRemote.songIdentificationCapability, SkywaveRemote.signalControlsCapability, SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.aprsControlCapability, SkywaveRemote.kenwoodMessagesCapability, SkywaveRemote.radtelAPRSCapability, SkywaveRemote.radtelAPRSControlCapability, SkywaveRemote.aprsSourceChoiceCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability, SkywaveRemote.satelliteCapability, SkywaveRemote.satelliteLocationsCapability]))
             }
             peer.setAudioReceiver { [playback] chunk in playback.receive(chunk) }
             peer.onMessage = { [weak self] message in self?.receive(message) }
@@ -213,6 +226,8 @@ final class RemoteClient: ObservableObject {
     }
 
     func disconnect() {
+        closeSongIdentification()
+        songIdentificationSupported = false
         if satelliteDownloading { satelliteStore.message = "Download interrupted. Previously saved passes are still available offline." }
         satelliteSupported = false; satelliteDownloading = false; satelliteTransfer = nil
         satelliteTimeout?.cancel(); satelliteTimeout = nil
@@ -267,6 +282,7 @@ final class RemoteClient: ObservableObject {
 
     func selectKenwoodListeningBand(_ band: Int) {
         guard connected, kenwoodListeningSupported, radio?.dstarAudio == nil, radio?.running == false, radio?.canControl == true, (0...1).contains(band) else { return }
+        resetSongIdentification(sendClose: true)
         setListening(false); resetPlayback()
         connection?.send(.selectKenwoodListeningBand(band))
     }
@@ -277,6 +293,7 @@ final class RemoteClient: ObservableObject {
     }
     func tune(frequency: UInt32, mode: String) {
         guard connected, radio?.canControl == true, radio?.dstarAudio == nil else { return }
+        resetSongIdentification(sendClose: true)
         resetPlayback()
         connection?.send(.tune(frequency: frequency, mode: mode))
     }
@@ -284,12 +301,14 @@ final class RemoteClient: ObservableObject {
     func selectReceiver(_ id: String) {
         guard connected, receiverSelectionSupported, radio?.receivers?.contains(where: { $0.id == id && $0.available }) == true,
               radio?.selectedReceiverID != id else { return }
+        resetSongIdentification(sendClose: true)
         setListening(false); spectrum.clear(); resetPlayback()
         connection?.send(.selectReceiver(id))
     }
 
     func stopRadio() {
         guard connected, radio?.canControl == true, radio?.dstarAudio == nil else { return }
+        resetSongIdentification(sendClose: true)
         setListening(false)
         connection?.send(.stop)
     }
@@ -333,6 +352,129 @@ final class RemoteClient: ObservableObject {
     }
 
     private func resetPlayback() { playback.reset() }
+
+    // Song discovery observes the selected Mac receiver; it never changes the
+    // Live Audio subscription, receiver assignment, or listening volume.
+    func openSongIdentification() {
+        songIdentificationVisible = true
+        watchCurrentSongSource()
+    }
+
+    func closeSongIdentification() {
+        songIdentificationVisible = false
+        resetSongIdentification(sendClose: true)
+    }
+
+    func identifySong() {
+        songIdentificationVisible = true
+        guard let request = currentSongRequest(), let radio,
+              radio.running, radio.canControl,
+              ["Broadcast FM", "Broadcast AM", "HD Radio / IBOC"].contains(radio.mode) else {
+            watchCurrentSongSource()
+            return
+        }
+        guard songIdentification?.phase != .listening else { return }
+        songIdentificationTimeout?.cancel()
+        songDetailsTimedOutRequestID = nil
+        songIdentificationRequest = request
+        songIdentification = RemoteSongIdentificationState(id: request.id, receiverID: request.receiverID,
+            phase: .listening, message: "Listening to the selected receiver. Your music keeps playing.",
+            hasOpenAIKey: songIdentification?.hasOpenAIKey ?? false)
+        connection?.send(.identifySong(request))
+        startSongTimeout(id: request.id, delay: songRecognitionTimeout, details: false)
+    }
+
+    func cancelSongIdentification() {
+        guard connected, songIdentificationSupported, let request = songIdentificationRequest else { return }
+        connection?.send(.cancelSongIdentification(request.id))
+        // Rotate the view token, too: a result already queued before Cancel
+        // cannot restore the cancelled match when it reaches the phone.
+        watchCurrentSongSource()
+    }
+
+    func requestSongDetails() {
+        guard connected, foreground, songIdentificationSupported,
+              let request = songIdentificationRequest, let state = songIdentification,
+              state.id == request.id, state.phase == .matched, state.hasOpenAIKey,
+              state.details == nil, !state.detailsLoading,
+              songRequestMatchesRadio(request), state.result != nil else { return }
+        var next = state
+        songDetailsTimedOutRequestID = nil
+        next.detailsLoading = true; next.detailsError = nil
+        songIdentification = next
+        connection?.send(.requestSongDetails(request.id))
+        startSongTimeout(id: request.id, delay: songDetailsTimeout, details: true)
+    }
+
+    private func currentSongRequest() -> RemoteSongIdentificationRequest? {
+        guard connected, foreground, songIdentificationSupported, receiverSelectionSupported,
+              let radio, let receiver = radio.selectedReceiverID, receiver.hasPrefix("sdr:") else { return nil }
+        let request = RemoteSongIdentificationRequest(receiverID: receiver, frequency: radio.frequency, mode: radio.mode)
+        return request.valid ? request : nil
+    }
+
+    private func songRequestMatchesRadio(_ request: RemoteSongIdentificationRequest) -> Bool {
+        radio?.selectedReceiverID == request.receiverID && radio?.frequency == request.frequency && radio?.mode == request.mode
+    }
+
+    private func watchCurrentSongSource() {
+        guard songIdentificationVisible else { return }
+        let hadRequest = songIdentificationRequest != nil
+        songDetailsTimedOutRequestID = nil
+        songIdentificationTimeout?.cancel(); songIdentificationTimeout = nil
+        songIdentificationRequest = nil
+        guard let request = currentSongRequest() else {
+            if hadRequest, connected, songIdentificationSupported { connection?.send(.watchSongIdentification(nil)) }
+            let reason = !connected ? "Connect to Skywave on your Mac to identify songs."
+                : !songIdentificationSupported || !receiverSelectionSupported ? "Update Skywave on the Mac to use Song Identification."
+                : "Select an SDR receiver through the Mac for song identification."
+            songIdentification = RemoteSongIdentificationState(id: UUID(), receiverID: radio?.selectedReceiverID ?? "mac",
+                phase: .unavailable, message: reason)
+            return
+        }
+        songIdentificationRequest = request
+        let available = radio?.running == true && radio?.canControl == true
+            && ["Broadcast FM", "Broadcast AM", "HD Radio / IBOC"].contains(request.mode)
+        songIdentification = RemoteSongIdentificationState(id: request.id, receiverID: request.receiverID,
+            phase: available ? .ready : .unavailable,
+            message: available ? "Identify the song on this live receiver." : "Start live broadcast FM, AM or HD Radio on this receiver.")
+        connection?.send(.watchSongIdentification(request))
+    }
+
+    private func resetSongIdentification(sendClose: Bool) {
+        if sendClose, songIdentificationRequest != nil, connected, songIdentificationSupported {
+            connection?.send(.watchSongIdentification(nil))
+        }
+        songIdentificationRequest = nil
+        songIdentification = nil
+        songDetailsTimedOutRequestID = nil
+        songIdentificationTimeout?.cancel(); songIdentificationTimeout = nil
+    }
+
+    private func startSongTimeout(id: UUID, delay: Duration, details: Bool) {
+        songIdentificationTimeout?.cancel()
+        songIdentificationTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard let self, songIdentificationRequest?.id == id, var state = songIdentification else { return }
+            if details {
+                guard state.detailsLoading else { return }
+                state.detailsLoading = false
+                state.detailsError = "Song details timed out. Try again when the Mac is responding."
+                songDetailsTimedOutRequestID = id
+            } else {
+                guard state.phase == .listening else { return }
+                state.phase = .failed
+                state.message = "Song identification timed out. Try again when the Mac is responding."
+            }
+            connection?.send(.cancelSongIdentification(id))
+            if !details {
+                connection?.send(.watchSongIdentification(nil))
+                songIdentificationRequest = nil
+            }
+            songIdentification = state
+            songIdentificationTimeout = nil
+        }
+    }
 
     func setSpectrumVisible(_ value: Bool) {
         spectrumVisible = value
@@ -534,6 +676,7 @@ final class RemoteClient: ObservableObject {
             dstarListeningSupported = capabilities?.contains(SkywaveRemote.dstarListeningCapability) == true
             signalControlsSupported = capabilities?.contains(SkywaveRemote.signalControlsCapability) == true
             receiverSelectionSupported = capabilities?.contains(SkywaveRemote.receiverCapability) == true
+            songIdentificationSupported = capabilities?.contains(SkywaveRemote.songIdentificationCapability) == true
             if aprsSourceChoiceSupported {
                 aprsRelaySource = preferredAPRSRelaySource
                 connection?.send(.selectAPRSRelaySource(preferredAPRSRelaySource))
@@ -582,11 +725,33 @@ final class RemoteClient: ObservableObject {
             if radio?.selectedReceiverID != next.selectedReceiverID || radio?.dstarAudio?.sessionID != next.dstarAudio?.sessionID {
                 setListening(false); spectrum.clear(); resetPlayback()
             } else if radio?.frequency != next.frequency || radio?.mode != next.mode || radio?.listeningBand != next.listeningBand { resetPlayback() }
+            let previous = radio
             radio = next
+            if songIdentificationVisible,
+               previous?.selectedReceiverID != next.selectedReceiverID || previous?.frequency != next.frequency
+                || previous?.mode != next.mode || previous?.running != next.running || previous?.canControl != next.canControl {
+                watchCurrentSongSource()
+            }
             if listening { audioDiagnostics = playback.diagnostics() }
             if !next.running || !next.canControl { setListening(false) }
             if !next.receiving || !next.canControl { spectrum.clear() }
             refreshLiveActivity()
+        case .songIdentification(let state):
+            guard connected, foreground, songIdentificationSupported, songIdentificationVisible,
+                  let request = songIdentificationRequest, state.id == request.id else { return }
+            guard state.valid else { connection?.close("Invalid song identification state."); return }
+            guard state.receiverID == request.receiverID, songRequestMatchesRadio(request) else { return }
+            if let result = state.result {
+                guard state.receiverID == "sdr:\(result.source.receiverID)",
+                      result.source.frequency == request.frequency, result.source.mode == request.mode else { return }
+            }
+            if songDetailsTimedOutRequestID == state.id, state.phase == .matched,
+               state.details == nil, state.detailsError == nil { return }
+            songDetailsTimedOutRequestID = nil
+            songIdentification = state
+            if state.phase != .listening && !state.detailsLoading {
+                songIdentificationTimeout?.cancel(); songIdentificationTimeout = nil
+            }
         case .audio(let chunk):
             if connected && listening { playback.receive(chunk) }
         case .spectrum(let frame):

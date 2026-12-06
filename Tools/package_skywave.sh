@@ -12,7 +12,7 @@ case "$variant" in
     *) usage >&2; exit 2 ;;
 esac
 version="${2:-0.6.0}"
-build="${3:-64}"
+build="${3:-65}"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build" =~ ^[0-9]+$ && $# -le 3 ]] || { usage >&2; exit 2; }
 skip_notarization="${SKYWAVE_SKIP_NOTARIZATION:-0}"
 [[ "$skip_notarization" == 0 || "$skip_notarization" == 1 ]] || { echo "SKYWAVE_SKIP_NOTARIZATION must be 0 or 1." >&2; exit 2; }
@@ -217,9 +217,25 @@ $receiver
 Digital Modes uses the bundled WSJT-X decoding helpers. The Nearby window can
 download FCC data after installation.
 
-iPhone companion: install Skywave Remote 0.1.0 (42) or newer from TestFlight
+iPhone companion: install Skywave Remote 0.1.0 (44) or newer from TestFlight
 for the current SDR controls and Kenwood/Radtel Through Mac messages and controls. Older builds retain
 their existing core features.
+
+Song Identification: click the music note between Replay and Mute in Receiver
+Desk, or open Window -> Song Identification. On iPhone, tap the music note
+beside the selected SDR in Radio; Live Audio sits directly below Tune.
+Identify Song matches the current live FM/AM/HD Radio without pausing audio,
+including while the Mac is muted. The phone uses its selected receiver.
+ShazamKit uses the existing decoded PCM to create a catalog fingerprint;
+no microphone, I/Q upload or recording file is used. Replay and handheld/direct
+Bluetooth audio are outside this version. The Mac App ID must have ShazamKit
+service access enabled; no ShazamKit setup or API key is needed on the phone.
+
+Optional About This Song details use the OpenAI API key saved at the top of
+Skywave SDR -> Settings on this Mac. The key stays in the Mac Keychain. Only
+matched song/artist text is sent to OpenAI on request; normal API usage applies.
+Recognition works without a key. Dismissing a phone query keeps Live Audio and
+other Mac/phone identification requests running.
 Open Workspace → iPhone Remote on this Mac and enable remote access after each
 launch. Allow Local Network/incoming connections if prompted, then pair from
 the phone's top-right gear -> Connect to Mac using this Mac's pairing key. Keep
@@ -280,7 +296,7 @@ blanking, automatic/manual audio notches, audio passband and voice presets.
 SDRplay also offers MW/FM broadcast notch, IF bandwidth and vendor DC/IQ
 corrections; supported RTL tuners offer hardware bandwidth. The selected
 receiver's tuner/LNA/IF gains and processing settings are shared with iPhone
-build 42. About Signal Controls explains custom Skywave DSP, SpeexDSP, Apple
+build 44. About Signal Controls explains custom Skywave DSP, SpeexDSP, Apple
 vDSP and hardware behavior. Reset Filters leaves receiver gain unchanged.
 Digital decoder inputs retain their required processing profiles.
 

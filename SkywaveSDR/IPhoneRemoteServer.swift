@@ -16,6 +16,7 @@ final class IPhoneRemoteServer: ObservableObject {
     private let kenwoodMessages: KenwoodRemoteMessages
     private let radtelRelay: RadtelRemoteAPRS
     private let receivers: IPhoneReceiverRouter
+    private let songIdentification: RemoteSongIdentificationService
     private let keyAccount = "mac-listener"
     private static let modes = ReceiverMode.allCases.filter { $0 != .adsb && $0 != .ais }
 
@@ -41,6 +42,8 @@ final class IPhoneRemoteServer: ObservableObject {
         var signalControlsCapable = false
         var receiverCapable = false
         var receiverKey: String?
+        var songIdentificationCapable = false
+        var lastSongIdentificationState: RemoteSongIdentificationState?
         var throughput = RemoteThroughput()
         var watchingSpectrum = false
         var spectrumCapable = false
@@ -68,7 +71,12 @@ final class IPhoneRemoteServer: ObservableObject {
 
     init(session: RadioSession, radtelRelay: RadtelRemoteAPRS? = nil) {
         self.kenwoodMessages = KenwoodRemoteMessages(usb: session.kenwoodRemoteAPRS, bluetooth: session.kenwoodBluetoothAPRS)
-        self.session = session; receivers = IPhoneReceiverRouter(session: session)
+        self.session = session
+        let receivers = IPhoneReceiverRouter(session: session)
+        self.receivers = receivers
+        self.songIdentification = RemoteSongIdentificationService(target: { [weak receivers] key in
+            receivers?.songIdentificationTarget(key) ?? SongListeningTarget(unavailableReason: "The receiver is unavailable.")
+        })
         self.radtelRelay = radtelRelay ?? RadtelRemoteAPRS()
         self.kenwoodMessages.allows = { [weak self] owner in
             guard let self, let peer = self.peers[owner] else { return false }
@@ -149,6 +157,7 @@ final class IPhoneRemoteServer: ObservableObject {
         let owners = Array(peers.keys)
         let connections = peers.values.map(\.connection)
         peers.removeAll()
+        songIdentification.stop()
         receivers.updateAudio([:])
         connections.forEach { $0.close(nil) }
         connectedPhones = []
@@ -171,6 +180,7 @@ final class IPhoneRemoteServer: ObservableObject {
             self?.radtelRelay.forget(peer.id)
             self?.session.kenwoodRemoteAPRS.forget(peer.id)
             self?.session.digitalReception.forget(peer.id)
+            self?.songIdentification.forget(peer.id)
             self?.receivers.release(peer.id)
             self?.peers.removeValue(forKey: peer.id)
             self?.updateAudioTap()
@@ -206,6 +216,8 @@ final class IPhoneRemoteServer: ObservableObject {
                 && capabilities?.contains(SkywaveRemote.dstarListeningCapability) == true
             peer.signalControlsCapable = capabilities?.contains(SkywaveRemote.signalControlsCapability) == true
             peer.receiverCapable = capabilities?.contains(SkywaveRemote.receiverCapability) == true
+            peer.songIdentificationCapable = peer.receiverCapable
+                && capabilities?.contains(SkywaveRemote.songIdentificationCapability) == true
             peer.receiverKey = receivers.defaultKey
             peer.spectrumCapable = capabilities?.contains(SkywaveRemote.spectrumCapability) == true
             peer.aprsCapable = capabilities?.contains(SkywaveRemote.aprsCapability) == true
@@ -216,13 +228,32 @@ final class IPhoneRemoteServer: ObservableObject {
             peer.aprsControlCapable = capabilities?.contains(SkywaveRemote.aprsControlCapability) == true
             peers[id] = peer
             peer.connection.send(.hello(version: SkywaveRemote.version, name: Host.current().localizedName ?? "Skywave Mac",
-                capabilities: [SkywaveRemote.signalControlsCapability, SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.aprsControlCapability, SkywaveRemote.kenwoodMessagesCapability, SkywaveRemote.radtelAPRSCapability, SkywaveRemote.radtelAPRSControlCapability, SkywaveRemote.aprsSourceChoiceCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability, SkywaveRemote.satelliteCapability, SkywaveRemote.satelliteLocationsCapability]))
+                capabilities: [SkywaveRemote.songIdentificationCapability, SkywaveRemote.signalControlsCapability, SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.aprsControlCapability, SkywaveRemote.kenwoodMessagesCapability, SkywaveRemote.radtelAPRSCapability, SkywaveRemote.radtelAPRSControlCapability, SkywaveRemote.aprsSourceChoiceCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability, SkywaveRemote.satelliteCapability, SkywaveRemote.satelliteLocationsCapability]))
             peer.connection.send(.status(radioStatus(peer)))
             updateAudioTap()
             return
         }
         peers[id] = peer
         switch message {
+        case .watchSongIdentification(let request):
+            guard peer.songIdentificationCapable else { return }
+            guard request?.valid ?? true else { peer.connection.close("Invalid song identification request."); return }
+            songIdentification.watch(request, owner: id, selectedKey: peer.receiverKey)
+            peers[id]?.lastSongIdentificationState = nil
+            broadcastSongIdentification()
+        case .identifySong(let request):
+            guard peer.songIdentificationCapable else { return }
+            guard request.valid else { peer.connection.close("Invalid song identification request."); return }
+            songIdentification.identify(request, owner: id, selectedKey: peer.receiverKey)
+            broadcastSongIdentification()
+        case .cancelSongIdentification(let requestID):
+            guard peer.songIdentificationCapable else { return }
+            songIdentification.cancel(requestID, owner: id, selectedKey: peer.receiverKey)
+            broadcastSongIdentification()
+        case .requestSongDetails(let requestID):
+            guard peer.songIdentificationCapable else { return }
+            songIdentification.requestDetails(requestID, owner: id, selectedKey: peer.receiverKey)
+            broadcastSongIdentification()
         case .satelliteCatalogRequest(let request, let index):
             guard peer.satelliteCapable, (0..<2048).contains(index) else { return }
             if index == 0 {
@@ -277,6 +308,8 @@ final class IPhoneRemoteServer: ObservableObject {
             }
             if let issue = receivers.issue(key) { peer.connection.send(.failure(issue)); return }
             if peer.receiverKey != key {
+                songIdentification.watch(nil, owner: id, selectedKey: peer.receiverKey)
+                peers[id]?.lastSongIdentificationState = nil
                 receivers.release(id)
                 peers[id]?.receiverKey = key
                 peers[id]?.listening = false
@@ -455,6 +488,7 @@ final class IPhoneRemoteServer: ObservableObject {
         broadcastStatus()
         broadcastAPRS()
         broadcastDigital()
+        broadcastSongIdentification()
         updateAudioTap()
     }
 
@@ -468,6 +502,16 @@ final class IPhoneRemoteServer: ObservableObject {
             let state = session.digitalReception.remoteState(for: id)
             guard state != peer.lastDigitalState else { continue }
             if peer.connection.send(.digital(state), droppingIfBusy: true) { peers[id]?.lastDigitalState = state }
+        }
+    }
+
+    private func broadcastSongIdentification() {
+        for (id, peer) in peers where peer.songIdentificationCapable && peer.name != nil {
+            guard let state = songIdentification.snapshot(owner: id, selectedKey: peer.receiverKey),
+                  state.valid, state != peer.lastSongIdentificationState else { continue }
+            if peer.connection.send(.songIdentification(state), droppingIfBusy: true) {
+                peers[id]?.lastSongIdentificationState = state
+            }
         }
     }
 

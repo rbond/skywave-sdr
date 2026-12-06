@@ -1,6 +1,6 @@
 # Kenwood APRS on iPhone
 
-**Current upload: 0.1.0 (42)** — internal-only TestFlight, uploaded December 4, 2026 at 5:53 PM Eastern from source `335a101109b2e311c4da9da68ff7e22494c3c79a`; Apple processing confirmed. Use matching Mac **0.6.0 (64)**, then reconnect. Includes APRS origin/sending-route metadata, history and movement/beacon policy updates and map/inspector improvements. Personal Testing availability and native phone/radio behavior remain unverified. M1 is signed-only; only M2 is notarized.
+**Current upload: 0.1.0 (44)** — internal-only TestFlight, uploaded December 5, 2026 at 9:56 PM Eastern; Apple processing confirmed. Live Audio now sits directly below Tune, ahead of Signal Controls. Includes build 43’s Radio music-note song sheet and optional Mac-owned OpenAI details, plus all earlier APRS features. The same matching updated Mac app works; existing build-64 installers predate the phone song capability. Personal Testing availability and new phone presentation remain unverified. See [build-44 distribution notes](TESTFLIGHT_SETUP.md).
 
 ## APRS origins and sending routes — December 4, 2026 development
 

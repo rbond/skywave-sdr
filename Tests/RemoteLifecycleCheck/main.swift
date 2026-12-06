@@ -15,6 +15,8 @@ import Network
     var radtelControlSupported = false
     var radtelSupported = false
     var aprsSourceChoiceSupported = false
+    var songSupported = false
+    var songHasOpenAIKey = false
     var dropSatelliteRequests = false
     var timer: Task<Void, Never>?
     var status = RemoteRadioStatus(receiver: "Test SDR", detail: "Receiving", running: true, receiving: true,
@@ -48,8 +50,11 @@ import Network
             if case .hello = message {
                 handshaken.insert(peer.id)
                 peer.send(.hello(version: SkywaveRemote.version, name: name, capabilities:
-                    [SkywaveRemote.signalControlsCapability, SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability] + (radtelSupported ? [SkywaveRemote.radtelAPRSCapability, SkywaveRemote.aprsControlCapability] + (radtelControlSupported ? [SkywaveRemote.radtelAPRSControlCapability] : []) + (aprsSourceChoiceSupported ? [SkywaveRemote.aprsSourceChoiceCapability] : []) : []) + (kenwoodMessagesSupported ? [SkywaveRemote.kenwoodMessagesCapability] : []) + (satelliteLibrary == nil ? [] : [SkywaveRemote.satelliteCapability] + (satelliteLocationsSupported ? [SkywaveRemote.satelliteLocationsCapability] : []))))
+                    [SkywaveRemote.signalControlsCapability, SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability] + (songSupported ? [SkywaveRemote.songIdentificationCapability] : []) + (radtelSupported ? [SkywaveRemote.radtelAPRSCapability, SkywaveRemote.aprsControlCapability] + (radtelControlSupported ? [SkywaveRemote.radtelAPRSControlCapability] : []) + (aprsSourceChoiceSupported ? [SkywaveRemote.aprsSourceChoiceCapability] : []) : []) + (kenwoodMessagesSupported ? [SkywaveRemote.kenwoodMessagesCapability] : []) + (satelliteLibrary == nil ? [] : [SkywaveRemote.satelliteCapability] + (satelliteLocationsSupported ? [SkywaveRemote.satelliteLocationsCapability] : []))))
                 peer.send(.status(status))
+            } else if case .watchSongIdentification(let request?) = message, songSupported {
+                peer.send(.songIdentification(.init(id: request.id, receiverID: request.receiverID,
+                    phase: .ready, hasOpenAIKey: songHasOpenAIKey)))
             } else if case .setRadtelAPRSService(let request) = message, radtelControlSupported {
                 peer.send(.aprsServiceResult(.init(id: request.id, message: request.running ? "Simulated Radtel Start accepted" : "Simulated Radtel Stop accepted")))
             } else if case .prepareKenwoodMessage(let draft) = message, kenwoodMessagesSupported {
@@ -93,6 +98,171 @@ import Network
             guard Date() < deadline else { throw NSError(domain: "Timeout: " + label, code: 1) }
             try await Task.sleep(for: .milliseconds(20))
         }
+    }
+
+    static func checkSongIdentification(_ client: RemoteClient, _ server: TestMac, _ mac: RemoteMac) async throws {
+        func songMessage(_ value: RemoteMessage) -> Bool {
+            switch value {
+            case .watchSongIdentification, .identifySong, .cancelSongIdentification, .requestSongDetails: true
+            default: false
+            }
+        }
+        func requests(_ identify: Bool) -> [RemoteSongIdentificationRequest] {
+            server.messages.compactMap { value in
+                if identify, case .identifySong(let request) = value { return request }
+                if !identify, case .watchSongIdentification(let request?) = value { return request }
+                return nil
+            }
+        }
+        func send(_ state: RemoteSongIdentificationState) {
+            for peer in server.peers.values where server.handshaken.contains(peer.id) {
+                peer.send(.songIdentification(state))
+            }
+        }
+        func matched(_ request: RemoteSongIdentificationRequest, physicalID: String = "test") -> RemoteSongIdentificationState {
+            let source = SongSourceContext(receiverID: physicalID, receiverName: "Test SDR",
+                frequency: request.frequency, mode: request.mode, tuneEpoch: 44)
+            let result = SongIdentificationResult(requestID: UUID(), source: source,
+                match: .init(id: "catalog:test", title: "Test song", artist: "Test artist"))
+            return .init(id: request.id, receiverID: request.receiverID, phase: .matched,
+                message: "Matched by Shazam", result: result, hasOpenAIKey: server.songHasOpenAIKey)
+        }
+        server.status = .init(receiver: "Test SDR", detail: "Receiving", running: true, receiving: true,
+            canControl: true, frequency: 94_900_000, mode: "Broadcast FM", minimumFrequency: 100_000,
+            maximumFrequency: 2_000_000_000, step: 100_000, modes: ["Broadcast FM", "HD Radio / IBOC"],
+            profile: "Test", pinCount: 0, pins: [],
+            receivers: [.init(id: "sdr:test", name: "Test SDR", kind: "rtl", available: true, detail: "Ready"),
+                        .init(id: "sdr:second", name: "Other SDR", kind: "rtl", available: true, detail: "Ready")],
+            selectedReceiverID: "sdr:test")
+        server.songSupported = false
+        client.connect(to: mac, key: "")
+        try await wait("legacy Mac song guard") { client.connected && client.radio?.selectedReceiverID == "sdr:test" }
+        server.messages = []
+        client.openSongIdentification(); client.identifySong(); client.cancelSongIdentification(); client.requestSongDetails(); client.closeSongIdentification()
+        try await Task.sleep(for: .milliseconds(180))
+        precondition(!server.messages.contains(where: songMessage), "Old Macs must never receive unknown song messages")
+        client.disconnect()
+
+        server.songSupported = true
+        server.messages = []
+        client.connect(to: mac, key: "")
+        try await wait("song negotiation") { client.connected && client.songIdentificationSupported && client.radio?.selectedReceiverID == "sdr:test" }
+        client.openSongIdentification()
+        try await wait("phone song watch") { !requests(false).isEmpty && client.songIdentification?.phase == .ready }
+        let view = requests(false).last!
+        client.identifySong()
+        try await wait("phone song identify") { !requests(true).isEmpty }
+        let first = requests(true).last!
+        precondition(first.id != view.id && first.receiverID == "sdr:test")
+        send(matched(view))
+        try await Task.sleep(for: .milliseconds(120))
+        precondition(client.songIdentification?.phase == .listening && client.songIdentification?.result == nil,
+                     "A previous view token cannot display an old match")
+        send(matched(first, physicalID: "wrong-physical-radio"))
+        try await Task.sleep(for: .milliseconds(120))
+        precondition(client.songIdentification?.result == nil, "Physical receiver identity must match")
+        send(matched(first))
+        try await wait("current song result") { client.songIdentification?.result?.match.id == "catalog:test" }
+        precondition(client.songIdentification?.result?.requestID != first.id,
+                     "Mac request identity and external phone token intentionally differ")
+        server.messages = []
+        client.requestSongDetails()
+        try await Task.sleep(for: .milliseconds(120))
+        precondition(!server.messages.contains { if case .requestSongDetails = $0 { true } else { false } },
+                     "A missing Mac key must not emit a billable details command")
+        server.songHasOpenAIKey = true
+        send(matched(first))
+        try await wait("Mac key availability") { client.songIdentification?.hasOpenAIKey == true }
+        client.requestSongDetails()
+        try await wait("song details command") { server.messages.contains { if case .requestSongDetails(first.id) = $0 { true } else { false } } }
+        var details = matched(first); details.details = "Details from the selected Mac receiver."
+        send(details)
+        try await wait("song details reply") { client.songIdentification?.details == details.details }
+
+        server.messages = []
+        client.tune(frequency: 101_100_000, mode: "HD Radio / IBOC")
+        precondition(client.songIdentification == nil, "A phone tune clears the match before the next Mac status")
+        server.status.frequency = 101_100_000; server.status.mode = "HD Radio / IBOC"
+        try await wait("HD song watch") { client.radio?.mode == "HD Radio / IBOC" && client.songIdentification?.phase == .ready && !requests(false).isEmpty }
+        client.identifySong()
+        try await wait("HD song identify") { requests(true).last?.mode == "HD Radio / IBOC" }
+        let hd = requests(true).last!
+        send(matched(first))
+        try await Task.sleep(for: .milliseconds(120))
+        precondition(client.songIdentification?.id == hd.id && client.songIdentification?.result == nil)
+        var hdResult = matched(hd); hdResult.result?.source.program = 2
+        send(hdResult)
+        try await wait("HD song result") { client.songIdentification?.result?.source.program == 2 }
+
+        server.messages = []
+        client.selectReceiver("sdr:second")
+        precondition(client.songIdentification == nil)
+        server.status.selectedReceiverID = "sdr:second"; server.status.receiver = "Other SDR"
+        try await wait("new receiver watch") { client.radio?.selectedReceiverID == "sdr:second" && requests(false).last?.receiverID == "sdr:second" }
+        send(hdResult)
+        try await Task.sleep(for: .milliseconds(120))
+        precondition(client.songIdentification?.result == nil, "A previous receiver's result must stay rejected")
+
+        client.setListening(true)
+        try await wait("audio stays active for song dismissal") { client.listening }
+        server.messages = []
+        client.closeSongIdentification()
+        try await wait("song unwatch on dismiss") { server.messages.contains { if case .watchSongIdentification(nil) = $0 { true } else { false } } }
+        precondition(client.listening && !server.messages.contains { if case .stop = $0 { true } else if case .listen(false) = $0 { true } else { false } })
+        client.openSongIdentification()
+        try await wait("song reopen") { requests(false).last?.id == client.songIdentification?.id }
+        server.messages = []
+        client.suspend()
+        try await wait("song unwatch on background") { server.messages.contains { if case .watchSongIdentification(nil) = $0 { true } else { false } } }
+        precondition(client.connected && client.listening && client.songIdentification == nil)
+        precondition(!server.messages.contains { if case .stop = $0 { true } else if case .listen(false) = $0 { true } else { false } })
+        client.activate(startDiscovery: false)
+        try await wait("song watch after foreground") { client.songIdentification != nil && !requests(false).isEmpty }
+
+        server.messages = []
+        client.identifySong()
+        try await wait("song timeout request") { requests(true).last?.id == client.songIdentification?.id }
+        let timedOut = requests(true).last!
+        try await wait("song recognition timeout", seconds: 5) { client.songIdentification?.phase == .failed }
+        try await wait("song timeout unwatch") { server.messages.contains { if case .watchSongIdentification(nil) = $0 { true } else { false } } }
+        send(matched(timedOut, physicalID: "second"))
+        try await Task.sleep(for: .milliseconds(120))
+        precondition(client.songIdentification?.phase == .failed && client.songIdentification?.result == nil)
+        precondition(client.connected && client.listening, "A song timeout cannot stop audio or disconnect the receiver")
+        client.closeSongIdentification()
+        client.openSongIdentification()
+        try await wait("song after timeout") { client.songIdentification?.phase == .ready }
+        client.identifySong()
+        try await wait("details timeout recognition") { requests(true).last?.id == client.songIdentification?.id }
+        let detailsRequest = requests(true).last!
+        let detailsMatch = matched(detailsRequest, physicalID: "second")
+        send(detailsMatch)
+        try await wait("details timeout match") { client.songIdentification?.phase == .matched }
+        client.requestSongDetails()
+        try await wait("details timeout loading") { client.songIdentification?.detailsLoading == true }
+        var oldLoading = detailsMatch; oldLoading.detailsLoading = true
+        send(oldLoading)
+        try await wait("details timeout", seconds: 5) { client.songIdentification?.detailsError != nil }
+        precondition(client.songIdentification?.result != nil && client.songIdentification?.detailsLoading == false)
+        send(oldLoading)
+        try await Task.sleep(for: .milliseconds(120))
+        precondition(client.songIdentification?.detailsLoading == false && client.songIdentification?.detailsError != nil,
+                     "A late loading snapshot cannot restore an indefinite spinner after timeout")
+        client.requestSongDetails()
+        precondition(client.songIdentification?.detailsLoading == true)
+        var retryDetails = detailsMatch; retryDetails.details = "Details after explicit retry."
+        send(retryDetails)
+        try await wait("details timeout retry") { client.songIdentification?.details == retryDetails.details }
+
+        client.identifySong()
+        try await wait("bounds-check request") { requests(true).last?.id == client.songIdentification?.id }
+        let latest = requests(true).last!
+        var invalid = matched(latest, physicalID: "second")
+        invalid.result?.match.title = String(repeating: "x", count: 2049)
+        send(invalid)
+        try await wait("invalid bounded song state disconnect") { !client.connected }
+        precondition(client.songIdentification == nil && !client.songIdentificationSupported)
+        print("PASS: song capability guards, view/request/source correlation, HD mode, Mac-key details gating, tune/receiver invalidation, dismiss/background audio preservation, timeout cleanup/retry and bounded state rejection")
     }
     static func checkPacketReview() {
         let connection = RemoteAPRSPacketConnection(id: UUID(), band: 0, frequency: 144_390_000, bitsPerSecond: 1200,
@@ -151,7 +321,8 @@ import Network
         let satelliteStore = SatellitePlannerStore(directory: directory)
         let choiceSuite = "RemoteAPRSChoiceQA.\(UUID())", choicePreferences = UserDefaults(suiteName: choiceSuite)!
         defer { choicePreferences.removePersistentDomain(forName: choiceSuite) }
-        let key = try RemotePairing.newKey(), server = try TestMac(key: key), client = RemoteClient(satelliteStore: satelliteStore, preferences: choicePreferences)
+        let key = try RemotePairing.newKey(), server = try TestMac(key: key), client = RemoteClient(satelliteStore: satelliteStore, preferences: choicePreferences,
+            songRecognitionTimeout: .seconds(2), songDetailsTimeout: .seconds(2))
         let oldPreference = UserDefaults.standard.object(forKey: "showRadioLiveActivity")
         client.showLiveActivity = true
         var mac: RemoteMac?
@@ -581,7 +752,6 @@ import Network
         client.disconnect()
         precondition(!client.kenwoodMessagesSupported)
         print("PASS: encrypted Kenwood message negotiation, reviewed send, single-use confirmation, cancellation, changed context and old-server guards")
-
-
+        try await checkSongIdentification(client, server, mac!)
     }
 }

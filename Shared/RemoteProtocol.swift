@@ -18,6 +18,7 @@ enum SkywaveRemote {
     static let signalControlsCapability = "signal-controls-v1"
     static let satelliteCapability = "satellite-planner-v1"
     static let satelliteLocationsCapability = "satellite-locations-v1"
+    static let songIdentificationCapability = "song-identification-v1"
 
     static func frame(_ message: RemoteMessage) throws -> Data {
         let payload = try JSONEncoder().encode(message)
@@ -89,6 +90,11 @@ enum RemoteMessage: Codable, Sendable {
     case digitalResult(RemoteDigitalResult)
     case satelliteCatalogRequest(id: UUID, index: Int)
     case satelliteCatalogChunk(SatelliteCatalogChunk)
+    case watchSongIdentification(RemoteSongIdentificationRequest?)
+    case identifySong(RemoteSongIdentificationRequest)
+    case cancelSongIdentification(UUID)
+    case requestSongDetails(UUID)
+    case songIdentification(RemoteSongIdentificationState)
     case failure(String)
 }
 

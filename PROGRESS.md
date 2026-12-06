@@ -1,5 +1,37 @@
 # Checkpoint — November 6, 2026
 
+## Release preparation — Mac 0.6.0 (65), iPhone 0.1.0 (44) — December 5, 2026
+
+The owner requested committing and pushing all current work to GitHub and creating both Mac installers, with M1/RSP2pro/ATSC Developer ID signed only and M2/RTL-SDR without ATSC Apple notarized/stapled. Mac build 65 packages Song Identification on Mac and Skywave Remote, the optional Mac Keychain OpenAI Settings/details integration, independent selected-phone-receiver recognition and the Receiver Desk music-note shortcut. The already-uploaded phone build 44 includes the song sheet and Live Audio directly below Tune; this release keeps its version and code unchanged.
+
+Feature validation already passed both app builds, coordinator/shared-capture/provider checks, production DSP generated FM/AM audio, Mac per-phone relay and routing checks, and encrypted phone-client capability/source/cancellation/timeout/background/legacy checks. Phone 44's signed archive/preflight and internal-only upload passed with Apple processing confirmed. Mac release compilation, signed decoder samples, mounted-image verification and M2 notarization are being performed, with results to be recorded after verification. Physical iPhone presentation/live matching, live OpenAI details and Developer ID Shazam catalog matching remain device/service checks. Packaging leaves installed apps and physical radio sessions alone.
+
+## Live Audio section order — iPhone build 44 · December 5, 2026
+
+**Skywave Remote 0.1.0 (44)** was uploaded using **TestFlight Internal Only** at **December 5, 2026 at 9:56 PM Eastern**. Xcode confirmed **Upload succeeded**, **EXPORT SUCCEEDED** and **Uploaded package is processing**. Personal Testing availability and physical-phone installation are not independently verified.
+
+On Radio, **Listen on iPhone / Live Audio** now sits immediately below **Tune**, before **Signal Controls**, followed by Pins. Playback bindings, receiver availability, D-STAR behavior and direct Radtel remain unchanged. This build retains build 43's song-identification sheet and optional Mac-owned OpenAI details. The same matching signed Mac development app from build 43 works; no new Mac build is required for this layout change. Existing Mac build-64 installers still predate the phone song service.
+
+The iOS compile, signed Release archive, app/widget build-44 provisioning/entitlements, strict signatures, crash symbols, offline resources and exact compiled-source section-order checks passed. All **152 source/resource hashes** matched after archive and before/after upload. Only `SkywaveRemote/RemoteRootView.swift` and iOS app/widget build metadata changed since build 43. Earlier feature regressions were not rerun for this presentation-only release; their results remain in the build-43 record. Native phone presentation still needs device testing.
+
+Artifacts under `.build/TestFlight`: `SkywaveRemote-0.1.0-44.xcarchive`, `archive-44.log`, `preflight-44.log`, `verify-44.log`, `upload-44.log`, `source-44.json`, `release-44.json` and `what-to-test-44.txt`. Durable logs, manifest, receipt and test notes are under `/Users/bbond/Documents/Misc/skywave-song-identification/TestFlight-44`. Mac remains 0.6.0 (64); source remains uncommitted. No Git push, Mac installer, installed-app restart or physical receiver operation was performed.
+
+
+## Song Identification — iPhone build 43 · December 5, 2026
+
+**Skywave Remote 0.1.0 (43)** was archived, verified and uploaded using **TestFlight Internal Only** at **December 5, 2026 at 9:03 PM Eastern**. Xcode confirmed **Upload succeeded**, **EXPORT SUCCEEDED** and **Uploaded package is processing**. Personal Testing availability and physical-phone installation are not independently verified.
+
+On **Radio**, the music note beside the selected SDR opens a native medium/large sheet with Identify/Cancel, artwork, song/artist, source and available Apple Music/Shazam link. **About This Song** requests optional OpenAI text through the paired Mac; its key remains in the Mac Keychain. Opening the sheet does not begin recognition. Live Audio continues during queries and dismissal. The Mac uses the phone's selected physical SDR independently of Receiver Desk, fans out bounded pre-mute PCM to concurrent Mac/phone queries, and isolates cancellation. Retuning, program/receiver changes, stop, Replay, sleep, disconnect and phone background invalidate stale work. The optional `song-identification-v1` capability preserves older-peer connections and withholds unsupported commands. Direct Bluetooth sources are outside this version.
+
+**Build and run the matching current Mac source**, then reconnect the phone. Existing Mac 0.6.0 (64) installers predate the new phone song service. Enable **Workspace → iPhone Remote**; the Mac App ID needs its ShazamKit service enabled. The phone needs no ShazamKit registration, microphone or API key. Mac song identification and its Settings key section are included in current development source; no new Mac installer is part of this phone upload.
+
+Validation passed macOS/iOS SDK builds; coordinator/shared capture and provider checks; generated FM/AM through production DSP with pre-mute capture, listening filters and independent phone audio; Mac relay ownership/pacing/sleep checks; 21 production-router assertions; and encrypted phone-client capability/source/cancellation/timeout/legacy/background tests. The signed archive passed matching app/widget build 43, provisioning/entitlements, strict signatures, crash symbols, packaged offline maps, exact compiled song sources and binary capability/sheet checks. All **152 source/resource hashes** remained unchanged after archive and before/after upload. The owner previously confirmed Mac Shazam matching. Physical iPhone layout/accessibility, real phone-path matching and live OpenAI details remain device/service checks.
+
+A matching **Apple Development signed Mac app** is ready at `.build/song-identification-mac-signed/Build/Products/Debug/SkywaveSDR.app` (0.6.0 build 64, team `44R8K53EEV`). Strict nested signatures passed and its executable includes `song-identification-v1`. Quit the prior app and open this development build when ready to test; it was not launched or installed by the release task.
+
+Artifacts under `.build/TestFlight`: `SkywaveRemote-0.1.0-43.xcarchive`, `archive-43.log`, `preflight-43.log`, `verify-43.log`, `upload-43.log`, `source-43.json`, `release-43.json` and `what-to-test-43.txt`. Only iOS app/widget build metadata advanced to 43; Mac remains 0.6.0 (64). The upload records the uncommitted workspace source checkpoint. No Git commit/push, installed-app restart or physical receiver operation was performed.
+
+
 ## Verified Mac build 64 and iPhone build 42 release — December 4, 2026
 
 All current source, tests and documentation were committed and pushed to `main` at **`335a101109b2e311c4da9da68ff7e22494c3c79a`**. Both **Skywave SDR 0.6.0 (64)** installers were built from that clean checkpoint. **M1/RSP2pro/ATSC is Developer ID signed only; only M2/RTL-SDR was submitted to Apple, and its app is notarized, stapled and Gatekeeper accepted inside a signed DMG.** Sizes are **277.0 MB (M1)** and **88.1 MB (M2)**. Both passed mounted-image version/source/resource/edition checks, nested signatures, signed FT8/FT4/WSPR samples and all-Mac WeatherKit provisioning. M1 also passed the offline ATSC graph; M2 decoder samples passed again after notarized export. All **4357 tracked-file source hashes** matched before recording these results.

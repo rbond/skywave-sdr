@@ -89,6 +89,8 @@ protocol RadioSource: Sendable {
     func snapshot() -> RadioSnapshot
 }
 protocol ScanRadio: RadioSource {
+    func songAudioState() -> SongAudioState?
+    func setSongAudioTap(_ receive: (@Sendable (SongAudioFrame) -> Void)?)
     func setAntenna(_ antenna: ReceiverAntenna)
     func setMonitoringAudio(_ enabled: Bool)
     func setCBSquelch(_ threshold: Float)
@@ -115,6 +117,8 @@ protocol ScanRadio: RadioSource {
     func tune(_ frequency: UInt32, mode: ReceiverMode?)
 }
 extension ScanRadio { func setCBSquelch(_ threshold: Float) {}
+    func songAudioState() -> SongAudioState? { nil }
+    func setSongAudioTap(_ receive: (@Sendable (SongAudioFrame) -> Void)?) {}
     func setAntenna(_ antenna: ReceiverAntenna) {}
     func setMonitoringAudio(_ enabled: Bool) {}
     func startReplay() {}
@@ -131,6 +135,30 @@ extension ScanRadio { func setCBSquelch(_ threshold: Float) {}
     func suspendDeskControls(_ suspended: Bool) {}
     func setServiceGain(_ gain: ReceiverGainSettings?) {}
 }
+// Recognition observes already-decoded stereo PCM; it never owns the receiver,
+// changes decoder/filter settings, or replaces the remote/UTC audio consumers.
+struct SongAudioFrame: Sendable {
+    let samples: [Float]
+    let sampleRate: Int
+    let frequency: UInt32
+    let mode: ReceiverMode
+    let program: UInt32
+    let generation: Int
+}
+
+struct SongAudioState: Sendable {
+    let frequency: UInt32
+    let mode: ReceiverMode
+    let program: UInt32
+    let generation: Int
+    let available: Bool
+    let replaying: Bool
+}
+
+extension ReceiverMode {
+    var supportsSongIdentification: Bool { self == .broadcastFM || self == .broadcastAM || self == .hdRadio }
+}
+
 final class ReceiverRadio: ScanRadio, @unchecked Sendable {
     private let backend: any IQReceiverBackend
     private var monitorAudio: Bool
@@ -143,6 +171,9 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
     private var measuringRF = false
     private var audioTapForEpoch: (epoch: Int, receive: @Sendable ([Float], Date) -> Void)?
     private var remoteAudioTap: (@Sendable ([Float], Int) -> Void)?
+    private var songAudioTap: (@Sendable (SongAudioFrame) -> Void)?
+    private var songGeneration = 0
+    private var songReplayActive = false
     private var captureTransmissions = false
     private var activeTransmissionCapture: (epoch: Int, buffer: TransmissionCapture)?
     private var deskGain = ReceiverGainSettings()
@@ -218,6 +249,32 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
     func setRemoteAudioTap(_ receive: (@Sendable ([Float], Int) -> Void)?) {
         lock.withLock { remoteAudioTap = receive }
     }
+    func setSongAudioTap(_ receive: (@Sendable (SongAudioFrame) -> Void)?) {
+        lock.withLock { songAudioTap = receive }
+    }
+    func songAudioState() -> SongAudioState? {
+        lock.withLock {
+            SongAudioState(frequency: requestedFrequency, mode: requestedMode, program: requestedHDProgram,
+                generation: songGeneration,
+                available: state.running && !stopping && requestedMode.supportsSongIdentification
+                    && state.tunedFrequency == requestedFrequency && state.mode == requestedMode
+                    && !scanMuted && !measuringRF && !deskControlsSuspended && audioTapForEpoch == nil,
+                replaying: songReplayActive || state.replaying)
+        }
+    }
+    private func emitSongAudio(_ samples: [Float], frequency: UInt32, mode: ReceiverMode, program: UInt32 = 0) {
+        let observer = lock.withLock { () -> ((@Sendable (SongAudioFrame) -> Void), Int)? in
+            guard let songAudioTap, !samples.isEmpty, mode.supportsSongIdentification,
+                  !stopping, !scanMuted, !measuringRF, !songReplayActive, !state.replaying,
+                  !deskControlsSuspended, audioTapForEpoch == nil,
+                  requestedFrequency == frequency, requestedMode == mode,
+                  mode != .hdRadio || requestedHDProgram == program else { return nil }
+            return (songAudioTap, songGeneration)
+        }
+        guard let (receive, generation) = observer else { return }
+        receive(SongAudioFrame(samples: samples, sampleRate: Int(mode.audioRate), frequency: frequency,
+            mode: mode, program: program, generation: generation))
+    }
     func waitUntilStopped() async {
         // The acquisition queue closes the USB handle before this barrier runs.
         await withCheckedContinuation { continuation in
@@ -229,21 +286,33 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
         let playback = audioMuted || scanMuted || measuringRF ? nil : activePlayback
         lock.unlock()
         playback?.startReplay()
+        if let playback {
+            let replaying = playback.stats().replaying
+            lock.withLock { songReplayActive = replaying; songGeneration &+= 1 }
+        }
     }
     func goLive() {
         lock.lock()
         let playback = activePlayback
         lock.unlock()
         playback?.goLive()
+        lock.withLock {
+            if songReplayActive { songGeneration &+= 1 }
+            songReplayActive = false
+        }
     }
     private var activeConnection: (any IQReceiverConnection)?
     private var activeDeviceID: UInt32?
     private var antenna = ReceiverAntenna.a
     func setAntenna(_ antenna: ReceiverAntenna) { lock.lock(); self.antenna = antenna; lock.unlock() }
     private var requestedHDProgram: UInt32 = 0
-    func selectHDProgram(_ value: UInt32) { lock.lock(); requestedHDProgram = value; lock.unlock() }
+    func selectHDProgram(_ value: UInt32) {
+        lock.withLock { if requestedHDProgram != value { songGeneration &+= 1 }; requestedHDProgram = value }
+    }
     private var requestedMode: ReceiverMode = .broadcastFM
-    func setMode(_ mode: ReceiverMode) { lock.lock(); requestedMode = mode; lock.unlock() }
+    func setMode(_ mode: ReceiverMode) {
+        lock.withLock { if requestedMode != mode { songGeneration &+= 1 }; requestedMode = mode }
+    }
     private var scanMuted = false
     private var requestedEpoch = 0
     func setScanMuted(_ value: Bool) {
@@ -252,6 +321,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
     }
     func scanTune(_ frequency: UInt32, mode: ReceiverMode = .broadcastFM) -> Int {
         lock.lock(); defer { lock.unlock() }
+        songGeneration &+= 1
         requestedFrequency = frequency; requestedMode = mode; requestedEpoch += 1
         return requestedEpoch
     }
@@ -306,11 +376,18 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
             }
         }
     }
-    func tune(_ frequency: UInt32, mode: ReceiverMode? = nil) { lock.lock(); requestedFrequency = frequency; if let mode { requestedMode = mode }; lock.unlock() }
+    func tune(_ frequency: UInt32, mode: ReceiverMode? = nil) {
+        lock.withLock {
+            if requestedFrequency != frequency || mode.map({ $0 != requestedMode }) == true { songGeneration &+= 1 }
+            requestedFrequency = frequency
+            if let mode { requestedMode = mode }
+        }
+    }
     func tune(_ frequency: UInt32) { tune(frequency, mode:nil) }
     func stop() {
         lock.lock(); defer { lock.unlock() }
         stopping = true
+        songGeneration &+= 1
         activeConnection?.cancel()
     }
     func start(device: UInt32, frequency: UInt32) {
@@ -318,6 +395,8 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
         guard !state.running else { lock.unlock(); return }
         state.hd = HDInfo(); state.stereoLocked = false; state.rds = RDSInfo(); state.running = true; stopping = false; requestedFrequency = frequency
         state.status = "Starting reception"
+        songGeneration &+= 1
+        songReplayActive = false
         state.tunedFrequency = 0
         state.streamFailure = nil
         state.spectrum = []; state.activitySpectrum = []
@@ -392,13 +471,17 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                     var carrierMargin: Float = 0
                     let hd = currentMode == .hdRadio ? try HDDecoder() : nil
                     var currentVolume: Float = 0
-                    hd?.onAudio = { samples in
+                    hd?.onAudio = { [weak hd] samples in
                         transmission?.append(samples)
+                        self.emitSongAudio(samples, frequency: tuned, mode: currentMode, program: hd?.info.selected ?? 0)
                         playback?.write(samples, volume: currentVolume)
                         let tap = self.lock.withLock { self.scanMuted || self.measuringRF ? nil : self.remoteAudioTap }
                         tap?(samples, Int(currentMode.audioRate))
                     }
-                    hd?.onDiscontinuity = { playback?.flush() }
+                    hd?.onDiscontinuity = {
+                        playback?.flush()
+                        self.lock.withLock { self.songGeneration &+= 1 }
+                    }
                     var lastFrame = Date.distantPast
                     var streamError: Error?
                     var appliedGain = ReceiverGainSettings()
@@ -432,6 +515,8 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                         }
                     }
                     update {
+                        songGeneration &+= 1
+                        songReplayActive = false
                         $0.rds = RDSInfo(); $0.hd = HDInfo(); $0.stereoLocked = false
                         $0.aircraft = []; $0.aircraftMessages = 0; $0.audioDiagnostics = ""
                         $0.aisVessels = []; $0.aisMessages = 0; $0.aisChannelCounts = [0, 0]
@@ -547,6 +632,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                                 audio=squelch.process(audio,margin:carrierMargin,threshold:threshold)
                             }
                             if currentMode.supportsListeningFilters { audio = audioFilters.process(audio) }
+                            emitSongAudio(audio, frequency: tuned, mode: currentMode)
                             playback?.write(audio,volume:currentVolume)
                             remoteTap?(audio, Int(currentMode.audioRate))
                         }
@@ -559,6 +645,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                             }
                             let amMargin = currentMode == .broadcastAM || currentMode == .amateurAM
                                 ? AMScanSignal.margin(activitySpectrum) : carrierMargin
+                            let replayGeneration = lock.withLock { songGeneration }
                             let audioStats = playback?.stats() ?? AudioBufferStats()
                             let reading: RFReading?
                             if measure {
@@ -572,7 +659,13 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                                 $0.rfReading = reading
                                 $0.rfOverload = overload
                                 $0.replaySeconds = audioStats.historySeconds
-                                $0.replaying = audioStats.replaying
+                                // A replay command may arrive after the stats
+                                // read. Do not overwrite its synchronous guard
+                                // with a snapshot from before that transition.
+                                if songGeneration == replayGeneration {
+                                    songReplayActive = audioStats.replaying
+                                    $0.replaying = audioStats.replaying
+                                }
                                 $0.squelchOpen=squelch.open
                                 $0.status = "Receiving · \(currentMode.rawValue)"
                                 $0.carrierMargin = amMargin

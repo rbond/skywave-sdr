@@ -194,6 +194,7 @@ private struct RemoteRadioView: View {
     @State private var frequency = ""
     @State private var mode = "Broadcast FM"
     @State private var inputProblem: String?
+    @State private var showingSongIdentification = false
     @FocusState private var editingFrequency: Bool
 
     var body: some View {
@@ -228,8 +229,26 @@ private struct RemoteRadioView: View {
                                 Text("\(receiver.name): \(receiver.detail)").font(.caption).foregroundStyle(.secondary)
                             }
                         }
-                        Label(radio.receiver, systemImage: "antenna.radiowaves.left.and.right")
-                            .font(.headline)
+                        HStack(spacing: 12) {
+                            Label(radio.receiver, systemImage: "antenna.radiowaves.left.and.right")
+                                .font(.headline)
+                            Spacer(minLength: 0)
+                            if showsSongIdentification(radio) {
+                                Button {
+                                    editingFrequency = false
+                                    client.openSongIdentification()
+                                    showingSongIdentification = true
+                                } label: {
+                                    Image(systemName: "music.note")
+                                        .font(.body.weight(.medium))
+                                        .frame(minWidth: 44, minHeight: 44)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel("Song Identification")
+                                .accessibilityHint("Opens song recognition for this receiver through your Mac.")
+                            }
+                        }
                         if let band = radio.listeningBand {
                             if client.kenwoodListeningSupported {
                                 Picker("Listening band", selection: Binding(get: { band }, set: client.selectKenwoodListeningBand)) {
@@ -286,12 +305,6 @@ private struct RemoteRadioView: View {
                         if let inputProblem { Text(inputProblem).foregroundStyle(.red).font(.footnote) }
                       }.disabled(!radio.canControl)
                     }
-                    if client.signalControlsSupported, let controls = radio.signalControls {
-                        Section("Signal Controls") {
-                            RemoteSignalControlsView(client: client, controls: controls)
-                                .disabled(!radio.canControl)
-                        }
-                    }
                     Section("Listen on iPhone") {
                         Toggle("Live Audio", isOn: Binding(get: { client.listening }, set: client.setListening))
                             .disabled(!radio.running || !radio.canControl)
@@ -306,6 +319,12 @@ private struct RemoteRadioView: View {
                         } else {
                             Button("Stop Selected Receiver", role: .destructive) { client.stopRadio() }
                                 .disabled(!radio.running || !radio.canControl)
+                        }
+                    }
+                    if client.signalControlsSupported, let controls = radio.signalControls {
+                        Section("Signal Controls") {
+                            RemoteSignalControlsView(client: client, controls: controls)
+                                .disabled(!radio.canControl)
                         }
                     }
                     if radio.dstarAudio == nil {
@@ -353,6 +372,19 @@ private struct RemoteRadioView: View {
                     description: Text("Choose Settings → Connect to Mac at the top right to choose your Mac."))
             }
         }
+        .sheet(isPresented: $showingSongIdentification, onDismiss: client.closeSongIdentification) {
+            RemoteSongIdentificationView(client: client)
+        }
+        .onChange(of: directRadtel) { _, direct in
+            if direct { showingSongIdentification = false }
+        }
+    }
+
+    private func showsSongIdentification(_ radio: RemoteRadioStatus) -> Bool {
+        client.songIdentificationSupported
+            && radio.selectedReceiverID?.hasPrefix("sdr:") == true
+            && radio.dstarAudio == nil
+            && ["Broadcast FM", "Broadcast AM", "HD Radio / IBOC"].contains(radio.mode)
     }
 
     private func text(_ hz: UInt32) -> String { String(format: "%.6f", Double(hz) / 1_000_000) }

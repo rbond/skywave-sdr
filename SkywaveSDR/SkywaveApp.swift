@@ -88,6 +88,13 @@ struct SkywaveApp: App {
                 CommandGroup(replacing: .appInfo) {
                     Button("About Skywave SDR", action: showAboutPanel)
                 }
+                CommandGroup(after: .windowArrangement) {
+                    Button("Identify Song…") {
+                        openWindow(id: "song-identification")
+                        SongIdentificationStore.shared.identify()
+                    }
+                    .keyboardShortcut("i", modifiers: [.command, .option])
+                }
                 CommandGroup(after: .help) {
                     Button("Diagnostics & Support…") {
                         MacDiagnosticsContext.shared.selectTarget(nil)
@@ -96,6 +103,11 @@ struct SkywaveApp: App {
                     Button("Open Logs Folder", action: openLogsFolder)
                 }
             }
+        Settings { SkywaveSettingsView() }
+            .defaultSize(width: 590, height: 480)
+        Window("Song Identification", id: "song-identification") { SongIdentificationView() }
+            .defaultSize(width: 390, height: 640)
+            .windowResizability(.contentMinSize)
         Window("Receiver Setup", id: "receiver-setup") { ReceiverSetupView(session: session) }
             .defaultSize(width: 760, height: 660)
         Window("Diagnostics & Support", id: "radio-diagnostics") { MacRadioDiagnosticsView(session: session) }
@@ -932,6 +944,13 @@ struct ReceiverView: View {
                 }
                 .disabled(session.listeningBusy || session.muted || !state.running || state.replaySeconds == 0)
                 .help("Replay up to 60 seconds of audio from this tuning")
+                Button {
+                    openWindow(id: "song-identification")
+                } label: {
+                    Label("Song Identification", systemImage: "music.note").labelStyle(.iconOnly)
+                }
+                .accessibilityLabel("Song Identification")
+                .help("Open Song Identification")
                 Toggle("Mute", isOn: $session.muted).toggleStyle(.button)
                 Slider(value: $session.volume, in: 0...1) { Text("Volume") }
                     .frame(maxWidth: 160)

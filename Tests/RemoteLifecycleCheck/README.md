@@ -44,3 +44,12 @@ The final Radtel scenarios negotiate `radtel-aprs-relay-v1` over production TLS,
 Radtel service-control scenarios negotiate `radtel-aprs-control-v1`, relay bounded endpoint/readiness metadata, withhold unconfirmed Start, send confirmed receive-only Start and Stop, match asynchronous service results, and withhold new commands when an old Mac lacks that capability. The Mac's actual endpoint ownership/no-write behavior is checked by RadtelAPRSCheck.
 
 Kenwood Through Mac messages negotiate `kenwood-aprs-messages-v1` independently of the Radtel capability. Checks exercise typed review/send/results/cancel, single-use confirmation, changed contexts and suppression of unsupported commands on older Macs. Production Mac inbox/transport checks live in `Tests/KenwoodRemoteMessagesCheck`.
+
+Song Identification scenarios negotiate `song-identification-v1` with receiver
+selection, suppress commands to older Macs, and exercise watch/identify/cancel
+tokens, wrong-receiver and stale-result rejection, optional details, malformed
+state bounds, and recognition/details timeouts. Dismissing the sheet or moving
+to the background must preserve an active Live Audio subscription. The Mac
+service and actual receiver routing have separate checks in
+`Tests/RemoteSongServiceCheck` and `Tests/RemoteSongRoutingCheck`. Physical iPhone
+rendering, signed Shazam access and live music matching remain device checks.

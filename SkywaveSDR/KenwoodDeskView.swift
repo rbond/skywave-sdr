@@ -78,11 +78,20 @@ struct ReceiverDeskHostView: View {
                 }
             }
             .onDisappear { kenwood.stop(); RadtelAudioManager.shared.stopAll() }
+            .onAppear { updateSongSource() }
+            .onChange(of: selection.device(in: session)?.id) { _, _ in updateSongSource() }
+            .onChange(of: source) { _, _ in updateSongSource() }
+            .onDisappear { SongIdentificationStore.shared.unbindSource() }
             .onChange(of: session.selectedDevice) { _, id in selection.receiverID = id }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in kenwood.stop() }
     }
 
     private var receiverPicker: some View { makeReceiverPicker(compact: false) }
+
+    private func updateSongSource() {
+        SongIdentificationStore.shared.observeDesk(session: session, receiverID: selection.device(in: session)?.id,
+                                                   enabled: source == .sdr)
+    }
 
     private func makeReceiverPicker(compact: Bool) -> some View {
         HStack(spacing: 8) {
