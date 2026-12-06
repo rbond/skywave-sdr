@@ -15,6 +15,7 @@ struct WeatherRadioView: View {
     @AppStorage("WeatherRadioAlertHistory") private var alertHistory = Data()
     @AppStorage("WeatherRadioAlertAreas") private var alertAreas = ""
     @AppStorage("WeatherRadioAlertNotifications") private var alertNotifications = false
+    @AppStorage("WeatherRadioAlertSound") private var alertSound = true
     @AppStorage("WeatherRadioRecordAlerts") private var recordAlerts = false
     @State private var page = Page.recordings
     @State private var alerts: [WeatherRadioAlert] = []
@@ -87,7 +88,7 @@ struct WeatherRadioView: View {
                 }
             case .alerts:
                 WeatherRadioAlertsView(alerts: alerts, listening: listening, areaFilter: $alertAreas,
-                                       notifications: $alertNotifications, recordAlerts: $recordAlerts)
+                                       notifications: $alertNotifications, alertSound: $alertSound, recordAlerts: $recordAlerts)
             }
         }
         .padding(20)
@@ -467,6 +468,7 @@ struct WeatherRadioView: View {
 
         guard !header.isTest, let expiration = alert.expiresAt, expiration > receivedAt,
               let areas = WeatherRadioAlert.areaCodes(alertAreas), header.matches(areas) else { return }
+        if alertSound { WeatherRadioAlertSound.play() }
         if recordAlerts && !recording && !saving {
             beginRecording(automatic: true)
         }

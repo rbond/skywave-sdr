@@ -22,6 +22,7 @@ struct WeatherRadioAlertsView: View {
     let listening: Bool
     @Binding var areaFilter: String
     @Binding var notifications: Bool
+    @Binding var alertSound: Bool
     @Binding var recordAlerts: Bool
 
     @State private var showTests = true
@@ -46,8 +47,16 @@ struct WeatherRadioAlertsView: View {
                     .help("Save audio from matching non-test alerts to Recordings.")
                 Toggle("Mac Notifications", isOn: Binding(get: { notifications }, set: setNotifications))
             }
+            HStack {
+                Toggle("Alert Sound", isOn: $alertSound)
+                    .help("Play a chime for matching non-test alerts, even when WX audio is muted.")
+                Button("Test Sound") { WeatherRadioAlertSound.play() }
+                Spacer()
+            }
+            Text("Alert sounds play even when WX audio is muted. Your Mac’s output volume still applies.")
+                .font(.caption).foregroundStyle(.secondary)
             if WeatherRadioAlert.areaCodes(areaFilter) == nil {
-                Text("Enter six digits for each SAME area code. Alert notifications and automatic recording wait for a valid filter.")
+                Text("Enter six digits for each SAME area code. Alert sounds, notifications and automatic recording wait for a valid filter.")
                     .font(.caption).foregroundStyle(.orange)
             }
             if let notificationStatus {
