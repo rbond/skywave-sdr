@@ -155,6 +155,9 @@ struct SkywaveApp: App {
         Window("Radtel APRS Map", id: "radtel-aprs") { RadtelAPRSMapView(session: session) }
             .defaultSize(width: 1050, height: 760)
             .windowResizability(.contentMinSize)
+        Window("APRS-IS Map", id: "aprs-is-map") { APRSISMapView(service: session.aprsIS) }
+            .defaultSize(width: 1100, height: 900)
+            .windowResizability(.contentMinSize)
         Window("Aircraft Data Inbox", id: "vdl-inbox") { VDLInboxView(session: session) }
             .defaultSize(width: 1000, height: 720)
         Window("Shortwave Weather Fax", id: "weather-fax") { WeatherFaxView(session: session) }
@@ -517,11 +520,19 @@ struct ReceiverView: View {
         }
         .onDisappear { session.receiverDeskClosed() }
         .onChange(of: aprsMessageRoute.event) { _, event in
-            if event != nil { NSApplication.shared.activate(); showAPRSMessage = true }
+            if event != nil {
+                NSApplication.shared.activate()
+                if aprsMessageRoute.origin == .aprsIS {
+                    showAPRSMessage = false
+                    openWindow(id: "aprs-is-map")
+                } else { showAPRSMessage = true }
+            }
         }
         .sheet(isPresented: $showAPRSMessage, onDismiss: { aprsMessageRoute.clear() }) {
             Group {
-                if aprsMessageRoute.origin == .bluetooth {
+                if aprsMessageRoute.origin == .aprsIS {
+                    APRSISMapView(service: session.aprsIS)
+                } else if aprsMessageRoute.origin == .bluetooth {
                     APRSDirectToolsView(link: session.kenwoodBluetoothAPRS.link,
                         panel: aprsMessageRoute.destination == .stations ? .stations : .messages,
                         recipient: aprsMessageRoute.destination == .messages ? aprsMessageRoute.source : "",

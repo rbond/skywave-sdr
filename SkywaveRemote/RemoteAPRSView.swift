@@ -6,31 +6,42 @@ struct RemoteAPRSView: View {
     @ObservedObject var client: RemoteClient
     @ObservedObject private var direct = BBLinkAPRSSession.shared
     @ObservedObject private var radtel = RadtelAPRSManager.shared
+    @ObservedObject private var internet = PhoneAPRSISService.shared
     @AppStorage("remoteAPRSDirect") private var useDirect = false
     @AppStorage("remoteAPRSSource") private var source = PhoneAPRSSource.mac
     var body: some View {
         VStack(spacing: 0) {
-            Picker("APRS connection", selection: $source) {
-                ForEach(PhoneAPRSSource.allCases) { Text($0.label).tag($0) }
-            }
-            .pickerStyle(.segmented).padding(.horizontal).padding(.bottom, 8)
+            HStack {
+                Text("APRS connection").font(.subheadline)
+                Spacer()
+                Picker("APRS connection", selection: $source) {
+                    ForEach(PhoneAPRSSource.allCases) { Text($0.label).tag($0) }
+                }.pickerStyle(.menu).labelsHidden()
+            }.padding(.horizontal).padding(.bottom, 8)
             if source != .radtel, !radtel.activeReceivers.isEmpty {
                 Button("Radtel APRS is still connected · Open") { source = .radtel }.font(.caption).padding(.bottom, 6)
             }
             if source != .bbLink, direct.running || direct.stopping || direct.reconnecting {
                 Button("B.B. Link APRS is still active · Open") { source = .bbLink }.font(.caption).padding(.bottom, 6)
             }
-            if source == .radtel {
+            if source != .aprsIS, internet.client.running {
+                Button("APRS-IS is still active · Open") { source = .aprsIS }.font(.caption).padding(.bottom, 6)
+            }
+            if source == .aprsIS {
+                PhoneAPRSISView(service: internet)
+            } else if source == .radtel {
                 RadtelPhoneAPRSView()
             } else if source == .bbLink {
                 BBLinkAPRSView(model: direct)
             } else {
                 VStack(spacing: 8) {
                     HStack {
-                        Text("Radio on Mac")
+                        Text("APRS source on Mac")
                         Spacer()
-                        Picker("Radio on Mac", selection: Binding(get: { client.aprsRelaySource }, set: client.selectAPRSRelaySource)) {
-                            ForEach(RemoteAPRSRelaySource.allCases) { source in Text(source.label).tag(source) }
+                        Picker("APRS source on Mac", selection: Binding(get: { client.aprsRelaySource }, set: client.selectAPRSRelaySource)) {
+                            ForEach(RemoteAPRSRelaySource.allCases) { source in
+                                Text(source.label).tag(source).disabled(source == .aprsIS && client.connected && !client.aprsISViewSupported)
+                            }
                         }.pickerStyle(.menu).labelsHidden()
                     }.padding(.horizontal)
                     if client.connected, !client.aprsSourceChoiceSupported {
@@ -41,6 +52,10 @@ struct RemoteAPRSView: View {
                         ContentUnavailableView("Connect to your Mac", systemImage: "wifi", description: Text("Choose Settings → Connect to Mac at the top right to pair with Skywave and view the Mac’s APRS session."))
                     } else if !client.aprsSupported {
                         ContentUnavailableView("Update Skywave on the Mac", systemImage: "desktopcomputer", description: Text("This Mac version does not support the iPhone APRS view."))
+                    } else if client.aprsRelaySource == .aprsIS, !client.aprsISViewSupported {
+                        ContentUnavailableView("Update Skywave on the Mac", systemImage: "globe",
+                            description: Text("This Mac does not support APRS-IS viewing. Your saved Internet choice has not changed the Mac’s radio selection."))
+                        Button("View Mac radio") { client.selectAPRSRelaySource(.kenwood) }
                     } else {
                         RemoteAPRSContent(model: client.aprs, prepare: client.prepareBeacon, transmit: client.sendBeacon,
                             controlSupported: client.aprsControlSupported, setService: client.setAPRSService,
@@ -122,10 +137,22 @@ struct RemoteAPRSContent: View {
             if let state = model.state {
                 List {
                     Section {
-                        Label(state.receiver, systemImage: state.connected ? "antenna.radiowaves.left.and.right" : "cable.connector.slash")
+                        Label(state.receiver, systemImage: state.isInternet ? "globe" : state.connected ? "antenna.radiowaves.left.and.right" : "cable.connector.slash")
                             .font(.headline)
                         Text(state.status).font(.caption).foregroundStyle(.secondary)
-                        if let radtel = state.radtel {
+                        if state.isInternet {
+                            Label("Viewing the Mac’s APRS-IS feed", systemImage: "globe")
+                            Text("Receive only. Start, stop and configure this Internet feed on the Mac. Viewing it does not connect or transmit through a radio.")
+                                .font(.caption).foregroundStyle(.secondary)
+                            if let internet = state.internet {
+                                LabeledContent("Server", value: internet.server)
+                                LabeledContent("Subscription", value: internet.filter)
+                                Text(internet.loginStatus).font(.caption).foregroundStyle(.secondary)
+                                if let date = internet.lastLineAt { Text("Last server activity: \(date.formatted())").font(.caption) }
+                                if let date = internet.lastPacketAt { Text("Last APRS packet: \(date.formatted())").font(.caption) }
+                            }
+                            Text("Through Mac updates while this APRS screen is open.").font(.caption).foregroundStyle(.secondary)
+                        } else if let radtel = state.radtel {
                             Label("Using the Mac's Radtel connection", systemImage: "desktopcomputer")
                             Text("The connection runs on the Mac. Set KISS and its port on the handheld before starting.").font(.caption).foregroundStyle(.secondary)
                             if radtelControlSupported {
@@ -167,16 +194,16 @@ struct RemoteAPRSContent: View {
                         }
                         if state.radtel != nil || kenwoodMessagesSupported && state.kenwoodMessages != nil {
                             Button("Messages", systemImage: "bubble.left.and.bubble.right") { showMessages = true }
-                        } else if state.radtel == nil {
+                        } else if state.radtel == nil, !state.isInternet {
                             Text("Update Skywave on the Mac for conversations, Reply and reviewed message sending here.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         if let result = model.serviceResult { Text(result).font(.caption).foregroundStyle(.secondary) }
                         if !state.connected, !state.stations.isEmpty {
-                            Text("Saved session history. Reception is stopped.").font(.caption).foregroundStyle(.orange)
+                            Text(state.isInternet ? "Saved Internet history. The Mac feed is not currently connected." : "Saved session history. Reception is stopped.").font(.caption).foregroundStyle(.orange)
                         }
                         Picker("APRS view", selection: $panel) {
-                            ForEach(APRSPhonePanel.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                            ForEach(APRSPhonePanel.allCases.filter { !state.isInternet || $0 != .beacon }, id: \.self) { Text($0.rawValue).tag($0) }
                         }.pickerStyle(.segmented).labelsHidden()
                     }
                     if let health = state.connectionHealth {
@@ -185,8 +212,10 @@ struct RemoteAPRSContent: View {
                             Text("Reported by the Mac. The phone-to-Mac connection is separate.").font(.caption).foregroundStyle(.secondary)
                         }
                     }
-                    Section {
-                        DisclosureGroup("Packet setup summary · Mac radio") { APRSSetupSummaryView { state.packetSetupSummary } }
+                    if !state.isInternet {
+                        Section {
+                            DisclosureGroup("Packet setup summary · Mac radio") { APRSSetupSummaryView { state.packetSetupSummary } }
+                        }
                     }
                     if let connection = state.packetConnection {
                         Section("Packet connection") { RemoteAPRSPacketConnectionView(connection: connection) }
@@ -200,11 +229,18 @@ struct RemoteAPRSContent: View {
                     case .packets: packetSection(state)
                     case .beacon: beaconSection(state)
                     }
-                    if let result = model.result {
+                    if let result = model.result, !state.isInternet {
                         Section("Beacon result") { Text(result).font(.callout).textSelection(.enabled) }
                     }
                 }
             } else { ProgressView("Waiting for APRS status from the Mac…") }
+        }
+        .onChange(of: model.state?.isInternet) { _, internet in
+            if internet == true {
+                panel = .map; showMessages = false; showStart = false; showStop = false
+                radtelStart = nil; showRadtelStop = false
+                location.cancel(); model.cancelReview()
+            }
         }
         .sheet(item: Binding(get: { model.preview }, set: { if $0 == nil, model.preview != nil { model.cancelReview() } })) { preview in
             NavigationStack {
@@ -345,14 +381,14 @@ struct RemoteAPRSContent: View {
     @ViewBuilder private func packetSection(_ state: RemoteAPRSState) -> some View {
         Section {
             Toggle("Messages only", isOn: $messagesOnly)
-            Text("Received packets and messages from this Mac session.")
+            Text(state.isInternet ? "Packets and received messages from the Mac’s Internet subscription." : "Received packets and messages from this Mac session.")
                 .font(.caption).foregroundStyle(.secondary)
             Button("Contacts & Quick Messages…", systemImage: "person.crop.rectangle") { showMessageLibrary = true }
             HStack {
                 Button("Telemetry", systemImage: "gauge.with.dots.needle.50percent") { dataPanel = .telemetry }
                 Button("Bulletins", systemImage: "list.bullet.rectangle") { dataPanel = .bulletins }
             }.buttonStyle(.borderless)
-            Text("Station watchlist alerts for this connection run on the Mac. Direct B.B. Link has a separate phone watchlist in APRS Tools → Stations.")
+            Text(state.isInternet ? "This receive-only Internet feed does not generate radio watchlist alerts or automatic message acknowledgements." : "Station watchlist alerts for this connection run on the Mac. Direct B.B. Link has a separate phone watchlist in APRS Tools → Stations.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .sheet(isPresented: $showMessageLibrary) { APRSMessageLibraryView(library: .shared) }
@@ -381,7 +417,9 @@ struct RemoteAPRSContent: View {
     }
 
     @ViewBuilder private func beaconSection(_ state: RemoteAPRSState) -> some View {
-        if state.origin == "kenwoodBluetooth" {
+        if state.isInternet {
+            Section("APRS-IS · receive only") { Text("Select Kenwood or Radtel to review an RF beacon. The Internet feed has no transmit route.") }
+        } else if state.origin == "kenwoodBluetooth" {
             Section("Bluetooth · Through Mac") { Text("Review Bluetooth beacons on the Mac. Use Messages above for reviewed phone messages through its existing connection.") }
         } else {
         Section("Station configured on Mac") {

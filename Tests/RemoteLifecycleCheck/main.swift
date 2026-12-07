@@ -15,6 +15,7 @@ import Network
     var radtelControlSupported = false
     var radtelSupported = false
     var aprsSourceChoiceSupported = false
+    var aprsISViewSupported = false
     var songSupported = false
     var songHasOpenAIKey = false
     var dropSatelliteRequests = false
@@ -50,7 +51,7 @@ import Network
             if case .hello = message {
                 handshaken.insert(peer.id)
                 peer.send(.hello(version: SkywaveRemote.version, name: name, capabilities:
-                    [SkywaveRemote.signalControlsCapability, SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability] + (songSupported ? [SkywaveRemote.songIdentificationCapability] : []) + (radtelSupported ? [SkywaveRemote.radtelAPRSCapability, SkywaveRemote.aprsControlCapability] + (radtelControlSupported ? [SkywaveRemote.radtelAPRSControlCapability] : []) + (aprsSourceChoiceSupported ? [SkywaveRemote.aprsSourceChoiceCapability] : []) : []) + (kenwoodMessagesSupported ? [SkywaveRemote.kenwoodMessagesCapability] : []) + (satelliteLibrary == nil ? [] : [SkywaveRemote.satelliteCapability] + (satelliteLocationsSupported ? [SkywaveRemote.satelliteLocationsCapability] : []))))
+                    [SkywaveRemote.signalControlsCapability, SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability] + (songSupported ? [SkywaveRemote.songIdentificationCapability] : []) + (radtelSupported ? [SkywaveRemote.radtelAPRSCapability, SkywaveRemote.aprsControlCapability] + (radtelControlSupported ? [SkywaveRemote.radtelAPRSControlCapability] : []) + (aprsSourceChoiceSupported ? [SkywaveRemote.aprsSourceChoiceCapability] : []) : []) + (aprsISViewSupported ? [SkywaveRemote.aprsISViewCapability] : []) + (kenwoodMessagesSupported ? [SkywaveRemote.kenwoodMessagesCapability] : []) + (satelliteLibrary == nil ? [] : [SkywaveRemote.satelliteCapability] + (satelliteLocationsSupported ? [SkywaveRemote.satelliteLocationsCapability] : []))))
                 peer.send(.status(status))
             } else if case .watchSongIdentification(let request?) = message, songSupported {
                 peer.send(.songIdentification(.init(id: request.id, receiverID: request.receiverID,
@@ -312,6 +313,82 @@ import Network
         badHealth.connectionHealth?.packetCount = -1
         precondition(!badHealth.valid, "Malformed optional health counters are rejected")
         print("PASS: iPhone preserves same-connection reviews and cancels a review after packet-band/connection changes")
+    }
+
+    static func checkAPRSISViewing(_ client: RemoteClient, _ server: TestMac, _ mac: RemoteMac) async throws {
+        let previousSource = client.aprsRelaySource
+        let previousSourceChoice = server.aprsSourceChoiceSupported
+        let previousInternet = server.aprsISViewSupported
+        defer {
+            client.disconnect(); client.selectAPRSRelaySource(previousSource)
+            server.aprsSourceChoiceSupported = previousSourceChoice; server.aprsISViewSupported = previousInternet
+        }
+        func radioMutation(_ message: RemoteMessage) -> Bool {
+            switch message {
+            case .setAPRSService, .setRadtelAPRSService, .prepareBeacon, .sendBeacon,
+                 .prepareKenwoodMessage, .sendKenwoodMessage, .cancelKenwoodMessage,
+                 .prepareRadtelMessage, .sendRadtelMessage, .cancelRadtelMessage: true
+            default: false
+            }
+        }
+        client.disconnect(); server.aprsSourceChoiceSupported = true; server.aprsISViewSupported = true
+        server.messages = []
+        client.connect(to: mac, key: ""); client.setAPRSVisible(true)
+        try await wait("APRS-IS viewing capability") { client.connected && client.aprsISViewSupported }
+        client.selectAPRSRelaySource(.aprsIS)
+        try await wait("explicit Internet source selection") { server.messages.contains { if case .selectAPRSRelaySource(.aprsIS) = $0 { true } else { false } } }
+        let now = Date()
+        let packet = APRSPacket(tnc2: "N0NET>APRS,TCPIP*,qAC,SERVER:!3950.00N/10500.00W-Network fixture", time: now)!
+            .received(on: .init(kind: .aprsIS))
+        let internetState = RemoteAPRSState(revision: 3, receiver: "APRS-IS · noam.aprs2.net:14580", status: "Receiving filtered Internet packets", connected: true,
+            callsign: "N0TEST", path: "", beaconBlocker: "APRS-IS is receive only.", stations: [],
+            packets: [.init(id: packet.id, time: now, source: packet.source, line: packet.body, message: nil, receivedVia: packet.receivedVia)],
+            origin: "aprsIS", internet: .init(server: "noam.aprs2.net:14580", filter: "r/39.75/-105/50", loginStatus: "Receive-only login confirmed", lastLineAt: now, lastPacketAt: now))
+        precondition(internetState.valid)
+        for peer in server.peers.values { peer.send(.aprs(internetState)) }
+        try await wait("Mac-owned Internet snapshot") { client.aprs.state?.isInternet == true }
+        precondition(client.aprsRelaySource == .aprsIS && client.aprs.state?.internet?.server == "noam.aprs2.net:14580")
+        precondition(client.aprs.state?.packets.first?.receivedVia?.kind == .aprsIS)
+        server.messages = []
+        client.setAPRSService(running: true, allowTransmit: true)
+        client.setRadtelAPRSService(.init(id: UUID(), context: UUID(), running: false, endpointID: nil, confirmsKISS: false, allowBeacons: false, allowMessages: false))
+        client.prepareBeacon(.init(id: UUID(), latitude: 39.75, longitude: -105, symbol: "[", comment: "", positionDescription: "Fixture"))
+        client.sendBeacon(); client.prepareAPRSMessage(recipient: "N0PEER", text: "No transmit")
+        client.sendAPRSMessage(); client.cancelAPRSMessage(UUID())
+        client.prepareRadtelMessage(recipient: "N0PEER", text: "No transmit")
+        client.sendRadtelMessage(); client.cancelRadtelMessage(UUID())
+        try await Task.sleep(for: .milliseconds(80))
+        precondition(!server.messages.contains(where: radioMutation), "Internet viewing never emits a radio service/beacon/message command")
+        client.selectAPRSRelaySource(.kenwood)
+        for peer in server.peers.values { peer.send(.aprs(internetState)) }
+        try await Task.sleep(for: .milliseconds(80))
+        precondition(client.aprs.state == nil, "A queued Internet snapshot cannot restore a previous source")
+        client.selectAPRSRelaySource(.aprsIS); client.disconnect()
+        server.aprsISViewSupported = false; server.messages = []
+        client.connect(to: mac, key: ""); client.setAPRSVisible(true)
+        try await wait("older Mac without Internet capability") { client.connected && !client.aprsISViewSupported }
+        precondition(client.aprsRelaySource == .aprsIS && !server.messages.contains { if case .selectAPRSRelaySource(.aprsIS) = $0 { true } else { false } },
+            "A saved Internet choice remains unavailable without sending an unknown enum to an older Mac")
+        let radioState = RemoteAPRSState(revision: 1, receiver: "Kenwood", status: "Stopped", connected: false, callsign: "N0TEST", path: "", beaconBlocker: "Start on Mac", stations: [], packets: [], origin: "usb")
+        for peer in server.peers.values { peer.send(.aprs(radioState)) }
+        try await Task.sleep(for: .milliseconds(80))
+        precondition(client.aprs.state == nil, "An older Mac's radio snapshot is not mislabeled as the saved Internet source")
+        client.selectAPRSRelaySource(.kenwood)
+        try await wait("explicit return to supported radio") { server.messages.contains { if case .selectAPRSRelaySource(.kenwood) = $0 { true } else { false } } }
+        client.selectAPRSRelaySource(.aprsIS)
+        precondition(client.aprsRelaySource == .kenwood && client.problem?.contains("Update Skywave on the Mac") == true)
+        client.disconnect(); client.selectAPRSRelaySource(.aprsIS)
+        server.aprsSourceChoiceSupported = false; server.messages = []
+        client.connect(to: mac, key: ""); client.setAPRSVisible(true)
+        try await wait("legacy Mac without source choice") { client.connected && !client.aprsSourceChoiceSupported }
+        for peer in server.peers.values { peer.send(.aprs(radioState)) }
+        try await Task.sleep(for: .milliseconds(80))
+        precondition(client.aprsRelaySource == .aprsIS && client.aprs.state == nil)
+        client.selectAPRSRelaySource(.kenwood)
+        precondition(!server.messages.contains { if case .selectAPRSRelaySource = $0 { true } else { false } }, "Returning to a legacy radio view sends no new source-selection command")
+        for peer in server.peers.values { peer.send(.aprs(radioState)) }
+        try await wait("legacy radio view restored") { client.aprs.state?.origin == "usb" }
+        print("PASS: encrypted APRS-IS view negotiation, explicit source, readonly command suppression, queued-source rejection and safe saved choice on old Macs")
     }
 
     static func main() async throws {
@@ -672,7 +749,7 @@ import Network
         for peer in server.peers.values { peer.send(.aprs(stoppedRadtel)) }
         try await wait("stopped Radtel visible") { client.aprs.state?.origin == "radtel" }
         precondition(client.aprsRelaySource == .radtel && client.aprs.state?.connected == false)
-        precondition(RemoteAPRSRelaySource.allCases == [.kenwood, .radtel], "Both models stay listed independently of connection state")
+        precondition(RemoteAPRSRelaySource.allCases == [.kenwood, .radtel, .aprsIS], "Both models stay listed independently of connection state")
         client.prepareRadtelMessage(recipient: "N0PEER", text: "Stopped")
         precondition(!server.messages.contains { switch $0 { case .setAPRSService, .setRadtelAPRSService, .prepareBeacon, .sendBeacon, .prepareRadtelMessage, .sendRadtelMessage, .tune, .stop: true; default: false } }, "Model selection itself cannot start, tune or transmit")
         precondition(choicePreferences.string(forKey: "remoteAPRSRelaySource") == "radtel")
@@ -721,6 +798,7 @@ import Network
         precondition(!client.radtelAPRSSupported)
         print("PASS: per-phone Kenwood/Radtel choice, both stopped models, old-snapshot rejection, no implicit radio control, saved choice and legacy capability guards")
         print("PASS: encrypted Radtel capability negotiation, relay snapshot, reviewed message/beacon commands, duplicate guards, radio-change invalidation and leaving-view cleanup")
+        try await checkAPRSISViewing(client, server, mac!)
         server.kenwoodMessagesSupported = true
         client.connect(to: mac!, key: ""); client.setAPRSVisible(true)
         try await wait("Kenwood message capability") { client.connected && client.kenwoodMessagesSupported }

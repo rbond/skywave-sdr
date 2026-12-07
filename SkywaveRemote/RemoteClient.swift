@@ -45,6 +45,7 @@ final class RemoteClient: ObservableObject {
     @Published private(set) var kenwoodMessagesSupported = false
     @Published private(set) var radtelAPRSControlSupported = false
     @Published private(set) var aprsSourceChoiceSupported = false
+    @Published private(set) var aprsISViewSupported = false
     @Published private(set) var aprsRelaySource = RemoteAPRSRelaySource.kenwood
     private var preferredAPRSRelaySource = RemoteAPRSRelaySource.kenwood
     private let aprsPreferences: UserDefaults
@@ -196,7 +197,7 @@ final class RemoteClient: ObservableObject {
             peer.onReady = { [weak peer] in
                 let label = (UserDefaults.standard.string(forKey: "remotePhoneName") ?? UIDevice.current.name).trimmingCharacters(in: .whitespacesAndNewlines)
                 peer?.send(.hello(version: SkywaveRemote.version, name: label.isEmpty ? "iPhone" : String(label.prefix(80)),
-                    capabilities: [SkywaveRemote.songIdentificationCapability, SkywaveRemote.signalControlsCapability, SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.aprsControlCapability, SkywaveRemote.kenwoodMessagesCapability, SkywaveRemote.radtelAPRSCapability, SkywaveRemote.radtelAPRSControlCapability, SkywaveRemote.aprsSourceChoiceCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability, SkywaveRemote.satelliteCapability, SkywaveRemote.satelliteLocationsCapability]))
+                    capabilities: [SkywaveRemote.songIdentificationCapability, SkywaveRemote.signalControlsCapability, SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.aprsControlCapability, SkywaveRemote.kenwoodMessagesCapability, SkywaveRemote.radtelAPRSCapability, SkywaveRemote.radtelAPRSControlCapability, SkywaveRemote.aprsSourceChoiceCapability, SkywaveRemote.aprsISViewCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability, SkywaveRemote.satelliteCapability, SkywaveRemote.satelliteLocationsCapability]))
             }
             peer.setAudioReceiver { [playback] chunk in playback.receive(chunk) }
             peer.onMessage = { [weak self] message in self?.receive(message) }
@@ -239,7 +240,7 @@ final class RemoteClient: ObservableObject {
         spectrumSupported = false; spectrum.clear()
         beaconTimeout?.cancel(); beaconTimeout = nil
         aprsSupported = false; aprs.clear()
-        aprsSourceChoiceSupported = false; aprsRelaySource = preferredAPRSRelaySource
+        aprsSourceChoiceSupported = false; aprsISViewSupported = false; aprsRelaySource = preferredAPRSRelaySource
         kenwoodMessagesSupported = false
         radtelAPRSControlSupported = false
         radtelAPRSSupported = false; messageTimeout?.cancel(); messageTimeout = nil
@@ -512,8 +513,15 @@ final class RemoteClient: ObservableObject {
     }
 
     func selectAPRSRelaySource(_ source: RemoteAPRSRelaySource) {
-        guard !connected || aprsSourceChoiceSupported else {
-            problem = "Update Skywave on the Mac to choose Kenwood or Radtel from this phone. This Mac follows its own APRS source selection."
+        guard !connected || source != .aprsIS || aprsISViewSupported else {
+            problem = "Update Skywave on the Mac to view its APRS-IS feed."
+            return
+        }
+        // A saved Internet choice must not trap a new phone on an older Mac.
+        // Returning to Kenwood locally resumes that Mac's legacy radio selection.
+        let followsLegacyRadio = connected && !aprsSourceChoiceSupported && aprsRelaySource == .aprsIS && source == .kenwood
+        guard !connected || aprsSourceChoiceSupported || followsLegacyRadio else {
+            problem = "Update Skywave on the Mac to choose an APRS source from this phone. This Mac follows its own APRS radio selection."
             return
         }
         preferredAPRSRelaySource = source; aprsRelaySource = source
@@ -521,7 +529,7 @@ final class RemoteClient: ObservableObject {
         aprs.clear(); beaconTimeout?.cancel(); beaconTimeout = nil
         messageTimeout?.cancel(); messageTimeout = nil
         aprsServiceTimeout?.cancel(); aprsServiceTimeout = nil
-        if connected { connection?.send(.selectAPRSRelaySource(source)) }
+        if connected, aprsSourceChoiceSupported { connection?.send(.selectAPRSRelaySource(source)) }
     }
 
     func setAPRSVisible(_ value: Bool) {
@@ -547,6 +555,7 @@ final class RemoteClient: ObservableObject {
     }
 
     func setAPRSService(running: Bool, allowTransmit: Bool) {
+        guard aprsRelaySource != .aprsIS, aprs.state?.isInternet != true else { return }
         guard connected, foreground, aprsControlSupported, aprsVisible, aprs.state?.radtel == nil, aprs.state?.origin != "kenwoodBluetooth", !aprs.serviceBusy, !aprs.busy else { return }
         let id = UUID()
         aprs.beginService(id)
@@ -560,6 +569,7 @@ final class RemoteClient: ObservableObject {
     }
 
     func setRadtelAPRSService(_ request: RemoteRadtelServiceRequest) {
+        guard aprsRelaySource != .aprsIS, aprs.state?.isInternet != true else { return }
         guard connected, foreground, aprsVisible, radtelAPRSControlSupported, request.valid,
               aprs.state?.radtel != nil, !aprs.serviceBusy,
               (!request.running || (!aprs.busy && !aprs.messageBusy)) else { return }
@@ -573,6 +583,7 @@ final class RemoteClient: ObservableObject {
     }
 
     func prepareBeacon(_ draft: RemoteBeaconDraft) {
+        guard aprsRelaySource != .aprsIS, aprs.state?.isInternet != true else { return }
         guard connected, foreground, aprsSupported, aprsVisible, draft.valid, !aprs.busy, !aprs.messageBusy, !aprs.serviceBusy else { return }
         guard draft.radtelContext == aprs.state?.radtel?.context else { return }
         aprs.begin(draft.id)
@@ -581,12 +592,14 @@ final class RemoteClient: ObservableObject {
     }
 
     func sendBeacon() {
+        guard aprsRelaySource != .aprsIS, aprs.state?.isInternet != true else { return }
         guard connected, foreground, aprsVisible, let token = aprs.confirm() else { return }
         connection?.send(.sendBeacon(token: token))
         startBeaconTimeout()
     }
 
     func prepareAPRSMessage(recipient: String, text: String) {
+        guard aprsRelaySource != .aprsIS, aprs.state?.isInternet != true else { return }
         if aprs.state?.radtel != nil { prepareRadtelMessage(recipient: recipient, text: text); return }
         guard connected, foreground, aprsVisible, kenwoodMessagesSupported, !aprs.busy, !aprs.messageBusy, !aprs.serviceBusy,
               let state = aprs.state?.kenwoodMessages, state.messageBlocker == nil else { return }
@@ -595,16 +608,19 @@ final class RemoteClient: ObservableObject {
         aprs.beginMessage(draft.id); connection?.send(.prepareKenwoodMessage(draft)); startMessageTimeout()
     }
     func sendAPRSMessage() {
+        guard aprsRelaySource != .aprsIS, aprs.state?.isInternet != true else { return }
         if aprs.state?.radtel != nil { sendRadtelMessage(); return }
         guard connected, foreground, aprsVisible, kenwoodMessagesSupported, let token = aprs.confirmMessage() else { return }
         connection?.send(.sendKenwoodMessage(token: token)); startMessageTimeout()
     }
     func cancelAPRSMessage(_ id: UUID) {
+        guard aprsRelaySource != .aprsIS, aprs.state?.isInternet != true else { return }
         if aprs.state?.radtel != nil { cancelRadtelMessage(id); return }
         guard connected, foreground, aprsVisible, kenwoodMessagesSupported, let state = aprs.state?.kenwoodMessages else { return }
         connection?.send(.cancelKenwoodMessage(context: state.context, id: id))
     }
     func prepareRadtelMessage(recipient: String, text: String) {
+        guard aprsRelaySource != .aprsIS, aprs.state?.isInternet != true else { return }
         guard connected, foreground, aprsVisible, radtelAPRSSupported, !aprs.busy, !aprs.messageBusy, !aprs.serviceBusy,
               let state = aprs.state?.radtel, state.messageBlocker == nil else { return }
         let draft = RemoteRadtelMessageDraft(id: UUID(), context: state.context, recipient: recipient, text: text)
@@ -612,10 +628,12 @@ final class RemoteClient: ObservableObject {
         aprs.beginMessage(draft.id); connection?.send(.prepareRadtelMessage(draft)); startMessageTimeout()
     }
     func sendRadtelMessage() {
+        guard aprsRelaySource != .aprsIS, aprs.state?.isInternet != true else { return }
         guard connected, foreground, aprsVisible, radtelAPRSSupported, let token = aprs.confirmMessage() else { return }
         connection?.send(.sendRadtelMessage(token: token)); startMessageTimeout()
     }
     func cancelRadtelMessage(_ id: UUID) {
+        guard aprsRelaySource != .aprsIS, aprs.state?.isInternet != true else { return }
         guard connected, foreground, aprsVisible, radtelAPRSSupported, let state = aprs.state?.radtel else { return }
         connection?.send(.cancelRadtelMessage(context: state.context, id: id))
     }
@@ -666,6 +684,8 @@ final class RemoteClient: ObservableObject {
             spectrumSupported = capabilities?.contains(SkywaveRemote.spectrumCapability) == true
             aprsSupported = capabilities?.contains(SkywaveRemote.aprsCapability) == true
             aprsSourceChoiceSupported = capabilities?.contains(SkywaveRemote.aprsSourceChoiceCapability) == true
+            aprsISViewSupported = aprsSupported && aprsSourceChoiceSupported
+                && capabilities?.contains(SkywaveRemote.aprsISViewCapability) == true
             kenwoodMessagesSupported = capabilities?.contains(SkywaveRemote.kenwoodMessagesCapability) == true
             radtelAPRSControlSupported = capabilities?.contains(SkywaveRemote.radtelAPRSControlCapability) == true
             radtelAPRSSupported = capabilities?.contains(SkywaveRemote.radtelAPRSCapability) == true
@@ -679,7 +699,9 @@ final class RemoteClient: ObservableObject {
             songIdentificationSupported = capabilities?.contains(SkywaveRemote.songIdentificationCapability) == true
             if aprsSourceChoiceSupported {
                 aprsRelaySource = preferredAPRSRelaySource
-                connection?.send(.selectAPRSRelaySource(preferredAPRSRelaySource))
+                if preferredAPRSRelaySource != .aprsIS || aprsISViewSupported {
+                    connection?.send(.selectAPRSRelaySource(preferredAPRSRelaySource))
+                }
             }
             updateDisplaySubscriptions()
             connectionStatus = "Connected to \(selectedMac?.name ?? "Skywave")"
@@ -795,8 +817,9 @@ final class RemoteClient: ObservableObject {
             problem = reason
         case .aprs(let state):
             guard connected, foreground, aprsVisible, aprsSupported else { return }
-            guard state.valid, state.radtel == nil || radtelAPRSSupported else { connection?.close("Invalid APRS snapshot."); return }
-            let source: RemoteAPRSRelaySource = state.origin == "radtel" ? .radtel : .kenwood
+            guard state.valid, state.radtel == nil || radtelAPRSSupported, !state.isInternet || aprsISViewSupported else { connection?.close("Invalid APRS snapshot."); return }
+            guard aprsRelaySource != .aprsIS || aprsISViewSupported else { return }
+            let source: RemoteAPRSRelaySource = state.isInternet ? .aprsIS : state.origin == "radtel" ? .radtel : .kenwood
             if aprsSourceChoiceSupported, source != aprsRelaySource { return } // queued snapshot from the previous choice
             if !aprsSourceChoiceSupported { aprsRelaySource = source }
             aprs.accept(state)

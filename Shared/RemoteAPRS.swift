@@ -2,9 +2,9 @@ import Foundation
 
 /// Model choice is separate from whether its packet connection is running.
 enum RemoteAPRSRelaySource: String, Codable, CaseIterable, Identifiable, Sendable {
-    case kenwood, radtel
+    case kenwood, radtel, aprsIS
     var id: Self { self }
-    var label: String { self == .kenwood ? "Kenwood" : "Radtel" }
+    var label: String { switch self { case .kenwood: "Kenwood"; case .radtel: "Radtel"; case .aprsIS: "APRS-IS" } }
     static func resolve(_ requested: Self?, macRadtelSelected: Bool) -> Self {
         requested ?? (macRadtelSelected ? .radtel : .kenwood)
     }
@@ -138,6 +138,21 @@ struct RemoteAPRSPacket: Codable, Identifiable, Sendable {
     }
 }
 
+/// Read-only details of the Mac-owned Internet feed. No login credentials,
+/// network configuration commands or radio transmit permissions are relayed.
+struct RemoteAPRSISState: Codable, Sendable {
+    let server: String
+    let filter: String
+    let loginStatus: String
+    var lastLineAt: Date? = nil
+    var lastPacketAt: Date? = nil
+    var valid: Bool {
+        server.utf8.count <= 256 && filter.utf8.count <= 512 && loginStatus.utf8.count <= 512
+            && (lastLineAt?.timeIntervalSince1970.isFinite ?? true)
+            && (lastPacketAt?.timeIntervalSince1970.isFinite ?? true)
+    }
+}
+
 /// Bounded snapshots are sent only while the APRS tab is visible, at most twice a second.
 struct RemoteAPRSState: Codable, Sendable {
     let revision: Int
@@ -159,6 +174,8 @@ struct RemoteAPRSState: Codable, Sendable {
     var connectionHealth: APRSConnectionHealth? = nil
     var radtel: RemoteRadtelAPRSState? = nil
     var kenwoodMessages: RemoteAPRSMessageState? = nil
+    var internet: RemoteAPRSISState? = nil
+    var isInternet: Bool { origin == "aprsIS" }
     var valid: Bool {
         receiver.utf8.count <= 256 && status.utf8.count <= 512 && callsign.utf8.count <= 40 && path.utf8.count <= 160
             && (beaconBlocker?.utf8.count ?? 0) <= 512 && stations.count <= 80 && packets.count <= 60
@@ -167,11 +184,18 @@ struct RemoteAPRSState: Codable, Sendable {
             && (service?.valid ?? true)
             && RemoteKenwoodBandStatus.validRows(kenwoodBands)
             && (packetConnection?.valid ?? true)
-            && (origin == nil || origin == "usb" || origin == "kenwoodBluetooth" || origin == "radtel")
+            && (origin == nil || origin == "usb" || origin == "kenwoodBluetooth" || origin == "radtel" || origin == "aprsIS")
             && (packetsPerMinute.map { (0...6_000).contains($0) } ?? true)
             && (connectionHealth?.valid ?? true)
             && (kenwoodMessages?.valid ?? true) && (kenwoodMessages == nil || radtel == nil)
             && (radtel?.valid ?? true) && ((origin == "radtel") == (radtel != nil))
+            && (internet?.valid ?? true) && (isInternet == (internet != nil))
+            && (!isInternet || (service == nil && packetConnection == nil && kenwoodBands == nil
+                && connectionHealth == nil && radtel == nil && kenwoodMessages == nil && path.isEmpty && beaconBlocker != nil
+                && packets.allSatisfy { $0.receivedVia?.isRF != true }
+                && stations.allSatisfy { $0.receivedVia?.isRF != true && $0.positionReceivedVia?.isRF != true && $0.lastRFHeardAt == nil
+                    && ($0.trail?.allSatisfy { $0.receivedVia?.isRF != true } ?? true)
+                    && ($0.positionObservations?.allSatisfy { $0.receivedVia?.isRF != true } ?? true) }))
     }
 }
 
@@ -198,6 +222,10 @@ extension RemoteAPRSState {
     }
 
     var packetSetupSummary: APRSSetupSummary {
+        if isInternet {
+            return APRSSetupSummary(callsign: callsign, path: "", transport: "Through Mac → APRS-IS",
+                connected: connected, transmitAccess: "Receive only · no radio transmit route")
+        }
         if let radtel { return radtel.setup }
         var summary = APRSSetupSummary(callsign: callsign, path: path,
             transport: origin == "kenwoodBluetooth" ? "Through Mac → Kenwood Bluetooth" : "Through Mac → USB radio",
@@ -247,7 +275,7 @@ extension RemoteAPRSState {
         return Self(revision: revision, receiver: receiver, status: status, connected: connected,
             callsign: callsign, path: path, beaconBlocker: beaconBlocker, stations: leanStations, packets: leanPackets,
             service: service, kenwoodBands: kenwoodBands, packetConnection: packetConnection,
-            origin: origin, packetsPerMinute: packetsPerMinute, connectionHealth: connectionHealth, radtel: leanRadtel, kenwoodMessages: leanKenwoodMessages)
+            origin: origin, packetsPerMinute: packetsPerMinute, connectionHealth: connectionHealth, radtel: leanRadtel, kenwoodMessages: leanKenwoodMessages, internet: internet)
     }
 }
 

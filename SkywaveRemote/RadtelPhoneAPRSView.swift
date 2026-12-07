@@ -3,9 +3,9 @@ import MapKit
 import SwiftUI
 
 enum PhoneAPRSSource: String, CaseIterable, Identifiable {
-    case mac, bbLink, radtel
+    case mac, bbLink, radtel, aprsIS
     var id: Self { self }
-    var label: String { switch self { case .mac: "Through Mac"; case .bbLink: "B.B. Link"; case .radtel: "Radtel" } }
+    var label: String { switch self { case .mac: "Through Mac"; case .bbLink: "B.B. Link"; case .radtel: "Radtel"; case .aprsIS: "APRS-IS" } }
 }
 
 @MainActor struct RadtelPhoneRadioSetupView: View {

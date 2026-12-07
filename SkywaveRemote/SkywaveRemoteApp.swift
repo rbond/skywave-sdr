@@ -29,7 +29,10 @@ import UserNotifications
               response.notification.request.content.categoryIdentifier == SatellitePassReminder.category else { return }
         await SatellitePassAlerts.shared.openNotification(savedPassID: response.notification.request.content.userInfo["savedPassID"] as? String)
     }
-    func applicationWillTerminate(_ application: UIApplication) { RadtelAPRSManager.shared.stopAll() }
+    func applicationWillTerminate(_ application: UIApplication) {
+        PhoneAPRSISService.shared.setForeground(false)
+        RadtelAPRSManager.shared.stopAll()
+    }
 }
 
 @main
@@ -45,6 +48,7 @@ struct SkywaveRemoteApp: App {
                 .onChange(of: scenePhase) { _, phase in
                     if phase != .active { FerriteRadioHub.shared.cancelTuningReviews() }
                     if phase == .active {
+                        PhoneAPRSISService.shared.setForeground(true)
                         RadtelAPRSManager.shared.setForeground(true)
                         BBLinkAPRSSession.shared.setForeground(true)
                         aprsActivity.refresh()
@@ -52,6 +56,7 @@ struct SkywaveRemoteApp: App {
                         SatelliteWidgetPublisher.shared.refresh()
                     }
                     if phase == .background {
+                        PhoneAPRSISService.shared.setForeground(false)
                         RadtelAPRSManager.shared.setForeground(false)
                         FerriteRadioHub.shared.stopAll()
                         client.suspend()

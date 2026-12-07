@@ -124,7 +124,10 @@ extension APRSStationHistory {
     var validArchive: Bool {
         func valid(_ packet: APRSPacket) -> Bool {
             packet.time.timeIntervalSince1970.isFinite && packet.source.utf8.count <= 40
-                && packet.destination.utf8.count <= 40 && packet.path.count <= 8
+                && packet.destination.utf8.count <= 40
+                // APRS-IS q/trace entries are Internet routing metadata, beyond
+                // the RF digipeater limit. Only the actual input widens this bound.
+                && packet.path.count <= (packet.receivedVia?.kind == .aprsIS ? 16 : 8)
                 && packet.path.allSatisfy { $0.utf8.count <= 40 } && packet.body.utf8.count <= 512
                 && (packet.position?.valid ?? true) && (packet.object?.utf8.count ?? 0) <= 80
         }
@@ -162,7 +165,7 @@ extension APRSStationHistory {
 }
 
 enum APRSMessageOrigin: String, Sendable {
-    case bluetooth, usb, sdr, radtel
+    case bluetooth, usb, sdr, radtel, aprsIS
 }
 
 enum APRSMessageNotifications {

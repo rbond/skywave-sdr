@@ -13,6 +13,7 @@ import SwiftUI
                 Spacer()
                 Button("Kenwood APRS") { openWindow(id: "kenwood-aprs") }
                 Button("Local APRS") { openWindow(id: "aprs-map") }
+                Button("APRS-IS") { openWindow(id: "aprs-is-map") }
                 Button("Receiver Setup") { openWindow(id: "receiver-setup") }
             }
             HStack {
@@ -44,6 +45,8 @@ import SwiftUI
     @ObservedObject var receiver: RadtelAPRS
     @ObservedObject private var tools: APRSLocalToolsStore
     @ObservedObject private var hub: FerriteRadioHub
+    @StateObject private var internetOverlay: MacAPRSISMapOverlay
+    @AppStorage("radtelAPRSShowInternetOverlay") private var showAPRSIS = false
     @State private var endpointID = ""
     @State private var confirmsKISS = false
     @State private var allowTransmit = false
@@ -61,9 +64,14 @@ import SwiftUI
     @Environment(\.openWindow) private var openWindow
     init(session: RadioSession, receiver: RadtelAPRS) {
         self.session = session; self.receiver = receiver; tools = receiver.tools; hub = receiver.hub
+        _internetOverlay = StateObject(wrappedValue: MacAPRSISMapOverlay(service: session.aprsIS))
     }
     private var mapped: [APRSStationHistory.Station] {
-        mapFilter.mappedStations(from: Array(tools.history.stations.values), at: mapDate)
+        APRSMapOverlay.mappedStations(radio: tools.history, internet: showAPRSIS ? internetOverlay.history : nil,
+            filter: mapFilter, at: mapDate)
+    }
+    private var mapInspectionPackets: [APRSPacket] {
+        (tools.history.recent + (showAPRSIS ? internetOverlay.history.recent : [])).sorted { $0.time > $1.time }
     }
     private var selectedBluetooth: Bool { receiver.packetEndpoints.first { $0.id == endpointID }?.kind == .bluetoothLE }
     private var selectedTransport: String { selectedBluetooth ? "Bluetooth" : "USB" }
@@ -114,6 +122,7 @@ import SwiftUI
                         MacDiagnosticsContext.shared.selectTarget(receiver.endpointID.map { "ferrite:\($0)" })
                         openWindow(id: "radio-diagnostics")
                     })
+                MacAPRSISOverlayControls(isOn: $showAPRSIS, overlay: internetOverlay)
                 APRSMapFilterControls(filter: $mapFilter)
                 HSplitView {
                     Map(position: $camera, selection: $mapSelection) {
@@ -124,8 +133,7 @@ import SwiftUI
                             }
                             if let position = station.position {
                                 Annotation(station.packet.station, coordinate: coordinate(position)) {
-                                    APRSStationMapIcon(isWeather: station.weather != nil,
-                                        isSelected: mapSelection == station.id)
+                                    MacAPRSOverlayMapIcon(station: station, isSelected: mapSelection == station.id)
                                         .opacity(mapFilter.isOld(station, at: mapDate) ? 0.35 : 1)
                                 }
                                 .tag(station.id)
@@ -148,9 +156,14 @@ import SwiftUI
                         } else {
                             if let selected = mapSelection, let station = mapped.first(where: { $0.id == selected }) {
                                 MacAPRSStationSelectionView(station: station, isFavorite: tools.favorites.contains(station.id),
-                                    inspect: { reception = .init(packet: station.packet, recent: tools.history.recent) },
+                                    showsMessage: tools.history.stations[station.id] != nil,
+                                    showsFavorite: tools.history.stations[station.id] != nil,
+                                    inspect: { reception = .init(packet: station.packet, recent: mapInspectionPackets) },
                                     toggleFavorite: { tools.toggleFavorite(station.id) },
-                                    message: { messageRecipient = station.packet.source; panel = .messages })
+                                    message: {
+                                        guard tools.history.stations[station.id] != nil else { return }
+                                        messageRecipient = station.packet.source; panel = .messages
+                                    })
                             }
                             Text("Recent Packets").font(.headline)
                             List(APRSPacketGroup.grouped(tools.history.recent)) { group in
@@ -174,13 +187,17 @@ import SwiftUI
                     }.frame(minWidth: 280, idealWidth: 320)
                 }.frame(height: 390)
                 HStack {
-                    Text("\(mapped.count) mapped · \(tools.isReceiving ? "Current session + saved history" : "Saved history · reception stopped")")
+                    Text("\(min(mapped.count, 350)) of \(mapped.count) positions shown · \(tools.isReceiving ? "Radio receiving + saved history" : "Saved radio history")\(showAPRSIS ? " · APRS-IS overlay" : "")")
                     Spacer()
                     Button("Fit Stations") { camera = .automatic }.disabled(mapped.isEmpty)
                 }.font(.caption).foregroundStyle(.secondary)
             }
         }
-        .onAppear { endpointID = receiver.endpointID ?? receiver.radio?.preferredEndpointID ?? receiver.packetEndpoints.first?.id ?? "" }
+        .onAppear {
+            endpointID = receiver.endpointID ?? receiver.radio?.preferredEndpointID ?? receiver.packetEndpoints.first?.id ?? ""
+            internetOverlay.setEnabled(showAPRSIS)
+        }
+        .onChange(of: showAPRSIS) { _, enabled in internetOverlay.setEnabled(enabled) }
         .task {
             while !Task.isCancelled {
                 mapDate = .now
@@ -190,12 +207,15 @@ import SwiftUI
         .onChange(of: endpointID) { _, _ in confirmsKISS = false; allowTransmit = false }
         .onChange(of: receiver.endpointID) { _, value in if receiver.active, let value { endpointID = value } }
         .onChange(of: receiver.active) { _, active in if !active { confirmsKISS = false; allowTransmit = false } }
-        .onDisappear { receiver.setBeaconAccess(false); receiver.cancelBeaconOperation(); receiver.setMessageAccess(false) }
+        .onDisappear {
+            internetOverlay.setEnabled(false)
+            receiver.setBeaconAccess(false); receiver.cancelBeaconOperation(); receiver.setMessageAccess(false)
+        }
         .onChange(of: mapSelection) { _, station in
-            guard let station, tools.history.stations[station] != nil else { return }
+            guard let station, mapped.contains(where: { $0.id == station }) else { return }
             panel = .packets
         }
-        .onChange(of: tools.history.stations[mapSelection ?? ""] == nil) { _, missing in
+        .onChange(of: !mapped.contains(where: { $0.id == mapSelection })) { _, missing in
             if missing { mapSelection = nil }
         }
         .sheet(isPresented: $showTools) {

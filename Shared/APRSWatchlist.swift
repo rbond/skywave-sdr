@@ -14,6 +14,7 @@ struct APRSWatchAlert: Identifiable, Equatable, Sendable {
         case .usb: "USB APRS"
         case .sdr: "SDR APRS"
         case .radtel: "Radtel APRS"
+        case .aprsIS: "APRS-IS"
         }
     }
     var summary: String { "\(returning ? "Heard again after quiet" : "First heard since alerts started") · \(sourceLabel)" }

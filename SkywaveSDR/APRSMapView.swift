@@ -30,6 +30,8 @@ private struct LocalAPRSMapView: View {
     @ObservedObject private var beacon: APRSBeaconTransmitter
     @ObservedObject private var usbTools: APRSLocalToolsStore
     @ObservedObject private var sdrTools: APRSLocalToolsStore
+    @StateObject private var internetOverlay: MacAPRSISMapOverlay
+    @AppStorage("aprsKenwoodShowInternetOverlay") private var showAPRSIS = false
     @State private var showLocalTools = false
     @State private var localToolsPanel = APRSDirectTool.history
     @State private var localToolsSource = APRSInputSource.sdr
@@ -60,6 +62,10 @@ private struct LocalAPRSMapView: View {
     }
     private var stations: [String: APRSStationHistory.Station] { displayHistory.stations }
     private var recent: [APRSPacket] { displayHistory.recent }
+    private var overlayVisible: Bool { window == .kenwood && showAPRSIS && !sample }
+    private var mapInspectionPackets: [APRSPacket] {
+        (recent + (overlayVisible ? internetOverlay.history.recent : [])).sorted { $0.time > $1.time }
+    }
     @State private var selection: String?
     @State private var camera: MapCameraPosition = .automatic
     @State private var sample = false
@@ -79,6 +85,7 @@ private struct LocalAPRSMapView: View {
         _beacon = ObservedObject(wrappedValue: session.kenwoodRemoteAPRS.beacon)
         _usbTools = ObservedObject(wrappedValue: session.kenwoodRemoteAPRS.tools)
         _sdrTools = ObservedObject(wrappedValue: session.sdrAPRSTools)
+        _internetOverlay = StateObject(wrappedValue: MacAPRSISMapOverlay(service: session.aprsIS))
     }
 
     private var selectedPanel: APRSActivityPanel { inputSource.supportedPanel(panel) }
@@ -153,7 +160,8 @@ private struct LocalAPRSMapView: View {
                                             requestedID: receiverChoice.requestedID, antenna: antenna)
     }
     private var mapped: [APRSStationHistory.Station] {
-        mapFilter.mappedStations(from: Array(stations.values), at: mapDate)
+        APRSMapOverlay.mappedStations(radio: displayHistory, internet: overlayVisible ? internetOverlay.history : nil,
+            filter: mapFilter, at: mapDate)
     }
 
     var body: some View {
@@ -165,6 +173,7 @@ private struct LocalAPRSMapView: View {
         }
         .frame(minWidth: 800, minHeight: 680)
         .onAppear {
+            internetOverlay.setEnabled(overlayVisible)
             if !window.accepts(inputSource) { inputSource = window.initialInput() }
             if window == .kenwood, bluetooth.active { inputSource = .kenwoodBluetooth }
             if serialInput.isRunning { sample = false }
@@ -242,16 +251,19 @@ private struct LocalAPRSMapView: View {
             if !otherWindowOwnsSerial { session.kenwoodRemoteAPRS.setPaused(busy || showKenwoodSetup) }
         }
         .onChange(of: selection) { _, station in
-            if let station, stations[station] != nil { panel = .packets }
+            if let station, mapped.contains(where: { $0.id == station }) { panel = .packets }
             if let station, let location = mapped.first(where: { $0.id == station })?.position {
                 camera = .region(MKCoordinateRegion(center: coordinate(location),
                                                      latitudinalMeters: 18_000, longitudinalMeters: 18_000))
             }
         }
-        .onChange(of: stations[selection ?? ""] == nil) { _, missing in
+        .onChange(of: !mapped.contains(where: { $0.id == selection })) { _, missing in
             if missing { selection = nil }
         }
+        .onChange(of: showAPRSIS) { _, _ in internetOverlay.setEnabled(overlayVisible) }
+        .onChange(of: sample) { _, _ in internetOverlay.setEnabled(overlayVisible) }
         .onDisappear {
+            internetOverlay.setEnabled(false)
             if window == .kenwood { bluetoothLink.navigation.stop("APRS window closed; movement session stopped.") }
             kenwoodSetup.cancel(); kenwoodGPS.cancel()
             if run != nil { session.stopAPRSListening(); run = nil }
@@ -302,6 +314,7 @@ private struct LocalAPRSMapView: View {
                 Spacer()
                 Button(window == .kenwood ? "Local APRS" : "Kenwood APRS") { openWindow(id: window == .kenwood ? "aprs-map" : "kenwood-aprs") }
                 Button("Radtel APRS") { openWindow(id: "radtel-aprs") }
+                Button("APRS-IS") { openWindow(id: "aprs-is-map") }
                 Button("Load Sample Packets", action: loadSamples).disabled(listening || setupBusy)
                 Button(listening ? (window == .kenwood ? "Stop Kenwood" : "Stop Listening") : inputSource == .kenwoodBluetooth ? "Refresh Paired Kenwoods" : "Start Listening",
                        systemImage: listening ? "stop.fill" : "dot.radiowaves.left.and.right") {
@@ -370,6 +383,9 @@ private struct LocalAPRSMapView: View {
                 KenwoodControlRecoveryView()
             }
             mapActions
+            if window == .kenwood {
+                MacAPRSISOverlayControls(isOn: $showAPRSIS, overlay: internetOverlay, sample: sample)
+            }
             APRSMapFilterControls(filter: $mapFilter)
             if sample { Text("Tools show saved reception; samples are preview-only.").font(.caption).foregroundStyle(.secondary) }
             HSplitView {
@@ -450,7 +466,7 @@ private struct LocalAPRSMapView: View {
             }
             .frame(height: mapHeight)
             HStack {
-                Text("\(stations.count) stations · \(mapped.count) mapped").monospacedDigit()
+                Text("\(stations.count) radio stations · \(min(mapped.count, 350)) of \(mapped.count) positions shown\(overlayVisible ? " · APRS-IS overlay" : "")").monospacedDigit()
                 Spacer()
                 Button("Fit Stations") { camera = .automatic }.disabled(mapped.isEmpty)
             }
@@ -720,8 +736,7 @@ private struct LocalAPRSMapView: View {
                 }
                 if let location = station.position {
                     Annotation(station.packet.station, coordinate: coordinate(location)) {
-                        APRSStationMapIcon(isWeather: station.weather != nil,
-                            isSelected: selection == station.packet.station)
+                        MacAPRSOverlayMapIcon(station: station, isSelected: selection == station.packet.station)
                             .opacity(mapFilter.isOld(station, at: mapDate) ? 0.35 : 1)
                     }
                     .tag(station.packet.station)
@@ -733,7 +748,7 @@ private struct LocalAPRSMapView: View {
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(alignment: .topLeading) {
             if mapped.isEmpty {
-                Text(stations.isEmpty ? "Received coordinates appear on the map." : "No positions match the map filters.").font(.caption).padding(8)
+                Text(stations.isEmpty && !overlayVisible ? "Received coordinates appear on the map." : "No positions match the map filters.").font(.caption).padding(8)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6)).padding(8)
                     .allowsHitTesting(false)
             }
@@ -744,13 +759,15 @@ private struct LocalAPRSMapView: View {
         MacAPRSStationSelectionView(station: station,
             isFavorite: inputSource == .kenwoodBluetooth ? bluetoothLink.favorites.contains(station.id) : localTools.favorites.contains(station.id),
             actionsEnabled: !sample,
-            showsMessage: inputSource != .sdr,
+            showsMessage: inputSource != .sdr && stations[station.id] != nil,
+            showsFavorite: stations[station.id] != nil,
             inspect: {
-                reception = .init(packet: station.packet, recent: recent, isSample: sample)
+                reception = .init(packet: station.packet, recent: mapInspectionPackets, isSample: sample)
             }, toggleFavorite: {
                 if inputSource == .kenwoodBluetooth { bluetoothLink.toggleFavorite(station.id) }
                 else { localTools.toggleFavorite(station.id) }
             }, message: {
+                guard stations[station.id] != nil else { return }
                 if inputSource == .kenwoodBluetooth { bluetoothRecipient = station.packet.source }
                 else { messageRecipient = station.packet.source }
                 panel = .messages

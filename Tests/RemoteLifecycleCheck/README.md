@@ -40,6 +40,8 @@ The final Radtel scenarios negotiate `radtel-aprs-relay-v1` over production TLS,
 
 `aprs-source-choice-v1` scenarios exercise the real phone client selecting stopped Kenwood and Radtel, dropping an in-flight snapshot from the previous choice, persisting/reapplying its source after reconnect, and withholding new commands from older servers. Source selection must emit no tune, Stop, Start-service or RF command. Test preferences are isolated from the user's saved choice.
 
+`aprs-is-view-v1` is negotiated separately before sending the new Internet source or accepting an APRS-IS origin. The client receives the Mac-owned, receive-only feed summary and packet provenance; all radio service, beacon and message command methods remain silent while Internet is selected. A saved Internet choice on an older Mac stays unavailable without sending an unknown enum or relabeling that Mac's radio snapshot. The user can explicitly return to the legacy radio view, including on a Mac without source-choice support. Queued snapshots from the previous source stay rejected. No direct phone Internet connection or Mac feed Start/Stop command is added.
+
 
 Radtel service-control scenarios negotiate `radtel-aprs-control-v1`, relay bounded endpoint/readiness metadata, withhold unconfirmed Start, send confirmed receive-only Start and Stop, match asynchronous service results, and withhold new commands when an old Mac lacks that capability. The Mac's actual endpoint ownership/no-write behavior is checked by RadtelAPRSCheck.
 

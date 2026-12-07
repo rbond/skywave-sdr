@@ -26,6 +26,7 @@ struct MacAPRSStationSelectionView: View {
     let isFavorite: Bool
     var actionsEnabled = true
     var showsMessage = true
+    var showsFavorite = true
     let inspect: () -> Void
     let toggleFavorite: () -> Void
     let message: () -> Void
@@ -53,21 +54,23 @@ struct MacAPRSStationSelectionView: View {
     }
 
     private var actionStrip: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 3) {
             action("Inspect Reception", systemImage: "arrow.triangle.branch", perform: inspect)
                 .help("Inspect this packet's reception path and input")
-            Divider()
-            action(isFavorite ? "Unfavorite" : "Favorite", systemImage: isFavorite ? "star.fill" : "star", perform: toggleFavorite)
-                .disabled(!actionsEnabled)
+            if showsFavorite {
+                Divider().frame(height: 12)
+                action(isFavorite ? "Unfavorite" : "Favorite", systemImage: isFavorite ? "star.fill" : "star", perform: toggleFavorite)
+                    .disabled(!actionsEnabled)
+            }
             if showsMessage {
-                Divider()
+                Divider().frame(height: 12)
                 action("Message", systemImage: "bubble", perform: message)
                     .disabled(!actionsEnabled || (try? APRSOutboundPacket.messageRecipient(station.packet.source)) == nil)
                     .help("Open a message to this station")
             }
         }
         .buttonStyle(MacAPRSStationActionStyle())
-        .fixedSize(horizontal: false, vertical: true)
+        .fixedSize(horizontal: true, vertical: true)
         .background(.quaternary.opacity(0.35))
         .clipShape(RoundedRectangle(cornerRadius: 6))
         .overlay {
@@ -81,13 +84,14 @@ struct MacAPRSStationSelectionView: View {
 
     private func action(_ title: String, systemImage: String, perform: @escaping () -> Void) -> some View {
         Button(action: perform) {
-            VStack(spacing: 4) {
+            HStack(spacing: 3) {
                 Image(systemName: systemImage).accessibilityHidden(true)
-                Text(title).lineLimit(2).multilineTextAlignment(.center)
+                Text(title).lineLimit(1).fixedSize()
             }
             .font(.caption)
-            .padding(4)
-            .frame(maxWidth: .infinity, minHeight: 48, maxHeight: .infinity)
+            .padding(.horizontal, 3)
+            .padding(.vertical, 1)
+            .frame(minHeight: 16)
             .contentShape(Rectangle())
         }
     }

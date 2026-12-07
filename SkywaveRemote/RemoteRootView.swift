@@ -88,7 +88,12 @@ struct RemoteRootView: View {
     private func dismissReferenceGuides() { showingRadioSetup = false; showingWidgetHelp = false }
     private func routeAPRS() {
         UserDefaults.standard.set(true, forKey: "remoteAPRSDirect")
-        UserDefaults.standard.set(aprsRoute.origin == .radtel ? PhoneAPRSSource.radtel.rawValue : PhoneAPRSSource.bbLink.rawValue, forKey: "remoteAPRSSource")
+        let source: PhoneAPRSSource = switch aprsRoute.origin {
+        case .aprsIS: .aprsIS
+        case .radtel: .radtel
+        default: .bbLink
+        }
+        UserDefaults.standard.set(source.rawValue, forKey: "remoteAPRSSource")
         if aprsRoute.origin == .radtel, let id = aprsRoute.radioID { UserDefaults.standard.set(id.uuidString, forKey: "radtelAPRSRadioID") }
     }
     private func screen<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
@@ -106,7 +111,7 @@ struct RemoteRootView: View {
                             .accessibilityHint("Opens Radio Setup, Home Screen Widget help and reference guides.")
                     }
                     ToolbarItemGroup(placement: .topBarTrailing) {
-                        Label(client.connected ? "Connected" : client.connecting ? "Connecting" : "Disconnected",
+                        Label(client.connected ? "Mac connected" : client.connecting ? "Mac connecting" : "Mac offline",
                               systemImage: client.connected ? "wifi" : "wifi.slash")
                             .font(.caption).foregroundStyle(client.connected ? .cyan : .secondary)
                             .labelStyle(.titleAndIcon)
@@ -181,7 +186,7 @@ struct RemoteRootView: View {
                 }
             }
             Section {
-                Text("Satellite planning, saved passes and direct APRS work without a Mac. Choose B.B. Link for Kenwood or Radtel for direct Bluetooth in the APRS tab. Connect to the Mac for satellite downloads, receiver controls and live audio. Direct APRS can receive while locked or using another app; Radtel transmit access resets when leaving the foreground.")
+                Text("Satellite planning, saved passes and direct APRS work without a Mac. In APRS, choose B.B. Link for Kenwood, Radtel for Bluetooth, or APRS-IS for a receive-only Internet feed. Connect to the Mac for satellite downloads, receiver controls and live audio. Direct Bluetooth APRS can receive while locked or using another app; Radtel transmit access resets when leaving the foreground. Direct APRS-IS stops when Skywave enters the background.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }

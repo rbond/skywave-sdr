@@ -1,0 +1,10 @@
+#!/bin/zsh
+set -euo pipefail
+cd "${0:A:h}/../.."
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+mkdir -p .build/aprs-is-check .build/module-cache
+xcrun swiftc -swift-version 6 -parse-as-library -module-cache-path .build/module-cache \
+ Shared/APRSPacket.swift Shared/APRSReception.swift Shared/APRSISConfiguration.swift \
+ Shared/APRSISLineFramer.swift Shared/APRSISTransport.swift Shared/APRSISSession.swift \
+ Tests/APRSISCheck/main.swift -o .build/aprs-is-check/check
+.build/aprs-is-check/check

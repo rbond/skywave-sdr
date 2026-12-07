@@ -125,6 +125,32 @@ import Foundation
         check(leanFrame.count <= SkywaveRemote.maximumFrameSize + 4 && lean.stations.map(\.id) == base.stations.map(\.id)
               && lean.packets.map(\.id) == base.packets.map(\.id) && lean.connected && lean.origin == "usb", "All original history, control context and connection state are preserved")
         check(normal.boundingReceptionMetadata().stations[0].reception == header, "Ordinary snapshots retain the inspector header")
+        let feedMetadata = RemoteAPRSISState(server: "noam.aprs2.net:14580", filter: "r/39.75/-105/50",
+            loginStatus: "Receive-only login confirmed", lastLineAt: now, lastPacketAt: now)
+        var feed = RemoteAPRSState(revision: 1, receiver: "APRS-IS", status: "Connected", connected: true,
+            callsign: "N0CALL", path: "", beaconBlocker: "APRS-IS is receive only", stations: [], packets: [],
+            origin: "aprsIS", internet: feedMetadata)
+        check(feed.valid && feed.isInternet, "An explicit Internet source carries a read-only feed summary")
+        let feedRoundTrip = try JSONDecoder().decode(RemoteAPRSState.self, from: JSONEncoder().encode(feed))
+        check(feedRoundTrip.internet?.server == feedMetadata.server && feedRoundTrip.service == nil,
+            "The Internet session summary survives Codable without a radio-control service")
+        feed.service = .init(running: true, canStart: false, canStop: true, portName: "Injected radio", startBlocker: nil, transmitEnabled: false)
+        check(!feed.valid, "An Internet snapshot cannot expose radio service controls")
+        feed.service = nil; feed.kenwoodMessages = .init(context: UUID(), messageBlocker: nil, messages: [], guidance: "Injected sender")
+        check(!feed.valid, "An Internet snapshot cannot expose a radio message sender")
+        feed.kenwoodMessages = nil; feed.internet = nil
+        check(!feed.valid, "An Internet origin cannot masquerade as a legacy USB snapshot without its feed summary")
+        feed.internet = feedMetadata
+        feed = RemoteAPRSState(revision: 1, receiver: "APRS-IS", status: "Connected", connected: true,
+            callsign: "N0CALL", path: "", beaconBlocker: "Receive only", stations: [],
+            packets: [RemoteAPRSPacket(id: UUID(), time: now, source: "N0TEST", line: ">Fixture", message: nil, receivedVia: input)],
+            origin: "aprsIS", internet: feedMetadata)
+        check(!feed.valid, "Internet-only snapshots cannot claim RF packet reception")
+        let unknownInputPacket = RemoteAPRSPacket(id: UUID(), time: now, source: "N0TEST", line: ">Fixture", message: nil)
+        let leanFeed = RemoteAPRSState(revision: 1, receiver: "APRS-IS", status: "Connected", connected: true,
+            callsign: "N0CALL", path: "", beaconBlocker: "Receive only", stations: [], packets: [unknownInputPacket],
+            origin: "aprsIS", internet: feedMetadata)
+        check(leanFeed.valid, "Budget-shed Internet reception metadata stays unknown rather than becoming RF")
         let route = APRSTransmitRoute(via: input, callsign: "N0CALL", path: "WIDE1-1")
         var sent = APRSMessageRecord(id: UUID(), time: now, lastHeard: now, source: "N0CALL", addressee: "N0TEST",
             text: "Wire provenance check", identifier: "123", kind: .text, direction: .sent, delivery: .acknowledged,

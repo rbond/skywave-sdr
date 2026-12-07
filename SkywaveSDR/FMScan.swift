@@ -165,7 +165,8 @@ final class RadioSession: ObservableObject {
          sdrplayRecovery: SDRplayRecoveryPolicy = SDRplayRecoveryPolicy(),
          independentRadioFactory: (@MainActor (Bool) -> any ScanRadio)? = nil,
          kenwoodBluetoothAPRS: MacKenwoodBluetoothAPRS? = nil,
-         kenwoodRemoteAPRS: KenwoodRemoteAPRS? = nil, registry: RadioRegistry? = nil) {
+         kenwoodRemoteAPRS: KenwoodRemoteAPRS? = nil, registry: RadioRegistry? = nil,
+         aprsIS: MacAPRSISService? = nil) {
         self.registry = registry ?? RadioRegistry.using(preferences)
         self.radio = radio
         self.independentRadioFactory = independentRadioFactory ?? (radio as? ReceiverRadio).map { source in
@@ -173,6 +174,7 @@ final class RadioSession: ObservableObject {
         }
         self.backgroundRadio = backgroundRadio ?? (radio as? ReceiverRadio)?.independentReceiver()
         self.preferences = preferences
+        self.aprsIS = aprsIS ?? MacAPRSISService(preferences: preferences)
         let watchlist = kenwoodRemoteAPRS?.tools.watchlist ?? kenwoodBluetoothAPRS?.link.watchlist ?? APRSWatchlist(preferences: preferences)
         self.kenwoodRemoteAPRS = kenwoodRemoteAPRS ?? KenwoodRemoteAPRS(preferences: preferences, watchlist: watchlist)
         self.sdrAPRSTools = APRSLocalToolsStore(origin: .sdr,
@@ -357,6 +359,7 @@ final class RadioSession: ObservableObject {
     @Published private(set) var usbAPRSActivity: APRSSerialActivity?
     let kenwoodRemoteAPRS: KenwoodRemoteAPRS
     let sdrAPRSTools: APRSLocalToolsStore
+    let aprsIS: MacAPRSISService
     private var localAPRSRun: UUID?
     let kenwoodBluetoothAPRS: MacKenwoodBluetoothAPRS
     @Published private(set) var kenwoodBluetoothActivity: MacKenwoodBluetoothActivity?

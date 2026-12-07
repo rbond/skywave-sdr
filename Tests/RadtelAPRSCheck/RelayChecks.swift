@@ -51,7 +51,7 @@ private final class RelayWire: SerialPacketTransport, @unchecked Sendable {
     prefs.set(APRSInputSource.radtel.rawValue, forKey: "aprsInputSource"); prefs.set(id.uuidString, forKey: "radtelAPRSRadioID")
     let server = IPhoneRemoteServer(session: macSession, radtelRelay: relay)
     var state = relay.snapshot()
-    check(RemoteAPRSRelaySource.allCases == [.kenwood, .radtel], "Both model options are independent of radio connection state")
+    check(RemoteAPRSRelaySource.allCases == [.kenwood, .radtel, .aprsIS], "All APRS source options are independent of radio connection state")
     check(server.aprsSnapshot(source: .radtel, supportsRadtel: true).origin == "radtel" && !receiver.active && wire.opens == 0,
           "Stopped Radtel is available through the production server without opening an endpoint")
     prefs.set(APRSInputSource.kenwoodBluetooth.rawValue, forKey: "aprsInputSource")

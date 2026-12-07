@@ -1,0 +1,259 @@
+import MapKit
+import SwiftUI
+
+/// The Internet feed has its own connection controls and receive-only tools.
+@MainActor struct APRSISMapView: View {
+    @ObservedObject var service: MacAPRSISService
+    @ObservedObject private var client: APRSISSession
+    @ObservedObject private var tools: APRSLocalToolsStore
+    @ObservedObject private var inbox: APRSMessageInbox
+    @StateObject private var location = APRSObserverLocation()
+    @State private var requestedLocation = false
+    @State private var showConnection = true
+    @State private var showAdvanced = false
+    @State private var showHistory = false
+    @State private var mapFilter = APRSMapFilter()
+    @State private var camera: MapCameraPosition = .automatic
+    @State private var selection: String?
+    @State private var panel = Panel.packets
+    @State private var error: String?
+    @State private var reception: APRSReceptionRecord?
+    @State private var date = Date.now
+    @Environment(\.openWindow) private var openWindow
+
+    private enum Panel: String, CaseIterable, Identifiable {
+        case packets = "Packets", stations = "Stations", messages = "Messages"
+        var id: Self { self }
+    }
+    init(service: MacAPRSISService) {
+        self.service = service
+        client = service.client; tools = service.tools; inbox = service.inbox
+    }
+    private var mapped: [APRSStationHistory.Station] {
+        mapFilter.mappedStations(from: Array(tools.history.stations.values), at: date)
+    }
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                header
+                DisclosureGroup("Connection & feed", isExpanded: $showConnection) { connectionFields.padding(.top, 8) }
+                if let error { Text(error).font(.callout).foregroundStyle(.orange) }
+                Text(client.status).font(.callout).foregroundStyle(.secondary)
+                HStack {
+                    Text("\(client.packetCount) packets this connection · \(tools.history.stations.count) retained stations")
+                        .monospacedDigit()
+                    Spacer()
+                    Button("History & Export…") { showHistory = true }
+                    APRSDataToolsButtons(link: tools)
+                }.font(.caption)
+                APRSMapFilterControls(filter: $mapFilter)
+                HSplitView {
+                    map.frame(minWidth: 420)
+                    VStack(alignment: .leading, spacing: 9) {
+                        Picker("Activity", selection: $panel) {
+                            ForEach(Panel.allCases) { Text($0.rawValue).tag($0) }
+                        }.pickerStyle(.segmented)
+                        if let station = mapped.first(where: { $0.id == selection }) { stationDetails(station) }
+                        switch panel {
+                        case .packets: packets
+                        case .stations: stations
+                        case .messages: messages
+                        }
+                    }.frame(minWidth: 310, idealWidth: 340)
+                }.frame(height: 430)
+                HStack {
+                    Text("\(mapped.count) mapped positions · \(client.connected ? "Internet reception + saved history" : "Saved Internet history")")
+                    Spacer()
+                    Button("Fit Stations") { camera = .automatic }.disabled(mapped.isEmpty)
+                }.font(.caption).foregroundStyle(.secondary)
+                DisclosureGroup("Connection details") { connectionDetails.padding(.top, 8) }
+                if let issue = tools.storageError { Text(issue).font(.caption).foregroundStyle(.orange) }
+                if let issue = inbox.storageError { Text(issue).font(.caption).foregroundStyle(.orange) }
+            }.padding(18)
+        }
+        .frame(minWidth: 850, minHeight: 700)
+        .onAppear { showAdvanced = service.settings.useCustomServer }
+        .onChange(of: service.settings) { _, _ in error = nil }
+        .onChange(of: location.fix?.timestamp) { _, _ in
+            guard requestedLocation, let fix = location.fix else { return }
+            service.settings.latitude = String(format: "%.5f", fix.coordinate.latitude)
+            service.settings.longitude = String(format: "%.5f", fix.coordinate.longitude)
+            service.settings.useArea = true
+            location.cancel()
+        }
+        .onChange(of: selection) { _, selected in
+            if let selected, let position = mapped.first(where: { $0.id == selected })?.position {
+                camera = .region(.init(center: coordinate(position), latitudinalMeters: 30_000, longitudinalMeters: 30_000))
+            }
+        }
+        .onDisappear { location.cancel() }
+        .task {
+            while !Task.isCancelled {
+                date = .now
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+            }
+        }
+        .sheet(isPresented: $showHistory) {
+            NavigationStack {
+                APRSDirectHistoryView(link: tools)
+                    .navigationTitle("APRS-IS History")
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showHistory = false } } }
+            }.frame(minWidth: 660, minHeight: 620)
+        }
+        .sheet(item: $reception) { APRSReceptionInspectorView(record: $0) }
+    }
+
+    private var header: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 4) {
+                Label("APRS-IS Map", systemImage: "globe.americas.fill").font(.title2.bold())
+                Text("Receive-only Internet feed · \(client.running ? service.activeConfiguration.map { "\($0.host):\($0.port)" } ?? service.settings.server : service.settings.server)")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Kenwood APRS") { openWindow(id: "kenwood-aprs") }
+            Button("Radtel APRS") { openWindow(id: "radtel-aprs") }
+            Button(client.running ? "Disconnect APRS-IS" : "Connect APRS-IS", systemImage: client.running ? "stop.fill" : "network") {
+                if client.running { service.stop() }
+                else {
+                    do { try service.connect(); error = nil; showConnection = false }
+                    catch { self.error = error.localizedDescription }
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(!client.running && service.settings.problem != nil)
+        }
+    }
+
+    private var connectionFields: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                TextField("Login callsign / SSID", text: $service.settings.callsign)
+                    .frame(maxWidth: 230)
+                    .accessibilityLabel("APRS-IS login callsign and SSID")
+                Text("Server: \(service.settings.server)").font(.caption).foregroundStyle(.secondary)
+            }
+            Text("Use your callsign with a unique SSID for this Internet listener, such as -IS. Radio station settings remain in the radio’s APRS map.")
+                .font(.caption).foregroundStyle(.secondary)
+            Toggle("Nearby area", isOn: $service.settings.useArea)
+            if service.settings.useArea {
+                HStack {
+                    TextField("Latitude · decimal degrees", text: $service.settings.latitude)
+                    TextField("Longitude · decimal degrees", text: $service.settings.longitude)
+                    Picker("Radius", selection: $service.settings.radiusKM) {
+                        ForEach([25, 50, 100, 200, 500, 1000], id: \.self) { Text("\($0) km").tag($0) }
+                    }.frame(width: 180)
+                    Button("Use Mac Location") { requestedLocation = true; location.request() }
+                }
+                if requestedLocation { Text(location.status).font(.caption).foregroundStyle(.secondary) }
+            }
+            TextField("Follow callsigns / SSIDs · comma-separated", text: $service.settings.callsigns)
+                .accessibilityLabel("Exact source callsigns to follow")
+            Text("Receive positions in the selected area, plus traffic from the listed callsigns wherever they are. Choose an area, callsigns, or both. This sets the incoming Internet feed.")
+                .font(.caption).foregroundStyle(.secondary)
+            DisclosureGroup("Advanced", isExpanded: $showAdvanced) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle("Use custom server", isOn: $service.settings.useCustomServer)
+                    HStack {
+                        TextField("TCP server hostname or IP", text: $service.settings.host)
+                            .accessibilityLabel("Custom APRS-IS server hostname")
+                        TextField("Port", text: $service.settings.port).frame(width: 100)
+                            .accessibilityLabel("Custom APRS-IS TCP port")
+                    }.disabled(!service.settings.useCustomServer)
+                    Text("Default: noam.aprs2.net · TCP port 14580. Custom servers must support the APRS-IS filtered TCP feed.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }.padding(.top, 6)
+            }
+            if !client.running, let issue = service.settings.problem { Text(issue).font(.caption).foregroundStyle(.secondary) }
+            if client.running { Text("Disconnect to change the login, area, followed callsigns or server.").font(.caption).foregroundStyle(.secondary) }
+        }
+        .textFieldStyle(.roundedBorder)
+        .disabled(client.running)
+    }
+
+    private var map: some View {
+        Map(position: $camera, selection: $selection) {
+            ForEach(mapped.prefix(350)) { station in
+                if station.trail.count > 1 {
+                    MapPolyline(coordinates: station.trail.map { coordinate($0.position) })
+                        .stroke(.purple.opacity(mapFilter.isOld(station, at: date) ? 0.2 : 0.65), lineWidth: 2)
+                }
+                if let position = station.position {
+                    Annotation(station.id, coordinate: coordinate(position)) {
+                        APRSStationMapIcon(isWeather: station.weather != nil, isSelected: selection == station.id)
+                            .opacity(mapFilter.isOld(station, at: date) ? 0.35 : 1)
+                    }.tag(station.id)
+                }
+            }
+        }
+        .mapStyle(.standard(pointsOfInterest: .excludingAll))
+        .mapControls { MapCompass(); MapScaleView() }
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(alignment: .topLeading) {
+            if mapped.isEmpty {
+                Text(tools.history.stations.isEmpty ? "APRS-IS position reports appear here after connecting." : "No positions match the map filters.")
+                    .font(.caption).padding(8).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6)).padding(8)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    private func stationDetails(_ station: APRSStationHistory.Station) -> some View {
+        MacAPRSStationSelectionView(station: station, isFavorite: tools.favorites.contains(station.id), showsMessage: false,
+            inspect: { reception = .init(packet: station.packet, recent: tools.history.recent) },
+            toggleFavorite: { tools.toggleFavorite(station.id) }, message: {})
+    }
+    private var packets: some View {
+        List(APRSPacketGroup.grouped(tools.history.recent)) { group in
+            VStack(alignment: .leading, spacing: 4) {
+                Button { selection = group.packet.station } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(group.packet.station).font(.callout.weight(.semibold))
+                        APRSReceiveGroupLabel(group: group)
+                        Text(group.packet.body).font(.caption.monospaced()).lineLimit(2)
+                    }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                APRSInspectReceptionButton { reception = .init(packet: group.packet, recent: tools.history.recent) }
+            }
+        }.overlay { if tools.history.recent.isEmpty { Text("Waiting for Internet packets.").font(.callout).foregroundStyle(.secondary) } }
+    }
+    private var stations: some View {
+        List(mapped) { station in
+            Button { selection = station.id } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(station.id).font(.callout.weight(.semibold))
+                    APRSMapPositionSummary(positionAt: station.positionAt, lastPacketAt: station.packet.time,
+                        receivedVia: station.positionReceivedVia, at: date)
+                }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+        }
+    }
+    private var messages: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Received messages, bulletins and acknowledgements from this Internet feed.")
+                .font(.caption).foregroundStyle(.secondary)
+            List(inbox.records) { record in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack { Text("\(record.source) → \(record.addressee)").font(.callout.weight(.semibold)); Spacer(); Text(record.lastHeard, style: .time).font(.caption) }
+                    Text(record.text).font(.callout).textSelection(.enabled)
+                    APRSMessageOriginView(record: record)
+                    if record.copies > 1 { Text("\(record.copies) matching copies").font(.caption).foregroundStyle(.secondary) }
+                }
+            }.overlay { if inbox.records.isEmpty { Text("No messages received in this feed yet.").font(.callout).foregroundStyle(.secondary) } }
+        }
+    }
+    private var connectionDetails: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text("Login: \(client.loginStatus)")
+            Text("\(client.running ? "Requested filter" : "Last requested filter"): \(client.filterText.isEmpty ? "None" : client.filterText)").textSelection(.enabled)
+            Text("Last complete server line: \(client.lastLineAt.map { APRSConnectionHealth.age($0, at: date) } ?? "None this connection")")
+            Text("Last APRS packet: \(client.lastPacketAt.map { APRSConnectionHealth.age($0, at: date) } ?? "None this connection")")
+            Text("Reconnect attempt: \(client.reconnectAttempt) · Skipped malformed/unsupported lines: \(client.rejectedLineCount)")
+            Text("Server comments keep the connection active without counting as APRS packets. Closing this window keeps the Mac-owned listener running. Disconnect, Mac sleep or quitting ends it.")
+                .foregroundStyle(.secondary)
+        }.font(.caption)
+    }
+    private func coordinate(_ position: APRSPosition) -> CLLocationCoordinate2D {
+        .init(latitude: position.latitude, longitude: position.longitude)
+    }
+}

@@ -7,6 +7,7 @@ enum SkywaveRemote {
     static let spectrumCapability = "spectrum-v1"
     static let aprsCapability = "kenwood-aprs-v1"
     static let aprsSourceChoiceCapability = "aprs-source-choice-v1"
+    static let aprsISViewCapability = "aprs-is-view-v1"
     static let radtelAPRSControlCapability = "radtel-aprs-control-v1"
     static let radtelAPRSCapability = "radtel-aprs-relay-v1"
     static let kenwoodMessagesCapability = "kenwood-aprs-messages-v1"
