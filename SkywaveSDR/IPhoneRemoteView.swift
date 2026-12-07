@@ -44,7 +44,7 @@ struct IPhoneRemoteView: View {
                 }
             }
             Section {
-                Text("The iPhone selects an available receiver for independent listening and tuning. SDR choices include RF spectrum and waterfall; a free Kenwood supplies native Band B USB voice audio. Receiver Desk identifies the selected phone by name. Its APRS tab shares the Kenwood USB connection from Local APRS Map, with stations, packets and received messages. To send a reviewed phone beacon, configure your callsign/path on the Mac, then choose Enable reviewed beacons when starting the service on the phone. After one-time KISS setup, the phone can start and stop the Kenwood APRS service with the Mac APRS window closed. Keep Skywave running and the Mac awake.")
+                Text("The iPhone selects an available receiver for independent listening and tuning. SDR choices include RF spectrum and waterfall; a free Kenwood supplies native Band B USB voice audio. Receiver Desk identifies the selected phone by name. Its APRS tab shares the Kenwood USB connection from Kenwood APRS Map, with stations, packets and received messages. To send a reviewed phone beacon, configure your callsign/path on the Mac, then choose Enable reviewed beacons when starting the service on the phone. After one-time KISS setup, the phone can start and stop the Kenwood APRS service with the Mac APRS window closed. Keep Skywave running and the Mac awake.")
                     .foregroundStyle(.secondary)
             }
         }

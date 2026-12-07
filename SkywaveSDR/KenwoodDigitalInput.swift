@@ -105,7 +105,7 @@ enum KenwoodDeskActivity: Equatable, Identifiable {
         switch self { case .audio(let value): value.status; case .packets(let value): value.status; case .other(let value): value.detail ?? "\(title) · \(phase)" }
     }
     var windowID: String {
-        switch self { case .audio(let value): value.owner.windowID; case .packets: "aprs-map"; case .other(let value): value.owner.windowID }
+        switch self { case .audio(let value): value.owner.windowID; case .packets: "kenwood-aprs"; case .other(let value): value.owner.windowID }
     }
     var openLabel: String {
         switch self { case .audio(let value): value.owner.openLabel; case .packets: "Open APRS Map"; case .other(let value): "Open \(value.owner == .aprs || value.owner == .kiss || value.owner == .bluetoothAPRS ? "APRS Map" : value.owner.rawValue)" }

@@ -63,6 +63,8 @@ final class APRSSerialInput: ObservableObject {
     @Published private(set) var transmittedPackets = 0
     @Published private(set) var packetConnection: KenwoodPacketConnection?
     @Published private(set) var activity: APRSSerialActivity?
+    var isKenwoodSession: Bool { activityReceiver?.isKenwood == true }
+    var activePortID: String? { activityReceiver?.id }
     var canTransmit: Bool { isRunning && isConnected && transmitEnabled }
     // A sender captured by a schedule/message belongs to exactly this USB connection.
     private var transmissionSession = UUID()

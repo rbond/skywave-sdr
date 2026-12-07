@@ -335,6 +335,7 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
                             HStack { Text("\(record.source) → \(record.addressee)").bold(); Spacer(); Text(record.lastHeard, style: .time).font(.caption) }
                             Text(record.text).textSelection(.enabled)
                             if let route = record.transmitRoute { Text(route.summary).font(.caption).foregroundStyle(.secondary) }
+                            APRSMessageOriginView(record: record)
                             Text(record.direction == .sent ? record.delivery.label : record.kind.rawValue.capitalized).font(.caption).foregroundStyle(.secondary)
                             if let detail = record.detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
                             HStack {

@@ -393,7 +393,7 @@ import Foundation
         guard !beaconRecoveryRequired else { return "Resolve the uncertain packet write before enabling transmit again." }
         guard beaconWriteCapable, beaconTransmitEnabled else {
             return requiresForegroundTransmit ? "Enable reviewed beacons before starting KISS, or enable access again on this writable connection."
-                : "Enable APRS transmit in Local APRS Map’s connection controls. Stop and reopen a receive-only connection."
+                : "Enable APRS transmit in Radtel APRS Map’s connection controls. Stop and reopen a receive-only connection."
         }
         guard packetWrite == nil, waitingMessageWrites == 0 else { return "Wait for the current packet submissions to finish." }
         return APRSOutboundPacket.stationProblem(callsign: beaconDraft.callsign, path: beaconDraft.path)
@@ -635,7 +635,7 @@ import Foundation
         guard !beaconRecoveryRequired else { return "Resolve the uncertain packet write before enabling transmit again." }
         guard beaconWriteCapable, messageTransmitEnabled else {
             return requiresForegroundTransmit ? "Enable messages for this connection. A read-only connection must be stopped and reopened with transmit enabled."
-                : "Enable APRS transmit in Local APRS Map’s connection controls. Stop and reopen a receive-only connection."
+                : "Enable APRS transmit in Radtel APRS Map’s connection controls. Stop and reopen a receive-only connection."
         }
         return APRSOutboundPacket.stationProblem(callsign: beaconDraft.callsign, path: beaconDraft.path)
     }

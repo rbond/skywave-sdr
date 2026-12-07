@@ -27,6 +27,7 @@ import Foundation
         try await reconnect()
         try await phoneApprovals()
         try await groupedPhoneControl()
+        try await windowPhoneControl()
         print("PASS: Band A/B APRS/KISS verification, packet context, ownership, reconnect, cancellation and reviewed beacons")
         if CommandLine.arguments.contains("--live-band-a-receive") { try await liveReceive() }
     }
@@ -58,6 +59,59 @@ import Foundation
         try await wait { !serial.isRunning && radio.closed }
         precondition(!serial.canTransmit && radio.packetWrites.isEmpty, "Phone Stop closes the same engine without RF")
         print("PASS: grouped Kenwood USB selection preserves iPhone Start/Stop, receive-only defaults, ownership and no repeated-Start permission upgrade")
+    }
+
+    static func windowPhoneControl() async throws {
+        // Exercise the production service's preference boundary, rather than
+        // repeating the window's selection helpers in a test.
+        for (name, dedicatedInput, dedicatedPort, legacyInput, allowed) in [
+            ("new-keys", "kiss", "selected", "kenwoodBluetooth", true),
+            ("legacy-only", "", "", "kiss", true),
+            ("new-output-mode", "kenwood", "selected", "kiss", false),
+            ("missing-new-port", "kiss", "missing", "kiss", false)
+        ] {
+            let radio = TestKenwoodTransport(); radio.mode = 2; radio.band = 0
+            let serial = input(radio)
+            let portID = serial.ports[0].id
+            let suite = "WindowKenwoodPhone-\(name)-\(UUID())", prefs = UserDefaults(suiteName: suite)!
+            defer { prefs.removePersistentDomain(forName: suite) }
+            prefs.set(legacyInput, forKey: "aprsInputSource")
+            prefs.set(name == "new-keys" ? "stale-legacy-radio" : portID, forKey: "aprsSerialPortID")
+            prefs.set(APRSInputSource.sdr.rawValue, forKey: "aprsLocalWindowInput")
+            prefs.set("saved-generic-tnc", forKey: "aprsOtherKISSSerialPortID")
+            prefs.set("N0TEST-7", forKey: "aprsStationCallsign")
+            prefs.set("", forKey: "aprsTransmitPath")
+            if !dedicatedInput.isEmpty { prefs.set(dedicatedInput, forKey: "aprsKenwoodWindowInput") }
+            if !dedicatedPort.isEmpty { prefs.set(dedicatedPort == "selected" ? portID : "missing-new-radio", forKey: "aprsKenwoodSerialPortID") }
+            let bridge = KenwoodRemoteAPRS(serial: serial, inbox: APRSMessageInbox(historyURL: nil), preferences: prefs)
+            precondition(bridge.snapshot().service?.canStart == allowed,
+                "Phone Start must prefer dedicated Kenwood mode/port while retaining legacy-only fallback: \(name)")
+            if allowed {
+                _ = try bridge.setRemoteRunning(true, allowTransmit: false)
+                try await wait { serial.isConnected }
+                precondition(serial.isKenwoodSession && serial.activePortID == portID && !serial.canTransmit,
+                    "Phone Start must connect the intended window's radio without transmit access: \(name)")
+                precondition(prefs.string(forKey: "aprsKenwoodWindowInput") == "kiss"
+                    && prefs.string(forKey: "aprsKenwoodSerialPortID") == portID
+                    && prefs.string(forKey: "aprsInputSource") == "kiss"
+                    && prefs.string(forKey: "aprsSerialPortID") == portID,
+                    "Remote Start must synchronize the Kenwood window and legacy peers: \(name)")
+                _ = try bridge.setRemoteRunning(false, allowTransmit: false)
+                await serial.stopAndWait()
+            } else {
+                do {
+                    _ = try bridge.setRemoteRunning(true, allowTransmit: false)
+                    preconditionFailure("Ineligible dedicated Kenwood setup started via legacy preference fallback: \(name)")
+                } catch {}
+                precondition(!serial.isRunning && radio.commands.isEmpty,
+                    "An invalid dedicated Kenwood mode/port must not open or probe a legacy radio: \(name)")
+            }
+            precondition(prefs.string(forKey: "aprsLocalWindowInput") == APRSInputSource.sdr.rawValue
+                && prefs.string(forKey: "aprsOtherKISSSerialPortID") == "saved-generic-tnc"
+                && radio.packetWrites.isEmpty,
+                "Kenwood phone controls preserve the local window and never submit RF in receive-only checks: \(name)")
+        }
+        print("PASS: independent Kenwood window preferences override stale legacy selections; legacy-only peers work, invalid new setup cannot fall back to another radio, and local window preferences remain unchanged")
     }
 
     static func liveReceive() async throws {

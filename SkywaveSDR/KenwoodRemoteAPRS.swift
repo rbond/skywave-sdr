@@ -97,7 +97,15 @@ final class KenwoodRemoteAPRS {
             guard let self else { return }
             receive(packet, from: serial)
         }
-        if serial.isRunning { tools.beginSession() }
+        if serial.isRunning {
+            tools.beginSession()
+            // Keep legacy peers following the last explicitly started USB
+            // source while each Mac window retains its own presentation.
+            preferences.set(source.rawValue, forKey: "aprsInputSource")
+            preferences.set(portID, forKey: "aprsSerialPortID")
+            preferences.set(source.rawValue, forKey: serial.isKenwoodSession ? "aprsKenwoodWindowInput" : "aprsLocalWindowInput")
+            preferences.set(portID, forKey: serial.isKenwoodSession ? "aprsKenwoodSerialPortID" : "aprsOtherKISSSerialPortID")
+        }
         synchronize()
     }
 
@@ -112,7 +120,7 @@ final class KenwoodRemoteAPRS {
     }
 
     private var selectedPort: SerialPacketPort? {
-        let saved = preferences.string(forKey: "aprsSerialPortID") ?? ""
+        let saved = preferences.string(forKey: "aprsKenwoodSerialPortID") ?? preferences.string(forKey: "aprsSerialPortID") ?? ""
         if !saved.isEmpty { return serial.ports.first { $0.id == saved && $0.supportsKenwoodSetup } }
         let candidates = serial.ports.filter(\.supportsKenwoodSetup)
         return candidates.count == 1 ? candidates[0] : nil
@@ -125,9 +133,9 @@ final class KenwoodRemoteAPRS {
         if paused { issue = "Finish Kenwood setup or the GPS read on the Mac first." }
         else if KenwoodUseMonitor.shared.isShuttingDown { issue = "Skywave is shutting down." }
         else if serial.isRunning { issue = "An APRS USB session is already running." }
-        else if preferences.string(forKey: "aprsInputSource") != APRSInputSource.kiss.rawValue {
-            issue = "One-time setup on Mac: in Local APRS Map choose Kenwood USB / Bluetooth, Connection → USB, USB mode → KISS, and configure the TH-D74 for KISS over USB."
-        } else if port == nil { issue = "Connect the saved TH-D74 USB radio, or select its port in Local APRS Map on the Mac." }
+        else if (preferences.string(forKey: "aprsKenwoodWindowInput") ?? preferences.string(forKey: "aprsInputSource")) != APRSInputSource.kiss.rawValue {
+            issue = "One-time setup on Mac: in Kenwood APRS Map choose Connection → USB, USB mode → KISS, and configure the TH-D74 for KISS over USB."
+        } else if port == nil { issue = "Connect the saved TH-D74 USB radio, or select its port in Kenwood APRS Map on the Mac." }
         else { issue = KenwoodUseMonitor.shared.startBlocker(for: port!.id) }
         return RemoteAPRSServiceState(running: activity != nil, canStart: issue == nil,
             canStop: activity != nil && !paused, portName: Self.bounded(activity?.receiverName ?? port?.name ?? "Kenwood TH-D74", 256),
@@ -160,6 +168,8 @@ final class KenwoodRemoteAPRS {
             throw APRSOperationError.invalid("Choose a supported APRS serial baud rate on the Mac first.")
         }
         preferences.set(port.id, forKey: "aprsSerialPortID")
+        preferences.set(port.id, forKey: "aprsKenwoodSerialPortID")
+        preferences.set(APRSInputSource.kiss.rawValue, forKey: "aprsKenwoodWindowInput")
         preferences.set(allowTransmit, forKey: "aprsAllowKISSTransmit")
         preferences.set(false, forKey: "aprsAcknowledgeMessages")
         start(portID: port.id, source: .kiss, baud: baud, allowTransmit: allowTransmit, acknowledge: false)
@@ -254,11 +264,13 @@ final class KenwoodRemoteAPRS {
             if let value = station.weather?.humidity { weather.append("\(value)% humidity") }
             if let value = station.weather?.windMPH { weather.append("Wind \(value) mph") }
             return RemoteAPRSStation(id: station.packet.station, source: station.packet.source, heardAt: station.packet.time,
-                latitude: station.position?.latitude, longitude: station.position?.longitude, positionAt: positionDates[station.packet.station],
+                latitude: station.position?.latitude, longitude: station.position?.longitude, positionAt: station.positionAt,
                 detail: Self.bounded(station.packet.body, 256), weather: weather.joined(separator: " · "),
-                trail: station.trail.suffix(8).map { .init(latitude: $0.position.latitude, longitude: $0.position.longitude, time: $0.time) },
+                trail: station.trail.suffix(8).map { .init(latitude: $0.position.latitude, longitude: $0.position.longitude, time: $0.time, receivedVia: $0.receivedVia) },
                 reception: APRSReceptionHeader(packet: station.packet).portable, receivedVia: station.packet.receivedVia,
-                lastRFHeardAt: station.lastRFHeardAt, lastInternetHeardAt: station.lastInternetHeardAt)
+                lastRFHeardAt: station.lastRFHeardAt, lastInternetHeardAt: station.lastInternetHeardAt,
+                positionReceivedVia: station.positionReceivedVia,
+                positionObservations: station.latestPositions?.map { .init(latitude: $0.position.latitude, longitude: $0.position.longitude, time: $0.time, receivedVia: $0.receivedVia) })
         }.filter(\.valid)
         let packets = history.recent.prefix(60).map { packet in
             let message = APRSMessage.parse(packet).map { "\($0.source) → \($0.addressee): \($0.text)" }

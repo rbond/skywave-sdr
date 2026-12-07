@@ -8,19 +8,25 @@ struct MacAPRSSourcePicker: View {
     var activeUSBIsKenwood = false
     var bluetoothActive = false
     var didSelect: () -> Void = {}
+    var sources: [MacAPRSRadioSource] = MacAPRSRadioSource.allCases
     @AppStorage(MacAPRSSelection.kissRadioKey) private var kissRadio = ""
     @AppStorage(MacAPRSSelection.connectionKey) private var rememberedConnection = KenwoodAPRSConnection.usb
     @AppStorage(MacAPRSSelection.usbModeKey) private var rememberedUSBMode = KenwoodAPRSUSBMode.kiss
     @AppStorage("aprsAllowKISSTransmit") private var allowUSBTransmit = false
 
-    private var radio: MacAPRSRadioSource { MacAPRSSelection.radioSource(input: input, kissRadio: kissRadio, isKenwoodPort: isKenwoodPort) }
+    private var radio: MacAPRSRadioSource {
+        if sources == [.kenwood] { return .kenwood }
+        return MacAPRSSelection.radioSource(input: input, kissRadio: sources.contains(.kenwood) ? kissRadio : MacAPRSRadioSource.otherKISS.rawValue, isKenwoodPort: isKenwoodPort)
+    }
     private var connection: KenwoodAPRSConnection { input == .kenwoodBluetooth ? .bluetooth : .usb }
 
     var body: some View {
         HStack(spacing: 14) {
-            Picker("Source", selection: Binding(get: { radio }, set: selectRadio)) {
-                ForEach(MacAPRSRadioSource.allCases) { Text($0.label).tag($0).disabled(sourceUnavailable($0)) }
-            }.fixedSize()
+            if sources.count > 1 {
+                Picker("Source", selection: Binding(get: { radio }, set: selectRadio)) {
+                    ForEach(sources) { Text($0.label).tag($0).disabled(sourceUnavailable($0)) }
+                }.fixedSize()
+            }
             if radio == .kenwood {
                 Picker("Connection", selection: Binding(get: { connection }, set: selectConnection)) {
                     ForEach(KenwoodAPRSConnection.allCases) { Text($0.rawValue).tag($0) }

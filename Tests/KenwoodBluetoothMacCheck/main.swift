@@ -39,6 +39,7 @@ func bbLinkMacCheckMain() -> Int32 {
             uiPrefs.set(ReceiverDeskSource.kenwood.rawValue, forKey: "ReceiverDeskSource")
             uiPrefs.set(KenwoodDeskConnection.bluetooth.rawValue, forKey: "KenwoodDeskConnection")
             uiPrefs.set(APRSInputSource.kenwoodBluetooth.rawValue, forKey: "aprsInputSource")
+            uiPrefs.set(APRSInputSource.kenwoodBluetooth.rawValue, forKey: MacAPRSWindowKind.kenwood.inputKey)
             uiPrefs.set("remembered-usb", forKey: "KenwoodDeskPort")
             uiPrefs.set("remembered-audio", forKey: "KenwoodDeskAudio")
             uiPrefs.set("remembered-packet-usb", forKey: "aprsSerialPortID")
@@ -105,7 +106,7 @@ func bbLinkMacCheckMain() -> Int32 {
             service.connect(device, allowTransmit: false)
             check(!link.running && !service.active && service.connectionIssue == recoveryIssue && radio.commands.isEmpty,
                   "Recovery presentation preserves ownership interlock and opens no transport")
-            await render(APRSMapView(session: session), name: "aprs-map-recovery-blocked", width: 1320, height: 940)
+            await render(APRSMapView(session: session, window: .kenwood), name: "aprs-map-recovery-blocked", width: 1320, height: 940)
             await render(MacKenwoodBluetoothConnectionControls(service: service), name: "connection-recovery-compact", width: 320, height: 650)
             check(ownership.dataModeNeedsAcknowledgement && radio.commands.isEmpty && radio.dataPackets == 0,
                   "Viewing recovery never clears acknowledgement or probes/transmits on the radio")
@@ -182,7 +183,7 @@ func bbLinkMacCheckMain() -> Int32 {
             await render(RadioSetupRadioView(radio: .radtel), name: "radio-setup-radtel-compact", width: 390, height: 820)
             await render(RadioSetupRadioView(radio: .rtlSDR), name: "radio-setup-rtl-compact", width: 390, height: 820)
             await render(RadioSetupRadioView(radio: .sdrplay), name: "radio-setup-rsp-compact", width: 390, height: 820)
-            await render(APRSMapView(session: session), name: "aprs-map", width: 1320, height: 940)
+            await render(APRSMapView(session: session, window: .kenwood), name: "aprs-map", width: 1320, height: 940)
             await render(BBLinkPacketSetupView(session: link), name: "packet-setup", width: 620, height: 680)
             await render(APRSSetupSummaryView { link.packetSetupSummary }.padding(), name: "packet-setup-summary", width: 680, height: 640)
             for tool in APRSDirectTool.allCases {
@@ -242,6 +243,16 @@ func bbLinkMacCheckMain() -> Int32 {
             link.setBeaconAccess(true)
             link.review(latitude: 39.7, longitude: -105, symbol: "[", comment: "One reviewed beacon")
             check(link.preview != nil && radio.dataPackets == 0, "Mac beacon review sends nothing")
+            let bluetoothReviewID = link.preview?.id
+            let beforeLocalWindow = radio.commands.count
+            uiPrefs.set(APRSInputSource.sdr.rawValue, forKey: MacAPRSWindowKind.local.inputKey)
+            await render(APRSMapView(session: session, window: .local), name: "local-map-with-active-kenwood", width: 1320, height: 940)
+            check(service.active && link.transmitEnabled && link.preview?.id == bluetoothReviewID
+                  && radio.commands.count == beforeLocalWindow && radio.dataPackets == 0 && fakeSDR.starts == 0,
+                  "Opening and closing Local APRS preserves the Kenwood Bluetooth review, transmit permission and connection without sending or starting an SDR")
+            check(uiPrefs.string(forKey: MacAPRSWindowKind.local.inputKey) == APRSInputSource.sdr.rawValue
+                  && uiPrefs.string(forKey: MacAPRSWindowKind.kenwood.inputKey) == APRSInputSource.kenwoodBluetooth.rawValue,
+                  "Local APRS and Kenwood retain independent source selections while both views are used")
             link.transmit(); check(radio.dataPackets == 1, "Explicit confirmation submits one simulated beacon")
             radio.deferDisconnect = true
             service.stop()

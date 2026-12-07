@@ -63,6 +63,7 @@ struct APRSMessageView: View {
                     }
                     Text(record.text).font(.callout).textSelection(.enabled).lineLimit(3)
                     if let route = record.transmitRoute { Text(route.summary).font(.caption2).foregroundStyle(.secondary) }
+                    APRSMessageOriginView(record: record)
                     HStack {
                         Text(record.direction == .sent ? record.delivery.label : record.kind.rawValue.capitalized)
                         if record.direction == .sent { Text("\(record.attempts) attempts") }
@@ -100,7 +101,7 @@ struct APRSMessageView: View {
                         DisclosureGroup(callsign.isEmpty ? "Configure my callsign and path" : "Station: \(callsign)") {
                             APRSStationFields(callsign: $callsign, path: $path, locked: settingsLocked)
                         }
-                        Text(send == nil ? (source == .radtel ? "Enable APRS transmit in Local APRS Map’s connection controls to send messages." : "Choose Kenwood USB mode → KISS or Other USB KISS TNC, enable APRS transmit and start listening.")
+                        Text(send == nil ? (source == .radtel ? "Enable APRS transmit in Radtel APRS Map’s connection controls to send messages." : "Choose Kenwood USB mode → KISS or Other USB KISS TNC, enable APRS transmit and start listening.")
                              : "Up to four attempts, with 30/60/120-second retry waits. Cancel retries from the message row.")
                             .font(.caption).foregroundStyle(.secondary)
                         if !recipient.isEmpty || !draft.isEmpty, let validation {
@@ -214,7 +215,7 @@ struct APRSBeaconView: View {
                     Text("Position Beacon").font(.headline)
                     APRSTransmitRouteView(route: transmitRoute)
                     if let connection { APRSPacketConnectionView(connection: connection) }
-                    Text("Enable APRS transmit in Local APRS Map’s connection controls.").font(.caption).foregroundStyle(.secondary)
+                    Text("Enable APRS transmit in this radio’s APRS map connection controls.").font(.caption).foregroundStyle(.secondary)
                     APRSStationFields(callsign: $callsign, path: $path, locked: settingsLocked)
                     APRSBeaconNavigationView(navigation: beacon.navigation, latitude: $latitude, longitude: $longitude, review: reviewMovement)
                     if let readRadioGPS {

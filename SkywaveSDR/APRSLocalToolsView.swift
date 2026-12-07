@@ -10,6 +10,7 @@ import SwiftUI
     var initialRecipient = ""
     private let library: APRSMessageLibrary
     private let radtel: RadtelAPRS?
+    private let window: MacAPRSWindowKind?
     @ObservedObject private var store: APRSLocalToolsStore
     @ObservedObject private var serial: APRSSerialInput
     @ObservedObject private var beacon: APRSBeaconTransmitter
@@ -21,18 +22,23 @@ import SwiftUI
 
     init(session: RadioSession, source: APRSInputSource, panel: APRSDirectTool = .history,
          initialStationID: String? = nil, initialRecipient: String = "", library: APRSMessageLibrary? = nil,
-         radtel: RadtelAPRS? = nil) {
+         radtel: RadtelAPRS? = nil, window: MacAPRSWindowKind? = nil) {
         self.session = session; self.source = source
         self.library = library ?? .shared
         self.radtel = radtel
+        self.window = window
         _panel = State(initialValue: panel); self.initialStationID = initialStationID; self.initialRecipient = initialRecipient
         store = radtel?.tools ?? (source == .sdr ? session.sdrAPRSTools : session.kenwoodRemoteAPRS.tools)
         serial = session.kenwoodRemoteAPRS.serial; beacon = session.kenwoodRemoteAPRS.beacon
     }
     private var sender: APRSPacketSender? {
         if let radtel { return radtel.messageSender() }
-        guard source.supportsTransmission, serial.activity?.source == .kiss else { return nil }
+        guard !otherWindowOwnsSerial, source.supportsTransmission, serial.activity?.source == .kiss else { return nil }
         return serial.packetSender()
+    }
+    private var otherWindowOwnsSerial: Bool {
+        guard radtel == nil, source != .sdr, serial.isRunning, let window else { return false }
+        return window == .kenwood ? !serial.isKenwoodSession : serial.isKenwoodSession
     }
     private var settingsLocked: Bool {
         if let radtel { return radtel.messageStationLocked }
@@ -50,7 +56,7 @@ import SwiftUI
                 HStack {
                     Text(source == .sdr ? "SDR APRS · Receive only" : source.label).font(.caption.bold())
                     Spacer()
-                    Text(store.isReceiving ? "Current reception + saved history" : "Saved history · reception stopped")
+                    Text(otherWindowOwnsSerial ? "USB service in the other APRS window" : store.isReceiving ? "Current reception + saved history" : "Saved history · reception stopped")
                         .font(.caption).foregroundStyle(.secondary)
                 }.padding(.horizontal).padding(.top)
                 Picker("APRS tools", selection: $panel) {
@@ -63,6 +69,10 @@ import SwiftUI
                     openWindow(id: "radio-diagnostics")
                 }.padding(.bottom, 8)
                 APRSDataToolsButtons(link: store).padding(.bottom, 8)
+                if otherWindowOwnsSerial {
+                    ContentUnavailableView("USB packet service in use", systemImage: "cable.connector",
+                        description: Text("Open the other APRS window to manage its USB history, stations and messages."))
+                } else {
                 switch panel {
                 case .history: APRSDirectHistoryView(link: store)
                 case .stations:
@@ -70,6 +80,10 @@ import SwiftUI
                         recipient = $0; panel = .messages
                     }
                 case .messages:
+                    if otherWindowOwnsSerial {
+                        ContentUnavailableView("USB packet service in use", systemImage: "cable.connector",
+                            description: Text("Open the other APRS window to manage its messages. This window cannot send or cancel its work."))
+                    } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) {
                             Toggle("Notify for new messages to my callsign", isOn: Binding(get: { store.messageNotifications }, set: { enabled in
@@ -88,9 +102,11 @@ import SwiftUI
                             }
                         }.padding()
                     }
+                    }
                 case .health:
                     if let radtel { RadtelAPRSHealthView(receiver: radtel) }
                     else { health }
+                }
                 }
             }
             .navigationTitle("APRS Tools")
@@ -104,7 +120,7 @@ import SwiftUI
     private var health: some View {
         TimelineView(.periodic(from: .now, by: 1)) { timeline in
             Form {
-                if source != .sdr {
+                if source != .sdr, !otherWindowOwnsSerial {
                     Section("Packet setup summary") { APRSSetupSummaryView { serial.packetSetupSummary(callsign: callsign, path: path) } }
                     Section("Connection health") { APRSConnectionHealthView { serial.connectionHealth(inbox: store.inbox) } }
                 }
@@ -130,6 +146,8 @@ import SwiftUI
                         Text("RTL-SDR and SDRplay receive only. No RF sender, automatic acknowledgements or beacon controls are attached to this input.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
+                } else if otherWindowOwnsSerial {
+                    Section("USB connection") { Text("The other APRS window owns the USB packet service.").foregroundStyle(.secondary) }
                 } else {
                     Section("USB connection") {
                         LabeledContent("USB", value: serial.isConnected ? "Connected" : serial.isRunning ? "Connecting / recovering" : "Stopped")

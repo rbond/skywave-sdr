@@ -93,6 +93,7 @@ struct RemoteAPRSContent: View {
     @State private var dataPanel: APRSDataPanel?
     @State private var selected: String?
     @State private var camera: MapCameraPosition = .automatic
+    @State private var mapFilter = APRSMapFilter()
     @StateObject private var location = RemoteBeaconLocation()
     @AppStorage("remoteBeaconLatitude") private var latitude = ""
     @AppStorage("remoteBeaconLongitude") private var longitude = ""
@@ -293,27 +294,33 @@ struct RemoteAPRSContent: View {
     }
 
     @ViewBuilder private func mapSection(_ state: RemoteAPRSState) -> some View {
-        Section("Heard stations · last 80") {
-            Map(position: $camera, selection: $selected) {
-                ForEach(state.stations) { station in
-                    if let trail = station.trail, trail.count > 1 {
-                        MapPolyline(coordinates: trail.map { .init(latitude: $0.latitude, longitude: $0.longitude) }).stroke(.cyan.opacity(0.65), lineWidth: 2)
-                    }
-                    if let lat = station.latitude, let lon = station.longitude {
-                        Annotation(station.id, coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon)) {
-                            APRSStationMapIcon(isWeather: !station.weather.isEmpty,
-                                isSelected: selected == station.id)
+        TimelineView(.periodic(from: .now, by: 30)) { timeline in
+            let mapped = mapFilter.mappedStations(from: state.stations, at: timeline.date)
+            Section("Heard stations · last 80") {
+                APRSMapFilterControls(filter: $mapFilter)
+                Map(position: $camera, selection: $selected) {
+                    ForEach(mapped) { station in
+                        if let trail = station.trail, trail.count > 1 {
+                            MapPolyline(coordinates: trail.map { .init(latitude: $0.latitude, longitude: $0.longitude) })
+                                .stroke(.cyan.opacity(mapFilter.isOld(positionAt: station.positionAt, at: timeline.date) ? 0.25 : 0.65), lineWidth: 2)
                         }
-                        .tag(station.id)
+                        if let lat = station.latitude, let lon = station.longitude {
+                            Annotation(station.id, coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon)) {
+                                APRSStationMapIcon(isWeather: !station.weather.isEmpty, isSelected: selected == station.id)
+                                    .opacity(mapFilter.isOld(positionAt: station.positionAt, at: timeline.date) ? 0.4 : 1)
+                            }
+                            .tag(station.id)
+                        }
                     }
                 }
-            }
-            .frame(height: 320).listRowInsets(EdgeInsets())
-            if let station = state.stations.first(where: { $0.id == selected }) {
-                RemoteAPRSStationDetail(station: station)
-            } else {
-                Text(state.stations.contains(where: { $0.latitude != nil }) ? "Tap a station for details." : "Waiting for position packets from the Mac’s radio connection.")
-                    .font(.caption).foregroundStyle(.secondary)
+                .frame(height: 320).listRowInsets(EdgeInsets())
+                Text("\(mapped.count) mapped positions").font(.caption).foregroundStyle(.secondary)
+                if let station = mapped.first(where: { $0.id == selected }) {
+                    RemoteAPRSStationDetail(station: station)
+                } else {
+                    Text(mapped.isEmpty ? "No positions match these input and age filters. Older Macs may omit position input metadata; choose All inputs to view their saved positions." : "Tap a station for details.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
     }
@@ -439,7 +446,8 @@ private struct RemoteAPRSStationDetail: View {
             if let date = station.lastInternetHeardAt { Text("Last Internet reception: \(date.formatted())").font(.caption) }
             if let lat = station.latitude, let lon = station.longitude {
                 Text(String(format: "%.5f, %.5f", lat, lon)).font(.system(.callout, design: .monospaced))
-                if let date = station.positionAt { Text("Position received \(date.formatted(date: .omitted, time: .standard))").font(.caption).foregroundStyle(.secondary) }
+                APRSMapPositionSummary(positionAt: station.positionAt, lastPacketAt: station.heardAt,
+                    receivedVia: station.positionReceivedVia)
             }
             if !station.weather.isEmpty { Text(station.weather) }
             Text(station.detail).font(.system(.caption, design: .monospaced)).textSelection(.enabled)

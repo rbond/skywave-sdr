@@ -18,7 +18,7 @@ enum KenwoodUseOwner: String {
         case .dstar: "dstar-listening"
         case .dstarData: "dstar-data"
         case .ais: "ais-map"
-        case .aprs, .kiss, .bluetoothAPRS, .beaconGPS: "aprs-map"
+        case .aprs, .kiss, .bluetoothAPRS, .beaconGPS: "kenwood-aprs"
         case .gnss, .bluetoothGNSS: "gps-lab"
         case .setup: "receiver-setup"
         case .iPhoneRemote: "iphone-remote"

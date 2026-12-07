@@ -36,6 +36,42 @@ import Foundation
             "Absent metadata stays unavailable rather than defaulting to an empty/direct path")
         check(oldMac.stations[0].receivedVia == nil && oldMac.stations[0].lastRFHeardAt == nil && oldMac.packets[0].receivedVia == nil,
               "Older Mac snapshots do not acquire invented radio-input or freshness evidence")
+        let internet = APRSReceiveSource(kind: .aprsIS)
+        let rfPosition = RemoteAPRSTrailPoint(latitude: 39.7, longitude: -105.1, time: now.addingTimeInterval(-42 * 60), receivedVia: input)
+        let internetPosition = RemoteAPRSTrailPoint(latitude: 39.8, longitude: -105.2, time: now.addingTimeInterval(-2 * 60), receivedVia: internet)
+        var mixed = RemoteAPRSStation(id: "N0MOVE", source: "N0MOVE", heardAt: now,
+            latitude: internetPosition.latitude, longitude: internetPosition.longitude, positionAt: internetPosition.time,
+            detail: ">New status does not refresh the position", weather: "", trail: [internetPosition],
+            receivedVia: input, positionReceivedVia: internet, positionObservations: [rfPosition, internetPosition])
+        check(mixed.valid, "Distinct latest RF and Internet position observations fit the optional relay metadata")
+        let mixedRoundTrip = try JSONDecoder().decode(RemoteAPRSStation.self, from: JSONEncoder().encode(mixed))
+        check(mixedRoundTrip.positionReceivedVia == internet && mixedRoundTrip.positionObservations?.first?.receivedVia == input,
+            "Position and latest-packet input remain distinct through Codable")
+        var filter = APRSMapFilter()
+        check(filter.mappedStations(from: [mixed], at: now).first?.latitude == 39.8,
+            "All inputs selects the newest Internet position")
+        filter.input = .rf
+        let rfOnly = filter.mappedStations(from: [mixed], at: now).first
+        check(rfOnly?.latitude == 39.7 && rfOnly?.positionAt == rfPosition.time && rfOnly?.positionReceivedVia == input,
+            "RF selects the retained RF position even after it falls out of the eight-point relay trail")
+        check(rfOnly?.heardAt == now && rfOnly?.trail?.isEmpty == true,
+            "A fresh status remains fresh packet evidence without importing Internet trail coordinates")
+        check(filter.isOld(positionAt: rfOnly?.positionAt, at: now), "RF position age does not inherit the fresh status packet time")
+        filter.oldPresentation = .hide
+        check(filter.mappedStations(from: [mixed], at: now).isEmpty, "A stale RF position is hidden despite a fresh Internet position")
+        filter.input = .internet
+        check(filter.mappedStations(from: [mixed], at: now).first?.latitude == 39.8,
+            "Internet filtering retains its own fresh position")
+        mixed.positionObservations = nil; mixed.positionReceivedVia = nil
+        mixed.trail = [RemoteAPRSTrailPoint(latitude: 39.8, longitude: -105.2, time: internetPosition.time)]
+        filter.input = .rf
+        check(filter.mappedStations(from: [mixed], at: now).isEmpty,
+            "An older Mac's unknown position input is not invented from the latest RF status input")
+        filter.input = .all
+        check(filter.mappedStations(from: [mixed], at: now).first?.positionReceivedVia == nil,
+            "All inputs preserves an older Mac's unknown position provenance")
+        mixed.positionObservations = [rfPosition, rfPosition]
+        check(!mixed.valid, "Repeated position buckets cannot inflate optional relay metadata")
         station.reception = APRSReceptionHeader(packet: APRSPacket(tnc2: "N0OTHER>APRS:>Different source")!)
         check(!station.valid, "A station's reception header cannot silently refer to a different origin")
         remotePacket.reception = station.reception
@@ -70,18 +106,43 @@ import Foundation
         check(base.valid, "Worst-case base history remains within field bounds")
         let baseFrame = try SkywaveRemote.frame(.aprs(base))
         check(baseFrame.count <= SkywaveRemote.maximumFrameSize + 4, "Legacy content fits before enrichment")
-        let enrichedStations = stations.map { item in var copy = item; copy.reception = largeHeader; copy.receivedVia = input; copy.lastRFHeardAt = now; return copy }
+        let enrichedStations = stations.map { item in
+            var copy = item; copy.reception = largeHeader; copy.receivedVia = input; copy.lastRFHeardAt = now
+            copy.positionReceivedVia = internet; copy.positionObservations = [rfPosition, internetPosition]
+            copy.trail = item.trail?.map { point in var enriched = point; enriched.receivedVia = input; return enriched }
+            return copy
+        }
         let enrichedPackets = packets.map { item in var copy = item; copy.reception = largeHeader; copy.receivedVia = input; return copy }
         let enriched = state(enrichedStations, enrichedPackets)
         check(enriched.valid && (try? SkywaveRemote.frame(.aprs(enriched))) == nil, "Optional enrichment can exceed the transport's total budget despite valid individual fields")
         let lean = enriched.boundingReceptionMetadata()
         check(lean.stations.allSatisfy { $0.receivedVia == nil && $0.lastRFHeardAt == nil } && lean.packets.allSatisfy { $0.receivedVia == nil },
               "Optional provenance is shed with oversized enrichment before core radio/control data")
+        check(lean.stations.allSatisfy { $0.positionReceivedVia == nil && $0.positionObservations == nil && $0.trail?.allSatisfy({ $0.receivedVia == nil }) == true },
+            "Oversized snapshots shed position provenance while retaining the original trail points")
         check(lean.valid && lean.stations.allSatisfy { $0.reception == nil } && lean.packets.allSatisfy { $0.reception == nil }, "Oversized enrichment is omitted conservatively")
         let leanFrame = try SkywaveRemote.frame(.aprs(lean))
         check(leanFrame.count <= SkywaveRemote.maximumFrameSize + 4 && lean.stations.map(\.id) == base.stations.map(\.id)
               && lean.packets.map(\.id) == base.packets.map(\.id) && lean.connected && lean.origin == "usb", "All original history, control context and connection state are preserved")
         check(normal.boundingReceptionMetadata().stations[0].reception == header, "Ordinary snapshots retain the inspector header")
+        let route = APRSTransmitRoute(via: input, callsign: "N0CALL", path: "WIDE1-1")
+        var sent = APRSMessageRecord(id: UUID(), time: now, lastHeard: now, source: "N0CALL", addressee: "N0TEST",
+            text: "Wire provenance check", identifier: "123", kind: .text, direction: .sent, delivery: .acknowledged,
+            attempts: 1, copies: 1, transmitRoute: route, deliveryReceivedVia: internet, deliveryReceivedAt: now,
+            detail: "Acknowledged")
+        let withMessages = RemoteAPRSState(revision: 1, receiver: "TH-D74", status: "Connected", connected: true,
+            callsign: "N0CALL", path: "WIDE1-1", beaconBlocker: nil, stations: enrichedStations, packets: enrichedPackets,
+            origin: "usb", kenwoodMessages: .init(context: UUID(), messageBlocker: nil, messages: [sent], guidance: ""))
+        check(withMessages.valid, "Matching ACK ingress metadata remains optional valid wire content")
+        let leanMessageState = withMessages.boundingReceptionMetadata()
+        let leanMessage = leanMessageState.kenwoodMessages?.messages.first
+        check(leanMessage?.deliveryReceivedVia == nil && leanMessage?.deliveryReceivedAt == nil && leanMessage?.transmitRoute == route,
+            "Oversized snapshots shed ACK ingress metadata while preserving the original RF sending route")
+        check((try? SkywaveRemote.frame(.aprs(leanMessageState))) != nil,
+            "Message metadata shedding preserves the bounded core snapshot")
+        sent.deliveryReceivedAt = Date(timeIntervalSince1970: .infinity)
+        check(!RemoteAPRSMessageState(context: UUID(), messageBlocker: nil, messages: [sent], guidance: "").valid,
+            "Nonfinite ACK timestamps are rejected on the remote wire")
         print("PASS: \(checks) reception wire assertions; old/new decoding, source validation and bounded enrichment with preserved core history. Base \(baseFrame.count) bytes, lean \(leanFrame.count) bytes.")
         return 0
     } catch { preconditionFailure("Reception wire validation failed: \(error)") }

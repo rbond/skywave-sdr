@@ -9,7 +9,8 @@ import Foundation
             APRSPacket(source: "KM4YSC-2", destination: "APK004", path: ["WIDE1-1", "WIDE2-1"],
                 body: ":KM4YSC-5 :" + text, time: date.addingTimeInterval(delta))!
         }
-        let actual = packet("ack4YZT7\r", delta: 20)
+        let radioInput = APRSReceiveSource(kind: .radtelBluetooth, radioID: UUID())
+        let actual = packet("ack4YZT7\r", delta: 20).received(on: radioInput)
         check(APRSMessage.parse(actual)?.kind == .acknowledgement && APRSMessage.parse(actual)?.identifier == "4YZT7",
               "Actual Kenwood CR-terminated ACK is recognized")
         check(actual.body == ":KM4YSC-5 :ack4YZT7\r", "Raw packet body retains its received carriage return")
@@ -51,10 +52,18 @@ import Foundation
         let inbox = APRSMessageInbox(historyURL: nil, preferences: prefs, preferenceKey: "recovery")
         var notices = 0
         inbox.onNewMessage = { _ in notices += 1 }
-        let saved = [text, typed, actual, packet("ack4YZT7\r", delta: 21)]
+        let latestACKInput = APRSReceiveSource(kind: .kenwoodUSB)
+        let saved = [text, typed, actual, packet("ack4YZT7\r", delta: 21).received(on: latestACKInput)]
         inbox.recoverTerminatedMessages(from: saved)
         check(inbox.records.first { $0.id == sent.id }?.delivery == .acknowledged,
               "Saved real ACK repairs the original timed-out send")
+        check(inbox.records.first { $0.id == sent.id }?.deliveryReceivedVia == radioInput
+              && inbox.records.first { $0.id == sent.id }?.deliveryReceivedAt == actual.time,
+              "Historical delivery repair records the actual input and time of the first matching saved ACK")
+        check(inbox.records.first { $0.direction == .received && $0.kind == .acknowledgement }?.receivedVia == latestACKInput,
+              "A recovered received ACK record describes its newest saved copy's actual input")
+        check(inbox.records.first { $0.text == "c" }?.receivedVia == nil,
+              "Historical recovery keeps old unrecorded reception inputs unknown")
         check(inbox.records.filter { $0.direction == .received }.count == 3 && inbox.records.contains { $0.text == "c" },
               "Missing saved ACK and ordinary replies appear in Messages")
         check(notices == 0 && inbox.peerReceipt == nil && !inbox.hasPending,
@@ -80,10 +89,14 @@ import Foundation
         live.recoverTerminatedMessages(from: [packet("ack" + outbound.identifier! + "\r", delta: 1)])
         check(live.records.first { $0.id == id }?.delivery == .waiting && live.peerReceipt == nil,
               "Historical import is refused once a live outgoing session exists")
-        live.receive(packet("ack" + outbound.identifier! + "\r"), localCallsign: address.text, path: "", acknowledge: false, send: nil)
+        let liveACK = packet("ack" + outbound.identifier! + "\r").received(on: radioInput)
+        live.receive(liveACK, localCallsign: address.text, path: "", acknowledge: false, send: nil)
         check(live.records.first { $0.id == id }?.delivery == .acknowledged
               && live.peerReceipt?.identifier == outbound.identifier && writes == 1,
               "A live CR-terminated peer ACK completes delivery and health without any extra write")
+        check(live.records.first { $0.id == id }?.deliveryReceivedVia == radioInput
+              && live.records.first { $0.id == id }?.deliveryReceivedAt == liveACK.time,
+              "Live CR-terminated ACK delivery retains its real receiving input and time")
 
         if let option = CommandLine.arguments.first(where: { $0.hasPrefix("--preferences=") }) {
             let path = URL(fileURLWithPath: String(option.dropFirst("--preferences=".count)))

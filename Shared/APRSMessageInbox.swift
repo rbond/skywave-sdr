@@ -32,6 +32,12 @@ struct APRSMessageRecord: Identifiable, Codable, Sendable {
     var attempts: Int
     var copies: Int
     var transmitRoute: APRSTransmitRoute? = nil
+    /// Actual input of the newest received copy, independent of its path.
+    var receivedVia: APRSReceiveSource? = nil
+    /// Input and time of the matching response that established delivery.
+    /// These never replace the original outgoing route.
+    var deliveryReceivedVia: APRSReceiveSource? = nil
+    var deliveryReceivedAt: Date? = nil
     var detail: String?
 }
 
@@ -99,11 +105,11 @@ final class APRSMessageInbox: ObservableObject {
         if message.kind == .acknowledgement || message.kind == .rejection {
             if let number = message.identifier.map({ APRSMessage.parts($0).number }) {
                 finish(number: number, from: message.source, to: message.addressee,
-                       delivery: message.kind == .acknowledgement ? .acknowledged : .rejected, at: packet.time)
+                       delivery: message.kind == .acknowledgement ? .acknowledged : .rejected, at: packet.time, via: packet.receivedVia)
             }
         }
         if let reply = message.replyAcknowledgement, message.kind != .rejection {
-            finish(number: reply, from: message.source, to: message.addressee, delivery: .acknowledged, at: packet.time)
+            finish(number: reply, from: message.source, to: message.addressee, delivery: .acknowledged, at: packet.time, via: packet.receivedVia)
         }
         let duplicateWindow: TimeInterval = message.identifier == nil ? 30 : 1_800
         if let index = records.firstIndex(where: {
@@ -113,12 +119,15 @@ final class APRSMessageInbox: ObservableObject {
             abs(packet.time.timeIntervalSince($0.lastHeard)) < duplicateWindow
         }) {
             records[index].copies += 1
-            records[index].lastHeard = packet.time
+            if packet.time >= records[index].lastHeard {
+                records[index].lastHeard = packet.time
+                records[index].receivedVia = packet.receivedVia
+            }
         } else {
             records.insert(APRSMessageRecord(id: UUID(), time: packet.time, lastHeard: packet.time,
                                              source: message.source, addressee: message.addressee, text: message.text,
                                              identifier: message.identifier, kind: message.kind, direction: .received,
-                                             delivery: .received, attempts: 0, copies: 1), at: 0)
+                                             delivery: .received, attempts: 0, copies: 1, receivedVia: packet.receivedVia), at: 0)
             onNewMessage?(records[0])
         }
         trimAndSave()
@@ -236,10 +245,10 @@ final class APRSMessageInbox: ObservableObject {
                   let message = APRSMessage.parse(packet) else { continue }
             if let identifier = message.identifier, message.kind == .acknowledgement || message.kind == .rejection {
                 finish(number: APRSMessage.parts(identifier).number, from: message.source, to: message.addressee,
-                       delivery: message.kind == .acknowledgement ? .acknowledged : .rejected, at: packet.time, historical: true)
+                       delivery: message.kind == .acknowledgement ? .acknowledged : .rejected, at: packet.time, via: packet.receivedVia, historical: true)
             }
             if let reply = message.replyAcknowledgement, message.kind != .rejection {
-                finish(number: reply, from: message.source, to: message.addressee, delivery: .acknowledged, at: packet.time, historical: true)
+                finish(number: reply, from: message.source, to: message.addressee, delivery: .acknowledged, at: packet.time, via: packet.receivedVia, historical: true)
             }
             let duplicateWindow: TimeInterval = message.identifier == nil ? 30 : 1_800
             if let index = records.firstIndex(where: {
@@ -249,12 +258,17 @@ final class APRSMessageInbox: ObservableObject {
                     && (($0.time...max($0.time, $0.lastHeard)).contains(packet.time)
                         || abs(packet.time.timeIntervalSince($0.lastHeard)) < duplicateWindow)
             }) {
-                if packet.time > records[index].lastHeard { records[index].lastHeard = packet.time; changed = true }
+                if packet.time > records[index].lastHeard {
+                    records[index].lastHeard = packet.time
+                    records[index].receivedVia = packet.receivedVia
+                    changed = true
+                }
             } else {
                 records.insert(.init(id: packet.id, time: packet.time, lastHeard: packet.time,
                     source: message.source, addressee: message.addressee, text: message.text,
                     identifier: message.identifier, kind: message.kind, direction: .received,
-                    delivery: .received, attempts: 0, copies: 1, detail: "Recovered from saved packet history."), at: 0)
+                    delivery: .received, attempts: 0, copies: 1, receivedVia: packet.receivedVia,
+                    detail: "Recovered from saved packet history."), at: 0)
                 changed = true
             }
         }
@@ -266,7 +280,8 @@ final class APRSMessageInbox: ObservableObject {
     /// Reset only ephemeral health evidence; delivery history keeps its meaning.
     func beginConnection() { peerReceipt = nil; connectionMessages.removeAll() }
 
-    private func finish(number: String, from: String, to: String, delivery: APRSMessageRecord.Delivery, at date: Date, historical: Bool = false) {
+    private func finish(number: String, from: String, to: String, delivery: APRSMessageRecord.Delivery, at date: Date,
+                        via: APRSReceiveSource?, historical: Bool = false) {
         guard let record = records.first(where: {
             $0.direction == .sent && $0.attempts > 0 && $0.delivery != .acknowledged && $0.delivery != .rejected &&
             $0.source == to && $0.addressee == from && $0.identifier == number
@@ -277,7 +292,10 @@ final class APRSMessageInbox: ObservableObject {
         if !historical, connectionMessages.contains(record.id) {
             peerReceipt = .init(peer: from, localStation: to, identifier: number, receivedAt: date, rejected: delivery == .rejected)
         }
-        update(record.id) { $0.delivery = delivery; $0.detail = nil }
+        update(record.id) {
+            $0.delivery = delivery; $0.detail = nil
+            $0.deliveryReceivedVia = via; $0.deliveryReceivedAt = date
+        }
     }
 
     private func update(_ id: UUID, _ change: (inout APRSMessageRecord) -> Void) {

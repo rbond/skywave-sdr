@@ -98,6 +98,92 @@ import Foundation
         receiving.receive(received.received(on: kenwood), localCallsign: route.callsign, path: "", acknowledge: true, send: { _ in acknowledgements += 1 })
         for _ in 0..<100 where acknowledgements == 0 { await Task.yield() }
         check(acknowledgements == 1, "An actual RF copy still uses the existing opt-in ACK path")
+        check(receiving.records.first?.receivedVia == kenwood && receiving.records.first?.copies == 2,
+              "A matching message retains the actual input of its latest copy")
+        let newest = APRSPacket(tnc2: message.tnc2, time: received.time.addingTimeInterval(4))!.received(on: internet)
+        receiving.receive(newest, localCallsign: route.callsign, path: "", acknowledge: false, send: nil)
+        receiving.receive(received.received(on: radtel), localCallsign: route.callsign, path: "", acknowledge: false, send: nil)
+        check(receiving.records.first?.receivedVia == internet && receiving.records.first?.lastHeard == newest.time
+              && receiving.records.first?.copies == 4, "Delayed copies cannot move the incoming provenance or time backwards")
+        let receivedRecord = try JSONDecoder().decode(APRSMessageRecord.self, from: JSONEncoder().encode(receiving.records[0]))
+        check(receivedRecord.receivedVia == internet, "Incoming message provenance survives persistence")
+        var oldIncoming = try JSONSerialization.jsonObject(with: JSONEncoder().encode(receivedRecord)) as! [String: Any]
+        oldIncoming.removeValue(forKey: "receivedVia")
+        let decodedOldIncoming = try JSONDecoder().decode(APRSMessageRecord.self, from: JSONSerialization.data(withJSONObject: oldIncoming))
+        check(decodedOldIncoming.receivedVia == nil,
+              "Legacy message history leaves its receiving input unknown")
+        let unknownNewest = APRSPacket(tnc2: message.tnc2, time: newest.time.addingTimeInterval(1))!
+        receiving.receive(unknownNewest, localCallsign: route.callsign, path: "", acknowledge: false, send: nil)
+        check(receiving.records.first?.receivedVia == nil, "An unknown latest copy cannot inherit an older input")
+
+        let deliveryInbox = APRSMessageInbox(historyURL: nil)
+        defer { deliveryInbox.cancelPending() }
+        var deliveryWrites = 0
+        let outgoingID = try deliveryInbox.sendMessage(from: route.callsign, to: "N0PEER", path: route.path,
+            text: "Cross-input ACK", route: route, send: { _ in deliveryWrites += 1 })
+        for _ in 0..<100 where deliveryWrites == 0 { await Task.yield() }
+        let outgoing = deliveryInbox.records.first { $0.id == outgoingID }!
+        func response(_ text: String, source: String = "N0PEER", to: String? = nil, seconds: Double = 10,
+                      via: APRSReceiveSource? = .init(kind: .aprsIS)) -> APRSPacket {
+            var value = APRSPacket(source: source, destination: "APRS", path: ["TCPIP*"],
+                body: ":" + (to ?? route.callsign).padding(toLength: 9, withPad: " ", startingAt: 0) + ":" + text,
+                time: date.addingTimeInterval(seconds))!
+            value.receivedVia = via; return value
+        }
+        deliveryInbox.receive(response("ack" + outgoing.identifier!, source: "N0OTHER"), localCallsign: route.callsign,
+            path: route.path, acknowledge: false, send: nil)
+        deliveryInbox.receive(response("ack" + outgoing.identifier!, to: "N0OTHER"), localCallsign: route.callsign,
+            path: route.path, acknowledge: false, send: nil)
+        check(deliveryInbox.records.first { $0.id == outgoingID }?.delivery == .waiting
+              && deliveryInbox.records.first { $0.id == outgoingID }?.deliveryReceivedAt == nil,
+              "An ACK with either wrong endpoint cannot establish delivery provenance")
+        let originalResponse = response("ack" + outgoing.identifier!)
+        let matching = APRSPacket(tnc2: "IGATE>APRS,TCPIP*:}N0PEER>APRS:" + originalResponse.body,
+            time: originalResponse.time)!.received(on: internet)
+        deliveryInbox.receive(matching, localCallsign: route.callsign, path: route.path, acknowledge: false, send: nil)
+        let acknowledged = deliveryInbox.records.first { $0.id == outgoingID }!
+        check(acknowledged.delivery == .acknowledged && acknowledged.deliveryReceivedVia == internet
+              && acknowledged.deliveryReceivedAt == matching.time && acknowledged.transmitRoute == route,
+              "A wrapped matching ACK records the outer Internet input and time separately from the original RF route")
+        deliveryInbox.receive(response("ack" + outgoing.identifier!, seconds: 11, via: kenwood), localCallsign: route.callsign,
+            path: route.path, acknowledge: false, send: nil)
+        check(deliveryInbox.records.first { $0.id == outgoingID }?.deliveryReceivedVia == internet
+              && deliveryInbox.records.first { $0.id == outgoingID }?.deliveryReceivedAt == matching.time && deliveryWrites == 1,
+              "A later duplicate ACK cannot rewrite the established response input or trigger another write")
+        let archivedACK = try JSONDecoder().decode(APRSMessageRecord.self, from: JSONEncoder().encode(acknowledged))
+        check(archivedACK.deliveryReceivedVia == internet && archivedACK.deliveryReceivedAt == matching.time
+              && archivedACK.transmitRoute == route, "Delivery provenance and the original route persist together")
+        var legacyACK = try JSONSerialization.jsonObject(with: JSONEncoder().encode(archivedACK)) as! [String: Any]
+        legacyACK.removeValue(forKey: "deliveryReceivedVia"); legacyACK.removeValue(forKey: "deliveryReceivedAt")
+        let oldACK = try JSONDecoder().decode(APRSMessageRecord.self, from: JSONSerialization.data(withJSONObject: legacyACK))
+        check(oldACK.delivery == .acknowledged && oldACK.deliveryReceivedVia == nil && oldACK.deliveryReceivedAt == nil
+              && oldACK.transmitRoute == route, "Legacy acknowledged messages retain delivery and route without fabricating input or time")
+
+        let rejectedID = try deliveryInbox.sendMessage(from: route.callsign, to: "N0PEER", path: route.path,
+            text: "Rejection", route: route, send: { _ in deliveryWrites += 1 })
+        for _ in 0..<100 where deliveryWrites < 2 { await Task.yield() }
+        let rejectedIdentifier = deliveryInbox.records.first { $0.id == rejectedID }!.identifier!
+        let rejection = response("rej" + rejectedIdentifier, seconds: 12, via: radtel)
+        deliveryInbox.receive(rejection, localCallsign: route.callsign, path: route.path, acknowledge: false, send: nil)
+        check(deliveryInbox.records.first { $0.id == rejectedID }?.delivery == .rejected
+              && deliveryInbox.records.first { $0.id == rejectedID }?.deliveryReceivedVia == radtel
+              && deliveryInbox.records.first { $0.id == rejectedID }?.deliveryReceivedAt == rejection.time,
+              "Matching peer rejection records its actual radio input and time")
+
+        let suite = "APRSOriginReplyQA.\(UUID())", preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        // A short existing identifier permits APRS's five-byte reply-ACK form.
+        let replyRecord = APRSMessageRecord(id: UUID(), time: date, lastHeard: date, source: route.callsign,
+            addressee: "N0PEER", text: "Reply ACK", identifier: "1", kind: .text, direction: .sent,
+            delivery: .timedOut, attempts: 1, copies: 1, transmitRoute: route)
+        preferences.set(try JSONEncoder().encode([replyRecord]), forKey: "messages")
+        let replyInbox = APRSMessageInbox(historyURL: nil, preferences: preferences, preferenceKey: "messages")
+        let reply = response("Hello{A}1", seconds: 13, via: kenwood)
+        replyInbox.receive(reply, localCallsign: route.callsign, path: route.path, acknowledge: false, send: nil)
+        check(replyInbox.records.first { $0.id == replyRecord.id }?.delivery == .acknowledged
+              && replyInbox.records.first { $0.id == replyRecord.id }?.deliveryReceivedVia == kenwood
+              && replyInbox.records.first { $0.id == replyRecord.id }?.transmitRoute == route,
+              "A matching reply-ACK retains the receiving input without rewriting the original sending route")
         print("PASS: \(checks) APRS ingress, copy grouping, notification and frozen-route checks; synthetic packets and sender only, no network or RF.")
     }
 }

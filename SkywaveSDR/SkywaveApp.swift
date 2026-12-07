@@ -149,7 +149,10 @@ struct SkywaveApp: App {
         Window("Local APRS Map", id: "aprs-map") { APRSMapView(session: session) }
             .defaultSize(width: 1060, height: 740)
             .windowResizability(.contentMinSize)
-        Window("Radtel APRS Map", id: "radtel-aprs") { RadtelAPRSMapView(session: session, allowsSourceSelection: false) }
+        Window("Kenwood APRS Map", id: "kenwood-aprs") { APRSMapView(session: session, window: .kenwood) }
+            .defaultSize(width: 1060, height: 740)
+            .windowResizability(.contentMinSize)
+        Window("Radtel APRS Map", id: "radtel-aprs") { RadtelAPRSMapView(session: session) }
             .defaultSize(width: 1050, height: 760)
             .windowResizability(.contentMinSize)
         Window("Aircraft Data Inbox", id: "vdl-inbox") { VDLInboxView(session: session) }
@@ -1225,8 +1228,10 @@ struct ReceiverView: View {
             KenwoodPacketReadbackView(activity: activity)
             Text("\(activity.packetCount) packets").font(.caption.monospacedDigit())
             Button("Open APRS Map") {
-                session.selectKenwoodAPRSForDisplay(preferred: activity.source)
-                openWindow(id: "aprs-map")
+                if activity.kenwoodPortID != nil {
+                    session.selectKenwoodAPRSForDisplay(preferred: activity.source)
+                }
+                openWindow(id: activity.kenwoodPortID == nil ? "aprs-map" : "kenwood-aprs")
             }
         }
         .padding(9)
@@ -1245,7 +1250,7 @@ struct ReceiverView: View {
             Button("Stop") { session.kenwoodBluetoothAPRS.stop() }.disabled(activity.phase == "Stopping")
             Button("Open APRS Map") {
                 session.selectKenwoodAPRSForDisplay(preferred: .kenwoodBluetooth)
-                openWindow(id: "aprs-map")
+                openWindow(id: "kenwood-aprs")
             }
         }.padding(9).background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
     }

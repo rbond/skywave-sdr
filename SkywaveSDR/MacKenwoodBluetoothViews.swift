@@ -52,7 +52,7 @@ import SwiftUI
                 Button("APRS Setup…", systemImage: "slider.horizontal.3") { showSetup = true }
                     .disabled(service.ending || link.stopping || link.sending)
                 Button("APRS Tools…", systemImage: "tray.full") { showTools = true }
-                Text("Enable APRS transmit in Local APRS Map’s connection controls.").font(.caption).foregroundStyle(.secondary)
+                Text("Enable APRS transmit in Kenwood APRS Map’s connection controls.").font(.caption).foregroundStyle(.secondary)
             }
             if let issue = service.connectionIssue {
                 Text(issue).font(.caption).foregroundStyle(.orange)
@@ -91,7 +91,7 @@ import SwiftUI
                 Text("Last heard · \(source) · \(date.formatted(date: .omitted, time: .standard))")
             }
             Text(link.status).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Text("Stations and received packets are available in Local APRS Map. Closing either window keeps this shared connection running; Disconnect ends it.")
+            Text("Stations and received packets are available in Kenwood APRS Map. Closing either window keeps this shared connection running; Disconnect ends it.")
                 .font(.caption).foregroundStyle(.secondary)
             Spacer(minLength: 0)
         }.frame(maxWidth: .infinity, alignment: .leading)
@@ -124,7 +124,7 @@ import SwiftUI
                 connectionSelector.padding(.bottom, 3)
                 Button("Open APRS Map") {
                     session.selectKenwoodAPRSForDisplay(preferred: .kenwoodBluetooth)
-                    openWindow(id: "aprs-map")
+                    openWindow(id: "kenwood-aprs")
                 }.buttonStyle(.borderedProminent).padding(.bottom, 3)
             }
             HStack { Text("KISS packet radio · \(link.transmitEnabled ? "Reviewed beacons enabled" : "Receive only")").foregroundStyle(.secondary); Spacer(); receiverSelector }
@@ -189,7 +189,7 @@ struct KenwoodBluetoothBeaconInput {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Position Beacon").font(.headline)
                 APRSTransmitRouteView(route: link.transmitRoute)
-                Text("Enable APRS transmit in Local APRS Map’s connection controls.").font(.caption).foregroundStyle(.secondary)
+                Text("Enable APRS transmit in Kenwood APRS Map’s connection controls.").font(.caption).foregroundStyle(.secondary)
                 APRSStationFields(callsign: $link.callsign, path: $link.path,
                     locked: link.sending || link.configuringRadio || link.stopping || link.inbox.hasPending)
                 APRSBeaconNavigationView(navigation: link.navigation, latitude: $latitude, longitude: $longitude,

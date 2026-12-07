@@ -238,6 +238,25 @@ struct APRSStationHistory: Codable {
     struct PositionSample: Codable, Equatable, Sendable {
         let position: APRSPosition
         let time: Date
+        /// The input that delivered this position report, not its digipeater path.
+        /// Older samples keep an unknown input until an original packet supplies it.
+        var receivedVia: APRSReceiveSource? = nil
+        var valid: Bool { position.valid && time.timeIntervalSince1970.isFinite }
+        fileprivate var inputBucket: Int { receivedVia.map { $0.isRF ? 1 : 2 } ?? 0 }
+
+        static func ordered(_ samples: [Self]) -> [Self] {
+            var unique: [Self] = []
+            for sample in samples where !unique.contains(sample) { unique.append(sample) }
+            return unique.sorted {
+                if $0.time != $1.time { return $0.time < $1.time }
+                // Stable ties preserve distinct inputs and never depend on dictionary order.
+                let left = $0.receivedVia.map { $0.kind.rawValue + ($0.radioID?.uuidString ?? "") } ?? ""
+                let right = $1.receivedVia.map { $0.kind.rawValue + ($0.radioID?.uuidString ?? "") } ?? ""
+                if left != right { return left < right }
+                if $0.position.latitude != $1.position.latitude { return $0.position.latitude < $1.position.latitude }
+                return $0.position.longitude < $1.position.longitude
+            }
+        }
     }
     struct Station: Codable, Identifiable {
         var id: String { packet.station }
@@ -247,7 +266,17 @@ struct APRSStationHistory: Codable {
         var trail: [PositionSample] = []
         var lastRFHeardAt: Date? = nil
         var lastInternetHeardAt: Date? = nil
+        /// Latest RF, Internet and unknown-input positions survive trail truncation.
+        /// This optional, bounded enrichment is readable by older archives/peers.
+        var latestPositions: [PositionSample]? = nil
         var positionAt: Date? { trail.last?.time }
+        var positionReceivedVia: APRSReceiveSource? { trail.last?.receivedVia }
+        var positionObservations: [PositionSample] { PositionSample.ordered(trail + (latestPositions ?? [])) }
+        var validPositions: Bool {
+            trail.count <= 32 && trail.allSatisfy(\.valid)
+                && (latestPositions.map { $0.count <= 3 && $0.allSatisfy(\.valid)
+                    && Set($0.map(\.inputBucket)).count == $0.count } ?? true)
+        }
         func moving(at date: Date) -> Bool {
             guard trail.count > 1, let last = trail.last, date.timeIntervalSince(last.time) < 900 else { return false }
             return last.position.distance(to: trail[trail.count - 2].position) > 25
@@ -268,29 +297,39 @@ struct APRSStationHistory: Codable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         stations = try values.decode([String: Station].self, forKey: .stations)
         recent = try values.decode([APRSPacket].self, forKey: .recent)
-        // Restore newly decoded Mic-E observations into the cached map/trails.
+        // Restore newly decoded positions and their original input evidence.
         // Never replay receive(): loading history must not change counts, packet
         // order, latest-heard times or resurrect removed/evicted stations.
         guard stations.count <= 500, recent.count <= 400 else { return }
         let candidates = Dictionary(grouping: recent, by: \.station)
         for (key, var station) in stations {
-            guard station.trail.count <= 32,
+            guard station.validPositions,
                   station.position?.valid ?? true,
                   station.trail.allSatisfy({ $0.time.timeIntervalSince1970.isFinite && $0.position.valid }) else { continue }
             let packets = (candidates[key] ?? []) + [station.packet]
-            var added = false
-            for packet in packets where [28, 29, 39, 96].contains(packet.body.utf8.first ?? 0) {
+            // A cache cannot claim an observation newer than that station's
+            // latest packet. Apply the same bound used for raw-packet repair.
+            var observations = station.positionObservations.filter { $0.time <= station.packet.time }
+            for packet in packets {
                 guard let position = packet.position, position.valid, packet.time.timeIntervalSince1970.isFinite,
-                      packet.time <= station.packet.time, !station.trail.contains(where: { $0.time == packet.time }) else { continue }
-                station.trail.append(PositionSample(position: position, time: packet.time))
-                added = true
+                      packet.time <= station.packet.time else { continue }
+                let sample = PositionSample(position: position, time: packet.time, receivedVia: packet.receivedVia)
+                if !observations.contains(sample) { observations.append(sample) }
             }
-            if added {
-                station.trail = Array(station.trail.sorted { $0.time < $1.time }.suffix(32))
+            let ordered = PositionSample.ordered(observations)
+            if !ordered.isEmpty {
+                station.trail = Array(ordered.suffix(32))
                 station.position = station.trail.last?.position
-                stations[key] = station
+                station.latestPositions = Self.latestPositions(in: ordered)
             }
+            stations[key] = station
         }
+    }
+
+    private static func latestPositions(in samples: [PositionSample]) -> [PositionSample] {
+        var latest: [Int: PositionSample] = [:]
+        for sample in PositionSample.ordered(samples) { latest[sample.inputBucket] = sample }
+        return PositionSample.ordered(Array(latest.values))
     }
 
     /// Merge saved observations without replaying reception, alerts or messages.
@@ -303,11 +342,10 @@ struct APRSStationHistory: Codable {
             guard let existing = stations[key] else { stations[key] = incoming; continue }
             var newest = incoming.packet.time > existing.packet.time ? incoming : existing
             let older = incoming.packet.time > existing.packet.time ? existing : incoming
-            var trail: [PositionSample] = []
-            for sample in (existing.trail + incoming.trail).sorted(by: { $0.time < $1.time }) where !trail.contains(sample) {
-                trail.append(sample)
-            }
+            let trail = PositionSample.ordered(existing.trail + incoming.trail)
             newest.trail = Array(trail.suffix(32))
+            let observations = existing.positionObservations + incoming.positionObservations
+            newest.latestPositions = Self.latestPositions(in: observations)
             newest.position = newest.trail.last?.position ?? newest.position ?? older.position
             newest.weather = newest.weather ?? older.weather
             newest.lastRFHeardAt = [existing.lastRFHeardAt, incoming.lastRFHeardAt].compactMap { $0 }.max()
@@ -336,9 +374,11 @@ struct APRSStationHistory: Codable {
                 stations.removeValue(forKey: oldest.key)
             }
             var trail = prior?.trail ?? []
-            if let position = packet.position, trail.last?.time != packet.time {
-                trail.append(PositionSample(position: position, time: packet.time))
-                trail = Array(trail.sorted { $0.time < $1.time }.suffix(32))
+            var observations = prior?.positionObservations ?? []
+            if let position = packet.position {
+                let sample = PositionSample(position: position, time: packet.time, receivedVia: packet.receivedVia)
+                trail = Array(PositionSample.ordered(trail + [sample]).suffix(32))
+                observations.append(sample)
             }
             let newest = prior.map { $0.packet.time > packet.time } == true ? prior!.packet : packet
             let rf = packet.receivedVia?.isRF == true ? packet.time : nil
@@ -346,7 +386,8 @@ struct APRSStationHistory: Codable {
             stations[packet.station] = Station(packet: newest, position: trail.last?.position ?? prior?.position,
                 weather: newest.weather ?? prior?.weather ?? packet.weather, trail: trail,
                 lastRFHeardAt: [prior?.lastRFHeardAt, rf].compactMap { $0 }.max(),
-                lastInternetHeardAt: [prior?.lastInternetHeardAt, internet].compactMap { $0 }.max())
+                lastInternetHeardAt: [prior?.lastInternetHeardAt, internet].compactMap { $0 }.max(),
+                latestPositions: Self.latestPositions(in: observations))
         }
         recent.insert(packet, at: 0)
         recent.sort { $0.time > $1.time }

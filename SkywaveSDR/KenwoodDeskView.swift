@@ -253,7 +253,7 @@ struct KenwoodDeskView: View {
                             .foregroundStyle(activity.connected ? Color.green : Color.orange)
                         if let packets = activity.packetActivity {
                             Text("\(packets.packetCount) packets").font(.title.monospacedDigit())
-                            Text("Packets and decoded stations are available in Local APRS Map.")
+                            Text("Packets and decoded stations are available in Kenwood APRS Map.")
                             Text("This packet connection does not provide USB audio or a spectrum.")
                                 .font(.callout).foregroundStyle(.secondary)
                         }

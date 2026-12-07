@@ -77,6 +77,7 @@ struct RemoteAPRSTrailPoint: Codable, Sendable {
     let latitude: Double
     let longitude: Double
     let time: Date
+    var receivedVia: APRSReceiveSource? = nil
     var valid: Bool { RemoteBeaconDraft.validPosition(latitude, longitude) && time.timeIntervalSince1970.isFinite }
 }
 
@@ -94,6 +95,10 @@ struct RemoteAPRSStation: Codable, Identifiable, Sendable {
     var receivedVia: APRSReceiveSource? = nil
     var lastRFHeardAt: Date? = nil
     var lastInternetHeardAt: Date? = nil
+    /// Position provenance is independent of the input of the latest packet.
+    var positionReceivedVia: APRSReceiveSource? = nil
+    /// Latest position per RF/Internet/unknown bucket survives the shorter trail.
+    var positionObservations: [RemoteAPRSTrailPoint]? = nil
     var valid: Bool {
         id.utf8.count <= 80 && source.utf8.count <= 40 && detail.utf8.count <= 256 && weather.utf8.count <= 160
             && (lastRFHeardAt?.timeIntervalSince1970.isFinite ?? true) && (lastInternetHeardAt?.timeIntervalSince1970.isFinite ?? true)
@@ -101,6 +106,10 @@ struct RemoteAPRSStation: Codable, Identifiable, Sendable {
             && (positionAt?.timeIntervalSince1970.isFinite ?? true)
             && ((latitude == nil && longitude == nil) || RemoteBeaconDraft.validPosition(latitude, longitude))
             && (trail.map { $0.count <= 8 && $0.allSatisfy(\.valid) } ?? true)
+            && (positionObservations.map { observations in
+                observations.count <= 3 && observations.allSatisfy(\.valid)
+                    && Set(observations.map { $0.receivedVia.map { $0.isRF ? "rf" : "internet" } ?? "unknown" }).count == observations.count
+            } ?? true)
             && (reception.map { $0.valid && $0.outer.source == source } ?? true)
     }
 }
@@ -170,7 +179,7 @@ struct RemoteAPRSState: Codable, Sendable {
 struct RemoteAPRSMessageState: Codable, Sendable {
     let context: UUID
     let messageBlocker: String?
-    let messages: [APRSMessageRecord]
+    var messages: [APRSMessageRecord]
     let guidance: String
     var valid: Bool {
         guidance.utf8.count <= 1200 && RemoteRadtelAPRSState(context: context, radioID: nil, connectionID: nil,
@@ -211,14 +220,34 @@ extension RemoteAPRSState {
     /// Header/data inspection is optional enrichment. Preserve legacy history/control
     /// fields if a full snapshot would exceed the existing 256 KiB wire budget.
     func boundingReceptionMetadata() -> Self {
-        guard stations.contains(where: { $0.reception != nil || $0.receivedVia != nil || $0.lastRFHeardAt != nil || $0.lastInternetHeardAt != nil }) || packets.contains(where: { $0.reception != nil || $0.dataBody != nil || $0.receivedVia != nil }),
+        let hasMessageOrigins = (radtel?.messages ?? kenwoodMessages?.messages ?? []).contains {
+            $0.receivedVia != nil || $0.deliveryReceivedVia != nil || $0.deliveryReceivedAt != nil
+        }
+        guard hasMessageOrigins || stations.contains(where: { $0.reception != nil || $0.receivedVia != nil || $0.lastRFHeardAt != nil || $0.lastInternetHeardAt != nil || $0.positionReceivedVia != nil || $0.positionObservations != nil || $0.trail?.contains(where: { $0.receivedVia != nil }) == true }) || packets.contains(where: { $0.reception != nil || $0.dataBody != nil || $0.receivedVia != nil }),
               (try? SkywaveRemote.frame(.aprs(self))) == nil else { return self }
-        let leanStations = stations.map { item in var copy = item; copy.reception = nil; copy.receivedVia = nil; copy.lastRFHeardAt = nil; copy.lastInternetHeardAt = nil; return copy }
+        let leanStations = stations.map { item in
+            var copy = item
+            copy.reception = nil; copy.receivedVia = nil; copy.lastRFHeardAt = nil; copy.lastInternetHeardAt = nil
+            copy.positionReceivedVia = nil; copy.positionObservations = nil
+            copy.trail = item.trail?.map { point in var lean = point; lean.receivedVia = nil; return lean }
+            return copy
+        }
         let leanPackets = packets.map { item in var copy = item; copy.reception = nil; copy.dataBody = nil; copy.receivedVia = nil; return copy }
+        func leanMessages(_ messages: [APRSMessageRecord]) -> [APRSMessageRecord] {
+            messages.map { item in
+                var copy = item
+                copy.receivedVia = nil; copy.deliveryReceivedVia = nil; copy.deliveryReceivedAt = nil
+                return copy
+            }
+        }
+        var leanRadtel = radtel
+        if let messages = leanRadtel?.messages { leanRadtel?.messages = leanMessages(messages) }
+        var leanKenwoodMessages = kenwoodMessages
+        if let messages = leanKenwoodMessages?.messages { leanKenwoodMessages?.messages = leanMessages(messages) }
         return Self(revision: revision, receiver: receiver, status: status, connected: connected,
             callsign: callsign, path: path, beaconBlocker: beaconBlocker, stations: leanStations, packets: leanPackets,
             service: service, kenwoodBands: kenwoodBands, packetConnection: packetConnection,
-            origin: origin, packetsPerMinute: packetsPerMinute, connectionHealth: connectionHealth, radtel: radtel, kenwoodMessages: kenwoodMessages)
+            origin: origin, packetsPerMinute: packetsPerMinute, connectionHealth: connectionHealth, radtel: leanRadtel, kenwoodMessages: leanKenwoodMessages)
     }
 }
 
@@ -304,7 +333,7 @@ struct RemoteRadtelAPRSState: Codable, Sendable {
     let connectionID: UUID?
     let setup: APRSSetupSummary
     let messageBlocker: String?
-    let messages: [APRSMessageRecord]
+    var messages: [APRSMessageRecord]
     var control: RemoteRadtelControlState? = nil
     var valid: Bool {
         setup.valid && (control?.valid ?? true) && (messageBlocker?.utf8.count ?? 0) <= 512 && messages.count <= 80
@@ -313,6 +342,7 @@ struct RemoteRadtelAPRSState: Codable, Sendable {
                 row.source.utf8.count <= 40 && row.addressee.utf8.count <= 40 && row.text.utf8.count <= 256
                     && (row.identifier?.utf8.count ?? 0) <= 5 && (row.detail?.utf8.count ?? 0) <= 512
                     && row.time.timeIntervalSince1970.isFinite && row.lastHeard.timeIntervalSince1970.isFinite
+                    && (row.deliveryReceivedAt?.timeIntervalSince1970.isFinite ?? true)
                     && (0...4).contains(row.attempts) && (0...1_000_000_000).contains(row.copies)
                     && (row.transmitRoute?.valid ?? true)
             }

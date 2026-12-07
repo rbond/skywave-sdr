@@ -271,7 +271,7 @@ struct RadioDiagnosticReport: Sendable {
             s.otherOwner ? "Return to the owning feature and stop it before starting a different use. Other apps' ownership cannot be inspected." : nil)
         if s.controlModeBlocked {
             add("control-mode", "Kenwood radio control", .attention, "A saved D-STAR Text/Data recovery reminder is blocking Kenwood control. This is not a live reading of the radio mode.",
-                "Check the handheld, then choose Review Radio Control Recovery in Receiver Setup, Local APRS Map or D-STAR Text/Data to confirm the configuration for your USB or Bluetooth connection.")
+                "Check the handheld, then choose Review Radio Control Recovery in Receiver Setup, Kenwood APRS Map or D-STAR Text/Data to confirm the configuration for your USB or Bluetooth connection.")
         }
         if let present = s.runtimePresent {
             add("runtime", "Receiver runtime file", present ? .passed : .attention,

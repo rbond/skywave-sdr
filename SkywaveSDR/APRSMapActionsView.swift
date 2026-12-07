@@ -33,7 +33,8 @@ struct MacAPRSStationSelectionView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(station.packet.station).font(.headline)
-            Text(station.packet.time, style: .time).font(.caption).foregroundStyle(.secondary)
+            APRSMapPositionSummary(positionAt: station.positionAt, lastPacketAt: station.packet.time,
+                receivedVia: station.positionReceivedVia)
             APRSReceiveSourceLabel(source: station.packet.receivedVia)
             Text(station.packet.path.isEmpty ? "No relay path reported" : station.packet.path.joined(separator: " → "))
                 .font(.caption.monospaced()).textSelection(.enabled)

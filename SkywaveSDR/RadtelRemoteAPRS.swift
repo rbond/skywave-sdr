@@ -67,9 +67,11 @@ import Foundation
             RemoteAPRSStation(id: bound(station.id, 80), source: bound(station.packet.source, 40), heardAt: station.packet.time,
                 latitude: station.position?.latitude, longitude: station.position?.longitude, positionAt: station.positionAt,
                 detail: bound(station.packet.body, 256), weather: bound(station.weatherSummary, 160),
-                trail: station.trail.suffix(8).map { .init(latitude: $0.position.latitude, longitude: $0.position.longitude, time: $0.time) },
+                trail: station.trail.suffix(8).map { .init(latitude: $0.position.latitude, longitude: $0.position.longitude, time: $0.time, receivedVia: $0.receivedVia) },
                 reception: APRSReceptionHeader(packet: station.packet).portable, receivedVia: station.packet.receivedVia,
-                lastRFHeardAt: station.lastRFHeardAt, lastInternetHeardAt: station.lastInternetHeardAt)
+                lastRFHeardAt: station.lastRFHeardAt, lastInternetHeardAt: station.lastInternetHeardAt,
+                positionReceivedVia: station.positionReceivedVia,
+                positionObservations: station.latestPositions?.map { .init(latitude: $0.position.latitude, longitude: $0.position.longitude, time: $0.time, receivedVia: $0.receivedVia) })
         }.filter(\.valid)
         let packets = history.recent.prefix(60).map { packet in
             RemoteAPRSPacket(id: packet.id, time: packet.time, source: bound(packet.source, 40),

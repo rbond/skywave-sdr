@@ -82,7 +82,7 @@ import SwiftUI
             if radios.isEmpty && unverified.isEmpty {
                 Text("Connect the programming cable or enable Bluetooth on the radio, then check for a connection.").foregroundStyle(.secondary)
             }
-            Text(allowsTuning ? "Tune a slot through Review and Apply. KISS owns its selected USB or Bluetooth endpoint; use the other transport's Link session for independent state and tuning. Nothing here keys the radio." : "Manage connections here. Reviewed tuning is in Receiver Desk. Mac USB / Bluetooth KISS reception is started in Local APRS Map; audio is not enabled here.")
+            Text(allowsTuning ? "Tune a slot through Review and Apply. KISS owns its selected USB or Bluetooth endpoint; use the other transport's Link session for independent state and tuning. Nothing here keys the radio." : "Manage connections here. Reviewed tuning is in Receiver Desk. Mac USB / Bluetooth KISS reception is started in Radtel APRS Map; audio is not enabled here.")
                 .font(.caption).foregroundStyle(.secondary)
             #if os(iOS)
             Text("Direct Radtel state and Bluetooth APRS work without a Mac or B.B. Link. Select Radtel in the APRS tab for packet tools. This live-state session stops in the background; an explicitly started APRS receiver can continue through Bluetooth notifications.")

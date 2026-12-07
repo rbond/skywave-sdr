@@ -52,6 +52,7 @@ import SwiftUI
                                 Text("\(row.source) → \(row.addressee)").bold()
                                 Text(row.text).textSelection(.enabled)
                                 if let route = row.transmitRoute { Text(route.summary).font(.caption).foregroundStyle(.secondary) }
+                                APRSMessageOriginView(record: row)
                                 Text(row.direction == .sent ? "\(row.delivery.label) · \(row.attempts) attempts" : "\(row.kind.rawValue.capitalized) · \(row.copies) copies").font(.caption).foregroundStyle(.secondary)
                                 if let detail = row.detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
                                 if row.direction == .received, row.kind == .text, (try? APRSOutboundPacket.messageRecipient(row.source)) != nil {

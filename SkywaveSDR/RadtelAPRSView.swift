@@ -3,27 +3,19 @@ import SwiftUI
 
 @MainActor struct RadtelAPRSMapView: View {
     @ObservedObject var session: RadioSession
-    var allowsSourceSelection = true
     @ObservedObject private var hub = FerriteRadioHub.shared
-    @AppStorage("aprsInputSource") private var source = APRSInputSource.radtel
     @AppStorage("radtelAPRSRadioID") private var selectedRadioID = ""
-    @AppStorage("aprsSerialPortID") private var kenwoodUSBPortID = ""
     @Environment(\.openWindow) private var openWindow
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("Local APRS Map · Radtel", systemImage: "antenna.radiowaves.left.and.right").font(.title2.bold())
+                Label("Radtel APRS Map", systemImage: "antenna.radiowaves.left.and.right").font(.title2.bold())
                 Spacer()
+                Button("Kenwood APRS") { openWindow(id: "kenwood-aprs") }
+                Button("Local APRS") { openWindow(id: "aprs-map") }
                 Button("Receiver Setup") { openWindow(id: "receiver-setup") }
             }
             HStack {
-                if allowsSourceSelection {
-                    MacAPRSSourcePicker(input: $source,
-                        isKenwoodPort: session.kenwoodRemoteAPRS.serial.ports.first { $0.id == kenwoodUSBPortID }?.isKenwood,
-                        activeUSB: session.kenwoodRemoteAPRS.serial.isRunning ? session.kenwoodRemoteAPRS.serial.activity?.source : nil,
-                        activeUSBIsKenwood: session.kenwoodRemoteAPRS.serial.activity?.kenwoodPortID != nil,
-                        bluetoothActive: session.kenwoodBluetoothAPRS.active)
-                }
                 Picker("Radio", selection: $selectedRadioID) {
                     Text("Select a verified Radtel").tag("")
                     ForEach(hub.radios) { radio in
@@ -39,7 +31,6 @@ import SwiftUI
             }
         }.padding(18).frame(minWidth: 800, minHeight: 680)
         .onAppear {
-            if !allowsSourceSelection { source = .radtel }
             FerriteMacDiscovery.refresh()
             if !hub.radios.contains(where: { $0.id.uuidString == selectedRadioID }) {
                 selectedRadioID = hub.radios.first?.id.uuidString ?? ""
@@ -64,13 +55,15 @@ import SwiftUI
     @State private var reception: APRSReceptionRecord?
     @State private var setup = false
     @State private var panel = APRSActivityPanel.packets
+    @State private var mapFilter = APRSMapFilter()
+    @State private var mapDate = Date.now
     @AppStorage("aprsStationCallsign") private var callsign = ""
     @Environment(\.openWindow) private var openWindow
     init(session: RadioSession, receiver: RadtelAPRS) {
         self.session = session; self.receiver = receiver; tools = receiver.tools; hub = receiver.hub
     }
     private var mapped: [APRSStationHistory.Station] {
-        tools.history.stations.values.filter { $0.position != nil }.sorted { $0.packet.time > $1.packet.time }
+        mapFilter.mappedStations(from: Array(tools.history.stations.values), at: mapDate)
     }
     private var selectedBluetooth: Bool { receiver.packetEndpoints.first { $0.id == endpointID }?.kind == .bluetoothLE }
     private var selectedTransport: String { selectedBluetooth ? "Bluetooth" : "USB" }
@@ -87,7 +80,7 @@ import SwiftUI
                     }.disabled(receiver.active)
                     if selectedBluetooth { Button("Scan Bluetooth") { hub.scanBluetooth() }.disabled(receiver.active) }
                     else { Button("Check USB") { FerriteMacDiscovery.refresh() }.disabled(receiver.active) }
-                    Button(receiver.active ? "Stop Listening" : "Start \(selectedTransport) KISS", systemImage: receiver.active ? "stop.fill" : "dot.radiowaves.left.and.right") {
+                    Button(receiver.active ? "Stop Radtel" : "Start \(selectedTransport) KISS", systemImage: receiver.active ? "stop.fill" : "dot.radiowaves.left.and.right") {
                         if receiver.active { receiver.stop() }
                         else { receiver.start(endpointID: endpointID, confirmsCableAndKISS: confirmsKISS,
                             allowBeaconTransmit: allowTransmit, allowMessageTransmit: allowTransmit) }
@@ -121,16 +114,19 @@ import SwiftUI
                         MacDiagnosticsContext.shared.selectTarget(receiver.endpointID.map { "ferrite:\($0)" })
                         openWindow(id: "radio-diagnostics")
                     })
+                APRSMapFilterControls(filter: $mapFilter)
                 HSplitView {
                     Map(position: $camera, selection: $mapSelection) {
                         ForEach(mapped.prefix(350)) { station in
                             if station.trail.count > 1 {
-                                MapPolyline(coordinates: station.trail.map { coordinate($0.position) }).stroke(.cyan.opacity(0.65), lineWidth: 2)
+                                MapPolyline(coordinates: station.trail.map { coordinate($0.position) })
+                                    .stroke(.cyan.opacity(mapFilter.isOld(station, at: mapDate) ? 0.2 : 0.65), lineWidth: 2)
                             }
                             if let position = station.position {
                                 Annotation(station.packet.station, coordinate: coordinate(position)) {
                                     APRSStationMapIcon(isWeather: station.weather != nil,
                                         isSelected: mapSelection == station.id)
+                                        .opacity(mapFilter.isOld(station, at: mapDate) ? 0.35 : 1)
                                 }
                                 .tag(station.id)
                             }
@@ -150,7 +146,7 @@ import SwiftUI
                         } else if panel == .messages {
                             ScrollView { RadtelMessagesView(receiver: receiver, initialRecipient: messageRecipient) }
                         } else {
-                            if let selected = mapSelection, let station = tools.history.stations[selected] {
+                            if let selected = mapSelection, let station = mapped.first(where: { $0.id == selected }) {
                                 MacAPRSStationSelectionView(station: station, isFavorite: tools.favorites.contains(station.id),
                                     inspect: { reception = .init(packet: station.packet, recent: tools.history.recent) },
                                     toggleFavorite: { tools.toggleFavorite(station.id) },
@@ -185,6 +181,12 @@ import SwiftUI
             }
         }
         .onAppear { endpointID = receiver.endpointID ?? receiver.radio?.preferredEndpointID ?? receiver.packetEndpoints.first?.id ?? "" }
+        .task {
+            while !Task.isCancelled {
+                mapDate = .now
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+            }
+        }
         .onChange(of: endpointID) { _, _ in confirmsKISS = false; allowTransmit = false }
         .onChange(of: receiver.endpointID) { _, value in if receiver.active, let value { endpointID = value } }
         .onChange(of: receiver.active) { _, active in if !active { confirmsKISS = false; allowTransmit = false } }

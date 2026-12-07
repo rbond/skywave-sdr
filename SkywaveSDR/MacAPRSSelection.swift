@@ -1,5 +1,42 @@
 import Foundation
 
+/// A window's presentation source is separate from the legacy relay default.
+/// Opening either radio window never selects, stops or starts the other radio.
+enum MacAPRSWindowKind: String {
+    case local, kenwood
+
+    var inputKey: String { self == .kenwood ? "aprsKenwoodWindowInput" : "aprsLocalWindowInput" }
+    var portKey: String { self == .kenwood ? "aprsKenwoodSerialPortID" : "aprsOtherKISSSerialPortID" }
+    var panelKey: String { "aprsWindowPanel.\(rawValue)" }
+    var sources: [MacAPRSRadioSource] { self == .kenwood ? [.kenwood] : [.sdr, .otherKISS] }
+
+    func initialInput(preferences: UserDefaults = .standard) -> APRSInputSource {
+        if let saved = preferences.string(forKey: inputKey).flatMap(APRSInputSource.init(rawValue:)), accepts(saved) { return saved }
+        let legacy = preferences.string(forKey: "aprsInputSource").flatMap(APRSInputSource.init(rawValue:))
+        if let legacy, accepts(legacy),
+           !(self == .local && legacy == .kiss && preferences.string(forKey: MacAPRSSelection.kissRadioKey) == MacAPRSRadioSource.kenwood.rawValue) { return legacy }
+        if self == .kenwood {
+            let connection = preferences.string(forKey: MacAPRSSelection.connectionKey).flatMap(KenwoodAPRSConnection.init(rawValue:)) ?? .usb
+            let mode = preferences.string(forKey: MacAPRSSelection.usbModeKey).flatMap(KenwoodAPRSUSBMode.init(rawValue:)) ?? .kiss
+            return MacAPRSSelection.input(connection: connection, usbMode: mode)
+        }
+        return .sdr
+    }
+
+    func accepts(_ input: APRSInputSource) -> Bool {
+        self == .kenwood ? [.kenwood, .kiss, .kenwoodBluetooth].contains(input) : [.sdr, .kiss].contains(input)
+    }
+
+    func initialPort(preferences: UserDefaults = .standard) -> String {
+        if let saved = preferences.string(forKey: portKey) { return saved }
+        let legacyInput = preferences.string(forKey: "aprsInputSource").flatMap(APRSInputSource.init(rawValue:))
+        let legacyIsKenwood = legacyInput == .kenwood || legacyInput == .kenwoodBluetooth
+            || (legacyInput == .kiss && preferences.string(forKey: MacAPRSSelection.kissRadioKey) == MacAPRSRadioSource.kenwood.rawValue)
+        guard (self == .kenwood && legacyIsKenwood) || (self == .local && legacyInput == .kiss && !legacyIsKenwood) else { return "" }
+        return preferences.string(forKey: "aprsSerialPortID") ?? ""
+    }
+}
+
 /// Mac navigation groups radio choices without changing packet framing, saved
 /// engine identifiers, or the USB/Bluetooth origins sent to iPhone clients.
 enum MacAPRSRadioSource: String, CaseIterable, Identifiable {
@@ -82,6 +119,7 @@ enum MacAPRSSelection {
             preferences.set(port, forKey: "aprsKenwoodSerialPortID")
         }
         preferences.set(input.rawValue, forKey: "aprsInputSource")
+        preferences.set(input.rawValue, forKey: MacAPRSWindowKind.kenwood.inputKey)
         return true
     }
 }

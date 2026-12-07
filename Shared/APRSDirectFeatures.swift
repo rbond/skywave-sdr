@@ -131,7 +131,7 @@ extension APRSStationHistory {
         return stations.count <= 500 && recent.count <= 400 && recent.allSatisfy(valid)
             && stations.allSatisfy { key, station in
                 key == station.id && key.utf8.count <= 160 && valid(station.packet)
-                    && (station.position?.valid ?? true) && station.trail.count <= 32
+                    && (station.position?.valid ?? true) && station.validPositions
                     && (station.lastRFHeardAt?.timeIntervalSince1970.isFinite ?? true)
                     && (station.lastInternetHeardAt?.timeIntervalSince1970.isFinite ?? true)
                     && station.trail.allSatisfy { $0.position.valid && $0.time.timeIntervalSince1970.isFinite }

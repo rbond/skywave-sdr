@@ -22,6 +22,8 @@ struct BBLinkAPRSView: View {
     @State private var symbol = "["
     @State private var comment = ""
     @State private var camera: MapCameraPosition = .automatic
+    @State private var mapFilter = APRSMapFilter()
+    @State private var selectedMapStation: String?
 
     private enum Panel: String, CaseIterable { case map = "Map", stations = "Stations", packets = "Packets", beacon = "Beacon" }
     private var stations: [APRSStationHistory.Station] {
@@ -153,21 +155,35 @@ struct BBLinkAPRSView: View {
     }
 
     private var mapSection: some View {
-        Section("Heard stations · last 80") {
-            Map(position: $camera) {
-                ForEach(stations, id: \.packet.station) { station in
-                    if station.trail.count > 1 {
-                        MapPolyline(coordinates: station.trail.map { .init(latitude: $0.position.latitude, longitude: $0.position.longitude) }).stroke(.cyan.opacity(0.65), lineWidth: 2)
-                    }
-                    if let position = station.position {
-                        Annotation(station.packet.station, coordinate: CLLocationCoordinate2D(latitude: position.latitude, longitude: position.longitude)) {
-                            APRSStationMapIcon(isWeather: station.weather != nil, isSelected: false)
+        TimelineView(.periodic(from: .now, by: 30)) { timeline in
+            let mapped = mapFilter.mappedStations(from: stations, at: timeline.date)
+            Section("Heard stations · last 80") {
+                APRSMapFilterControls(filter: $mapFilter)
+                Map(position: $camera, selection: $selectedMapStation) {
+                    ForEach(mapped, id: \.packet.station) { station in
+                        if station.trail.count > 1 {
+                            MapPolyline(coordinates: station.trail.map { .init(latitude: $0.position.latitude, longitude: $0.position.longitude) })
+                                .stroke(.cyan.opacity(mapFilter.isOld(station, at: timeline.date) ? 0.25 : 0.65), lineWidth: 2)
+                        }
+                        if let position = station.position {
+                            Annotation(station.packet.station, coordinate: CLLocationCoordinate2D(latitude: position.latitude, longitude: position.longitude)) {
+                                APRSStationMapIcon(isWeather: station.weather != nil, isSelected: selectedMapStation == station.id)
+                                    .opacity(mapFilter.isOld(station, at: timeline.date) ? 0.4 : 1)
+                            }.tag(station.id)
                         }
                     }
+                }.frame(height: 300).listRowInsets(EdgeInsets())
+                Text("\(mapped.count) mapped positions").font(.caption).foregroundStyle(.secondary)
+                if let station = mapped.first(where: { $0.id == selectedMapStation }) {
+                    Text(station.id).font(.headline)
+                    APRSMapPositionSummary(positionAt: station.positionAt, lastPacketAt: station.packet.time,
+                        receivedVia: station.positionReceivedVia)
+                    Button("Station Details") { toolsPanel = .stations; toolsStation = station.id; showTools = true }
+                } else {
+                    Text(mapped.isEmpty ? "No positions match these input and age filters." : "Tap a station for its position age and input.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
-            }.frame(height: 300).listRowInsets(EdgeInsets())
-            Text(stations.contains { $0.position != nil } ? "Open Stations for packet details." : "Waiting for position packets from the Kenwood.")
-                .font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 

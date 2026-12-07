@@ -153,7 +153,7 @@ struct RadioSetupRadioView: View {
             Text("If you want to control frequency only on the handheld, review the adapter’s Control Frequency option in Configurator. Turning it off disables the adapter’s automatic frequency-control behavior; optional app setup depends on the adapter’s capabilities.").font(.callout)
         }
         Section("Mac → Kenwood Bluetooth") {
-            Text("Stop the phone’s B.B. Link session and power off the adapter before switching owners. Pair the radio in macOS Bluetooth settings using Kenwood Pairing Mode (934), then choose Local APRS Map → Source → Kenwood USB / Bluetooth → Connection → Bluetooth on the Mac. Keep Menu 983 on Bluetooth and the radio in KISS 12/96.")
+            Text("Stop the phone’s B.B. Link session and power off the adapter before switching owners. Pair the radio in macOS Bluetooth settings using Kenwood Pairing Mode (934), then choose Kenwood APRS Map → Connection → Bluetooth on the Mac. Keep Menu 983 on Bluetooth and the radio in KISS 12/96.")
             Text("To view that Mac-owned Bluetooth session on iPhone, use APRS → Through Mac → Radio on Mac → Kenwood. Messages opens shared conversations, Reply and reviewed sending through the Mac’s verified, transmit-enabled Bluetooth session. Read Packet Settings and enable APRS transmit on the Mac first; keep Skywave foreground there. Bluetooth uses one attempt and a 120-second ACK wait. Connection controls and beacon reviews stay on the Mac. Kenwood USB also offers Messages, using its existing bounded retry policy.")
         }
         Section("If it connects but receives nothing") {

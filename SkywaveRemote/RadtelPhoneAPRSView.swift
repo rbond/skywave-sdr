@@ -74,6 +74,7 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
     @State private var recipient = ""
     @State private var station: String?
     @State private var camera: MapCameraPosition = .automatic
+    @State private var mapFilter = APRSMapFilter()
     @State private var selectedStation: String?
     @State private var reception: APRSReceptionRecord?
     @State private var diagnostics = false
@@ -125,20 +126,39 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
             }
             switch panel {
             case .map:
-                Section {
-                    Map(position: $camera, selection: $selectedStation) {
-                        ForEach(stations.filter { $0.position != nil }) { station in
-                            if let position = station.position {
-                                Annotation(station.id, coordinate: .init(latitude: position.latitude, longitude: position.longitude)) {
-                                    APRSStationMapIcon(isWeather: station.weather != nil,
-                                        isSelected: selectedStation == station.id)
+                TimelineView(.periodic(from: .now, by: 30)) { timeline in
+                    let mapped = mapFilter.mappedStations(from: stations, at: timeline.date)
+                    Section {
+                        APRSMapFilterControls(filter: $mapFilter)
+                        Map(position: $camera, selection: $selectedStation) {
+                            ForEach(mapped) { station in
+                                if let position = station.position {
+                                    Annotation(station.id, coordinate: .init(latitude: position.latitude, longitude: position.longitude)) {
+                                        APRSStationMapIcon(isWeather: station.weather != nil,
+                                            isSelected: selectedStation == station.id)
+                                            .opacity(mapFilter.isOld(station, at: timeline.date) ? 0.4 : 1)
+                                    }
+                                    .tag(station.id)
+                                    if station.trail.count > 1 {
+                                        MapPolyline(coordinates: station.trail.map { .init(latitude: $0.position.latitude, longitude: $0.position.longitude) })
+                                            .stroke(.cyan.opacity(mapFilter.isOld(station, at: timeline.date) ? 0.25 : 0.7), lineWidth: 2)
+                                    }
                                 }
-                                .tag(station.id)
-                                if station.trail.count > 1 { MapPolyline(coordinates: station.trail.map { .init(latitude: $0.position.latitude, longitude: $0.position.longitude) }).stroke(.cyan.opacity(0.7), lineWidth: 2) }
                             }
+                        }.frame(height: 310).mapControls { MapCompass(); MapScaleView() }
+                        HStack {
+                            Text("\(mapped.count) mapped positions").font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Fit Stations") { camera = .automatic }
                         }
-                    }.frame(height: 310).mapControls { MapCompass(); MapScaleView() }
-                    Button("Fit Stations") { camera = .automatic }
+                        if let station = mapped.first(where: { $0.id == selectedStation }) {
+                            Text(station.id).font(.headline)
+                            APRSMapPositionSummary(positionAt: station.positionAt, lastPacketAt: station.packet.time,
+                                receivedVia: station.positionReceivedVia)
+                        } else if mapped.isEmpty {
+                            Text("No positions match these input and age filters.").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                 }
             case .stations:
                 Section("Heard stations") {

@@ -7,11 +7,11 @@ import SwiftUI
             VStack(alignment: .leading, spacing: 10) {
                 Text("Position Beacon").font(.headline)
                 APRSTransmitRouteView(route: receiver.transmitRoute)
-                Text("Enable APRS transmit in Local APRS Map’s connection controls.").font(.caption).foregroundStyle(.secondary)
+                Text("Enable APRS transmit in Radtel APRS Map’s connection controls.").font(.caption).foregroundStyle(.secondary)
                 APRSStationFields(callsign: $receiver.beaconDraft.callsign, path: $receiver.beaconDraft.path,
                     locked: receiver.messageStationLocked || receiver.beaconSending)
                 if !receiver.beaconWriteCapable {
-                    Text("Enable APRS transmit in Local APRS Map’s connection controls. Receive-only connections must be stopped and reopened to allow writes.")
+                    Text("Enable APRS transmit in Radtel APRS Map’s connection controls. Receive-only connections must be stopped and reopened to allow writes.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 APRSBeaconNavigationView(navigation: receiver.navigation,

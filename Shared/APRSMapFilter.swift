@@ -1,0 +1,88 @@
+import Foundation
+
+/// A map-only query over retained position observations. It does not change
+/// reception, the station's latest status packet, archives or transmit routing.
+struct APRSMapFilter: Equatable, Sendable {
+    enum Input: String, CaseIterable, Identifiable, Sendable {
+        case all, rf, internet
+        var id: Self { self }
+        var label: String {
+            switch self { case .all: "All inputs"; case .rf: "RF inputs"; case .internet: "APRS-IS" }
+        }
+        func includes(_ input: APRSReceiveSource?) -> Bool {
+            switch self {
+            case .all: true
+            case .rf: input?.isRF == true
+            case .internet: input?.isRF == false
+            }
+        }
+    }
+    enum MaximumAge: String, CaseIterable, Identifiable, Sendable {
+        case any, minutes15, minutes30, minutes60
+        var id: Self { self }
+        var label: String {
+            switch self { case .any: "Any age"; case .minutes15: "15 min"; case .minutes30: "30 min"; case .minutes60: "60 min" }
+        }
+        var interval: TimeInterval? {
+            switch self { case .any: nil; case .minutes15: 900; case .minutes30: 1_800; case .minutes60: 3_600 }
+        }
+    }
+    enum OldPresentation: String, CaseIterable, Identifiable, Sendable {
+        case fade, hide
+        var id: Self { self }
+        var label: String { self == .fade ? "Fade old positions" : "Hide old positions" }
+    }
+
+    var input: Input = .all
+    var maxAge: MaximumAge = .minutes30
+    var oldPresentation: OldPresentation = .fade
+
+    func selectedPosition(from observations: [APRSStationHistory.PositionSample]) -> APRSStationHistory.PositionSample? {
+        filteredTrail(from: observations).last
+    }
+
+    /// Source selection happens on position reports, never on a station's newer
+    /// status packet or on Internet markers in its RF path.
+    func filteredTrail(from observations: [APRSStationHistory.PositionSample]) -> [APRSStationHistory.PositionSample] {
+        APRSStationHistory.PositionSample.ordered(observations.filter { $0.valid && input.includes($0.receivedVia) })
+    }
+
+    func filteredTrail(from observations: [APRSStationHistory.PositionSample], at date: Date) -> [APRSStationHistory.PositionSample] {
+        filteredTrail(from: observations).filter { oldPresentation == .fade || !isOld(positionAt: $0.time, at: date) }
+    }
+
+    /// Unknown/future position times cannot pass a finite freshness cutoff.
+    func isOld(positionAt: Date?, at date: Date) -> Bool {
+        guard let interval = maxAge.interval else { return false }
+        guard let positionAt, positionAt.timeIntervalSince1970.isFinite, date.timeIntervalSince1970.isFinite else { return true }
+        let age = date.timeIntervalSince(positionAt)
+        return age < -3 || age > interval
+    }
+
+    func isOld(_ station: APRSStationHistory.Station, at date: Date) -> Bool {
+        isOld(positionAt: station.positionAt, at: date)
+    }
+
+    func mappedStations(from stations: [APRSStationHistory.Station], at date: Date) -> [APRSStationHistory.Station] {
+        stations.compactMap { station in
+            var result = station
+            let observations = station.positionObservations
+            if let selected = selectedPosition(from: observations) {
+                guard oldPresentation == .fade || !isOld(positionAt: selected.time, at: date) else { return nil }
+                result.position = selected.position
+                result.trail = Array(filteredTrail(from: observations, at: date).suffix(32))
+                result.latestPositions = nil
+                return result
+            }
+            // A legacy cached coordinate without a timestamp/input remains
+            // available under All, visibly old when a cutoff is active.
+            guard input == .all, station.position?.valid == true,
+                  oldPresentation == .fade || !isOld(positionAt: nil, at: date) else { return nil }
+            result.trail = []; result.latestPositions = nil
+            return result
+        }.sorted {
+            if $0.packet.time != $1.packet.time { return $0.packet.time > $1.packet.time }
+            return $0.id < $1.id
+        }
+    }
+}

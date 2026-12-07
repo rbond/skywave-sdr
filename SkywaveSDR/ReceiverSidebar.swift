@@ -50,6 +50,8 @@ struct ReceiverSidebar: View, Equatable {
                     shortcut("ACARS Inbox", icon: "envelope", window: "acars-inbox")
                     shortcut("Live Ship Map", icon: "sailboat", window: "ais-map")
                     shortcut("Local APRS Map", icon: "antenna.radiowaves.left.and.right", window: "aprs-map")
+                    shortcut("Kenwood APRS Map", icon: "radio", window: "kenwood-aprs")
+                    shortcut("Radtel APRS Map", icon: "radio", window: "radtel-aprs")
                     shortcut("Aircraft Data Inbox", icon: "envelope", window: "vdl-inbox")
                     shortcut("GNSS Lab", icon: "location.north.line", window: "gps-lab")
                 }

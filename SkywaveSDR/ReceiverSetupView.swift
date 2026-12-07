@@ -257,7 +257,7 @@ struct ReceiverSetupView: View {
                 ForEach(kenwoodHardware.bluetooth, id: \.id) { radio in
                     Label("\(radio.name) · paired", systemImage: "antenna.radiowaves.left.and.right")
                 }
-                Text("Paired does not mean connected. Open Receiver Desk or Local APRS Map to connect.")
+                Text("Paired does not mean connected. Open Receiver Desk or Kenwood APRS Map to connect.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Text("Power off B.B. Link for direct Mac use. Set Menu 983 to Bluetooth and select KISS 12/96. B.B. Link remains the iPhone connection.")
@@ -266,10 +266,10 @@ struct ReceiverSetupView: View {
                 Button("Open Receiver Desk") { openWindow(id: "receiver") }
                 Button("Open APRS Map") {
                     session.selectKenwoodAPRSForDisplay(preferred: .kenwoodBluetooth)
-                    openWindow(id: "aprs-map")
+                    openWindow(id: "kenwood-aprs")
                 }
             }
-            Text("Choose Kenwood Bluetooth in Receiver Desk, or Source → Kenwood USB / Bluetooth → Connection → Bluetooth in Local APRS Map. APRS Setup reads and applies packet settings. Audio and full saved radio configurations use USB.")
+            Text("Choose Kenwood Bluetooth in Receiver Desk, or Connection → Bluetooth in Kenwood APRS Map. APRS Setup reads and applies packet settings. Audio and full saved radio configurations use USB.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -300,7 +300,7 @@ struct ReceiverSetupView: View {
                     Spacer()
                     if use.owner != .setup {
                         Button("Open \(use.owner.rawValue)") {
-                            if use.owner.windowID == "aprs-map" {
+                            if use.owner.windowID == "kenwood-aprs" {
                                 session.selectKenwoodAPRSForDisplay(preferred: use.owner == .bluetoothAPRS ? .kenwoodBluetooth : use.owner == .aprs ? .kenwood : .kiss)
                             }
                             openWindow(id: use.owner.windowID)
@@ -342,7 +342,7 @@ struct ReceiverSetupView: View {
             VStack(alignment: .leading, spacing: 14) {
                 Label("2. Choose a Kenwood feature", systemImage: "radio").font(.headline)
                 kenwoodFeature("Receiver Desk", detail: "Choose USB for Band A/B audio and tuning, or Kenwood Bluetooth for direct APRS packets and reviewed packet setup. The Mac uses built-in Bluetooth; B.B. Link stays on iPhone.", window: "receiver")
-                kenwoodFeature("Local APRS Map", detail: "Choose Source → Kenwood USB / Bluetooth, then Connection → USB or Bluetooth. For Bluetooth, pair the TH-D74 and set Menu 983 → Bluetooth / KISS 12/96. USB mode offers KISS (Menu 983 → USB) or receive-only APRS output (Menu 982 → USB and 580 → Raw Packets).", window: "aprs-map")
+                kenwoodFeature("Kenwood APRS Map", detail: "Choose Connection → USB or Bluetooth. For Bluetooth, pair the TH-D74 and set Menu 983 → Bluetooth / KISS 12/96. USB mode offers KISS (Menu 983 → USB) or receive-only APRS output (Menu 982 → USB and 580 → Raw Packets).", window: "kenwood-aprs")
                 kenwoodFeature("GNSS Lab", detail: "Choose Kenwood USB GPS or Kenwood Bluetooth GPS. For Bluetooth, stop APRS, leave KISS mode, enable GPS (400) and PC output (405), and set PC Output GPS (981) to Bluetooth. USB uses Menu 981 → USB. A position requires a GPS fix.", window: "gps-lab")
                 kenwoodFeature("D-STAR Listening", detail: "Listen to decoded USB speaker audio, read both bands and apply verified DV tuning/squelch. Select DR and its repeater on the handheld. Audio Start leaves tuning alone.", window: "dstar-listening")
                 kenwoodFeature("D-STAR Text/Data", detail: "Separate normal/fast digital-data stream, receive-only by default, with reviewed text/hex sends. Configure Menu 984 and the data mode on the handheld; APRS/KISS is separate.", window: "dstar-data")
@@ -361,7 +361,7 @@ struct ReceiverSetupView: View {
             }
             Spacer(minLength: 12)
             Button("Open") {
-                if window == "aprs-map" {
+                if window == "kenwood-aprs" {
                     session.selectKenwoodAPRSForDisplay(preferred: inspectingBluetooth ? .kenwoodBluetooth : MacAPRSSelection.preferredUSBInput(preferences: .standard),
                         preferredUSBPort: inspectingBluetooth ? nil : kenwoodPort?.id)
                 }
