@@ -5,7 +5,9 @@
 // or UIKit stubs; the phone service/coordinator are compiled from their own files.
 typealias APRSISSession = SkywaveSDR.APRSISSession
 typealias APRSISSettings = SkywaveSDR.APRSISSettings
+typealias APRSISFeedPresetStore = SkywaveSDR.APRSISFeedPresetStore
 typealias APRSISConfiguration = SkywaveSDR.APRSISConfiguration
+typealias APRSISConfigurationError = SkywaveSDR.APRSISConfigurationError
 typealias APRSISCallsign = SkywaveSDR.APRSISCallsign
 typealias APRSOperationError = SkywaveSDR.APRSOperationError
 typealias APRSWatchlist = SkywaveSDR.APRSWatchlist

@@ -8,10 +8,12 @@ import Foundation
     static let shared = PhoneAPRSISService()
     nonisolated static let settingsKey = "phoneAPRSIS.receiveOnly.settings"
     nonisolated static let messagesKey = "phoneAPRSIS.receiveOnly.messages"
+    nonisolated static let feedPresetsKey = "phoneAPRSIS.receiveOnly.feedPresets.v1"
 
     let client: APRSISSession
     let tools: APRSLocalToolsStore
     let inbox: APRSMessageInbox
+    let feedPresets: APRSISFeedPresetStore
     @Published var settings: APRSISSettings {
         didSet {
             if let data = try? JSONEncoder().encode(settings), data.count <= 16_384 {
@@ -33,6 +35,7 @@ import Foundation
     init(client: APRSISSession? = nil, preferences: UserDefaults = .standard,
          watchlist: APRSWatchlist? = nil, initialForeground: Bool = true) {
         self.preferences = preferences; self.client = client ?? APRSISSession()
+        feedPresets = APRSISFeedPresetStore(preferences: preferences, key: Self.feedPresetsKey)
         foreground = initialForeground
         if let data = preferences.data(forKey: Self.settingsKey), data.count <= 16_384,
            let stored = try? JSONDecoder().decode(APRSISSettings.self, from: data) {
@@ -72,6 +75,16 @@ import Foundation
         self.client.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &observers)
         tools.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &observers)
         inbox.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &observers)
+    }
+
+    func loadFeedPreset(id: UUID) throws {
+        guard !client.running else {
+            throw APRSISConfigurationError.invalid("Disconnect APRS-IS before loading a feed preset.")
+        }
+        guard let preset = feedPresets.presets.first(where: { $0.id == id }) else {
+            throw APRSISConfigurationError.invalid("This saved feed no longer exists.")
+        }
+        settings = try settings.applying(subscription: preset.subscription)
     }
 
     func connect() throws {

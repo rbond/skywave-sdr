@@ -36,7 +36,13 @@ import SwiftUI
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 header
-                DisclosureGroup("Connection & feed", isExpanded: $showConnection) { connectionFields.padding(.top, 8) }
+                DisclosureGroup("Connection & feed", isExpanded: $showConnection) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        APRSISFeedPresetView(store: service.feedPresets, settings: $service.settings,
+                            loadDisabled: client.running || location.locating, load: loadFeedPreset)
+                        connectionFields
+                    }.padding(.top, 8)
+                }
                 if let error { Text(error).font(.callout).foregroundStyle(.orange) }
                 Text(client.status).font(.callout).foregroundStyle(.secondary)
                 HStack {
@@ -75,18 +81,20 @@ import SwiftUI
         .onAppear { showAdvanced = service.settings.useCustomServer }
         .onChange(of: service.settings) { _, _ in error = nil }
         .onChange(of: location.fix?.timestamp) { _, _ in
-            guard requestedLocation, let fix = location.fix else { return }
-            service.settings.latitude = String(format: "%.5f", fix.coordinate.latitude)
-            service.settings.longitude = String(format: "%.5f", fix.coordinate.longitude)
+            guard requestedLocation, !client.running, let fix = location.fix else { return }
+            service.settings.latitude = String(format: "%.5f", locale: Locale(identifier: "en_US_POSIX"), fix.coordinate.latitude)
+            service.settings.longitude = String(format: "%.5f", locale: Locale(identifier: "en_US_POSIX"), fix.coordinate.longitude)
             service.settings.useArea = true
-            location.cancel()
+            requestedLocation = false; location.cancel()
         }
+        .onChange(of: client.running) { _, running in if running { requestedLocation = false; location.cancel() } }
+        .onChange(of: service.settings.useArea) { _, enabled in if !enabled { requestedLocation = false; location.cancel() } }
         .onChange(of: selection) { _, selected in
             if let selected, let position = mapped.first(where: { $0.id == selected })?.position {
                 camera = .region(.init(center: coordinate(position), latitudinalMeters: 30_000, longitudinalMeters: 30_000))
             }
         }
-        .onDisappear { location.cancel() }
+        .onDisappear { requestedLocation = false; location.cancel() }
         .task {
             while !Task.isCancelled {
                 date = .now
@@ -121,7 +129,7 @@ import SwiftUI
                 }
             }
             .buttonStyle(.borderedProminent)
-            .disabled(!client.running && service.settings.problem != nil)
+            .disabled(!client.running && (service.settings.problem != nil || location.locating))
         }
     }
 
@@ -139,11 +147,15 @@ import SwiftUI
             if service.settings.useArea {
                 HStack {
                     TextField("Latitude · decimal degrees", text: $service.settings.latitude)
+                        .disabled(location.locating)
                     TextField("Longitude · decimal degrees", text: $service.settings.longitude)
+                        .disabled(location.locating)
                     Picker("Radius", selection: $service.settings.radiusKM) {
-                        ForEach([25, 50, 100, 200, 500, 1000], id: \.self) { Text("\($0) km").tag($0) }
+                        ForEach(radiusChoices, id: \.self) { Text("\($0) km").tag($0) }
                     }.frame(width: 180)
                     Button("Use Mac Location") { requestedLocation = true; location.request() }
+                        .disabled(location.locating)
+                    if location.locating { Button("Cancel location") { requestedLocation = false; location.cancel() } }
                 }
                 if requestedLocation { Text(location.status).font(.caption).foregroundStyle(.secondary) }
             }
@@ -169,6 +181,15 @@ import SwiftUI
         }
         .textFieldStyle(.roundedBorder)
         .disabled(client.running)
+    }
+
+    private var radiusChoices: [Int] {
+        Array(Set([25, 50, 100, 200, 500, 1000] + ((1...1000).contains(service.settings.radiusKM) ? [service.settings.radiusKM] : []))).sorted()
+    }
+    private func loadFeedPreset(_ id: UUID) throws {
+        guard !location.locating else { throw APRSISConfigurationError.invalid("Finish or cancel the location request before loading a preset.") }
+        try service.loadFeedPreset(id: id)
+        requestedLocation = false; location.cancel()
     }
 
     private var map: some View {

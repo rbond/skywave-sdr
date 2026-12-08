@@ -10,6 +10,7 @@ typealias MacAPRSISSettings = APRSISSettings
     let client: APRSISSession
     let tools: APRSLocalToolsStore
     let inbox: APRSMessageInbox
+    let feedPresets: APRSISFeedPresetStore
     @Published var settings: MacAPRSISSettings {
         didSet {
             if let data = try? JSONEncoder().encode(settings), data.count <= 16_384 {
@@ -23,11 +24,13 @@ typealias MacAPRSISSettings = APRSISSettings
     private var observers: Set<AnyCancellable> = []
     private var revision = 0
     static let settingsKey = "aprsIS.receiveOnly.settings"
+    nonisolated static let feedPresetsKey = "aprsIS.receiveOnly.feedPresets.v1"
 
     init(client: APRSISSession? = nil, preferences: UserDefaults = .standard, watchlist: APRSWatchlist? = nil,
          observesLifecycle: Bool = true) {
         self.preferences = preferences
         self.client = client ?? APRSISSession()
+        feedPresets = APRSISFeedPresetStore(preferences: preferences, key: Self.feedPresetsKey)
         if let data = preferences.data(forKey: Self.settingsKey), data.count <= 16_384,
            let stored = try? JSONDecoder().decode(MacAPRSISSettings.self, from: data) {
             settings = stored
@@ -63,6 +66,15 @@ typealias MacAPRSISSettings = APRSISSettings
     }
 
     private func changed() { revision += 1; objectWillChange.send() }
+    func loadFeedPreset(id: UUID) throws {
+        guard !client.running else {
+            throw APRSISConfigurationError.invalid("Disconnect APRS-IS before loading a feed preset.")
+        }
+        guard let preset = feedPresets.presets.first(where: { $0.id == id }) else {
+            throw APRSISConfigurationError.invalid("This saved feed no longer exists.")
+        }
+        settings = try settings.applying(subscription: preset.subscription)
+    }
     func connect() throws { try start(configuration: settings.configuration) }
     func start(configuration: APRSISConfiguration) throws {
         guard !client.running else { throw APRSOperationError.invalid("Disconnect the current APRS-IS feed before changing its settings.") }

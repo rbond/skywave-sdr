@@ -1,6 +1,6 @@
 # Kenwood APRS on iPhone
 
-**Current upload: 0.1.0 (45)** — internal-only TestFlight, uploaded December 7, 2026 at 5:07 PM Eastern; Apple processing confirmed. Adds direct receive-only APRS-IS with no Mac required, plus negotiated Through Mac APRS-IS viewing. Direct reception is foreground-only and keeps its own settings/history. Through Mac APRS-IS requires the matching updated development Mac code; the released **Mac 0.6.0 (65)** installers predate APRS-IS. Earlier radio, Live Audio and song-identification features remain included. Personal Testing availability and new phone/live-service behavior remain unverified. See [distribution notes](TESTFLIGHT_SETUP.md).
+**Current upload: 0.1.0 (47)** — internal-only TestFlight, uploaded December 8, 2026 at 11:00 AM Eastern; Apple processing confirmed. Includes saved APRS-IS feed presets and independent Internet overlays on direct B.B. Link/Radtel maps. These direct phone features need no Mac update. Internet reception remains foreground-only, with separate settings/history and explicit Connect. Through Mac APRS-IS requires the matching updated Mac code; the released **Mac 0.6.0 (65)** installers predate APRS-IS. Earlier radio, Live Audio and song-identification features remain included. Personal Testing availability and new device/live-service behavior remain unverified. See [distribution notes](TESTFLIGHT_SETUP.md).
 
 ## Direct receive-only APRS-IS on iPhone · build 45
 
@@ -14,9 +14,9 @@ The direct feed runs while Skywave remains in the foreground, including when bro
 
 The [direct-phone checks](Tests/PhoneAPRSISCheck/README.md) compile the exact production phone service on macOS and pass 39 fake-transport/lifecycle assertions, including distinct/persisted settings, input/archive/inbox isolation, no Internet-triggered RF ACKs/watch evidence, background/backoff closure, stale callbacks and no automatic foreground resume. Mac and iPhone Simulator SDK builds passed. This validates service policy and compilation, not iOS suspension or native phone interaction. No iOS Simulator runtime is installed on the host; actual iPhone layout, GPS permissions, accessibility, Cellular/Wi-Fi behavior and OS background/termination remain device checks. No public APRS server, physical radio or RF was used by these tests. Included in internal TestFlight build 45; upload and archive verification are recorded in [distribution notes](TESTFLIGHT_SETUP.md).
 
-## Direct-radio Internet overlays — development after TestFlight 45
+## Direct-radio Internet overlays · build 47
 
-**Build 46:** the signed archive and release checks passed on December 8, 2026. Upload is pending: three Xcode attempts failed during Apple's app-record lookup with HTTP 500 before package transfer. These overlays are not yet available in TestFlight. The archive and retry records are preserved in [distribution notes](TESTFLIGHT_SETUP.md).
+**Build 47** includes these overlays and the feed presets below. It uploaded successfully after Apple's earlier HTTP 500 app-record lookup failures blocked build 46. Apple processing is confirmed; availability in Personal Testing is not independently verified. Archive and upload records are preserved in [distribution notes](TESTFLIGHT_SETUP.md).
 
 On **APRS → B.B. Link → Map** or **APRS → Radtel → Map**, enable **Show APRS-IS** to display the iPhone's retained direct Internet positions alongside that radio's positions. Each radio map remembers its own switch, initially off. **Manage APRS-IS…** opens the phone's connection screen; tap **Connect APRS-IS** there for live Internet updates. Showing a layer, changing tabs or closing its controls never connects or disconnects a listener or radio. A disconnected layer clearly shows saved Internet positions. No Mac is needed, and this layer does not use Through Mac data.
 
@@ -24,7 +24,17 @@ Globe badges mark coordinates actually received through APRS-IS. **Input** and *
 
 The phone's Internet feed keeps its existing foreground-only policy: backgrounding closes it, and returning requires explicit Connect. Saved overlay positions can still be displayed. The overlay adds no background execution or automatic ACKs and does not change B.B. Link/Radtel reception or RF policies. Mac overlays remain local to their Mac maps; Through Mac snapshots continue to represent one selected source, with no new command or capability.
 
-These overlays are not in uploaded **TestFlight 0.1.0 (45)**; a new phone build is required. [Production phone overlay checks](Tests/PhoneAPRSMapOverlayCheck/README.md) passed **36 assertions** on the exact service/coordinator and real shared radio engines with fake transports; the **34 shared projection checks** and iPhone app/embedded widget **iOS Simulator SDK build** also passed. Logs: `.build/phone-aprs-overlay.log`, `.build/phone-aprs-overlay-projection.log` and `.build/phone-aprs-overlay-ios.log`. Native phone controls, map rendering, accessibility and OS/Bluetooth behavior remain device checks; no iOS Simulator runtime is installed. No release upload, public APRS connection or physical RF test was performed for this development work.
+The overlays are included in uploaded **TestFlight 0.1.0 (47)**. [Production phone overlay checks](Tests/PhoneAPRSMapOverlayCheck/README.md) passed **36 assertions** on the exact service/coordinator and real shared radio engines with fake transports; the **34 shared projection checks** and iPhone app/embedded widget **iOS Simulator SDK build** also passed. Logs: `.build/phone-aprs-overlay.log`, `.build/phone-aprs-overlay-projection.log` and `.build/phone-aprs-overlay-ios.log`. Native phone controls, map rendering, accessibility and OS/Bluetooth behavior remain device checks; no iOS Simulator runtime is installed. No public APRS connection or physical RF test was performed for this release.
+
+## Saved feed presets · build 47
+
+In **APRS → APRS-IS → Connection & feed → Feed presets**, save an incoming area/radius and followed exact callsigns under a name such as Home, Traveling or Follow Callsigns. The same controls are available from **Manage APRS-IS…** on either direct radio map. A valid feed can be saved before entering a login identity. There are no presets with invented coordinates and no automatic GPS request.
+
+Choose a saved feed and tap **Load Preset** while disconnected, then **Connect APRS-IS** explicitly. Loading is blocked during connection/recovery or a pending location request. Login callsign/SSID and Advanced server settings are preserved; no radio setting or transmit route is changed. Loading never sends a live filter, reconnects, or clears the retained packet, message or station history. Old reports can remain from earlier subscriptions with their original reception ages.
+
+**Save Current Feed as New Preset**, **Update Selected Feed**, **Rename Selected Preset** and **Delete Selected Preset…** manage up to 20 named feeds. Names are unique ignoring case. Update affects the selected preset; saving a conflicting name does not overwrite it. Mac and iPhone each keep their own device-local list; Through Mac does not synchronize preset management. If stored data is unreadable or from an unsupported archive version, it is retained until **Reset Saved Presets…** is explicitly confirmed.
+
+Included in uploaded TestFlight 47; the earlier build-46 archive does not contain presets and was not uploaded. See [preset validation and limitations](Tests/APRSISFeedPresetCheck/README.md). Native iPhone layout, accessibility, location permission dialogs and OS background behavior remain device checks.
 
 ## Receive-only APRS-IS through Mac — December 6, 2026 development
 

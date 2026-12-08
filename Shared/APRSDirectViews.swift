@@ -13,16 +13,18 @@ struct APRSExportDocument: FileDocument {
 
 @MainActor final class APRSObserverLocation: NSObject, ObservableObject, @preconcurrency CLLocationManagerDelegate {
     @Published private(set) var fix: CLLocation?
+    @Published private(set) var locating = false
     @Published private(set) var status = "Distance and bearing use a location you request here."
     private var manager: CLLocationManager?
     private var timeout: Task<Void, Never>?
     func request() {
+        cancel(); locating = true
         if manager == nil { manager = CLLocationManager(); manager?.delegate = self; manager?.desiredAccuracy = kCLLocationAccuracyHundredMeters }
         guard let manager else { return }
         status = "Getting your location…"
         if manager.authorizationStatus == .notDetermined { manager.requestWhenInUseAuthorization() }
         else if authorized(manager.authorizationStatus) { locate() }
-        else { status = "Allow location in system settings to show distance and bearing." }
+        else { locating = false; status = "Allow location in system settings to show distance and bearing." }
     }
     private func authorized(_ status: CLAuthorizationStatus) -> Bool {
         #if os(macOS)
@@ -32,23 +34,34 @@ struct APRSExportDocument: FileDocument {
         #endif
     }
     private func locate() {
+        guard locating else { return }
         manager?.requestLocation(); timeout?.cancel()
         timeout = Task { [weak self] in
             try? await Task.sleep(for: .seconds(20))
             guard !Task.isCancelled else { return }
+            self?.locating = false
             self?.status = "No recent location arrived. Try again outdoors."
         }
     }
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        guard locating else { return }
         if authorized(manager.authorizationStatus) { locate() }
+        else if manager.authorizationStatus != .notDetermined {
+            cancel(); status = "Allow location in system settings to show distance and bearing."
+        }
     }
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard let value = locations.last, value.horizontalAccuracy >= 0, abs(value.timestamp.timeIntervalSinceNow) < 120 else { return }
+        guard locating, let value = locations.last, value.horizontalAccuracy.isFinite, value.horizontalAccuracy >= 0,
+              CLLocationCoordinate2DIsValid(value.coordinate), abs(value.timestamp.timeIntervalSinceNow) < 120 else { return }
         timeout?.cancel(); fix = value
         status = "From your fix at \(value.timestamp.formatted(date: .omitted, time: .shortened)) · ±\(Int(value.horizontalAccuracy)) m"
+        locating = false
     }
-    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) { timeout?.cancel(); status = "Location unavailable. You can still browse stations." }
-    func cancel() { timeout?.cancel(); manager?.stopUpdatingLocation() }
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        guard locating else { return }
+        cancel(); status = "Location unavailable. You can still browse stations."
+    }
+    func cancel() { timeout?.cancel(); timeout = nil; locating = false; manager?.stopUpdatingLocation() }
     var position: APRSPosition? { fix.map { APRSPosition(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude) } }
 }
 

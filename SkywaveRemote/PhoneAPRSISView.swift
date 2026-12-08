@@ -54,6 +54,8 @@ import SwiftUI
             statusSection
             Section {
                 DisclosureGroup("Connection & feed", isExpanded: $showConnection) {
+                    APRSISFeedPresetView(store: service.feedPresets, settings: $service.settings,
+                        loadDisabled: client.running || location.locating, load: loadFeedPreset)
                     connectionFields
                 }
             }
@@ -155,7 +157,7 @@ import SwiftUI
                         .accessibilityLabel("Area center longitude in decimal degrees")
                 }
                 Picker("Radius", selection: $service.settings.radiusKM) {
-                    ForEach([25, 50, 100, 200, 500, 1000], id: \.self) { Text("\($0) km").tag($0) }
+                    ForEach(radiusChoices, id: \.self) { Text("\($0) km").tag($0) }
                 }.pickerStyle(.menu)
                 Button(location.locating ? "Getting iPhone Location…" : "Use iPhone Location", systemImage: "location") {
                     requestedLocation = true; location.request()
@@ -323,6 +325,14 @@ import SwiftUI
         cancelLocation()
         do { try service.connect(); connectionError = nil }
         catch { connectionError = error.localizedDescription }
+    }
+    private var radiusChoices: [Int] {
+        Array(Set([25, 50, 100, 200, 500, 1000] + ((1...1000).contains(service.settings.radiusKM) ? [service.settings.radiusKM] : []))).sorted()
+    }
+    private func loadFeedPreset(_ id: UUID) throws {
+        guard !location.locating else { throw APRSISConfigurationError.invalid("Finish the location request before loading a preset.") }
+        try service.loadFeedPreset(id: id)
+        cancelLocation()
     }
     private func applyLocation() {
         guard requestedLocation, scenePhase != .background, service.foreground, !client.running,

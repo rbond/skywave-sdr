@@ -7,6 +7,6 @@ xcrun swiftc -parse-as-library -swift-version 6 -module-cache-path .build/module
   Shared/APRSPosition.swift Shared/APRSBeaconNavigation.swift Shared/APRSPacket.swift Shared/APRSMessaging.swift Shared/APRSReception.swift Shared/BBLinkProtocol.swift Shared/PacketRadioSetup.swift \
   Shared/BBLinkBluetoothTransport.swift Shared/APRSDirectFeatures.swift Shared/APRSLocalToolsStore.swift Shared/APRSWatchlist.swift Shared/APRSMessageInbox.swift Shared/APRSConnectionHealth.swift \
   Shared/RadioDiagnostics.swift Shared/PhysicalRadio.swift Shared/RadioRegistry.swift Shared/APRSSetupSummary.swift Shared/BBLinkAPRSSession.swift Shared/BBLinkRadioControl.swift Shared/BBLinkPacketSetupModel.swift \
-  Shared/APRSISConfiguration.swift Shared/APRSISSettings.swift Shared/APRSISLineFramer.swift Shared/APRSISTransport.swift Shared/APRSISSession.swift \
+  Shared/APRSISConfiguration.swift Shared/APRSISSettings.swift Shared/APRSISFeedPresets.swift Shared/APRSISLineFramer.swift Shared/APRSISTransport.swift Shared/APRSISSession.swift \
   SkywaveRemote/PhoneAPRSISService.swift Tests/Support/BBLinkRadio.swift Tests/PhoneAPRSISCheck/main.swift -o .build/phone-aprs-is/check
 .build/phone-aprs-is/check
