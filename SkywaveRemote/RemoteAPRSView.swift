@@ -109,6 +109,7 @@ struct RemoteAPRSContent: View {
     @State private var selected: String?
     @State private var camera: MapCameraPosition = .automatic
     @State private var mapNavigation = APRSMapNavigation()
+    @State private var mapVisibleRegion: MKCoordinateRegion?
     @State private var mapFilter = APRSMapFilter()
     @StateObject private var location = RemoteBeaconLocation()
     @AppStorage("remoteBeaconLatitude") private var latitude = ""
@@ -344,23 +345,29 @@ struct RemoteAPRSContent: View {
             let mapped = Array(mapFilter.mappedStations(from: state.stations, at: timeline.date).prefix(80))
             Section(state.isInternet ? "Internet positions · up to 80" : "Map positions · up to 80") {
                 APRSMapFilterControls(filter: $mapFilter)
-                Map(position: $camera, selection: $selected) {
-                    ForEach(mapped) { station in
-                        if let trail = station.trail, trail.count > 1 {
-                            MapPolyline(coordinates: trail.map { .init(latitude: $0.latitude, longitude: $0.longitude) })
-                                .stroke(.cyan.opacity(mapFilter.isOld(positionAt: station.positionAt, at: timeline.date) ? 0.25 : 0.65), lineWidth: 2)
-                        }
-                        if let lat = station.latitude, let lon = station.longitude {
-                            Annotation(station.id, coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon)) {
-                                APRSStationMapIcon(symbol: station.positionSymbol, isWeather: !station.weather.isEmpty, isSelected: selected == station.id)
-                                    .opacity(mapFilter.isOld(positionAt: station.positionAt, at: timeline.date) ? 0.4 : 1)
+                APRSOfflineMapContainer(camera: $camera, selection: $selected,
+                    items: mapped.map { APRSOfflineMapItem(station: $0, isOld: mapFilter.isOld(positionAt: $0.positionAt, at: timeline.date)) },
+                    onUserGesture: { mapNavigation.followingID = nil },
+                    onVisibleRegionChange: { mapVisibleRegion = $0 }) {
+                    Map(position: $camera, selection: $selected) {
+                        ForEach(mapped) { station in
+                            if let trail = station.trail, trail.count > 1 {
+                                MapPolyline(coordinates: trail.map { .init(latitude: $0.latitude, longitude: $0.longitude) })
+                                    .stroke(.cyan.opacity(mapFilter.isOld(positionAt: station.positionAt, at: timeline.date) ? 0.25 : 0.65), lineWidth: 2)
                             }
-                            .tag(station.id)
+                            if let lat = station.latitude, let lon = station.longitude {
+                                Annotation(station.id, coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon)) {
+                                    APRSStationMapIcon(symbol: station.positionSymbol, isWeather: !station.weather.isEmpty, isSelected: selected == station.id)
+                                        .opacity(mapFilter.isOld(positionAt: station.positionAt, at: timeline.date) ? 0.4 : 1)
+                                }
+                                .tag(station.id)
+                            }
                         }
                     }
-                }
-                .onMapCameraChange(frequency: .onEnd) { _ in
-                    if camera.positionedByUser { mapNavigation.followingID = nil }
+                    .onMapCameraChange(frequency: .onEnd) { context in
+                        mapVisibleRegion = context.region
+                        if camera.positionedByUser { mapNavigation.followingID = nil }
+                    }
                 }
                 .frame(height: 320).listRowInsets(EdgeInsets())
                 Text("\(mapped.count) mapped positions").font(.caption).foregroundStyle(.secondary)
@@ -368,7 +375,7 @@ struct RemoteAPRSContent: View {
                     targets: mapped.compactMap { station in
                         guard let latitude = station.latitude, let longitude = station.longitude else { return nil }
                         return APRSMapTarget(id: station.id, position: .init(latitude: latitude, longitude: longitude))
-                    })
+                    }, visibleRegion: mapVisibleRegion)
                 if let station = mapped.first(where: { $0.id == selected }) {
                     RemoteAPRSStationDetail(station: station)
                 } else {

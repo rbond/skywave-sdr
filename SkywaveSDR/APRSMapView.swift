@@ -69,6 +69,7 @@ private struct LocalAPRSMapView: View {
     @State private var selection: String?
     @State private var camera: MapCameraPosition = .automatic
     @State private var mapNavigation = APRSMapNavigation()
+    @State private var mapVisibleRegion: MKCoordinateRegion?
     @State private var sample = false
     @State private var run: UUID?
     @State private var mapFilter = APRSMapFilter()
@@ -402,7 +403,7 @@ private struct LocalAPRSMapView: View {
             }
             APRSMapFilterControls(filter: $mapFilter)
             APRSMapNavigationControls(navigation: $mapNavigation, camera: $camera,
-                selection: $selection, targets: mapTargets)
+                selection: $selection, targets: mapTargets, visibleRegion: mapVisibleRegion)
             if sample { Text("Tools show saved reception; samples are preview-only.").font(.caption).foregroundStyle(.secondary) }
             HSplitView {
                 map.frame(minWidth: 430)
@@ -743,26 +744,32 @@ private struct LocalAPRSMapView: View {
     }
 
     private var map: some View {
-        Map(position: $camera, selection: $selection) {
-            ForEach(mapped.prefix(350), id: \.packet.station) { station in
-                if station.trail.count > 1 {
-                    MapPolyline(coordinates: station.trail.map { coordinate($0.position) })
-                        .stroke(.cyan.opacity(mapFilter.isOld(station, at: mapDate) ? 0.2 : 0.65), lineWidth: 2)
-                }
-                if let location = station.position {
-                    Annotation(station.packet.station, coordinate: coordinate(location)) {
-                        MacAPRSOverlayMapIcon(station: station, isSelected: selection == station.packet.station)
-                            .opacity(mapFilter.isOld(station, at: mapDate) ? 0.35 : 1)
+        APRSOfflineMapContainer(camera: $camera, selection: $selection,
+            items: mapped.prefix(350).map { APRSOfflineMapItem(station: $0, isOld: mapFilter.isOld($0, at: mapDate)) },
+            onUserGesture: { mapNavigation.followingID = nil },
+            onVisibleRegionChange: { mapVisibleRegion = $0 }) {
+            Map(position: $camera, selection: $selection) {
+                ForEach(mapped.prefix(350), id: \.packet.station) { station in
+                    if station.trail.count > 1 {
+                        MapPolyline(coordinates: station.trail.map { coordinate($0.position) })
+                            .stroke(.cyan.opacity(mapFilter.isOld(station, at: mapDate) ? 0.2 : 0.65), lineWidth: 2)
                     }
-                    .tag(station.packet.station)
+                    if let location = station.position {
+                        Annotation(station.packet.station, coordinate: coordinate(location)) {
+                            MacAPRSOverlayMapIcon(station: station, isSelected: selection == station.packet.station)
+                                .opacity(mapFilter.isOld(station, at: mapDate) ? 0.35 : 1)
+                        }
+                        .tag(station.packet.station)
+                    }
                 }
             }
+            .onMapCameraChange(frequency: .onEnd) { context in
+                mapVisibleRegion = context.region
+                if camera.positionedByUser { mapNavigation.followingID = nil }
+            }
+            .mapStyle(.standard(pointsOfInterest: .excludingAll))
+            .mapControls { MapCompass(); MapScaleView() }
         }
-        .onMapCameraChange(frequency: .onEnd) { _ in
-            if camera.positionedByUser { mapNavigation.followingID = nil }
-        }
-        .mapStyle(.standard(pointsOfInterest: .excludingAll))
-        .mapControls { MapCompass(); MapScaleView() }
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(alignment: .topLeading) {
             if mapped.isEmpty {

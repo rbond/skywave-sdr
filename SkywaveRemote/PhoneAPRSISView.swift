@@ -19,6 +19,7 @@ import SwiftUI
     @State private var connectionError: String?
     @State private var camera: MapCameraPosition = .automatic
     @State private var mapNavigation = APRSMapNavigation()
+    @State private var mapVisibleRegion: MKCoordinateRegion?
     @State private var selectedStation: String?
     @State private var mapFilter = APRSMapFilter()
     @State private var search = ""
@@ -199,32 +200,38 @@ import SwiftUI
     private var mapSection: some View {
         Section("Internet positions") {
             APRSMapFilterControls(filter: $mapFilter)
-            Map(position: $camera, selection: $selectedStation) {
-                ForEach(mapped.prefix(200)) { station in
-                    if station.trail.count > 1 {
-                        MapPolyline(coordinates: station.trail.map { coordinate($0.position) })
-                            .stroke(.purple.opacity(mapFilter.isOld(station, at: date) ? 0.2 : 0.65), lineWidth: 2)
-                    }
-                    if let position = station.position {
-                        Annotation(station.id, coordinate: coordinate(position)) {
-                            APRSStationMapIcon(symbol: station.positionSymbol, isWeather: station.weather != nil, isSelected: selectedStation == station.id)
-                                .opacity(mapFilter.isOld(station, at: date) ? 0.35 : 1)
-                        }.tag(station.id)
+            APRSOfflineMapContainer(camera: $camera, selection: $selectedStation,
+                items: mapped.prefix(200).map { APRSOfflineMapItem(station: $0, isOld: mapFilter.isOld($0, at: date)) },
+                onUserGesture: { mapNavigation.followingID = nil },
+                onVisibleRegionChange: { mapVisibleRegion = $0 }) {
+                Map(position: $camera, selection: $selectedStation) {
+                    ForEach(mapped.prefix(200)) { station in
+                        if station.trail.count > 1 {
+                            MapPolyline(coordinates: station.trail.map { coordinate($0.position) })
+                                .stroke(.purple.opacity(mapFilter.isOld(station, at: date) ? 0.2 : 0.65), lineWidth: 2)
+                        }
+                        if let position = station.position {
+                            Annotation(station.id, coordinate: coordinate(position)) {
+                                APRSStationMapIcon(symbol: station.positionSymbol, isWeather: station.weather != nil, isSelected: selectedStation == station.id)
+                                    .opacity(mapFilter.isOld(station, at: date) ? 0.35 : 1)
+                            }.tag(station.id)
+                        }
                     }
                 }
+                .onMapCameraChange(frequency: .onEnd) { context in
+                    mapVisibleRegion = context.region
+                    if camera.positionedByUser { mapNavigation.followingID = nil }
+                }
+                .mapStyle(.standard(pointsOfInterest: .excludingAll))
+                .mapControls { MapCompass(); MapScaleView() }
             }
-            .onMapCameraChange(frequency: .onEnd) { _ in
-                if camera.positionedByUser { mapNavigation.followingID = nil }
-            }
-            .mapStyle(.standard(pointsOfInterest: .excludingAll))
-            .mapControls { MapCompass(); MapScaleView() }
             .frame(height: 310).listRowInsets(EdgeInsets())
             LabeledContent("Mapped positions", value: "\(min(200, mapped.count)) shown · \(mapped.count) matching")
                 .font(.caption).foregroundStyle(.secondary)
             APRSMapNavigationControls(navigation: $mapNavigation, camera: $camera, selection: $selectedStation,
                 targets: Array(mapped.prefix(200)).compactMap { station in
                     station.position.map { APRSMapTarget(id: station.id, position: $0) }
-                })
+                }, visibleRegion: mapVisibleRegion)
             if let station = mapped.first(where: { $0.id == selectedStation }) {
                 NavigationLink {
                     PhoneAPRSISStationDetail(tools: tools, station: station)
@@ -365,15 +372,20 @@ import SwiftUI
     @ObservedObject var tools: APRSLocalToolsStore
     let station: APRSStationHistory.Station
     @State private var reception: APRSReceptionRecord?
+    @State private var offlineMapCamera = MapCameraPosition.automatic
+    @State private var offlineMapSelection: String?
     private var current: APRSStationHistory.Station { tools.history.stations[station.id] ?? station }
 
     var body: some View {
         Form {
             if let position = current.position {
                 Section("Reported position") {
-                    Map {
-                        Annotation(current.id, coordinate: .init(latitude: position.latitude, longitude: position.longitude)) {
-                            APRSStationMapIcon(symbol: current.positionSymbol, isWeather: current.weather != nil, isSelected: true)
+                    APRSOfflineMapContainer(camera: $offlineMapCamera, selection: $offlineMapSelection,
+                        items: [APRSOfflineMapItem(station: current)]) {
+                        Map {
+                            Annotation(current.id, coordinate: .init(latitude: position.latitude, longitude: position.longitude)) {
+                                APRSStationMapIcon(symbol: current.positionSymbol, isWeather: current.weather != nil, isSelected: true)
+                            }
                         }
                     }.frame(height: 220)
                     Text(String(format: "%.5f, %.5f", position.latitude, position.longitude)).font(.caption.monospaced())

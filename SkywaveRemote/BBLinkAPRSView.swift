@@ -28,6 +28,7 @@ struct BBLinkAPRSView: View {
     @State private var comment = ""
     @State private var camera: MapCameraPosition = .automatic
     @State private var mapNavigation = APRSMapNavigation()
+    @State private var mapVisibleRegion: MKCoordinateRegion?
     @State private var mapFilter = APRSMapFilter()
     @State private var selectedMapStation: String?
 
@@ -191,29 +192,35 @@ struct BBLinkAPRSView: View {
                 PhoneAPRSISOverlayControls(isOn: $showInternetOverlay, overlay: internetOverlay,
                     openInternet: { showInternetSettings = true })
                 APRSMapFilterControls(filter: $mapFilter)
-                Map(position: $camera, selection: $selectedMapStation) {
-                    ForEach(mapped, id: \.packet.station) { station in
-                        if station.trail.count > 1 {
-                            MapPolyline(coordinates: station.trail.map { .init(latitude: $0.position.latitude, longitude: $0.position.longitude) })
-                                .stroke((station.positionReceivedVia?.isRF == false ? Color.purple : .cyan)
-                                    .opacity(mapFilter.isOld(station, at: timeline.date) ? 0.25 : 0.65), lineWidth: 2)
-                        }
-                        if let position = station.position {
-                            Annotation(station.packet.station, coordinate: CLLocationCoordinate2D(latitude: position.latitude, longitude: position.longitude)) {
-                                PhoneAPRSOverlayMapIcon(station: station, isSelected: selectedMapStation == station.id)
-                                    .opacity(mapFilter.isOld(station, at: timeline.date) ? 0.4 : 1)
-                            }.tag(station.id)
+                APRSOfflineMapContainer(camera: $camera, selection: $selectedMapStation,
+                    items: mapped.map { APRSOfflineMapItem(station: $0, isOld: mapFilter.isOld($0, at: timeline.date)) },
+                    onUserGesture: { mapNavigation.followingID = nil },
+                    onVisibleRegionChange: { mapVisibleRegion = $0 }) {
+                    Map(position: $camera, selection: $selectedMapStation) {
+                        ForEach(mapped, id: \.packet.station) { station in
+                            if station.trail.count > 1 {
+                                MapPolyline(coordinates: station.trail.map { .init(latitude: $0.position.latitude, longitude: $0.position.longitude) })
+                                    .stroke((station.positionReceivedVia?.isRF == false ? Color.purple : .cyan)
+                                        .opacity(mapFilter.isOld(station, at: timeline.date) ? 0.25 : 0.65), lineWidth: 2)
+                            }
+                            if let position = station.position {
+                                Annotation(station.packet.station, coordinate: CLLocationCoordinate2D(latitude: position.latitude, longitude: position.longitude)) {
+                                    PhoneAPRSOverlayMapIcon(station: station, isSelected: selectedMapStation == station.id)
+                                        .opacity(mapFilter.isOld(station, at: timeline.date) ? 0.4 : 1)
+                                }.tag(station.id)
+                            }
                         }
                     }
-                }
-                .onMapCameraChange(frequency: .onEnd) { _ in
-                    if camera.positionedByUser { mapNavigation.followingID = nil }
+                    .onMapCameraChange(frequency: .onEnd) { context in
+                        mapVisibleRegion = context.region
+                        if camera.positionedByUser { mapNavigation.followingID = nil }
+                    }
                 }
                 .frame(height: 300).listRowInsets(EdgeInsets())
                 Text("\(mapped.count) of \(matching.count) positions shown\(showInternetOverlay ? " · APRS-IS overlay" : "")")
                     .font(.caption).foregroundStyle(.secondary)
                 APRSMapNavigationControls(navigation: $mapNavigation, camera: $camera, selection: $selectedMapStation,
-                    targets: mapped.compactMap { station in station.position.map { APRSMapTarget(id: station.id, position: $0) } })
+                    targets: mapped.compactMap { station in station.position.map { APRSMapTarget(id: station.id, position: $0) } }, visibleRegion: mapVisibleRegion)
                 if let station = mapped.first(where: { $0.id == selectedMapStation }) {
                     Text(station.id).font(.headline)
                     APRSMapSymbolSummary(symbol: station.positionSymbol)

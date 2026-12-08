@@ -52,6 +52,7 @@ import SwiftUI
     @State private var allowTransmit = false
     @State private var camera: MapCameraPosition = .automatic
     @State private var mapNavigation = APRSMapNavigation()
+    @State private var mapVisibleRegion: MKCoordinateRegion?
     @State private var mapSelection: String?
     @State private var showTools = false
     @State private var toolsPanel = APRSDirectTool.history
@@ -131,28 +132,34 @@ import SwiftUI
                 MacAPRSISOverlayControls(isOn: $showAPRSIS, overlay: internetOverlay)
                 APRSMapFilterControls(filter: $mapFilter)
                 APRSMapNavigationControls(navigation: $mapNavigation, camera: $camera,
-                    selection: $mapSelection, targets: mapTargets)
+                    selection: $mapSelection, targets: mapTargets, visibleRegion: mapVisibleRegion)
                 HSplitView {
-                    Map(position: $camera, selection: $mapSelection) {
-                        ForEach(mapped.prefix(350)) { station in
-                            if station.trail.count > 1 {
-                                MapPolyline(coordinates: station.trail.map { coordinate($0.position) })
-                                    .stroke(.cyan.opacity(mapFilter.isOld(station, at: mapDate) ? 0.2 : 0.65), lineWidth: 2)
-                            }
-                            if let position = station.position {
-                                Annotation(station.packet.station, coordinate: coordinate(position)) {
-                                    MacAPRSOverlayMapIcon(station: station, isSelected: mapSelection == station.id)
-                                        .opacity(mapFilter.isOld(station, at: mapDate) ? 0.35 : 1)
+                    APRSOfflineMapContainer(camera: $camera, selection: $mapSelection,
+                        items: mapped.prefix(350).map { APRSOfflineMapItem(station: $0, isOld: mapFilter.isOld($0, at: mapDate)) },
+                        onUserGesture: { mapNavigation.followingID = nil },
+                        onVisibleRegionChange: { mapVisibleRegion = $0 }) {
+                        Map(position: $camera, selection: $mapSelection) {
+                            ForEach(mapped.prefix(350)) { station in
+                                if station.trail.count > 1 {
+                                    MapPolyline(coordinates: station.trail.map { coordinate($0.position) })
+                                        .stroke(.cyan.opacity(mapFilter.isOld(station, at: mapDate) ? 0.2 : 0.65), lineWidth: 2)
                                 }
-                                .tag(station.id)
+                                if let position = station.position {
+                                    Annotation(station.packet.station, coordinate: coordinate(position)) {
+                                        MacAPRSOverlayMapIcon(station: station, isSelected: mapSelection == station.id)
+                                            .opacity(mapFilter.isOld(station, at: mapDate) ? 0.35 : 1)
+                                    }
+                                    .tag(station.id)
+                                }
                             }
                         }
+                        .onMapCameraChange(frequency: .onEnd) { context in
+                            mapVisibleRegion = context.region
+                            if camera.positionedByUser { mapNavigation.followingID = nil }
+                        }
+                        .mapStyle(.standard(pointsOfInterest: .excludingAll))
+                        .mapControls { MapCompass(); MapScaleView() }
                     }
-                    .onMapCameraChange(frequency: .onEnd) { _ in
-                        if camera.positionedByUser { mapNavigation.followingID = nil }
-                    }
-                    .mapStyle(.standard(pointsOfInterest: .excludingAll))
-                    .mapControls { MapCompass(); MapScaleView() }
                     .frame(minWidth: 410).clipShape(RoundedRectangle(cornerRadius: 8))
                     VStack(alignment: .leading, spacing: 8) {
                         Picker("Activity", selection: $panel) {

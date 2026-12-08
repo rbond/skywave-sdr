@@ -8,6 +8,7 @@ struct APRSMapNavigationControls: View {
     @Binding var camera: MapCameraPosition
     @Binding var selection: String?
     let targets: [APRSMapTarget]
+    var visibleRegion: MKCoordinateRegion? = nil
 
     private var selectedTarget: APRSMapTarget? { targets.first { $0.id == selection && $0.position.valid } }
     private var trackedTargets: [APRSMapTarget] { navigation.trackedTargets(in: targets) }
@@ -15,13 +16,14 @@ struct APRSMapNavigationControls: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) { fitButton; followButton; trackingMenu; APRSSymbolReferenceButton() }
+                HStack(spacing: 10) { fitButton; followButton; trackingMenu; APRSSymbolReferenceButton(); offlineMapsButton }
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 10) { fitButton; followButton }
                     HStack(spacing: 10) { trackingMenu; APRSSymbolReferenceButton() }
+                    offlineMapsButton
                 }
                 VStack(alignment: .leading, spacing: 8) {
-                    fitButton; followButton; trackingMenu; APRSSymbolReferenceButton()
+                    fitButton; followButton; trackingMenu; APRSSymbolReferenceButton(); offlineMapsButton
                 }
             }
             if let id = navigation.followingID {
@@ -48,6 +50,12 @@ struct APRSMapNavigationControls: View {
         .onChange(of: selection) { _, selected in
             if let following = navigation.followingID, following != selected { navigation.followingID = nil }
         }
+    }
+
+    private var offlineMapsButton: some View {
+        APRSOfflineMapsButton(camera: $camera,
+            initialRegion: visibleRegion ?? camera.region ?? APRSMapNavigation.region(fitting: targets),
+            onShowArea: { navigation.followingID = nil })
     }
 
     private func followingLabel(_ id: String) -> some View {

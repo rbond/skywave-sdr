@@ -65,6 +65,8 @@ import SwiftUI
     let station: APRSStationHistory.Station
     let recent: [APRSPacket]
     @State private var reception: APRSReceptionRecord?
+    @State private var offlineMapCamera = MapCameraPosition.automatic
+    @State private var offlineMapSelection: String?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -72,13 +74,16 @@ import SwiftUI
             Form {
                 if let position = station.position {
                     Section("Selected map position") {
-                        Map {
-                            if station.trail.count > 1 {
-                                MapPolyline(coordinates: station.trail.map { coordinate($0.position) })
-                                    .stroke(.cyan.opacity(0.65), lineWidth: 2)
-                            }
-                            Annotation(station.id, coordinate: coordinate(position)) {
-                                PhoneAPRSOverlayMapIcon(station: station, isSelected: true)
+                        APRSOfflineMapContainer(camera: $offlineMapCamera, selection: $offlineMapSelection,
+                            items: [APRSOfflineMapItem(station: station)]) {
+                            Map {
+                                if station.trail.count > 1 {
+                                    MapPolyline(coordinates: station.trail.map { coordinate($0.position) })
+                                        .stroke(.cyan.opacity(0.65), lineWidth: 2)
+                                }
+                                Annotation(station.id, coordinate: coordinate(position)) {
+                                    PhoneAPRSOverlayMapIcon(station: station, isSelected: true)
+                                }
                             }
                         }.frame(height: 230)
                         Text(String(format: "%.5f, %.5f", position.latitude, position.longitude))

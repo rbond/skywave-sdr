@@ -239,18 +239,23 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
     var canCompose = true
     var compose: () -> Void
     @State private var reception: APRSReceptionRecord?
+    @State private var offlineMapCamera = MapCameraPosition.automatic
+    @State private var offlineMapSelection: String?
     @Environment(\.dismiss) private var dismiss
     private var current: APRSStationHistory.Station { link.history.stations[station.id] ?? station }
     var body: some View {
         Form {
             if let position = current.position {
                 Section {
-                    Map {
-                        Annotation(current.id, coordinate: .init(latitude: position.latitude, longitude: position.longitude)) {
-                            APRSStationMapIcon(symbol: current.positionSymbol, isWeather: current.weather != nil, isSelected: false)
-                        }
-                        if current.trail.count > 1 {
-                            MapPolyline(coordinates: current.trail.map { .init(latitude: $0.position.latitude, longitude: $0.position.longitude) }).stroke(.cyan, lineWidth: 3)
+                    APRSOfflineMapContainer(camera: $offlineMapCamera, selection: $offlineMapSelection,
+                        items: [APRSOfflineMapItem(station: current)]) {
+                        Map {
+                            Annotation(current.id, coordinate: .init(latitude: position.latitude, longitude: position.longitude)) {
+                                APRSStationMapIcon(symbol: current.positionSymbol, isWeather: current.weather != nil, isSelected: false)
+                            }
+                            if current.trail.count > 1 {
+                                MapPolyline(coordinates: current.trail.map { .init(latitude: $0.position.latitude, longitude: $0.position.longitude) }).stroke(.cyan, lineWidth: 3)
+                            }
                         }
                     }.frame(height: 240)
                     Text(String(format: "%.5f, %.5f", position.latitude, position.longitude)).font(.caption.monospaced())
