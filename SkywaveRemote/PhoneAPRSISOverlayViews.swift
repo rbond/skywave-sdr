@@ -1,0 +1,121 @@
+import MapKit
+import SwiftUI
+
+/// The toggle changes a host-owned display preference. Managing the listener is
+/// a separate, explicit sheet action and never implicitly opens a connection.
+@MainActor struct PhoneAPRSISOverlayControls: View {
+    @Binding var isOn: Bool
+    @ObservedObject var overlay: PhoneAPRSISMapOverlay
+    var openInternet: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle("Show APRS-IS", isOn: $isOn)
+                .accessibilityHint("Shows retained positions from this iPhone's direct Internet feed. Radio reception stays independent.")
+            if isOn {
+                Text(overlay.status).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Manage APRS-IS…", systemImage: "globe", action: openInternet)
+                Label("Globe badges mark Internet positions. Input and age filters apply to both layers.", systemImage: "globe")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }.font(.caption)
+    }
+}
+
+/// Closing management keeps the app-owned feed's current foreground session.
+@MainActor struct PhoneAPRSISOverlayConnectionSheet: View {
+    private let service: PhoneAPRSISService
+    @Environment(\.dismiss) private var dismiss
+
+    init(service: PhoneAPRSISService? = nil) { self.service = service ?? .shared }
+
+    var body: some View {
+        NavigationStack {
+            PhoneAPRSISView(service: service)
+                .navigationTitle("Direct APRS-IS")
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+    }
+}
+
+@MainActor struct PhoneAPRSOverlayMapIcon: View {
+    let station: APRSStationHistory.Station
+    let isSelected: Bool
+
+    var body: some View {
+        APRSStationMapIcon(isWeather: station.weather != nil, isSelected: isSelected)
+            .overlay(alignment: .bottomTrailing) {
+                if station.positionReceivedVia?.kind == .aprsIS {
+                    Image(systemName: "globe").font(.caption2.weight(.semibold))
+                        .foregroundStyle(.purple).padding(2)
+                        .background(.background, in: Circle())
+                        .overlay { Circle().strokeBorder(.purple.opacity(0.5), lineWidth: 1) }
+                        .offset(x: 3, y: 3)
+                }
+            }
+            .accessibilityLabel("\(station.id), position input: \(station.positionReceivedVia?.label ?? "not recorded")")
+    }
+}
+
+/// A read-only snapshot of the map's selected projection. Never look up a
+/// same-ID station in just the radio store: its displayed coordinates and the
+/// newest packet may have arrived through different, independently owned inputs.
+@MainActor struct PhoneAPRSOverlayStationDetail: View {
+    let station: APRSStationHistory.Station
+    let recent: [APRSPacket]
+    @State private var reception: APRSReceptionRecord?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 15)) { context in
+            Form {
+                if let position = station.position {
+                    Section("Selected map position") {
+                        Map {
+                            if station.trail.count > 1 {
+                                MapPolyline(coordinates: station.trail.map { coordinate($0.position) })
+                                    .stroke(.cyan.opacity(0.65), lineWidth: 2)
+                            }
+                            Annotation(station.id, coordinate: coordinate(position)) {
+                                PhoneAPRSOverlayMapIcon(station: station, isSelected: true)
+                            }
+                        }.frame(height: 230)
+                        Text(String(format: "%.5f, %.5f", position.latitude, position.longitude))
+                            .font(.caption.monospaced()).textSelection(.enabled)
+                        APRSMapPositionSummary(positionAt: station.positionAt, lastPacketAt: station.packet.time,
+                            receivedVia: station.positionReceivedVia, at: context.date)
+                    }
+                }
+                Section("Recorded receptions") {
+                    LabeledContent("Latest packet received", value: station.packet.time.formatted())
+                    APRSReceiveSourceLabel(source: station.packet.receivedVia)
+                    if let date = station.lastRFHeardAt { LabeledContent("Last RF reception", value: date.formatted()) }
+                    if let date = station.lastInternetHeardAt { LabeledContent("Last Internet reception", value: date.formatted()) }
+                    if !station.weatherSummary.isEmpty { Text(station.weatherSummary) }
+                }
+                Section("Latest packet") {
+                    APRSReceptionBadge(header: .init(packet: station.packet))
+                    Text(APRSRouteHeader(source: station.packet.source, destination: station.packet.destination,
+                        path: station.packet.path).text)
+                        .font(.caption.monospaced()).textSelection(.enabled)
+                    Text(station.packet.body).font(.callout.monospaced()).textSelection(.enabled)
+                    APRSInspectReceptionButton {
+                        reception = APRSReceptionRecord(packet: station.packet, recent: recent)
+                    }
+                }
+                Section {
+                    Text("Read-only snapshot of the selected map station. Reception continues independently; radio controls stay with the radio connection.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle(station.id)
+        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        .sheet(item: $reception) { APRSReceptionInspectorView(record: $0) }
+    }
+
+    private func coordinate(_ position: APRSPosition) -> CLLocationCoordinate2D {
+        .init(latitude: position.latitude, longitude: position.longitude)
+    }
+}

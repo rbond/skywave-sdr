@@ -8,7 +8,7 @@ Tests cover a newer status with an older position; the last RF point surviving m
 
 Object withdrawal evidence is evaluated separately in each source's retained history before combining. A withdrawal in the Internet layer does not erase the radio layer, and vice versa. Delayed pre-withdrawal live objects are suppressed in that layer; a newer live object restores it without its pre-withdrawal trail. Different object owners remain different station IDs. The projection uses available bounded history, not a new persistent tombstone database.
 
-The model never calls `APRSStationHistory.merge` or any live receive, inbox, watchlist, notification, radio-control or packet-writing operation. It changes neither source's archive, counters, packet list nor message routing. Selection/details must use the projected station and its actual position/packet provenance, rather than looking up the same callsign only in the radio store. iPhone Through Mac snapshots remain source-specific; the overlay is a Mac map display option.
+The model never calls `APRSStationHistory.merge` or any live receive, inbox, watchlist, notification, radio-control or packet-writing operation. It changes neither source's archive, counters, packet list nor message routing. Selection/details must use the projected station and its actual position/packet provenance, rather than looking up the same callsign only in the radio store. Mac radio maps and the direct iPhone B.B. Link/Radtel maps use this display query with their own device's Internet history; iPhone Through Mac snapshots remain source-specific. The phone coordinator has separate [production lifecycle/isolation checks](../PhoneAPRSMapOverlayCheck/README.md).
 
 ## Native Mac isolation checks
 

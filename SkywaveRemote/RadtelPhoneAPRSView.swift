@@ -64,6 +64,8 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
     @ObservedObject private var hub: FerriteRadioHub
     @ObservedObject private var activity = RemoteAPRSLiveActivity.shared
     @ObservedObject private var route = APRSMessageRoute.shared
+    @StateObject private var internetOverlay: PhoneAPRSISMapOverlay
+    @AppStorage("phoneRadtelAPRSShowInternetOverlay") private var showAPRSIS = false
     @State private var endpoint = ""
     @State private var confirmsKISS = false
     @State private var allowBeacons = false
@@ -79,9 +81,28 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
     @State private var reception: APRSReceptionRecord?
     @State private var diagnostics = false
     @State private var aprsSetup = false
+    @State private var showInternetSettings = false
+    @State private var isVisible = false
+    @State private var mapInspection: MapInspection?
     private enum Panel: String, CaseIterable { case map = "Map", stations = "Stations", packets = "Packets", beacon = "Beacon" }
-    init(receiver: RadtelAPRS) { self.receiver = receiver; tools = receiver.tools; hub = receiver.hub }
+    private struct MapInspection: Identifiable {
+        let station: APRSStationHistory.Station
+        let recent: [APRSPacket]
+        var id: String { station.id }
+    }
+    init(receiver: RadtelAPRS) {
+        self.receiver = receiver
+        tools = receiver.tools; hub = receiver.hub
+        _internetOverlay = StateObject(wrappedValue: PhoneAPRSISMapOverlay())
+    }
     private var stations: [APRSStationHistory.Station] { Array(tools.history.stations.values.sorted { $0.packet.time > $1.packet.time }.prefix(80)) }
+    private func mappedStations(at date: Date) -> [APRSStationHistory.Station] {
+        APRSMapOverlay.mappedStations(radio: tools.history,
+            internet: showAPRSIS ? internetOverlay.history : nil, filter: mapFilter, at: date)
+    }
+    private var mapInspectionPackets: [APRSPacket] {
+        (tools.history.recent + (showAPRSIS ? internetOverlay.history.recent : [])).sorted { $0.time > $1.time }
+    }
     var body: some View {
         List {
             Section("Direct Radtel · Bluetooth KISS") {
@@ -127,37 +148,56 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
             switch panel {
             case .map:
                 TimelineView(.periodic(from: .now, by: 30)) { timeline in
-                    let mapped = mapFilter.mappedStations(from: stations, at: timeline.date)
+                    let matching = mappedStations(at: timeline.date)
+                    let mapped = Array(matching.prefix(80))
                     Section {
+                        PhoneAPRSISOverlayControls(isOn: $showAPRSIS, overlay: internetOverlay,
+                            openInternet: { showInternetSettings = true })
                         APRSMapFilterControls(filter: $mapFilter)
                         Map(position: $camera, selection: $selectedStation) {
                             ForEach(mapped) { station in
                                 if let position = station.position {
                                     Annotation(station.id, coordinate: .init(latitude: position.latitude, longitude: position.longitude)) {
-                                        APRSStationMapIcon(isWeather: station.weather != nil,
-                                            isSelected: selectedStation == station.id)
+                                        PhoneAPRSOverlayMapIcon(station: station, isSelected: selectedStation == station.id)
                                             .opacity(mapFilter.isOld(station, at: timeline.date) ? 0.4 : 1)
                                     }
                                     .tag(station.id)
                                     if station.trail.count > 1 {
                                         MapPolyline(coordinates: station.trail.map { .init(latitude: $0.position.latitude, longitude: $0.position.longitude) })
-                                            .stroke(.cyan.opacity(mapFilter.isOld(station, at: timeline.date) ? 0.25 : 0.7), lineWidth: 2)
+                                            .stroke((station.positionReceivedVia?.isRF == false ? Color.purple : .cyan)
+                                                .opacity(mapFilter.isOld(station, at: timeline.date) ? 0.25 : 0.7), lineWidth: 2)
                                     }
                                 }
                             }
                         }.frame(height: 310).mapControls { MapCompass(); MapScaleView() }
                         HStack {
-                            Text("\(mapped.count) mapped positions").font(.caption).foregroundStyle(.secondary)
+                            Text("\(mapped.count) of \(matching.count) positions shown\(showAPRSIS ? " · APRS-IS overlay" : "")")
+                                .font(.caption).foregroundStyle(.secondary)
                             Spacer()
                             Button("Fit Stations") { camera = .automatic }
                         }
                         if let station = mapped.first(where: { $0.id == selectedStation }) {
                             Text(station.id).font(.headline)
                             APRSMapPositionSummary(positionAt: station.positionAt, lastPacketAt: station.packet.time,
-                                receivedVia: station.positionReceivedVia)
+                                receivedVia: station.positionReceivedVia, at: timeline.date)
+                            Button("Inspect station", systemImage: "info.circle") {
+                                mapInspection = .init(station: station, recent: mapInspectionPackets)
+                            }
+                            if tools.history.stations[station.id] != nil {
+                                Button("Radio station tools", systemImage: "radio") {
+                                    guard tools.history.stations[station.id] != nil else { return }
+                                    self.station = station.id; tool = .stations; showTools = true
+                                }
+                            } else {
+                                Text("Internet-only station · read-only overlay details.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                         } else if mapped.isEmpty {
                             Text("No positions match these input and age filters.").font(.caption).foregroundStyle(.secondary)
                         }
+                    }
+                    .onChange(of: mapped.map(\.id)) { _, ids in
+                        if let selectedStation, !ids.contains(selectedStation) { self.selectedStation = nil }
                     }
                 }
             case .stations:
@@ -185,12 +225,27 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
             case .beacon: RadtelPhoneBeaconFields(receiver: receiver)
             }
         }.listStyle(.inset)
-        .onAppear { endpoint = receiver.endpointID ?? receiver.packetEndpoints.first { $0.kind == .bluetoothLE }?.id ?? ""; openRoute() }
+        .onAppear {
+            isVisible = true
+            endpoint = receiver.endpointID ?? receiver.packetEndpoints.first { $0.kind == .bluetoothLE }?.id ?? ""
+            internetOverlay.setEnabled(showAPRSIS && panel == .map); openRoute()
+        }
+        .onChange(of: showAPRSIS) { _, enabled in
+            internetOverlay.setEnabled(isVisible && enabled && panel == .map)
+            if !enabled {
+                mapInspection = nil
+                if let selectedStation, tools.history.stations[selectedStation] == nil { self.selectedStation = nil }
+            }
+        }
+        .onChange(of: panel) { _, value in internetOverlay.setEnabled(isVisible && showAPRSIS && value == .map) }
         .onChange(of: endpoint) { _, _ in confirmsKISS = false; allowBeacons = false; allowMessages = false }
         .onChange(of: receiver.active) { _, active in if !active { confirmsKISS = false; allowBeacons = false; allowMessages = false } }
-        .onChange(of: selectedStation) { _, id in if let id { station = id; tool = .stations; showTools = true } }
         .onChange(of: route.event) { _, _ in openRoute() }
-        .onDisappear { receiver.cancelBeaconOperation() }
+        .onDisappear { isVisible = false; internetOverlay.setEnabled(false); receiver.cancelBeaconOperation() }
+        .sheet(isPresented: $showInternetSettings) { PhoneAPRSISOverlayConnectionSheet() }
+        .sheet(item: $mapInspection) { selection in
+            NavigationStack { PhoneAPRSOverlayStationDetail(station: selection.station, recent: selection.recent) }
+        }
         .sheet(item: $reception) { APRSReceptionInspectorView(record: $0) }
         .sheet(isPresented: $showTools, onDismiss: { selectedStation = nil; route.clear() }) { RadtelPhoneToolsView(receiver: receiver, panel: tool, recipient: recipient, initialStation: station).id(route.event) }
         .sheet(isPresented: $diagnostics) { RadioDiagnosticsView(targets: hub.diagnosticTargets, showsDone: true) }
