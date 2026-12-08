@@ -1,0 +1,9 @@
+# APRS-IS activity UI validation
+
+After building the current Mac module, run `SKYWAVE_DERIVED_DATA=.build/APRSMapImprovements-Mac zsh Tests/APRSISActivityUICheck/run.sh`. This renders the actual shared Internet watchlist manager, station actions, connected-preset controls and Mac APRS-IS screen with isolated preferences and fake notification/transport callbacks. It checks that simply displaying controls never requests notification permission, changes a feed or resets damaged data. Render PNGs are saved in `.build/aprs-is-activity-ui-check/`.
+
+The states cover an empty list, live last-seen data with alerts off, explicitly enabled fake alerts, a full 100-station list, unreadable data, connected pending/invalid feed drafts, and 320-point station/preset controls in light/dark appearances. The Mac manager has its native minimum window width; the narrow station preview and large-text environment do not establish native iPhone layout, VoiceOver or touch behavior. No iOS Simulator runtime is installed. Native phone notification delivery/tap routing and OS background/termination remain device checks.
+
+The fake Mac connection opens only when the test explicitly calls Connect. No public APRS server, physical radio, RF transmission, real notification permission request or Apple push service is used. These view checks supplement the production watchlist/service tests; they do not simulate UIKit or prove that a notification was delivered by the OS.
+
+December 8, 2026: **29 native UI assertions passed** against the final rebuilt Mac module. The manager, connected preset and actual pending/invalid Mac feed screens were rendered and inspected. A narrow watch-action title was corrected after visual inspection; final 320-point light/dark captures show its complete callsign and APRS-IS context across two lines. Log: `.build/aprs-is-activity-ui.log`.

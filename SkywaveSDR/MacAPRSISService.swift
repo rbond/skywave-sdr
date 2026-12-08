@@ -11,6 +11,7 @@ typealias MacAPRSISSettings = APRSISSettings
     let tools: APRSLocalToolsStore
     let inbox: APRSMessageInbox
     let feedPresets: APRSISFeedPresetStore
+    let watchlist: APRSISWatchlist
     @Published var settings: MacAPRSISSettings {
         didSet {
             if let data = try? JSONEncoder().encode(settings), data.count <= 16_384 {
@@ -25,12 +26,25 @@ typealias MacAPRSISSettings = APRSISSettings
     private var revision = 0
     static let settingsKey = "aprsIS.receiveOnly.settings"
     nonisolated static let feedPresetsKey = "aprsIS.receiveOnly.feedPresets.v1"
+    nonisolated static let watchlistKey = "aprsIS.watchlist.v1"
+
+    var liveFeedProblem: String? {
+        guard client.connected, let activeConfiguration else { return "Wait until APRS-IS is connected before applying a feed." }
+        do { _ = try settings.liveConfiguration(matching: activeConfiguration); return nil }
+        catch { return error.localizedDescription }
+    }
+
+    var hasPendingFeedChanges: Bool {
+        guard client.running, let activeConfiguration else { return false }
+        return (try? settings.liveConfiguration(matching: activeConfiguration)) != activeConfiguration
+    }
 
     init(client: APRSISSession? = nil, preferences: UserDefaults = .standard, watchlist: APRSWatchlist? = nil,
-         observesLifecycle: Bool = true) {
+         observesLifecycle: Bool = true, internetWatchlist: APRSISWatchlist? = nil) {
         self.preferences = preferences
         self.client = client ?? APRSISSession()
         feedPresets = APRSISFeedPresetStore(preferences: preferences, key: Self.feedPresetsKey)
+        self.watchlist = internetWatchlist ?? APRSISWatchlist(preferences: preferences, preferenceKey: Self.watchlistKey)
         if let data = preferences.data(forKey: Self.settingsKey), data.count <= 16_384,
            let stored = try? JSONDecoder().decode(MacAPRSISSettings.self, from: data) {
             settings = stored
@@ -57,6 +71,7 @@ typealias MacAPRSISSettings = APRSISSettings
         self.client.objectWillChange.sink { [weak self] in self?.changed() }.store(in: &observers)
         tools.objectWillChange.sink { [weak self] in self?.changed() }.store(in: &observers)
         inbox.objectWillChange.sink { [weak self] in self?.changed() }.store(in: &observers)
+        self.watchlist.objectWillChange.sink { [weak self] in self?.changed() }.store(in: &observers)
         if observesLifecycle {
             NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)
                 .sink { [weak self] _ in self?.stop(reason: "Mac sleep ended the APRS-IS session. Connect again when ready.") }.store(in: &observers)
@@ -67,13 +82,21 @@ typealias MacAPRSISSettings = APRSISSettings
 
     private func changed() { revision += 1; objectWillChange.send() }
     func loadFeedPreset(id: UUID) throws {
-        guard !client.running else {
-            throw APRSISConfigurationError.invalid("Disconnect APRS-IS before loading a feed preset.")
-        }
         guard let preset = feedPresets.presets.first(where: { $0.id == id }) else {
             throw APRSISConfigurationError.invalid("This saved feed no longer exists.")
         }
         settings = try settings.applying(subscription: preset.subscription)
+    }
+    func addWatchedCallsignsToFeed() throws {
+        settings = try settings.addingFollowedCallsigns(watchlist.settings.callsigns)
+    }
+    func applyFeed() throws {
+        if let liveFeedProblem { throw APRSISConfigurationError.invalid(liveFeedProblem) }
+        guard let activeConfiguration else { return }
+        let configuration = try settings.liveConfiguration(matching: activeConfiguration)
+        try client.updateSubscription(configuration.subscription)
+        self.activeConfiguration = configuration
+        changed()
     }
     func connect() throws { try start(configuration: settings.configuration) }
     func start(configuration: APRSISConfiguration) throws {
@@ -92,6 +115,7 @@ typealias MacAPRSISSettings = APRSISSettings
     private func receive(_ packet: APRSPacket) {
         guard client.connected, tools.isReceiving else { return }
         let internet = packet.received(on: .init(kind: .aprsIS))
+        watchlist.receive(internet)
         tools.receive(internet)
         inbox.receive(internet, localCallsign: activeConfiguration?.callsign ?? "", path: "", acknowledge: false, send: nil)
     }

@@ -17,6 +17,12 @@ import UserNotifications
     }
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         if response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+           response.notification.request.content.categoryIdentifier == APRSISWatchNotifications.category,
+           let source = response.notification.request.content.userInfo["aprsSource"] as? String {
+            await APRSISActivityRoute.shared.open(source)
+            return
+        }
+        if response.actionIdentifier == UNNotificationDefaultActionIdentifier,
            [APRSMessageNotifications.category, APRSWatchNotifications.category].contains(response.notification.request.content.categoryIdentifier),
            let source = response.notification.request.content.userInfo["aprsSource"] as? String {
             let origin = (response.notification.request.content.userInfo["aprsOrigin"] as? String).flatMap(APRSMessageOrigin.init(rawValue:)) ?? .bluetooth

@@ -32,7 +32,7 @@ import SwiftUI
 
     var body: some View {
         NavigationStack {
-            PhoneAPRSISView(service: service)
+            PhoneAPRSISView(service: service, handlesActivityRoute: false)
                 .navigationTitle("Direct APRS-IS")
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
@@ -64,10 +64,16 @@ import SwiftUI
 @MainActor struct PhoneAPRSOverlayStationDetail: View {
     let station: APRSStationHistory.Station
     let recent: [APRSPacket]
+    @ObservedObject private var service: PhoneAPRSISService
     @State private var reception: APRSReceptionRecord?
     @State private var offlineMapCamera = MapCameraPosition.automatic
     @State private var offlineMapSelection: String?
     @Environment(\.dismiss) private var dismiss
+
+    init(station: APRSStationHistory.Station, recent: [APRSPacket], service: PhoneAPRSISService? = nil) {
+        self.station = station; self.recent = recent
+        self.service = service ?? .shared
+    }
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 15)) { context in
@@ -99,6 +105,14 @@ import SwiftUI
                     if let date = station.lastRFHeardAt { LabeledContent("Last RF reception", value: date.formatted()) }
                     if let date = station.lastInternetHeardAt { LabeledContent("Last Internet reception", value: date.formatted()) }
                     if !station.weatherSummary.isEmpty { Text(station.weatherSummary) }
+                }
+                if station.lastInternetHeardAt != nil || station.packet.receivedVia?.kind == .aprsIS || station.positionReceivedVia?.kind == .aprsIS {
+                    Section("APRS-IS watchlist") {
+                        APRSISWatchStationButton(watchlist: service.watchlist, callsign: station.packet.source)
+                        APRSISWatchlistButton(watchlist: service.watchlist, addWatchedToFeed: service.addWatchedCallsignsToFeed)
+                        Text("Watches this source in the iPhone's direct Internet feed. RF watchlists and connections stay independent.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 Section("Latest packet") {
                     APRSReceptionBadge(header: .init(packet: station.packet))

@@ -5,6 +5,7 @@ struct RemoteRootView: View {
     @ObservedObject var client: RemoteClient
     @ObservedObject private var passAlerts = SatellitePassAlerts.shared
     @ObservedObject private var aprsRoute = APRSMessageRoute.shared
+    @ObservedObject private var internetRoute = APRSISActivityRoute.shared
     @AppStorage("remoteSelectedTab") private var tab = 5
     @State private var showingConnection = false
     @State private var showingRadioSetup = false
@@ -58,8 +59,12 @@ struct RemoteRootView: View {
         .onChange(of: aprsRoute.event) { _, event in
             if event != nil { dismissReferenceGuides(); routeAPRS(); tab = 3; showingConnection = false; pairingMac = nil }
         }
+        .onChange(of: internetRoute.event) { _, event in
+            if event != nil { routeInternetStation() }
+        }
         .onAppear {
-            if aprsRoute.event != nil { routeAPRS(); tab = 3 }
+            if internetRoute.event != nil { routeInternetStation() }
+            else if aprsRoute.event != nil { routeAPRS(); tab = 3 }
             else if passAlerts.route != nil { tab = 5 }
         }
         .onChange(of: showingConnection) { _, showing in if showing { client.activate() } }
@@ -86,6 +91,12 @@ struct RemoteRootView: View {
     }
 
     private func dismissReferenceGuides() { showingRadioSetup = false; showingWidgetHelp = false }
+    private func routeInternetStation() {
+        dismissReferenceGuides()
+        UserDefaults.standard.set(true, forKey: "remoteAPRSDirect")
+        UserDefaults.standard.set(PhoneAPRSSource.aprsIS.rawValue, forKey: "remoteAPRSSource")
+        tab = 3; showingConnection = false; pairingMac = nil
+    }
     private func routeAPRS() {
         UserDefaults.standard.set(true, forKey: "remoteAPRSDirect")
         let source: PhoneAPRSSource = switch aprsRoute.origin {

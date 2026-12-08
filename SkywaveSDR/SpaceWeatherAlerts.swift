@@ -264,7 +264,7 @@ final class SpaceWeatherAlerts: NSObject, ObservableObject, UNUserNotificationCe
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification)
         async -> UNNotificationPresentationOptions {
-        if [APRSMessageNotifications.category, APRSWatchNotifications.category].contains(notification.request.content.categoryIdentifier) { return [.banner, .list, .sound] }
+        if [APRSMessageNotifications.category, APRSWatchNotifications.category, APRSISWatchNotifications.category].contains(notification.request.content.categoryIdentifier) { return [.banner, .list, .sound] }
         if notification.request.content.categoryIdentifier == SatellitePassReminder.category {
             await SatellitePassAlerts.shared.refresh()
             return [.banner, .list, .sound]
@@ -274,7 +274,10 @@ final class SpaceWeatherAlerts: NSObject, ObservableObject, UNUserNotificationCe
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
-        if [APRSMessageNotifications.category, APRSWatchNotifications.category].contains(response.notification.request.content.categoryIdentifier),
+        if response.notification.request.content.categoryIdentifier == APRSISWatchNotifications.category,
+           let source = response.notification.request.content.userInfo["aprsSource"] as? String {
+            await APRSISActivityRoute.shared.open(source)
+        } else if [APRSMessageNotifications.category, APRSWatchNotifications.category].contains(response.notification.request.content.categoryIdentifier),
            let source = response.notification.request.content.userInfo["aprsSource"] as? String {
             let origin = (response.notification.request.content.userInfo["aprsOrigin"] as? String).flatMap(APRSMessageOrigin.init(rawValue:)) ?? .bluetooth
             let station = response.notification.request.content.categoryIdentifier == APRSWatchNotifications.category

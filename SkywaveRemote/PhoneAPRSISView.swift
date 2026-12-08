@@ -5,10 +5,12 @@ import SwiftUI
 /// A direct, receive-only Internet feed. The app service owns its lifetime;
 /// presenting or leaving this screen never starts or stops a connection.
 @MainActor struct PhoneAPRSISView: View {
+    private let handlesActivityRoute: Bool
     @ObservedObject private var service: PhoneAPRSISService
     @ObservedObject private var client: APRSISSession
     @ObservedObject private var tools: APRSLocalToolsStore
     @ObservedObject private var inbox: APRSMessageInbox
+    @ObservedObject private var activityRoute = APRSISActivityRoute.shared
     @StateObject private var location = RemoteBeaconLocation()
     @Environment(\.scenePhase) private var scenePhase
     @State private var panel = Panel.map
@@ -17,6 +19,10 @@ import SwiftUI
     @State private var showHistory = false
     @State private var requestedLocation = false
     @State private var connectionError: String?
+    @State private var feedNotice: String?
+    @State private var mapAreaIssue: String?
+    @State private var watchRouteNotice: String?
+    @State private var routedStationID: String?
     @State private var camera: MapCameraPosition = .automatic
     @State private var mapNavigation = APRSMapNavigation()
     @State private var mapVisibleRegion: MKCoordinateRegion?
@@ -32,8 +38,9 @@ import SwiftUI
         var id: Self { self }
     }
 
-    init(service: PhoneAPRSISService? = nil) {
+    init(service: PhoneAPRSISService? = nil, handlesActivityRoute: Bool = true) {
         let service = service ?? .shared
+        self.handlesActivityRoute = handlesActivityRoute
         self.service = service
         client = service.client; tools = service.tools; inbox = service.inbox
     }
@@ -57,7 +64,7 @@ import SwiftUI
             Section {
                 DisclosureGroup("Connection & feed", isExpanded: $showConnection) {
                     APRSISFeedPresetView(store: service.feedPresets, settings: $service.settings,
-                        loadDisabled: client.running || location.locating, load: loadFeedPreset)
+                        loadDisabled: location.locating, load: loadFeedPreset, isConnected: client.running)
                     connectionFields
                 }
             }
@@ -73,6 +80,7 @@ import SwiftUI
             case .messages: messagesSection
             }
             Section("History & data") {
+                APRSISWatchlistButton(watchlist: service.watchlist, addWatchedToFeed: addWatchedToFeed)
                 Button("History & Export…", systemImage: "square.and.arrow.up") { showHistory = true }
                 APRSDataToolsButtons(link: tools)
                 if let issue = tools.storageError { Text(issue).font(.caption).foregroundStyle(.orange) }
@@ -87,12 +95,15 @@ import SwiftUI
         .onAppear {
             showConnection = !client.running
             showAdvanced = service.settings.useCustomServer
+            openActivityRoute()
         }
+        .onChange(of: activityRoute.event) { _, _ in openActivityRoute() }
         .onChange(of: service.settings) { _, _ in connectionError = nil }
         .onChange(of: service.settings.useArea) { _, enabled in if !enabled { cancelLocation() } }
         .onChange(of: client.running) { _, running in
             mapNavigation = APRSMapNavigation(); selectedStation = nil; camera = .automatic
-            if running { showConnection = false; cancelLocation() }
+            cancelLocation()
+            if running { showConnection = false }
         }
         .onChange(of: location.fix?.timestamp) { _, _ in applyLocation() }
         .onChange(of: scenePhase) { _, phase in if phase == .background { cancelLocation() } }
@@ -111,6 +122,14 @@ import SwiftUI
             }
         }
         .sheet(item: $reception) { APRSReceptionInspectorView(record: $0) }
+        .navigationDestination(item: $routedStationID) { id in
+            if let station = tools.history.stations[id] {
+                PhoneAPRSISStationDetail(tools: tools, watchlist: service.watchlist, station: station)
+            } else {
+                ContentUnavailableView("Station Not Retained", systemImage: "antenna.radiowaves.left.and.right",
+                    description: Text("This station is no longer in the direct APRS-IS history."))
+            }
+        }
     }
 
     private var statusSection: some View {
@@ -143,6 +162,7 @@ import SwiftUI
             TextField("APRS-IS login callsign / SSID", text: $service.settings.callsign)
                 .textInputAutocapitalization(.characters).autocorrectionDisabled()
                 .accessibilityLabel("APRS-IS login callsign and SSID")
+                .disabled(client.running)
             Text("Use your callsign with a unique Internet suffix, such as -IP. This login is separate from your radio’s RF callsign/SSID and the Mac’s Internet login.")
                 .font(.caption).foregroundStyle(.secondary)
             Toggle("Nearby area", isOn: $service.settings.useArea)
@@ -188,13 +208,21 @@ import SwiftUI
                 }
                 Text("Default: noam.aprs2.net · TCP port 14580. Custom servers must support the APRS-IS filtered TCP feed.")
                     .font(.caption).foregroundStyle(.secondary)
-            }
+            }.disabled(client.running)
         }
-        .disabled(client.running)
         if client.running {
-            Text("Disconnect to change the login, area, followed callsigns or server.")
+            Button("Apply Feed", systemImage: "line.3.horizontal.decrease.circle", action: applyFeed)
+                .disabled(location.locating || service.liveFeedProblem != nil || !service.hasPendingFeedChanges)
+            if let issue = service.liveFeedProblem {
+                Text(issue).font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text(service.hasPendingFeedChanges ? "Feed changes are staged. Apply Feed when ready." : "The draft matches the requested feed.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Text("Apply changes the incoming area and followed callsigns while keeping this connection. Disconnect to change the login or server.")
                 .font(.caption).foregroundStyle(.secondary)
         }
+        if let feedNotice { Text(feedNotice).font(.caption).foregroundStyle(.secondary) }
     }
 
     private var mapSection: some View {
@@ -232,9 +260,14 @@ import SwiftUI
                 targets: Array(mapped.prefix(200)).compactMap { station in
                     station.position.map { APRSMapTarget(id: station.id, position: $0) }
                 }, visibleRegion: mapVisibleRegion)
+            Button("Receive This Map Area", systemImage: "viewfinder", action: stageMapArea)
+                .disabled(location.locating || feedMapRegion == nil)
+            Text("Copies this map area into the feed draft. Apply Feed or Connect when ready.")
+                .font(.caption).foregroundStyle(.secondary)
+            if let mapAreaIssue { Text(mapAreaIssue).font(.caption).foregroundStyle(.orange) }
             if let station = mapped.first(where: { $0.id == selectedStation }) {
                 NavigationLink {
-                    PhoneAPRSISStationDetail(tools: tools, station: station)
+                    PhoneAPRSISStationDetail(tools: tools, watchlist: service.watchlist, station: station)
                 } label: {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(station.id).font(.headline)
@@ -255,19 +288,20 @@ import SwiftUI
 
     @ViewBuilder private var stationsSection: some View {
         let matching = stations.filter {
-            (search.isEmpty || $0.id.localizedCaseInsensitiveContains(search))
+            (search.isEmpty || $0.id.localizedCaseInsensitiveContains(search) || $0.packet.source.localizedCaseInsensitiveContains(search))
                 && (!favoritesOnly || tools.favorites.contains($0.id))
         }
         Section {
             TextField("Find callsign or object", text: $search)
                 .textInputAutocapitalization(.characters).autocorrectionDisabled()
             Toggle("Favorites only", isOn: $favoritesOnly)
+            if let watchRouteNotice { Text(watchRouteNotice).font(.caption).foregroundStyle(.secondary) }
         }
         Section("Retained stations · \(matching.count)") {
             ForEach(matching) { station in
                 HStack(alignment: .top) {
                     NavigationLink {
-                        PhoneAPRSISStationDetail(tools: tools, station: station)
+                        PhoneAPRSISStationDetail(tools: tools, watchlist: service.watchlist, station: station)
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(station.id).font(.headline)
@@ -345,6 +379,50 @@ import SwiftUI
         do { try service.connect(); connectionError = nil }
         catch { connectionError = error.localizedDescription }
     }
+    private func applyFeed() {
+        guard !location.locating else { return }
+        do {
+            try service.applyFeed()
+            connectionError = nil
+            feedNotice = "Feed change requested. Saved history is retained."
+        } catch { connectionError = error.localizedDescription }
+    }
+    private func addWatchedToFeed() throws {
+        guard !location.locating else { throw APRSISConfigurationError.invalid("Finish the location request before adding watched callsigns to the feed.") }
+        try service.addWatchedCallsignsToFeed()
+        showConnection = true
+    }
+    private var feedMapRegion: MKCoordinateRegion? {
+        mapVisibleRegion ?? camera.region ?? APRSMapNavigation.region(fitting: Array(mapped.prefix(200)).compactMap { station in
+            station.position.map { APRSMapTarget(id: station.id, position: $0) }
+        })
+    }
+    private func stageMapArea() {
+        guard !location.locating, let region = feedMapRegion else { return }
+        do {
+            let calls = service.settings.callsigns.split(whereSeparator: { $0.isWhitespace || $0 == "," || $0 == ";" }).map(String.init)
+            let subscription = try APRSISMapFeedArea.subscription(for: region,
+                preserving: APRSISSubscription(range: nil, callsigns: calls))
+            service.settings = try service.settings.applying(subscription: subscription)
+            showConnection = true
+            connectionError = nil
+            mapAreaIssue = nil
+            feedNotice = "Map area copied to the feed draft. Apply Feed or Connect when ready."
+        } catch { mapAreaIssue = error.localizedDescription }
+    }
+    private func openActivityRoute() {
+        guard handlesActivityRoute, activityRoute.event != nil else { return }
+        let source = activityRoute.source
+        panel = .stations; search = source; favoritesOnly = false
+        if let station = stations.first(where: { $0.id == source }) ?? stations.first(where: { $0.packet.source == source }) {
+            routedStationID = station.id
+            watchRouteNotice = nil
+        } else {
+            routedStationID = nil
+            watchRouteNotice = "No retained station matches \(source). Reception and feed settings remain unchanged."
+        }
+        activityRoute.clear()
+    }
     private var radiusChoices: [Int] {
         Array(Set([25, 50, 100, 200, 500, 1000] + ((1...1000).contains(service.settings.radiusKM) ? [service.settings.radiusKM] : []))).sorted()
     }
@@ -354,7 +432,7 @@ import SwiftUI
         cancelLocation()
     }
     private func applyLocation() {
-        guard requestedLocation, scenePhase != .background, service.foreground, !client.running,
+        guard requestedLocation, scenePhase != .background, service.foreground,
               let fix = location.fix else { return }
         service.settings.latitude = String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), fix.coordinate.latitude)
         service.settings.longitude = String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), fix.coordinate.longitude)
@@ -367,9 +445,10 @@ import SwiftUI
     }
 }
 
-/// Internet station details deliberately omit RF composition and watch controls.
+/// Internet station tools keep their watchlist independent of RF controls.
 @MainActor private struct PhoneAPRSISStationDetail: View {
     @ObservedObject var tools: APRSLocalToolsStore
+    @ObservedObject var watchlist: APRSISWatchlist
     let station: APRSStationHistory.Station
     @State private var reception: APRSReceptionRecord?
     @State private var offlineMapCamera = MapCameraPosition.automatic
@@ -401,6 +480,8 @@ import SwiftUI
                 Button(tools.favorites.contains(station.id) ? "Remove Favorite" : "Add Favorite", systemImage: "star") {
                     tools.toggleFavorite(station.id)
                 }
+                APRSISWatchStationButton(watchlist: watchlist, callsign: current.packet.source)
+                APRSISWatchlistButton(watchlist: watchlist)
             }
             Section("Latest packet") {
                 Text(current.packet.body).font(.callout.monospaced()).textSelection(.enabled)

@@ -4,6 +4,7 @@ import SwiftUI
     @ObservedObject var store: APRSISFeedPresetStore
     @Binding var settings: APRSISSettings
     var loadDisabled: Bool
+    var isConnected: Bool
     var load: (UUID) throws -> Void
     @State private var expanded = false
     @State private var selectedID: UUID?
@@ -16,8 +17,10 @@ import SwiftUI
     private var subscription: APRSISSubscription? { try? settings.subscription }
 
     init(store: APRSISFeedPresetStore, settings: Binding<APRSISSettings>, loadDisabled: Bool,
-         load: @escaping (UUID) throws -> Void, initiallyExpanded: Bool = false, initialSelection: UUID? = nil) {
+         load: @escaping (UUID) throws -> Void, isConnected: Bool = false,
+         initiallyExpanded: Bool = false, initialSelection: UUID? = nil) {
         self.store = store; self._settings = settings; self.loadDisabled = loadDisabled; self.load = load
+        self.isConnected = isConnected
         _expanded = State(initialValue: initiallyExpanded)
         _selectedID = State(initialValue: initialSelection)
         _name = State(initialValue: store.presets.first { $0.id == initialSelection }?.name ?? "")
@@ -42,11 +45,11 @@ import SwiftUI
                         Button("Load Preset") {
                             perform {
                                 try load(selected.id)
-                                notice = "Loaded \(selected.name). Connect when ready."
+                                notice = isConnected ? "Loaded \(selected.name) into the feed draft. Apply Feed when ready." : "Loaded \(selected.name). Connect when ready."
                             }
                         }.disabled(loadDisabled)
                         if loadDisabled {
-                            Text("Disconnect and finish any location request before loading a preset.")
+                            Text("Finish the location request before loading a preset.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }

@@ -11,6 +11,7 @@ typealias APRSISConfigurationError = SkywaveSDR.APRSISConfigurationError
 typealias APRSISCallsign = SkywaveSDR.APRSISCallsign
 typealias APRSOperationError = SkywaveSDR.APRSOperationError
 typealias APRSWatchlist = SkywaveSDR.APRSWatchlist
+typealias APRSISWatchlist = SkywaveSDR.APRSISWatchlist
 typealias APRSMessageInbox = SkywaveSDR.APRSMessageInbox
 typealias APRSLocalToolsStore = SkywaveSDR.APRSLocalToolsStore
 typealias APRSPacket = SkywaveSDR.APRSPacket

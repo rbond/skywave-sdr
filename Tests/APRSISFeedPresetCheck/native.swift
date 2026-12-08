@@ -117,23 +117,29 @@ import SwiftUI
     phone.settings.callsign = "N0PHN-IP"; phone.settings.useCustomServer = false
     try mac.connect(); try phone.connect()
     let macDraft = encoded(mac.settings), phoneDraft = encoded(phone.settings)
-    rejects("Loading during TCP startup is blocked") { try mac.loadFeedPreset(id: macID) }
-    rejects("Phone loading during TCP startup is blocked") { try phone.loadFeedPreset(id: phoneID) }
+    try mac.loadFeedPreset(id: macID)
+    check(encoded(mac.settings) == macDraft && macWires[0].controls.isEmpty, "A startup preset load stages only the Mac draft without protocol writes")
+    try phone.loadFeedPreset(id: phoneID)
+    check(encoded(phone.settings) == phoneDraft && phoneWires[0].controls.isEmpty, "A startup preset load stages only the phone draft without protocol writes")
     macWires[0].connect(); phoneWires[0].connect()
     macWires[0].line("N0PEER>APRS,TCPIP*,qAC,SERVER:!4000.00N/07500.00W>Mac history")
     phoneWires[0].line("N0PEER>APRS,TCPIP*,qAC,SERVER:!4000.00N/07500.00W>Phone history")
     let macHistory = encoded(mac.tools.history), phoneHistory = encoded(phone.tools.history)
-    rejects("Mac live load is blocked") { try mac.loadFeedPreset(id: macID) }
-    rejects("Phone live load is blocked") { try phone.loadFeedPreset(id: phoneID) }
+    try mac.loadFeedPreset(id: macID)
+    check(mac.activeConfiguration?.subscription == canonical && macWires[0].controls.count == 1, "A Mac live preset load leaves the active request unchanged until Apply Feed")
+    try phone.loadFeedPreset(id: phoneID)
+    check(phone.activeConfiguration?.subscription == follows && phoneWires[0].controls.count == 1, "A phone live preset load leaves the active request unchanged until Apply Feed")
     try mac.feedPresets.update(id: macID, subscription: follows)
     try phone.feedPresets.rename(id: phoneID, name: "Active follow list")
     check(encoded(mac.settings) == macDraft && encoded(phone.settings) == phoneDraft && macWires[0].controls.count == 1 && phoneWires[0].controls.count == 1,
         "Editing saved presets while receiving never changes drafts, active filters or protocol writes")
     macWires[0].onEvent?(.closed("fake failure")); phoneWires[0].onEvent?(.closed("fake failure"))
-    rejects("Mac reconnect backoff cannot load") { try mac.loadFeedPreset(id: macID) }
-    rejects("Phone reconnect backoff cannot load") { try phone.loadFeedPreset(id: phoneID) }
-    check(macWires.count == 1 && phoneWires.count == 1 && encoded(mac.settings) == macDraft && encoded(phone.settings) == phoneDraft,
-        "Backoff load refusals preserve connection intent and settings")
+    try mac.loadFeedPreset(id: macID)
+    check(mac.activeConfiguration?.subscription == canonical && macWires[0].controls.count == 1, "Staging during Mac backoff cannot change the reconnect request")
+    try phone.loadFeedPreset(id: phoneID)
+    check(phone.activeConfiguration?.subscription == follows && phoneWires[0].controls.count == 1, "Staging during phone backoff cannot change the reconnect request")
+    check(macWires.count == 1 && phoneWires.count == 1 && (try? mac.settings.subscription) == follows && encoded(phone.settings) == phoneDraft,
+        "Backoff staging changes only the chosen draft and never opens another connection")
     mac.stop(); phone.stop()
     try mac.loadFeedPreset(id: macID); try phone.loadFeedPreset(id: phoneID)
     check(!macClient.running && !phoneClient.running && macWires.count == 1 && phoneWires.count == 1,

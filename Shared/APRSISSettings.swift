@@ -43,6 +43,27 @@ struct APRSISSettings: Codable, Equatable {
         return result
     }
 
+    /// Stage watched sources without changing the active subscription.
+    /// The complete merged request must validate; sources are never truncated.
+    func addingFollowedCallsigns(_ additions: [String]) throws -> Self {
+        let existing = callsigns.split(whereSeparator: { $0.isWhitespace || $0 == "," || $0 == ";" }).map(String.init)
+        let merged = try Set((existing + additions).map { try APRSISCallsign.normalized($0) }).sorted()
+        var result = self
+        result.callsigns = merged.joined(separator: ", ")
+        _ = try result.subscription
+        return result
+    }
+
+    /// Only the incoming subscription may change on an existing connection.
+    /// Compare validated effective values to permit harmless formatting changes.
+    func liveConfiguration(matching active: APRSISConfiguration) throws -> APRSISConfiguration {
+        let candidate = try configuration
+        guard candidate.callsign == active.callsign, candidate.host == active.host, candidate.port == active.port else {
+            throw APRSISConfigurationError.invalid("Disconnect APRS-IS before changing the login callsign or server. Apply Feed changes only the incoming subscription.")
+        }
+        return candidate
+    }
+
     var configuration: APRSISConfiguration {
         get throws {
             let feed = try subscription

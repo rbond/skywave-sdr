@@ -263,6 +263,7 @@ struct SkywaveApp: App {
 }
 struct ReceiverView: View {
     @ObservedObject private var aprsMessageRoute = APRSMessageRoute.shared
+    @ObservedObject private var internetStationRoute = APRSISActivityRoute.shared
     @State private var showAPRSMessage = false
     @ObservedObject var session: RadioSession
     @ObservedObject private var externalTelemetry: ExternalReceiverTelemetry
@@ -505,6 +506,7 @@ struct ReceiverView: View {
         }
         .onAppear {
             session.receiverDeskOpened()
+            if internetStationRoute.event != nil { openWindow(id: "aprs-is-map") }
             if aprsMessageRoute.event != nil { showAPRSMessage = true }
             spaceWeatherAlerts.setOpenDashboard { [openWindow] in openWindow(id: "space-weather") }
             SatellitePassAlerts.shared.setOpenPlanner { [openWindow] in
@@ -519,6 +521,12 @@ struct ReceiverView: View {
             }
         }
         .onDisappear { session.receiverDeskClosed() }
+        .onChange(of: internetStationRoute.event) { _, event in
+            if event != nil {
+                NSApplication.shared.activate()
+                openWindow(id: "aprs-is-map")
+            }
+        }
         .onChange(of: aprsMessageRoute.event) { _, event in
             if event != nil {
                 NSApplication.shared.activate()

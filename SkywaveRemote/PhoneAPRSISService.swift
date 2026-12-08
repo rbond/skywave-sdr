@@ -9,11 +9,13 @@ import Foundation
     nonisolated static let settingsKey = "phoneAPRSIS.receiveOnly.settings"
     nonisolated static let messagesKey = "phoneAPRSIS.receiveOnly.messages"
     nonisolated static let feedPresetsKey = "phoneAPRSIS.receiveOnly.feedPresets.v1"
+    nonisolated static let watchlistKey = "phoneAPRSIS.watchlist.v1"
 
     let client: APRSISSession
     let tools: APRSLocalToolsStore
     let inbox: APRSMessageInbox
     let feedPresets: APRSISFeedPresetStore
+    let watchlist: APRSISWatchlist
     @Published var settings: APRSISSettings {
         didSet {
             if let data = try? JSONEncoder().encode(settings), data.count <= 16_384 {
@@ -32,10 +34,24 @@ import Foundation
         return settings.problem
     }
 
+    var liveFeedProblem: String? {
+        guard foreground else { return "Open Skywave in the foreground before applying an APRS-IS feed." }
+        guard client.connected, let activeConfiguration else { return "Wait until APRS-IS is connected before applying a feed." }
+        do { _ = try settings.liveConfiguration(matching: activeConfiguration); return nil }
+        catch { return error.localizedDescription }
+    }
+
+    var hasPendingFeedChanges: Bool {
+        guard client.running, let activeConfiguration else { return false }
+        return (try? settings.liveConfiguration(matching: activeConfiguration)) != activeConfiguration
+    }
+
     init(client: APRSISSession? = nil, preferences: UserDefaults = .standard,
-         watchlist: APRSWatchlist? = nil, initialForeground: Bool = true) {
+         watchlist: APRSWatchlist? = nil, initialForeground: Bool = true,
+         internetWatchlist: APRSISWatchlist? = nil) {
         self.preferences = preferences; self.client = client ?? APRSISSession()
         feedPresets = APRSISFeedPresetStore(preferences: preferences, key: Self.feedPresetsKey)
+        self.watchlist = internetWatchlist ?? APRSISWatchlist(preferences: preferences, preferenceKey: Self.watchlistKey)
         foreground = initialForeground
         if let data = preferences.data(forKey: Self.settingsKey), data.count <= 16_384,
            let stored = try? JSONDecoder().decode(APRSISSettings.self, from: data) {
@@ -75,16 +91,27 @@ import Foundation
         self.client.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &observers)
         tools.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &observers)
         inbox.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &observers)
+        self.watchlist.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &observers)
     }
 
     func loadFeedPreset(id: UUID) throws {
-        guard !client.running else {
-            throw APRSISConfigurationError.invalid("Disconnect APRS-IS before loading a feed preset.")
-        }
         guard let preset = feedPresets.presets.first(where: { $0.id == id }) else {
             throw APRSISConfigurationError.invalid("This saved feed no longer exists.")
         }
         settings = try settings.applying(subscription: preset.subscription)
+    }
+
+    func addWatchedCallsignsToFeed() throws {
+        settings = try settings.addingFollowedCallsigns(watchlist.settings.callsigns)
+    }
+
+    func applyFeed() throws {
+        if let liveFeedProblem { throw APRSISConfigurationError.invalid(liveFeedProblem) }
+        guard let activeConfiguration else { return }
+        let configuration = try settings.liveConfiguration(matching: activeConfiguration)
+        try client.updateSubscription(configuration.subscription)
+        self.activeConfiguration = configuration
+        objectWillChange.send()
     }
 
     func connect() throws {
@@ -113,6 +140,7 @@ import Foundation
     private func receive(_ packet: APRSPacket) {
         guard foreground, client.connected, tools.isReceiving else { return }
         let internet = packet.received(on: .init(kind: .aprsIS))
+        watchlist.receive(internet)
         tools.receive(internet)
         inbox.receive(internet, localCallsign: activeConfiguration?.callsign ?? "", path: "", acknowledge: false, send: nil)
     }
