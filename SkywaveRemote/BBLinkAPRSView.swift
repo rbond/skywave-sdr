@@ -27,6 +27,7 @@ struct BBLinkAPRSView: View {
     @State private var symbol = "["
     @State private var comment = ""
     @State private var camera: MapCameraPosition = .automatic
+    @State private var mapNavigation = APRSMapNavigation()
     @State private var mapFilter = APRSMapFilter()
     @State private var selectedMapStation: String?
 
@@ -81,6 +82,7 @@ struct BBLinkAPRSView: View {
         }
         .onChange(of: showInternetOverlay) { _, enabled in
             selectedMapStation = nil; inspectedMapStation = nil
+            mapNavigation = APRSMapNavigation()
             internetOverlay.setEnabled(isVisible && enabled && panel == .map)
         }
         .onChange(of: panel) { _, panel in
@@ -114,6 +116,9 @@ struct BBLinkAPRSView: View {
             .frame(minWidth: 300, minHeight: 300)
         }
         .onChange(of: model.running) { _, _ in allowTransmit = false }
+        .onChange(of: model.activitySessionID) { _, _ in
+            mapNavigation = APRSMapNavigation(); selectedMapStation = nil; camera = .automatic
+        }
         .onChange(of: comment) { _, _ in model.navigation.disarm("Beacon comment changed; review movement again."); model.cancelReview() }
         .onChange(of: symbol) { _, _ in model.navigation.disarm("Beacon symbol changed; review movement again."); model.cancelReview() }
         .onDisappear {
@@ -200,15 +205,18 @@ struct BBLinkAPRSView: View {
                             }.tag(station.id)
                         }
                     }
-                }.frame(height: 300).listRowInsets(EdgeInsets())
-                HStack {
-                    Text("\(mapped.count) of \(matching.count) positions shown\(showInternetOverlay ? " · APRS-IS overlay" : "")")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Fit Stations") { camera = .automatic }
                 }
+                .onMapCameraChange(frequency: .onEnd) { _ in
+                    if camera.positionedByUser { mapNavigation.followingID = nil }
+                }
+                .frame(height: 300).listRowInsets(EdgeInsets())
+                Text("\(mapped.count) of \(matching.count) positions shown\(showInternetOverlay ? " · APRS-IS overlay" : "")")
+                    .font(.caption).foregroundStyle(.secondary)
+                APRSMapNavigationControls(navigation: $mapNavigation, camera: $camera, selection: $selectedMapStation,
+                    targets: mapped.compactMap { station in station.position.map { APRSMapTarget(id: station.id, position: $0) } })
                 if let station = mapped.first(where: { $0.id == selectedMapStation }) {
                     Text(station.id).font(.headline)
+                    APRSMapSymbolSummary(symbol: station.positionSymbol)
                     APRSMapPositionSummary(positionAt: station.positionAt, lastPacketAt: station.packet.time,
                         receivedVia: station.positionReceivedVia, at: timeline.date)
                     Button("Inspect station", systemImage: "info.circle") { inspectedMapStation = station }

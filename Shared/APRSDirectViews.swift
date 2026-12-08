@@ -247,7 +247,7 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
                 Section {
                     Map {
                         Annotation(current.id, coordinate: .init(latitude: position.latitude, longitude: position.longitude)) {
-                            APRSStationMapIcon(isWeather: current.weather != nil, isSelected: false)
+                            APRSStationMapIcon(symbol: current.positionSymbol, isWeather: current.weather != nil, isSelected: false)
                         }
                         if current.trail.count > 1 {
                             MapPolyline(coordinates: current.trail.map { .init(latitude: $0.position.latitude, longitude: $0.position.longitude) }).stroke(.cyan, lineWidth: 3)
@@ -260,6 +260,7 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
                 }
             }
             Section("Station") {
+                APRSMapSymbolSummary(symbol: current.positionSymbol)
                 LabeledContent("Last heard", value: current.packet.time.formatted())
                 APRSReceiveSourceLabel(source: current.packet.receivedVia)
                 if let date = current.lastRFHeardAt { LabeledContent("Last RF reception", value: date.formatted()) }

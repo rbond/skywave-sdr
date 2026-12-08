@@ -51,6 +51,7 @@ import SwiftUI
     @State private var confirmsKISS = false
     @State private var allowTransmit = false
     @State private var camera: MapCameraPosition = .automatic
+    @State private var mapNavigation = APRSMapNavigation()
     @State private var mapSelection: String?
     @State private var showTools = false
     @State private var toolsPanel = APRSDirectTool.history
@@ -69,6 +70,11 @@ import SwiftUI
     private var mapped: [APRSStationHistory.Station] {
         APRSMapOverlay.mappedStations(radio: tools.history, internet: showAPRSIS ? internetOverlay.history : nil,
             filter: mapFilter, at: mapDate)
+    }
+    private var mapTargets: [APRSMapTarget] {
+        mapped.prefix(350).compactMap { station in
+            station.position.map { APRSMapTarget(id: station.id, position: $0) }
+        }
     }
     private var mapInspectionPackets: [APRSPacket] {
         (tools.history.recent + (showAPRSIS ? internetOverlay.history.recent : [])).sorted { $0.time > $1.time }
@@ -124,6 +130,8 @@ import SwiftUI
                     })
                 MacAPRSISOverlayControls(isOn: $showAPRSIS, overlay: internetOverlay)
                 APRSMapFilterControls(filter: $mapFilter)
+                APRSMapNavigationControls(navigation: $mapNavigation, camera: $camera,
+                    selection: $mapSelection, targets: mapTargets)
                 HSplitView {
                     Map(position: $camera, selection: $mapSelection) {
                         ForEach(mapped.prefix(350)) { station in
@@ -139,6 +147,9 @@ import SwiftUI
                                 .tag(station.id)
                             }
                         }
+                    }
+                    .onMapCameraChange(frequency: .onEnd) { _ in
+                        if camera.positionedByUser { mapNavigation.followingID = nil }
                     }
                     .mapStyle(.standard(pointsOfInterest: .excludingAll))
                     .mapControls { MapCompass(); MapScaleView() }
@@ -189,7 +200,6 @@ import SwiftUI
                 HStack {
                     Text("\(min(mapped.count, 350)) of \(mapped.count) positions shown · \(tools.isReceiving ? "Radio receiving + saved history" : "Saved radio history")\(showAPRSIS ? " · APRS-IS overlay" : "")")
                     Spacer()
-                    Button("Fit Stations") { camera = .automatic }.disabled(mapped.isEmpty)
                 }.font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -198,6 +208,9 @@ import SwiftUI
             internetOverlay.setEnabled(showAPRSIS)
         }
         .onChange(of: showAPRSIS) { _, enabled in internetOverlay.setEnabled(enabled) }
+        .onChange(of: receiver.connectionID) { _, _ in
+            mapNavigation = APRSMapNavigation(); mapSelection = nil; camera = .automatic
+        }
         .task {
             while !Task.isCancelled {
                 mapDate = .now

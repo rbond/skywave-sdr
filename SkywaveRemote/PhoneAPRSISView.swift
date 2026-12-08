@@ -18,6 +18,7 @@ import SwiftUI
     @State private var requestedLocation = false
     @State private var connectionError: String?
     @State private var camera: MapCameraPosition = .automatic
+    @State private var mapNavigation = APRSMapNavigation()
     @State private var selectedStation: String?
     @State private var mapFilter = APRSMapFilter()
     @State private var search = ""
@@ -89,6 +90,7 @@ import SwiftUI
         .onChange(of: service.settings) { _, _ in connectionError = nil }
         .onChange(of: service.settings.useArea) { _, enabled in if !enabled { cancelLocation() } }
         .onChange(of: client.running) { _, running in
+            mapNavigation = APRSMapNavigation(); selectedStation = nil; camera = .automatic
             if running { showConnection = false; cancelLocation() }
         }
         .onChange(of: location.fix?.timestamp) { _, _ in applyLocation() }
@@ -205,24 +207,31 @@ import SwiftUI
                     }
                     if let position = station.position {
                         Annotation(station.id, coordinate: coordinate(position)) {
-                            APRSStationMapIcon(isWeather: station.weather != nil, isSelected: selectedStation == station.id)
+                            APRSStationMapIcon(symbol: station.positionSymbol, isWeather: station.weather != nil, isSelected: selectedStation == station.id)
                                 .opacity(mapFilter.isOld(station, at: date) ? 0.35 : 1)
                         }.tag(station.id)
                     }
                 }
+            }
+            .onMapCameraChange(frequency: .onEnd) { _ in
+                if camera.positionedByUser { mapNavigation.followingID = nil }
             }
             .mapStyle(.standard(pointsOfInterest: .excludingAll))
             .mapControls { MapCompass(); MapScaleView() }
             .frame(height: 310).listRowInsets(EdgeInsets())
             LabeledContent("Mapped positions", value: "\(min(200, mapped.count)) shown · \(mapped.count) matching")
                 .font(.caption).foregroundStyle(.secondary)
-            Button("Fit Stations") { camera = .automatic }.disabled(mapped.isEmpty)
+            APRSMapNavigationControls(navigation: $mapNavigation, camera: $camera, selection: $selectedStation,
+                targets: Array(mapped.prefix(200)).compactMap { station in
+                    station.position.map { APRSMapTarget(id: station.id, position: $0) }
+                })
             if let station = mapped.first(where: { $0.id == selectedStation }) {
                 NavigationLink {
                     PhoneAPRSISStationDetail(tools: tools, station: station)
                 } label: {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(station.id).font(.headline)
+                        APRSMapSymbolSummary(symbol: station.positionSymbol)
                         APRSMapPositionSummary(positionAt: station.positionAt, lastPacketAt: station.packet.time,
                             receivedVia: station.positionReceivedVia, at: date)
                     }
@@ -231,6 +240,9 @@ import SwiftUI
                 Text(mapped.isEmpty ? "No positions match these filters. This Internet feed has no RF input; choose All inputs or APRS-IS to view Internet reports." : "Tap a station for its position input, age and details.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+        }
+        .onChange(of: mapped.prefix(200).map(\.id)) { _, ids in
+            if let selectedStation, !ids.contains(selectedStation) { self.selectedStation = nil }
         }
     }
 
@@ -361,10 +373,11 @@ import SwiftUI
                 Section("Reported position") {
                     Map {
                         Annotation(current.id, coordinate: .init(latitude: position.latitude, longitude: position.longitude)) {
-                            APRSStationMapIcon(isWeather: current.weather != nil, isSelected: true)
+                            APRSStationMapIcon(symbol: current.positionSymbol, isWeather: current.weather != nil, isSelected: true)
                         }
                     }.frame(height: 220)
                     Text(String(format: "%.5f, %.5f", position.latitude, position.longitude)).font(.caption.monospaced())
+                    APRSMapSymbolSummary(symbol: current.positionSymbol)
                     APRSMapPositionSummary(positionAt: current.positionAt, lastPacketAt: current.packet.time,
                         receivedVia: current.positionReceivedVia)
                 }

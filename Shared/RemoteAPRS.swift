@@ -78,7 +78,11 @@ struct RemoteAPRSTrailPoint: Codable, Sendable {
     let longitude: Double
     let time: Date
     var receivedVia: APRSReceiveSource? = nil
-    var valid: Bool { RemoteBeaconDraft.validPosition(latitude, longitude) && time.timeIntervalSince1970.isFinite }
+    var symbol: String? = nil
+    var valid: Bool {
+        RemoteBeaconDraft.validPosition(latitude, longitude) && time.timeIntervalSince1970.isFinite
+            && (symbol.map(APRSPacket.validSymbol) ?? true)
+    }
 }
 
 struct RemoteAPRSStation: Codable, Identifiable, Sendable {
@@ -99,8 +103,10 @@ struct RemoteAPRSStation: Codable, Identifiable, Sendable {
     var positionReceivedVia: APRSReceiveSource? = nil
     /// Latest position per RF/Internet/unknown bucket survives the shorter trail.
     var positionObservations: [RemoteAPRSTrailPoint]? = nil
+    var positionSymbol: String? = nil
     var valid: Bool {
         id.utf8.count <= 80 && source.utf8.count <= 40 && detail.utf8.count <= 256 && weather.utf8.count <= 160
+            && (positionSymbol.map(APRSPacket.validSymbol) ?? true)
             && (lastRFHeardAt?.timeIntervalSince1970.isFinite ?? true) && (lastInternetHeardAt?.timeIntervalSince1970.isFinite ?? true)
             && heardAt.timeIntervalSince1970.isFinite
             && (positionAt?.timeIntervalSince1970.isFinite ?? true)
@@ -251,13 +257,13 @@ extension RemoteAPRSState {
         let hasMessageOrigins = (radtel?.messages ?? kenwoodMessages?.messages ?? []).contains {
             $0.receivedVia != nil || $0.deliveryReceivedVia != nil || $0.deliveryReceivedAt != nil
         }
-        guard hasMessageOrigins || stations.contains(where: { $0.reception != nil || $0.receivedVia != nil || $0.lastRFHeardAt != nil || $0.lastInternetHeardAt != nil || $0.positionReceivedVia != nil || $0.positionObservations != nil || $0.trail?.contains(where: { $0.receivedVia != nil }) == true }) || packets.contains(where: { $0.reception != nil || $0.dataBody != nil || $0.receivedVia != nil }),
+        guard hasMessageOrigins || stations.contains(where: { $0.reception != nil || $0.receivedVia != nil || $0.lastRFHeardAt != nil || $0.lastInternetHeardAt != nil || $0.positionReceivedVia != nil || $0.positionObservations != nil || $0.positionSymbol != nil || $0.trail?.contains(where: { $0.receivedVia != nil || $0.symbol != nil }) == true }) || packets.contains(where: { $0.reception != nil || $0.dataBody != nil || $0.receivedVia != nil }),
               (try? SkywaveRemote.frame(.aprs(self))) == nil else { return self }
         let leanStations = stations.map { item in
             var copy = item
             copy.reception = nil; copy.receivedVia = nil; copy.lastRFHeardAt = nil; copy.lastInternetHeardAt = nil
-            copy.positionReceivedVia = nil; copy.positionObservations = nil
-            copy.trail = item.trail?.map { point in var lean = point; lean.receivedVia = nil; return lean }
+            copy.positionReceivedVia = nil; copy.positionObservations = nil; copy.positionSymbol = nil
+            copy.trail = item.trail?.map { point in var lean = point; lean.receivedVia = nil; lean.symbol = nil; return lean }
             return copy
         }
         let leanPackets = packets.map { item in var copy = item; copy.reception = nil; copy.dataBody = nil; copy.receivedVia = nil; return copy }

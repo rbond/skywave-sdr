@@ -14,6 +14,7 @@ import SwiftUI
     @State private var showHistory = false
     @State private var mapFilter = APRSMapFilter()
     @State private var camera: MapCameraPosition = .automatic
+    @State private var mapNavigation = APRSMapNavigation()
     @State private var selection: String?
     @State private var panel = Panel.packets
     @State private var error: String?
@@ -31,6 +32,11 @@ import SwiftUI
     }
     private var mapped: [APRSStationHistory.Station] {
         mapFilter.mappedStations(from: Array(tools.history.stations.values), at: date)
+    }
+    private var mapTargets: [APRSMapTarget] {
+        mapped.prefix(350).compactMap { station in
+            station.position.map { APRSMapTarget(id: station.id, position: $0) }
+        }
     }
     var body: some View {
         ScrollView {
@@ -53,6 +59,8 @@ import SwiftUI
                     APRSDataToolsButtons(link: tools)
                 }.font(.caption)
                 APRSMapFilterControls(filter: $mapFilter)
+                APRSMapNavigationControls(navigation: $mapNavigation, camera: $camera,
+                    selection: $selection, targets: mapTargets)
                 HSplitView {
                     map.frame(minWidth: 420)
                     VStack(alignment: .leading, spacing: 9) {
@@ -70,7 +78,6 @@ import SwiftUI
                 HStack {
                     Text("\(mapped.count) mapped positions · \(client.connected ? "Internet reception + saved history" : "Saved Internet history")")
                     Spacer()
-                    Button("Fit Stations") { camera = .automatic }.disabled(mapped.isEmpty)
                 }.font(.caption).foregroundStyle(.secondary)
                 DisclosureGroup("Connection details") { connectionDetails.padding(.top, 8) }
                 if let issue = tools.storageError { Text(issue).font(.caption).foregroundStyle(.orange) }
@@ -87,10 +94,13 @@ import SwiftUI
             service.settings.useArea = true
             requestedLocation = false; location.cancel()
         }
-        .onChange(of: client.running) { _, running in if running { requestedLocation = false; location.cancel() } }
+        .onChange(of: client.running) { _, running in
+            mapNavigation = APRSMapNavigation(); selection = nil; camera = .automatic
+            if running { requestedLocation = false; location.cancel() }
+        }
         .onChange(of: service.settings.useArea) { _, enabled in if !enabled { requestedLocation = false; location.cancel() } }
         .onChange(of: selection) { _, selected in
-            if let selected, let position = mapped.first(where: { $0.id == selected })?.position {
+            if let selected, let position = mapTargets.first(where: { $0.id == selected })?.position {
                 camera = .region(.init(center: coordinate(position), latitudinalMeters: 30_000, longitudinalMeters: 30_000))
             }
         }
@@ -201,11 +211,14 @@ import SwiftUI
                 }
                 if let position = station.position {
                     Annotation(station.id, coordinate: coordinate(position)) {
-                        APRSStationMapIcon(isWeather: station.weather != nil, isSelected: selection == station.id)
+                        APRSStationMapIcon(symbol: station.positionSymbol, isWeather: station.weather != nil, isSelected: selection == station.id)
                             .opacity(mapFilter.isOld(station, at: date) ? 0.35 : 1)
                     }.tag(station.id)
                 }
             }
+        }
+        .onMapCameraChange(frequency: .onEnd) { _ in
+            if camera.positionedByUser { mapNavigation.followingID = nil }
         }
         .mapStyle(.standard(pointsOfInterest: .excludingAll))
         .mapControls { MapCompass(); MapScaleView() }

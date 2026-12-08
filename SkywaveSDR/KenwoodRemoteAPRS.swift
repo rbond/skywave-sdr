@@ -266,11 +266,11 @@ final class KenwoodRemoteAPRS {
             return RemoteAPRSStation(id: station.packet.station, source: station.packet.source, heardAt: station.packet.time,
                 latitude: station.position?.latitude, longitude: station.position?.longitude, positionAt: station.positionAt,
                 detail: Self.bounded(station.packet.body, 256), weather: weather.joined(separator: " · "),
-                trail: station.trail.suffix(8).map { .init(latitude: $0.position.latitude, longitude: $0.position.longitude, time: $0.time, receivedVia: $0.receivedVia) },
+                trail: station.trail.suffix(8).map { .init(latitude: $0.position.latitude, longitude: $0.position.longitude, time: $0.time, receivedVia: $0.receivedVia, symbol: $0.symbol) },
                 reception: APRSReceptionHeader(packet: station.packet).portable, receivedVia: station.packet.receivedVia,
                 lastRFHeardAt: station.lastRFHeardAt, lastInternetHeardAt: station.lastInternetHeardAt,
                 positionReceivedVia: station.positionReceivedVia,
-                positionObservations: station.latestPositions?.map { .init(latitude: $0.position.latitude, longitude: $0.position.longitude, time: $0.time, receivedVia: $0.receivedVia) })
+                positionObservations: station.latestPositions?.map { .init(latitude: $0.position.latitude, longitude: $0.position.longitude, time: $0.time, receivedVia: $0.receivedVia, symbol: $0.symbol) }, positionSymbol: station.positionSymbol)
         }.filter(\.valid)
         let packets = history.recent.prefix(60).map { packet in
             let message = APRSMessage.parse(packet).map { "\($0.source) → \($0.addressee): \($0.text)" }

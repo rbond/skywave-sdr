@@ -53,6 +53,32 @@ struct APRSPacket: Identifiable, Codable, Sendable {
     }
 
     var station: String { object.map { "\($0) · \(source)" } ?? source }
+    /// The symbol is decoded from the original position report, never inferred
+    /// from a station's callsign, SSID, weather cache or a later status packet.
+    /// Numeric overlays in compressed positions are normalized to 0...9.
+    var symbol: String? {
+        let bytes = Array(body.utf8)
+        if let payload = Self.positionPayload(bytes),
+           let report = Self.parsePosition(Array(bytes.dropFirst(payload.offset))) {
+            return Self.symbol(table: report.table, code: report.symbol, compressed: report.compressed)
+        }
+        if Self.parseMicE(destination: destination, bytes: bytes) != nil {
+            return Self.symbol(table: bytes[8], code: bytes[7])
+        }
+        return nil
+    }
+
+    static func validSymbol(_ value: String) -> Bool {
+        let bytes = Array(value.utf8)
+        guard bytes.count == 2, (33...126).contains(bytes[1]) else { return false }
+        return bytes[0] == 47 || bytes[0] == 92 || (48...57).contains(bytes[0]) || (65...90).contains(bytes[0])
+    }
+
+    private static func symbol(table: UInt8, code: UInt8, compressed: Bool = false) -> String? {
+        let normalized = compressed && (97...106).contains(table) ? table - 97 + 48 : table
+        let result = String(decoding: [normalized, code], as: UTF8.self)
+        return validSymbol(result) ? result : nil
+    }
     /// One reception-age window for Health and Diagnostics on Mac and iPhone.
     static let recentReceptionMinutes = 10
     static let recentReceptionInterval = TimeInterval(recentReceptionMinutes * 60)
@@ -120,16 +146,10 @@ struct APRSPacket: Identifiable, Codable, Sendable {
         self.body = body
         self.time = time
         let bytes = Array(body.utf8)
-        let offset: Int?
-        switch bytes.first {
-        case 33, 61: offset = 1                        // ! or =
-        case 47, 64: offset = 8                        // / or @ with timestamp
-        case 59 where bytes.count >= 18 && (bytes[10] == 42 || bytes[10] == 95): offset = 18 // live or killed object
-        default: offset = nil
-        }
-        object = offset == 18 ? String(decoding: bytes[1..<10], as: UTF8.self)
-            .trimmingCharacters(in: .whitespaces) : nil
-        isObjectRemoval = offset == 18 && bytes[10] == 95
+        let payload = Self.positionPayload(bytes)
+        let offset = payload?.offset
+        object = payload?.name
+        isObjectRemoval = payload?.removed ?? false
         let coordinate = offset.flatMap { Self.parsePosition(Array(bytes.dropFirst($0))) }
         position = coordinate?.position ?? Self.parseMicE(destination: destination, bytes: bytes)
         if let coordinate, coordinate.symbol == 95, let offset {
@@ -138,6 +158,21 @@ struct APRSPacket: Identifiable, Codable, Sendable {
             weather = Self.parseWeather(String(decoding: bytes.dropFirst(9), as: UTF8.self))
         } else {
             weather = nil
+        }
+    }
+
+    private static func positionPayload(_ bytes: [UInt8]) -> (offset: Int, name: String?, removed: Bool)? {
+        switch bytes.first {
+        case 33, 61: return (1, nil, false) // ! or =
+        case 47, 64:
+            return bytes.count >= 8 ? (8, nil, false) : nil // / or @ with timestamp
+        case 59 where bytes.count >= 18 && (bytes[10] == 42 || bytes[10] == 95):
+            return (18, String(decoding: bytes[1..<10], as: UTF8.self).trimmingCharacters(in: .whitespaces), bytes[10] == 95)
+        case 41: // Item: a 3...9 character printable name followed by ! or _.
+            guard let delimiter = bytes.dropFirst().firstIndex(where: { $0 == 33 || $0 == 95 }),
+                  (4...10).contains(delimiter), bytes[1..<delimiter].allSatisfy({ (32...126).contains($0) }) else { return nil }
+            return (delimiter + 1, String(decoding: bytes[1..<delimiter], as: UTF8.self), bytes[delimiter] == 95)
+        default: return nil
         }
     }
 
@@ -191,7 +226,7 @@ struct APRSPacket: Identifiable, Codable, Sendable {
         return position.valid ? position : nil
     }
 
-    private static func parsePosition(_ bytes: [UInt8]) -> (position: APRSPosition, symbol: UInt8, length: Int)? {
+    private static func parsePosition(_ bytes: [UInt8]) -> (position: APRSPosition, symbol: UInt8, table: UInt8, length: Int, compressed: Bool)? {
         func degrees(_ code: ArraySlice<UInt8>, digits: Int, maximum: Double) -> Double? {
             let values = Array(code)
             guard values[digits + 2] == 46,
@@ -208,9 +243,9 @@ struct APRSPacket: Identifiable, Codable, Sendable {
         }
         if bytes.count >= 19, let lat = degrees(bytes[0..<8], digits: 2, maximum: 90),
            let lon = degrees(bytes[9..<18], digits: 3, maximum: 180) {
-            return (APRSPosition(latitude: lat, longitude: lon), bytes[18], 19)
+            return (APRSPosition(latitude: lat, longitude: lon), bytes[18], bytes[8], 19, false)
         }
-        guard bytes.count >= 13, bytes[0] == 47 || bytes[0] == 92 || (65...90).contains(bytes[0]),
+        guard bytes.count >= 13, bytes[0] == 47 || bytes[0] == 92 || (65...90).contains(bytes[0]) || (97...106).contains(bytes[0]),
               bytes[1..<9].allSatisfy({ (33...123).contains($0) }) else { return nil }
         func base91(_ values: ArraySlice<UInt8>) -> Double {
             Double(values.reduce(0) { $0 * 91 + Int($1 - 33) })
@@ -218,7 +253,7 @@ struct APRSPacket: Identifiable, Codable, Sendable {
         let lat = 90 - base91(bytes[1..<5]) / 380_926
         let lon = -180 + base91(bytes[5..<9]) / 190_463
         guard (-90...90).contains(lat), (-180...180).contains(lon) else { return nil }
-        return (APRSPosition(latitude: lat, longitude: lon), bytes[9], 13)
+        return (APRSPosition(latitude: lat, longitude: lon), bytes[9], bytes[0], 13, true)
     }
 
     private static func parseWeather(_ text: String) -> APRSWeather {
@@ -241,12 +276,21 @@ struct APRSStationHistory: Codable {
         /// The input that delivered this position report, not its digipeater path.
         /// Older samples keep an unknown input until an original packet supplies it.
         var receivedVia: APRSReceiveSource? = nil
-        var valid: Bool { position.valid && time.timeIntervalSince1970.isFinite }
+        var symbol: String? = nil
+        var valid: Bool { position.valid && time.timeIntervalSince1970.isFinite && (symbol.map(APRSPacket.validSymbol) ?? true) }
         fileprivate var inputBucket: Int { receivedVia.map { $0.isRF ? 1 : 2 } ?? 0 }
 
         static func ordered(_ samples: [Self]) -> [Self] {
             var unique: [Self] = []
-            for sample in samples where !unique.contains(sample) { unique.append(sample) }
+            for sample in samples {
+                if let index = unique.firstIndex(where: { $0.position == sample.position && $0.time == sample.time && $0.receivedVia == sample.receivedVia }) {
+                    // Enrich the same historical observation rather than adding
+                    // duplicate trail points during legacy archive migration.
+                    let current = unique[index].symbol
+                    if let symbol = sample.symbol, APRSPacket.validSymbol(symbol),
+                       current.map({ symbol < $0 }) ?? true { unique[index] = sample }
+                } else { unique.append(sample) }
+            }
             return unique.sorted {
                 if $0.time != $1.time { return $0.time < $1.time }
                 // Stable ties preserve distinct inputs and never depend on dictionary order.
@@ -271,6 +315,7 @@ struct APRSStationHistory: Codable {
         var latestPositions: [PositionSample]? = nil
         var positionAt: Date? { trail.last?.time }
         var positionReceivedVia: APRSReceiveSource? { trail.last?.receivedVia }
+        var positionSymbol: String? { trail.last.flatMap { $0.position == position ? $0.symbol : nil } }
         var positionObservations: [PositionSample] { PositionSample.ordered(trail + (latestPositions ?? [])) }
         var validPositions: Bool {
             trail.count <= 32 && trail.allSatisfy(\.valid)
@@ -313,7 +358,7 @@ struct APRSStationHistory: Codable {
             for packet in packets {
                 guard let position = packet.position, position.valid, packet.time.timeIntervalSince1970.isFinite,
                       packet.time <= station.packet.time else { continue }
-                let sample = PositionSample(position: position, time: packet.time, receivedVia: packet.receivedVia)
+                let sample = PositionSample(position: position, time: packet.time, receivedVia: packet.receivedVia, symbol: packet.symbol)
                 if !observations.contains(sample) { observations.append(sample) }
             }
             let ordered = PositionSample.ordered(observations)
@@ -376,7 +421,7 @@ struct APRSStationHistory: Codable {
             var trail = prior?.trail ?? []
             var observations = prior?.positionObservations ?? []
             if let position = packet.position {
-                let sample = PositionSample(position: position, time: packet.time, receivedVia: packet.receivedVia)
+                let sample = PositionSample(position: position, time: packet.time, receivedVia: packet.receivedVia, symbol: packet.symbol)
                 trail = Array(PositionSample.ordered(trail + [sample]).suffix(32))
                 observations.append(sample)
             }

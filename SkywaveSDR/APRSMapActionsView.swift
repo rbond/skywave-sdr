@@ -34,6 +34,7 @@ struct MacAPRSStationSelectionView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(station.packet.station).font(.headline)
+            APRSMapSymbolSummary(symbol: station.positionSymbol)
             APRSMapPositionSummary(positionAt: station.positionAt, lastPacketAt: station.packet.time,
                 receivedVia: station.positionReceivedVia)
             APRSReceiveSourceLabel(source: station.packet.receivedVia)

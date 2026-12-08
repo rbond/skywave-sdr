@@ -76,6 +76,7 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
     @State private var recipient = ""
     @State private var station: String?
     @State private var camera: MapCameraPosition = .automatic
+    @State private var mapNavigation = APRSMapNavigation()
     @State private var mapFilter = APRSMapFilter()
     @State private var selectedStation: String?
     @State private var reception: APRSReceptionRecord?
@@ -169,15 +170,18 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
                                     }
                                 }
                             }
-                        }.frame(height: 310).mapControls { MapCompass(); MapScaleView() }
-                        HStack {
-                            Text("\(mapped.count) of \(matching.count) positions shown\(showAPRSIS ? " · APRS-IS overlay" : "")")
-                                .font(.caption).foregroundStyle(.secondary)
-                            Spacer()
-                            Button("Fit Stations") { camera = .automatic }
                         }
+                        .onMapCameraChange(frequency: .onEnd) { _ in
+                            if camera.positionedByUser { mapNavigation.followingID = nil }
+                        }
+                        .frame(height: 310).mapControls { MapCompass(); MapScaleView() }
+                        Text("\(mapped.count) of \(matching.count) positions shown\(showAPRSIS ? " · APRS-IS overlay" : "")")
+                            .font(.caption).foregroundStyle(.secondary)
+                        APRSMapNavigationControls(navigation: $mapNavigation, camera: $camera, selection: $selectedStation,
+                            targets: mapped.compactMap { station in station.position.map { APRSMapTarget(id: station.id, position: $0) } })
                         if let station = mapped.first(where: { $0.id == selectedStation }) {
                             Text(station.id).font(.headline)
+                            APRSMapSymbolSummary(symbol: station.positionSymbol)
                             APRSMapPositionSummary(positionAt: station.positionAt, lastPacketAt: station.packet.time,
                                 receivedVia: station.positionReceivedVia, at: timeline.date)
                             Button("Inspect station", systemImage: "info.circle") {
@@ -239,6 +243,9 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
         }
         .onChange(of: panel) { _, value in internetOverlay.setEnabled(isVisible && showAPRSIS && value == .map) }
         .onChange(of: endpoint) { _, _ in confirmsKISS = false; allowBeacons = false; allowMessages = false }
+        .onChange(of: receiver.connectionID) { _, _ in
+            mapNavigation = APRSMapNavigation(); selectedStation = nil; camera = .automatic
+        }
         .onChange(of: receiver.active) { _, active in if !active { confirmsKISS = false; allowBeacons = false; allowMessages = false } }
         .onChange(of: route.event) { _, _ in openRoute() }
         .onDisappear { isVisible = false; internetOverlay.setEnabled(false); receiver.cancelBeaconOperation() }

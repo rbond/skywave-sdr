@@ -68,6 +68,7 @@ private struct LocalAPRSMapView: View {
     }
     @State private var selection: String?
     @State private var camera: MapCameraPosition = .automatic
+    @State private var mapNavigation = APRSMapNavigation()
     @State private var sample = false
     @State private var run: UUID?
     @State private var mapFilter = APRSMapFilter()
@@ -163,6 +164,16 @@ private struct LocalAPRSMapView: View {
         APRSMapOverlay.mappedStations(radio: displayHistory, internet: overlayVisible ? internetOverlay.history : nil,
             filter: mapFilter, at: mapDate)
     }
+    private var mapTargets: [APRSMapTarget] {
+        mapped.prefix(350).compactMap { station in
+            station.position.map { APRSMapTarget(id: station.id, position: $0) }
+        }
+    }
+    private var mapSessionID: UUID? {
+        if inputSource == .sdr { return run }
+        if inputSource == .kenwoodBluetooth { return bluetoothLink.activitySessionID }
+        return ownsSerial ? serialInput.transmissionIdentity : nil
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -185,6 +196,7 @@ private struct LocalAPRSMapView: View {
         }
         .onChange(of: serialInput.isRunning) { _, running in if running { followActiveUSBSelection() } }
         .onChange(of: serialInput.activity?.kenwoodPortID) { _, _ in followActiveUSBSelection() }
+        .onChange(of: mapSessionID) { _, _ in resetMapNavigation() }
         .onChange(of: listening) { _, listening in
             if !listening {
                 if inputSource == .sdr { run = nil; sdrTools.endSession() }
@@ -201,6 +213,7 @@ private struct LocalAPRSMapView: View {
             if packet.isObjectRemoval, selection == packet.station { selection = nil }
         }
         .onChange(of: inputSource) { _, _ in
+            resetMapNavigation()
             if inputSource != .sdr, run != nil { session.stopAPRSListening(); run = nil }
             // Following the app-owned active connection when opening a window
             // must preserve that session's reviews and transmit permission.
@@ -237,6 +250,7 @@ private struct LocalAPRSMapView: View {
             if active, window == .kenwood { inputSource = .kenwoodBluetooth }
         }
         .onChange(of: serialPortID) { _, _ in
+            if inputSource != .sdr && inputSource != .kenwoodBluetooth { resetMapNavigation() }
             if ownsSerial, serialInput.activePortID == serialPortID { rememberSerialPort(); return }
             if ownsSerial || !serialInput.isRunning { beacon.stop(reason: "Beaconing stopped because the USB radio changed.") }
             configurationError = nil; kenwoodSetup.reset(); kenwoodGPS.reset()
@@ -252,7 +266,7 @@ private struct LocalAPRSMapView: View {
         }
         .onChange(of: selection) { _, station in
             if let station, mapped.contains(where: { $0.id == station }) { panel = .packets }
-            if let station, let location = mapped.first(where: { $0.id == station })?.position {
+            if let station, let location = mapTargets.first(where: { $0.id == station })?.position {
                 camera = .region(MKCoordinateRegion(center: coordinate(location),
                                                      latitudinalMeters: 18_000, longitudinalMeters: 18_000))
             }
@@ -387,6 +401,8 @@ private struct LocalAPRSMapView: View {
                 MacAPRSISOverlayControls(isOn: $showAPRSIS, overlay: internetOverlay, sample: sample)
             }
             APRSMapFilterControls(filter: $mapFilter)
+            APRSMapNavigationControls(navigation: $mapNavigation, camera: $camera,
+                selection: $selection, targets: mapTargets)
             if sample { Text("Tools show saved reception; samples are preview-only.").font(.caption).foregroundStyle(.secondary) }
             HSplitView {
                 map.frame(minWidth: 430)
@@ -468,7 +484,6 @@ private struct LocalAPRSMapView: View {
             HStack {
                 Text("\(stations.count) radio stations · \(min(mapped.count, 350)) of \(mapped.count) positions shown\(overlayVisible ? " · APRS-IS overlay" : "")").monospacedDigit()
                 Spacer()
-                Button("Fit Stations") { camera = .automatic }.disabled(mapped.isEmpty)
             }
             .font(.caption).foregroundStyle(.secondary)
             DisclosureGroup(inputSource == .sdr ? "Antenna and reception guide" : inputSource == .kenwoodBluetooth ? "Bluetooth radio setup" : "USB radio setup") {
@@ -743,6 +758,9 @@ private struct LocalAPRSMapView: View {
                 }
             }
         }
+        .onMapCameraChange(frequency: .onEnd) { _ in
+            if camera.positionedByUser { mapNavigation.followingID = nil }
+        }
         .mapStyle(.standard(pointsOfInterest: .excludingAll))
         .mapControls { MapCompass(); MapScaleView() }
         .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -794,8 +812,13 @@ private struct LocalAPRSMapView: View {
 
     private func clear() {
         history = APRSStationHistory()
+        resetMapNavigation()
+    }
+
+    private func resetMapNavigation() {
         selection = nil
         camera = .automatic
+        mapNavigation = APRSMapNavigation()
     }
 
     private func loadSamples() {

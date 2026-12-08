@@ -108,6 +108,7 @@ struct RemoteAPRSContent: View {
     @State private var dataPanel: APRSDataPanel?
     @State private var selected: String?
     @State private var camera: MapCameraPosition = .automatic
+    @State private var mapNavigation = APRSMapNavigation()
     @State private var mapFilter = APRSMapFilter()
     @StateObject private var location = RemoteBeaconLocation()
     @AppStorage("remoteBeaconLatitude") private var latitude = ""
@@ -235,6 +236,11 @@ struct RemoteAPRSContent: View {
                 }
             } else { ProgressView("Waiting for APRS status from the Mac…") }
         }
+        .onChange(of: model.state?.origin) { _, _ in resetMapNavigation() }
+        .onChange(of: model.state?.receiver) { _, _ in resetMapNavigation() }
+        .onChange(of: model.state?.connected) { _, _ in resetMapNavigation() }
+        .onChange(of: model.state?.packetConnection?.id) { _, _ in resetMapNavigation() }
+        .onChange(of: model.state?.radtel?.connectionID) { _, _ in resetMapNavigation() }
         .onChange(of: model.state?.isInternet) { _, internet in
             if internet == true {
                 panel = .map; showMessages = false; showStart = false; showStop = false
@@ -329,10 +335,14 @@ struct RemoteAPRSContent: View {
         }
     }
 
+    private func resetMapNavigation() {
+        mapNavigation = APRSMapNavigation(); selected = nil; camera = .automatic
+    }
+
     @ViewBuilder private func mapSection(_ state: RemoteAPRSState) -> some View {
         TimelineView(.periodic(from: .now, by: 30)) { timeline in
-            let mapped = mapFilter.mappedStations(from: state.stations, at: timeline.date)
-            Section("Heard stations · last 80") {
+            let mapped = Array(mapFilter.mappedStations(from: state.stations, at: timeline.date).prefix(80))
+            Section(state.isInternet ? "Internet positions · up to 80" : "Map positions · up to 80") {
                 APRSMapFilterControls(filter: $mapFilter)
                 Map(position: $camera, selection: $selected) {
                     ForEach(mapped) { station in
@@ -342,21 +352,32 @@ struct RemoteAPRSContent: View {
                         }
                         if let lat = station.latitude, let lon = station.longitude {
                             Annotation(station.id, coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon)) {
-                                APRSStationMapIcon(isWeather: !station.weather.isEmpty, isSelected: selected == station.id)
+                                APRSStationMapIcon(symbol: station.positionSymbol, isWeather: !station.weather.isEmpty, isSelected: selected == station.id)
                                     .opacity(mapFilter.isOld(positionAt: station.positionAt, at: timeline.date) ? 0.4 : 1)
                             }
                             .tag(station.id)
                         }
                     }
                 }
+                .onMapCameraChange(frequency: .onEnd) { _ in
+                    if camera.positionedByUser { mapNavigation.followingID = nil }
+                }
                 .frame(height: 320).listRowInsets(EdgeInsets())
                 Text("\(mapped.count) mapped positions").font(.caption).foregroundStyle(.secondary)
+                APRSMapNavigationControls(navigation: $mapNavigation, camera: $camera, selection: $selected,
+                    targets: mapped.compactMap { station in
+                        guard let latitude = station.latitude, let longitude = station.longitude else { return nil }
+                        return APRSMapTarget(id: station.id, position: .init(latitude: latitude, longitude: longitude))
+                    })
                 if let station = mapped.first(where: { $0.id == selected }) {
                     RemoteAPRSStationDetail(station: station)
                 } else {
                     Text(mapped.isEmpty ? "No positions match these input and age filters. Older Macs may omit position input metadata; choose All inputs to view their saved positions." : "Tap a station for details.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+            }
+            .onChange(of: mapped.map(\.id)) { _, ids in
+                if let selected, !ids.contains(selected) { self.selected = nil }
             }
         }
     }
@@ -484,6 +505,7 @@ private struct RemoteAPRSStationDetail: View {
             if let date = station.lastInternetHeardAt { Text("Last Internet reception: \(date.formatted())").font(.caption) }
             if let lat = station.latitude, let lon = station.longitude {
                 Text(String(format: "%.5f, %.5f", lat, lon)).font(.system(.callout, design: .monospaced))
+                APRSMapSymbolSummary(symbol: station.positionSymbol)
                 APRSMapPositionSummary(positionAt: station.positionAt, lastPacketAt: station.heardAt,
                     receivedVia: station.positionReceivedVia)
             }

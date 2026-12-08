@@ -44,7 +44,7 @@ import SwiftUI
     let isSelected: Bool
 
     var body: some View {
-        APRSStationMapIcon(isWeather: station.weather != nil, isSelected: isSelected)
+        APRSStationMapIcon(symbol: station.positionSymbol, isWeather: station.weather != nil, isSelected: isSelected)
             .overlay(alignment: .bottomTrailing) {
                 if station.positionReceivedVia?.kind == .aprsIS {
                     Image(systemName: "globe").font(.caption2.weight(.semibold))
@@ -54,7 +54,7 @@ import SwiftUI
                         .offset(x: 3, y: 3)
                 }
             }
-            .accessibilityLabel("\(station.id), position input: \(station.positionReceivedVia?.label ?? "not recorded")")
+            .accessibilityLabel("\(station.id), \(station.positionSymbol.flatMap { APRSSymbol(rawValue: $0) }?.accessibilityDescription ?? "APRS symbol not recorded"), position input: \(station.positionReceivedVia?.label ?? "not recorded")")
     }
 }
 
@@ -83,6 +83,7 @@ import SwiftUI
                         }.frame(height: 230)
                         Text(String(format: "%.5f, %.5f", position.latitude, position.longitude))
                             .font(.caption.monospaced()).textSelection(.enabled)
+                        APRSMapSymbolSummary(symbol: station.positionSymbol)
                         APRSMapPositionSummary(positionAt: station.positionAt, lastPacketAt: station.packet.time,
                             receivedVia: station.positionReceivedVia, at: context.date)
                     }

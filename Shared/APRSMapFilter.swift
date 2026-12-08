@@ -32,10 +32,49 @@ struct APRSMapFilter: Equatable, Sendable {
         var id: Self { self }
         var label: String { self == .fade ? "Fade old positions" : "Hide old positions" }
     }
+    enum StationKind: String, CaseIterable, Identifiable, Sendable {
+        case vehicles, weather, fixed, digipeaters, people, other
+        var id: Self { self }
+        var label: String {
+            switch self {
+            case .vehicles: "Vehicles"
+            case .weather: "Weather"
+            case .fixed: "Fixed stations"
+            case .digipeaters: "Digipeaters"
+            case .people: "People"
+            case .other: "Other"
+            }
+        }
+        /// Classify the reported symbol, including its actual table. A cached
+        /// weather report or Internet path cannot change a position's type.
+        static func kind(for symbol: String?) -> Self {
+            guard let symbol, APRSPacket.validSymbol(symbol) else { return .other }
+            let bytes = Array(symbol.utf8), code = Character(UnicodeScalar(bytes[1]))
+            if bytes[0] == 47 {
+                if code == "#" { return .digipeaters }
+                if "_W@".contains(code) { return .weather }
+                if "[)".contains(code) { return .people }
+                if "'(*<=>CFOPRSUXY^abfgjksuv".contains(code) { return .vehicles }
+                if "!$%&+-?ABHIKNT`]cdhmnortwyz".contains(code) { return .fixed }
+            } else {
+                if code == "#" { return .digipeaters }
+                if "(*:<@BDFGHIJTUW[_`befgptwy{".contains(code) { return .weather }
+                if ">OS^ksuv".contains(code) { return .vehicles }
+                if "$&+-89?LNPRVXhrz".contains(code) { return .fixed }
+            }
+            return .other
+        }
+    }
 
     var input: Input = .all
     var maxAge: MaximumAge = .minutes30
     var oldPresentation: OldPresentation = .fade
+    /// Empty means all types, including unavailable or unassigned symbols.
+    var stationKinds: Set<StationKind> = []
+
+    func includes(symbol: String?) -> Bool {
+        stationKinds.isEmpty || stationKinds.contains(StationKind.kind(for: symbol))
+    }
 
     func selectedPosition(from observations: [APRSStationHistory.PositionSample]) -> APRSStationHistory.PositionSample? {
         filteredTrail(from: observations).last
@@ -69,6 +108,7 @@ struct APRSMapFilter: Equatable, Sendable {
             let observations = station.positionObservations
             if let selected = selectedPosition(from: observations) {
                 guard oldPresentation == .fade || !isOld(positionAt: selected.time, at: date) else { return nil }
+                guard includes(symbol: selected.symbol) else { return nil }
                 result.position = selected.position
                 result.trail = Array(filteredTrail(from: observations, at: date).suffix(32))
                 result.latestPositions = nil
@@ -77,7 +117,8 @@ struct APRSMapFilter: Equatable, Sendable {
             // A legacy cached coordinate without a timestamp/input remains
             // available under All, visibly old when a cutoff is active.
             guard input == .all, station.position?.valid == true,
-                  oldPresentation == .fade || !isOld(positionAt: nil, at: date) else { return nil }
+                  oldPresentation == .fade || !isOld(positionAt: nil, at: date),
+                  includes(symbol: nil) else { return nil }
             result.trail = []; result.latestPositions = nil
             return result
         }.sorted {
