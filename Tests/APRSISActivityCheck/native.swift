@@ -41,6 +41,7 @@ import Foundation
     var hasPendingFeedChanges: Bool { get }
     func connect() throws
     func applyFeed() throws
+    func applyMapArea(range: APRSISSubscription.Range) throws
     func addWatchedCallsignsToFeed() throws
     func loadFeedPreset(id: UUID) throws
     func stop(reason: String)
@@ -220,5 +221,71 @@ extension PhoneAPRSISService: ActivityService {}
     check(!phone.client.running && phoneState.wires.count == 2, "Phone foreground return does not reconnect automatically")
     check(["aprsStationCallsign", "aprsTransmitPath", "aprsAllowKISSTransmit"].map { String(describing: prefs.object(forKey: $0)) } == protected,
         "Watchlists and live feed updates preserve RF identity, path and transmit opt-in")
+
+    for label in ["Mac", "Phone"] {
+        let mapState = ActivityState()
+        let session = APRSISSession(transportFactory: { let wire = ActivityWire(); mapState.wires.append(wire); return wire },
+            now: { state.now }, automaticMonitoring: false)
+        let service: any ActivityService = label == "Mac"
+            ? MacAPRSISService(client: session, preferences: prefs, watchlist: rfWatch, observesLifecycle: false, internetWatchlist: macWatch)
+            : PhoneAPRSISService(client: session, preferences: prefs, watchlist: rfWatch, internetWatchlist: phoneWatch)
+        var initial = APRSISSettings()
+        initial.callsign = "N0MAP-IS"; initial.useArea = false; initial.callsigns = "N0PEER"
+        service.settings = initial
+        let area = APRSISSubscription.Range(center: .init(latitude: 40, longitude: -75), radiusKM: 25)
+        let disconnected = encoded(service.settings)
+        rejects("\(label): map shortcut cannot connect implicitly") { try service.applyMapArea(range: area) }
+        check(mapState.wires.isEmpty && encoded(service.settings) == disconnected, "\(label): disconnected map apply is atomic and opens no socket")
+        // Disconnected selection changes only area settings, even if another
+        // field is not yet valid. Connect remains an explicit later action.
+        var selected = initial; selected.callsigns = "BAD/INPUT"
+        selected = try selected.applying(range: area)
+        check(selected.radiusKM == 25 && selected.callsigns == "BAD/INPUT" && mapState.wires.isEmpty,
+              "\(label): selecting a disconnected area preserves unrelated pending settings")
+        try service.connect()
+        rejects("\(label): map apply waits for completed login") { try service.applyMapArea(range: area) }
+        let wire = mapState.wires[0]; wire.connect()
+        wire.line("N0PEER>APRS:!4000.00N/07500.00W>retained")
+        let retained = encoded(service.tools.history), packetCount = session.packetCount
+        service.settings.callsigns = "N0PENDING"
+        try service.applyMapArea(range: area)
+        check(service.activeConfiguration?.subscription.callsigns == ["N0PEER"] && service.activeConfiguration?.subscription.range == area,
+              "\(label): Receive This Map Area changes only the active area")
+        check(service.settings.callsigns == "N0PENDING" && service.hasPendingFeedChanges,
+              "\(label): pending followed callsigns remain unapplied and visible")
+        check(wire.controls.count == 2 && wire.controls.last == "#filter r/40.00000/-75.00000/25 b/N0PEER\r\n"
+              && mapState.wires.count == 1 && session.packetCount == packetCount && encoded(service.tools.history) == retained,
+              "\(label): immediate area request keeps socket, packet count and history")
+        service.settings.callsigns = "BAD/INPUT"
+        let area50 = APRSISSubscription.Range(center: area.center, radiusKM: 50)
+        try service.applyMapArea(range: area50)
+        check(service.activeConfiguration?.subscription.callsigns == ["N0PEER"] && service.settings.callsigns == "BAD/INPUT"
+              && service.settings.radiusKM == 50 && service.hasPendingFeedChanges,
+              "\(label): malformed unapplied callsigns neither block nor leak into a valid map request")
+        let beforeInvalid = encoded(service.settings), activeBeforeInvalid = service.activeConfiguration, controls = wire.controls.count
+        rejects("\(label): invalid map ranges are refused") {
+            try service.applyMapArea(range: .init(center: area.center, radiusKM: 0))
+        }
+        check(encoded(service.settings) == beforeInvalid && service.activeConfiguration == activeBeforeInvalid && wire.controls.count == controls,
+              "\(label): rejected map range changes no settings, active filter or transport")
+        service.settings.callsign = "N0OTHER"
+        rejects("\(label): map shortcut cannot change login identity") { try service.applyMapArea(range: area) }
+        check(wire.controls.count == controls && service.activeConfiguration == activeBeforeInvalid,
+              "\(label): fixed connection identity survives rejected map shortcut")
+        service.settings = try initial.applying(range: area50)
+        try service.applyMapArea(range: area50)
+        check(!service.hasPendingFeedChanges && wire.controls.count == controls,
+              "\(label): choosing the already requested area sends no duplicate filter")
+        service.settings.callsigns = "N0PENDING"
+        try service.applyFeed()
+        check(service.activeConfiguration?.subscription.callsigns == ["N0PENDING"] && !service.hasPendingFeedChanges,
+              "\(label): only explicit Apply Feed submits the other edited fields")
+        if let phone = service as? PhoneAPRSISService {
+            phone.setForeground(false)
+            rejects("Phone background map shortcut stays blocked") { try phone.applyMapArea(range: area) }
+            phone.setForeground(true)
+            check(!session.running && mapState.wires.count == 1, "Phone return does not reconnect a map shortcut")
+        } else { service.stop(reason: "Map shortcut QA done") }
+    }
     print("PASS: \(count) production Mac/phone APRS-IS activity assertions; explicit live filters, atomic drafts, serialized recovery, Internet watch alerts and RF/lifecycle isolation. Fake transports; no notifications, public APRS service or physical radio.")
 }

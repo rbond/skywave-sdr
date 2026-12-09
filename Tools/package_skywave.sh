@@ -12,7 +12,7 @@ case "$variant" in
     *) usage >&2; exit 2 ;;
 esac
 version="${2:-0.6.0}"
-build="${3:-65}"
+build="${3:-66}"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build" =~ ^[0-9]+$ && $# -le 3 ]] || { usage >&2; exit 2; }
 skip_notarization="${SKYWAVE_SKIP_NOTARIZATION:-0}"
 [[ "$skip_notarization" == 0 || "$skip_notarization" == 1 ]] || { echo "SKYWAVE_SKIP_NOTARIZATION must be 0 or 1." >&2; exit 2; }
@@ -217,9 +217,42 @@ $receiver
 Digital Modes uses the bundled WSJT-X decoding helpers. The Nearby window can
 download FCC data after installation.
 
-iPhone companion: install Skywave Remote 0.1.0 (44) or newer from TestFlight
-for the current SDR controls and Kenwood/Radtel Through Mac messages and controls. Older builds retain
-their existing core features.
+iPhone companion: install Skywave Remote 0.1.0 (53) or newer from TestFlight
+for the current APRS-IS, SDR controls and Kenwood/Radtel Through Mac messages
+and controls. Older builds retain their existing core features.
+
+APRS-IS: open APRS-IS Map in the Mac sidebar, then Connection & feed to set
+your station callsign/SSID and listening area or followed callsigns. Receive Only
+is the default. Enable Transmit, save your issued/existing passcode in this
+Mac's Keychain, then connect and wait for Transmit Ready before sending.
+Use a distinct callsign/SSID for each active app or radio; the passcode applies
+to the base callsign. Custom servers are under Advanced; the default is
+noam.aprs2.net:14580. Feed presets, watchlists/quiet-return alerts and live
+Apply Feed changes stay independent of the radio connections.
+
+On Mac choose Activity -> Beacon, then Beacon Now. On direct iPhone APRS-IS
+choose Show -> Beacon. Enter coordinates or explicitly request current location,
+choose a full APRS symbol/comment and review the public position/Internet route
+before Send Beacon Once. The receive area and map center never set a beacon
+position. Automatic Internet beaconing is not included. Activity -> Messages
+(iPhone Show -> Messages) offers reviewed two-way messages, a separate outgoing
+history, recipient acknowledgements/rejections, bounded retries and cancellation.
+Automatic acknowledgements require a separate connection-scoped opt-in.
+Internet submission does not confirm recipient delivery or an RF broadcast.
+Skywave does not gate Internet packets to RF; Kenwood/Radtel send routes and
+permissions remain independent. Through Mac's Internet view remains read-only;
+use the native Mac or direct iPhone APRS-IS connection to send.
+Phone Internet reception/transmission is foreground-only: backgrounding stops
+its connection, pending reviews/retries and ACK permission, with explicit
+reconnect required on return. Mac Disconnect, sleep and quitting cancel pending
+sends; closing a Mac map window keeps its app-owned listener running.
+
+APRS maps include full received symbols, follow-selected/fit-tracked controls,
+input/age/type filters and optional APRS-IS overlays on radio maps. iPhone maps
+use compact Map Filters sheets and readable content-sized controls. Offline Maps
+downloads an explicit area to that device; downloads do not change radio routes,
+connect a feed or publish a position. Packet/station Activity icons show the
+reported packet symbol or retained station-position symbol respectively.
 
 Song Identification: click the music note between Replay and Mute in Receiver
 Desk, or open Window -> Song Identification. On iPhone, tap the music note

@@ -6,6 +6,8 @@ The **70 assertions** cover primary/alternate tables, alpha and numeric overlays
 
 After building the Mac app, run `SKYWAVE_DERIVED_DATA=<build-folder> zsh Tests/APRSMapImprovementsCheck/run-wire.sh`. It links the real Mac module and tests optional symbol metadata in the production remote models, source/type projection, new/old Codable compatibility, invalid Unicode/oversized symbol rejection and the real 256 KiB transport budget. Optional symbol metadata must be shed with position provenance before core history or radio/control context changes. The default build folder is `.build/DerivedData`.
 
+The Activity icon addition also carries an optional per-packet `reportedSymbol`, derived at the Mac's packet boundary. Older archives/peers omit it; existing Codable consumers remain compatible. The wire suite now passes **20 assertions**, including shedding these packet symbols when optional metadata exceeds the frame budget (`.build/aprs-feed-actions-wire.log`).
+
 Existing coverage remains relevant: `Tests/APRSPositionCheck/run.sh` checks actual Mic-E/AX.25/AFSK and archive migration; `Tests/APRSMapFilterCheck/run.sh` checks freshness and retained input categories; `Tests/APRSMapOverlayCheck/run.sh` checks independent radio and Internet histories. SDK builds and native view tests validate platform integration separately. These tests do not establish physical iPhone layout, VoiceOver/Dynamic Type, live services, Bluetooth background behavior or on-air transmission.
 
 Validated December 8, 2026 on `codex/aprs-map-improvements`:

@@ -73,7 +73,7 @@ import Foundation
         }
         let packets = (0..<60).map { _ in
             RemoteAPRSPacket(id: UUID(), time: now, source: "N0PEER", line: String(repeating: "L", count: 512),
-                message: String(repeating: "M", count: 256), reception: largeHeader, receivedVia: rf)
+                message: String(repeating: "M", count: 256), reception: largeHeader, receivedVia: rf, reportedSymbol: "/>")
         }
         let snapshot = RemoteAPRSState(revision: 1, receiver: "Kenwood", status: "Connected", connected: true,
             callsign: "N0USER", path: "", beaconBlocker: nil, stations: stations, packets: packets, origin: "usb")
@@ -81,6 +81,7 @@ import Foundation
         let lean = snapshot.boundingReceptionMetadata()
         check(lean.stations.allSatisfy { $0.positionSymbol == nil && $0.positionObservations == nil && $0.trail?.allSatisfy({ $0.symbol == nil }) == true },
               "Oversized snapshots shed optional symbols with their position provenance")
+        check(lean.packets.allSatisfy { $0.reportedSymbol == nil }, "Optional per-packet symbols are shed without dropping packet rows")
         check(lean.valid && (try? SkywaveRemote.frame(.aprs(lean))) != nil,
               "Metadata shedding preserves the original history within the real transport limit")
         check(lean.stations.map(\.id) == snapshot.stations.map(\.id) && lean.packets.map(\.id) == snapshot.packets.map(\.id) && lean.connected && lean.origin == "usb",

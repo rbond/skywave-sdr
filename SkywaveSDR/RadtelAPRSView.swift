@@ -189,7 +189,10 @@ import SwiftUI
                                 VStack(alignment: .leading, spacing: 6) {
                                     Button { mapSelection = packet.station } label: {
                                         VStack(alignment: .leading, spacing: 3) {
-                                            Text(packet.station).font(.callout.weight(.semibold))
+                                            HStack(spacing: 8) {
+                                                APRSActivitySymbol(symbol: APRSActivitySymbolSource.symbol(for: packet), packet: true)
+                                                Text(packet.station).font(.callout.weight(.semibold))
+                                            }
                                             APRSReceiveGroupLabel(group: group)
                                             Text(packet.body).font(.caption.monospaced()).lineLimit(2).foregroundStyle(.secondary)
                                         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())

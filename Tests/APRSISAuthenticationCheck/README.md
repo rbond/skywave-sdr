@@ -1,0 +1,9 @@
+# APRS-IS station authentication foundation
+
+Run `zsh Tests/APRSISAuthenticationCheck/run.sh` from the repository root. The **63 Swift 6 assertions** compile the production configuration, settings, RF address validator, session and transport interface with fake transports. They cover receive-only defaults; legacy settings/configuration decoding; entered credential bounds and redacted normal/debug descriptions; no credential serialization; explicit transmit mode; matching, rejected, unknown and mismatched login responses; same-socket feed changes; stale callbacks; delayed login-write completions; bounded reconnect authentication; and Stop. Internet alphanumeric suffixes remain separate from AX.25 numeric RF address validation.
+
+Run `zsh Tests/APRSISAuthenticationCheck/run-loopback.sh` for **27 additional native transport assertions**. A real Network.framework listener binds only an ephemeral `127.0.0.1` port with a ten-second total deadline. It independently captures exact CRLF bytes for receive-only, verified and rejected logins, followed by one typed filter change and Stop. Providing a credential to Receive Only still writes `pass -1`. Local socket permission may be needed in a restricted runner.
+
+Both suites use dummy credentials and send no APRS data packets, beacons, messages, ACKs or RF. No public server, operator credential or radio is used. These authorization tests exercise login and filter operations only; the separate APRSISTransmitCheck suite validates the packet-writing path and its verified-login gates. Keychain behavior and app service integration have separate station-setup checks. These tests do not establish real-server passcode acceptance, callsign/licence verification, iPhone UI/accessibility or physical-device lifecycle behavior.
+
+The existing `Tests/APRSISCheck` receive-only regression and loopback suites remain applicable.

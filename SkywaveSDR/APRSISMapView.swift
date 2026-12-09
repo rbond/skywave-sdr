@@ -1,7 +1,7 @@
 import MapKit
 import SwiftUI
 
-/// The Internet feed has its own connection controls and receive-only tools.
+/// The Internet feed has its own connection, verified sender and message tools.
 @MainActor struct APRSISMapView: View {
     @ObservedObject var service: MacAPRSISService
     @ObservedObject private var client: APRSISSession
@@ -21,14 +21,18 @@ import SwiftUI
     @State private var panel = Panel.packets
     @State private var error: String?
     @State private var feedNotice: String?
+    @State private var mapAreaNotice: String?
+    @State private var mapAreaError: String?
+    @State private var selectedMapArea = false
     @State private var notificationSource = ""
     @State private var showNotificationStation = false
     @State private var reception: APRSReceptionRecord?
+    @State private var compose: APRSISMessageComposeRequest?
     @State private var date = Date.now
     @Environment(\.openWindow) private var openWindow
 
     private enum Panel: String, CaseIterable, Identifiable {
-        case packets = "Packets", stations = "Stations", messages = "Messages"
+        case packets = "Packets", stations = "Stations", messages = "Messages", beacon = "Beacon"
         var id: Self { self }
     }
     init(service: MacAPRSISService) {
@@ -52,9 +56,9 @@ import SwiftUI
                         APRSISFeedPresetView(store: service.feedPresets, settings: $service.settings,
                             loadDisabled: location.locating, load: loadFeedPreset, isConnected: client.running)
                         connectionFields
-                        if client.running { liveFeedControls }
                     }.padding(.top, 8)
                 }
+                if client.running { liveFeedControls }
                 if let error { Text(error).font(.callout).foregroundStyle(.orange) }
                 Text(client.status).font(.callout).foregroundStyle(.secondary)
                 HStack {
@@ -68,9 +72,10 @@ import SwiftUI
                 APRSMapFilterControls(filter: $mapFilter)
                 APRSMapNavigationControls(navigation: $mapNavigation, camera: $camera,
                     selection: $selection, targets: mapTargets, visibleRegion: mapVisibleRegion)
-                Button("Receive This Map Area", systemImage: "viewfinder") { stageMapArea() }
-                    .disabled(location.locating || feedMapRegion == nil)
-                    .font(.caption)
+                APRSISMapAreaActions(running: client.running, available: !location.locating && feedMapRegion != nil,
+                    blocker: service.mapAreaProblem, selected: selectedMapArea,
+                    notice: mapAreaNotice, error: mapAreaError, connectProblem: service.connectBlocker,
+                    choose: useMapArea, connect: connectSelectedArea)
                 if let feedNotice { Text(feedNotice).font(.caption).foregroundStyle(.secondary) }
                 HSplitView {
                     map.frame(minWidth: 420)
@@ -78,11 +83,16 @@ import SwiftUI
                         Picker("Activity", selection: $panel) {
                             ForEach(Panel.allCases) { Text($0.rawValue).tag($0) }
                         }.pickerStyle(.segmented)
-                        if let station = mapped.first(where: { $0.id == selection }) { stationDetails(station) }
+                        if panel != .beacon, let station = mapped.first(where: { $0.id == selection }) { stationDetails(station) }
                         switch panel {
                         case .packets: packets
                         case .stations: stations
                         case .messages: messages
+                        case .beacon:
+                            ScrollView {
+                                APRSISBeaconPanel(transmitter: service.transmitter)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
                         }
                     }.frame(minWidth: 310, idealWidth: 340)
                 }.frame(height: 430)
@@ -99,6 +109,16 @@ import SwiftUI
         .onAppear { showAdvanced = service.settings.useCustomServer; openInternetRoute() }
         .onChange(of: internetRoute.event) { _, event in if event != nil { openInternetRoute() } }
         .onChange(of: service.settings) { _, _ in error = nil }
+        .onChange(of: client.phase) { _, phase in
+            guard mapAreaNotice == "Connecting to the selected area…" else { return }
+            if phase == .connected {
+                mapAreaNotice = "Connected · \(service.settings.radiusKM) km area requested"
+                selectedMapArea = false
+            } else if phase == .attention || phase == .stopped {
+                mapAreaNotice = "Area selected · \(service.settings.radiusKM) km radius"
+                mapAreaError = client.status
+            }
+        }
         .onChange(of: location.fix?.timestamp) { _, _ in
             guard requestedLocation, let fix = location.fix else { return }
             service.settings.latitude = String(format: "%.5f", locale: Locale(identifier: "en_US_POSIX"), fix.coordinate.latitude)
@@ -130,6 +150,10 @@ import SwiftUI
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showHistory = false } } }
             }.frame(minWidth: 660, minHeight: 620)
         }
+        .sheet(item: $compose) { request in
+            APRSISMessageComposerView(transmitter: service.transmitter, recipient: request.recipient,
+                onSubmitted: { panel = .messages })
+        }
         .sheet(item: $reception) { APRSReceptionInspectorView(record: $0) }
         .sheet(isPresented: $showNotificationStation) {
             NavigationStack {
@@ -146,7 +170,7 @@ import SwiftUI
         HStack {
             VStack(alignment: .leading, spacing: 4) {
                 Label("APRS-IS Map", systemImage: "globe.americas.fill").font(.title2.bold())
-                Text("Receive-only Internet feed · \(client.running ? service.activeConfiguration.map { "\($0.host):\($0.port)" } ?? service.settings.server : service.settings.server)")
+                Text("\(client.authenticationStatus.label) · \(client.running ? service.activeConfiguration.map { "\($0.host):\($0.port)" } ?? service.settings.server : service.settings.server)")
                     .font(.callout).foregroundStyle(.secondary)
             }
             Spacer()
@@ -160,21 +184,17 @@ import SwiftUI
                 }
             }
             .buttonStyle(.borderedProminent)
-            .disabled(!client.running && (service.settings.problem != nil || location.locating))
+            .disabled(!client.running && (service.connectBlocker != nil || location.locating))
         }
     }
 
     private var connectionFields: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                TextField("Login callsign / SSID", text: $service.settings.callsign)
-                    .frame(maxWidth: 230)
-                    .accessibilityLabel("APRS-IS login callsign and SSID")
-                    .disabled(client.running)
-                Text("Server: \(service.settings.server)").font(.caption).foregroundStyle(.secondary)
+            APRSISStationSettingsView(settings: $service.settings, credentials: service.credentials, running: client.running)
+            Text("Server: \(service.settings.server)").font(.caption).foregroundStyle(.secondary)
+            if !client.running, let issue = service.connectBlocker {
+                Text(issue).font(.caption).foregroundStyle(.secondary)
             }
-            Text("Use your callsign with a unique SSID for this Internet listener, such as -IS. Radio station settings remain in the radio’s APRS map.")
-                .font(.caption).foregroundStyle(.secondary)
             Toggle("Nearby area", isOn: $service.settings.useArea)
             if service.settings.useArea {
                 HStack {
@@ -209,22 +229,19 @@ import SwiftUI
                 }.padding(.top, 6)
             }.disabled(client.running)
             if !client.running, let issue = service.settings.problem { Text(issue).font(.caption).foregroundStyle(.secondary) }
-            if client.running { Text("Area and callsign edits stay in the feed draft until Apply Feed. Disconnect to change the login or server.").font(.caption).foregroundStyle(.secondary) }
+            if client.running { Text("Choose Apply Feed to submit area or callsign edits. Disconnect to change the login or server.").font(.caption).foregroundStyle(.secondary) }
         }
         .textFieldStyle(.roundedBorder)
     }
 
     private var liveFeedControls: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Button("Apply Feed", systemImage: "line.3.horizontal.decrease.circle") {
-                do {
-                    try service.applyFeed(); error = nil
-                    feedNotice = "Feed update requested on the existing connection. Retained history is unchanged."
-                } catch { self.error = error.localizedDescription }
-            }.disabled(location.locating || service.liveFeedProblem != nil || !service.hasPendingFeedChanges)
-            if let problem = service.liveFeedProblem { Text(problem).font(.caption).foregroundStyle(.secondary) }
-            else { Text(service.hasPendingFeedChanges ? "Feed draft has unapplied changes." : "Feed draft matches the requested subscription.").font(.caption).foregroundStyle(.secondary) }
-            Text("Requested filter: \(client.filterText)").font(.caption).textSelection(.enabled)
+        APRSISFeedStatusView(configuration: service.activeConfiguration, hasChanges: service.hasPendingFeedChanges,
+            problem: service.liveFeedProblem, busy: location.locating, editedSubscription: try? service.settings.subscription) {
+            do {
+                try service.applyFeed(); error = nil
+                feedNotice = "Feed update requested. Saved history is retained."
+                mapAreaNotice = nil
+            } catch { self.error = error.localizedDescription }
         }
     }
 
@@ -232,15 +249,28 @@ import SwiftUI
         mapVisibleRegion ?? camera.region ?? APRSMapNavigation.region(fitting: mapTargets)
     }
 
-    private func stageMapArea() {
+    private func useMapArea() {
         guard !location.locating, let region = feedMapRegion else { return }
         do {
-            let calls = service.settings.callsigns.split(whereSeparator: { $0.isWhitespace || $0 == "," || $0 == ";" }).map(String.init)
-            let subscription = try APRSISMapFeedArea.subscription(for: region, preserving: .init(callsigns: calls))
-            service.settings = try service.settings.applying(subscription: subscription)
-            showConnection = true; error = nil
-            feedNotice = "Map area copied to the feed draft. \(client.running ? "Apply Feed" : "Connect APRS-IS") when ready."
-        } catch { self.error = error.localizedDescription }
+            guard let range = try APRSISMapFeedArea.subscription(for: region, preserving: .init()).range else { return }
+            if client.running {
+                try service.applyMapArea(range: range)
+                mapAreaNotice = "Feed update requested · \(range.radiusKM) km radius"
+                    + (service.hasPendingFeedChanges ? ". Other changes not applied." : ". Followed callsigns unchanged.")
+            } else {
+                service.settings = try service.settings.applying(range: range)
+                selectedMapArea = true
+                mapAreaNotice = "Area selected · \(range.radiusKM) km radius"
+            }
+            error = nil; mapAreaError = nil; feedNotice = nil
+        } catch { mapAreaError = error.localizedDescription }
+    }
+
+    private func connectSelectedArea() {
+        do {
+            try service.connect(); mapAreaError = nil
+            mapAreaNotice = "Connecting to the selected area…"
+        } catch { mapAreaError = error.localizedDescription }
     }
 
     private func openInternetRoute() {
@@ -300,6 +330,9 @@ import SwiftUI
             MacAPRSStationSelectionView(station: station, isFavorite: tools.favorites.contains(station.id), showsMessage: false,
                 inspect: { reception = .init(packet: station.packet, recent: tools.history.recent) },
                 toggleFavorite: { tools.toggleFavorite(station.id) }, message: {})
+            Button("Message via APRS-IS", systemImage: "text.bubble") {
+                compose = .init(recipient: station.packet.source)
+            }.labelStyle(.titleAndIcon).disabled(!service.transmitter.ready)
             APRSISWatchStationButton(watchlist: service.watchlist, callsign: station.packet.source)
         }
     }
@@ -308,7 +341,10 @@ import SwiftUI
             VStack(alignment: .leading, spacing: 4) {
                 Button { selection = group.packet.station } label: {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(group.packet.station).font(.callout.weight(.semibold))
+                        HStack(spacing: 8) {
+                            APRSActivitySymbol(symbol: APRSActivitySymbolSource.symbol(for: group.packet), packet: true)
+                            Text(group.packet.station).font(.callout.weight(.semibold))
+                        }
                         APRSReceiveGroupLabel(group: group)
                         Text(group.packet.body).font(.caption.monospaced()).lineLimit(2)
                     }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
@@ -321,7 +357,10 @@ import SwiftUI
         List(mapped) { station in
             Button { selection = station.id } label: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(station.id).font(.callout.weight(.semibold))
+                    HStack(spacing: 8) {
+                        APRSActivitySymbol(symbol: station.positionSymbol)
+                        Text(station.id).font(.callout.weight(.semibold))
+                    }
                     APRSMapPositionSummary(positionAt: station.positionAt, lastPacketAt: station.packet.time,
                         receivedVia: station.positionReceivedVia, at: date)
                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
@@ -329,17 +368,9 @@ import SwiftUI
         }
     }
     private var messages: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Received messages, bulletins and acknowledgements from this Internet feed.")
-                .font(.caption).foregroundStyle(.secondary)
-            List(inbox.records) { record in
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack { Text("\(record.source) → \(record.addressee)").font(.callout.weight(.semibold)); Spacer(); Text(record.lastHeard, style: .time).font(.caption) }
-                    Text(record.text).font(.callout).textSelection(.enabled)
-                    APRSMessageOriginView(record: record)
-                    if record.copies > 1 { Text("\(record.copies) matching copies").font(.caption).foregroundStyle(.secondary) }
-                }
-            }.overlay { if inbox.records.isEmpty { Text("No messages received in this feed yet.").font(.callout).foregroundStyle(.secondary) } }
+        ScrollView {
+            APRSISMessagesView(transmitter: service.transmitter, inbox: inbox, initialRecipient: selection ?? "")
+                .frame(maxWidth: .infinity, alignment: .leading).padding(8)
         }
     }
     private var connectionDetails: some View {

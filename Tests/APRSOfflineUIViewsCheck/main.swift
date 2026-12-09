@@ -71,6 +71,32 @@ private actor NoMapDownload: APRSOfflineHTTPTransport {
                 try await render(OfflineNavigationPreview(), name: "navigation-320", width: 320, height: 540)
                 try await render(OfflineNavigationPreview().environment(\.dynamicTypeSize, .accessibility3),
                     name: "navigation-320-accessibility", width: 320, height: 660, scheme: .dark)
+                // Plain labels can compress like iOS controls; macOS's default
+                // bordered buttons hide that failure by keeping their minimum width.
+                try await render(OfflineNavigationPreview().buttonStyle(.plain),
+                    name: "navigation-320-plain", width: 320, height: 540)
+                try await render(OfflineNavigationPreview().buttonStyle(.plain),
+                    name: "navigation-900-plain", width: 900, height: 200)
+                let compactHost = NSHostingView(rootView: OfflineNavigationPreview(layout: .compact)
+                    .frame(width: 320).fixedSize(horizontal: false, vertical: true))
+                let compactSize = compactHost.fittingSize
+                try await render(OfflineNavigationPreview(layout: .compact),
+                    name: "navigation-compact-320", width: 320, height: 500)
+                check(compactSize.width == 320 && (156...214).contains(compactSize.height),
+                    "Compact controls occupy three content-sized rows; measured \(compactSize)")
+                let largerHost = NSHostingView(rootView: OfflineNavigationPreview(layout: .compact)
+                    .environment(\.dynamicTypeSize, .accessibility3)
+                    .frame(width: 320).fixedSize(horizontal: false, vertical: true))
+                let largerSize = largerHost.fittingSize
+                try await render(OfflineNavigationPreview(layout: .compact)
+                    .environment(\.dynamicTypeSize, .accessibility3),
+                    name: "navigation-compact-accessibility-320", width: 320, height: 660, scheme: .dark)
+                check(largerSize.width == 320 && (244...384).contains(largerSize.height),
+                    "Accessibility layout uses five content-sized rows; measured \(largerSize)")
+                try await render(List {
+                    OfflineNavigationPreview(layout: .compact)
+                    Text("Next map action")
+                }, name: "navigation-compact-list-320", width: 320, height: 500)
                 let requestCount = await transport.calls
                 check(requestCount == 0, "Opening/rendering download controls never starts a tile request")
                 check(!loaded.useOfflineMaps && loaded.packages.first?.id == id,
@@ -85,12 +111,13 @@ private actor NoMapDownload: APRSOfflineHTTPTransport {
 }
 
 private struct OfflineNavigationPreview: View {
+    var layout: APRSMapNavigationControls.LayoutStyle = .automatic
     @State private var camera = MapCameraPosition.automatic
     @State private var selected: String? = "N0DEMO-9"
     @State private var navigation = APRSMapNavigation()
     var body: some View {
         APRSMapNavigationControls(navigation: $navigation, camera: $camera, selection: $selected,
-            targets: [.init(id: "N0DEMO-9", position: .init(latitude: 39.75, longitude: -104.99))])
+            targets: [.init(id: "N0DEMO-9", position: .init(latitude: 39.75, longitude: -104.99))], layout: layout)
             .padding(12)
     }
 }

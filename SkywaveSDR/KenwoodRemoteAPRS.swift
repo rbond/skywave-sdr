@@ -277,7 +277,7 @@ final class KenwoodRemoteAPRS {
             return RemoteAPRSPacket(id: packet.id, time: packet.time, source: Self.bounded(packet.source, 40),
                 line: Self.bounded("\(packet.source)>\(packet.destination)\(packet.path.map { "," + $0 }.joined()):\(packet.body)", 512),
                 message: message.map { Self.bounded($0, 256) }, reception: APRSReceptionHeader(packet: packet).portable,
-                dataBody: APRSDataDecoder.portableBody(packet), receivedVia: packet.receivedVia)
+                dataBody: APRSDataDecoder.portableBody(packet), receivedVia: packet.receivedVia, reportedSymbol: packet.symbol)
         }
         return RemoteAPRSState(revision: revision, receiver: Self.bounded(activity?.receiverName ?? "Kenwood APRS", 256),
             status: Self.bounded(activity?.status ?? (serial.activity == nil ? serial.status : "Kenwood APRS is stopped; another USB APRS source is active on the Mac."), 512),

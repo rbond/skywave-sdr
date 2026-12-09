@@ -16,22 +16,30 @@ import Foundation
     let inbox: APRSMessageInbox
     let feedPresets: APRSISFeedPresetStore
     let watchlist: APRSISWatchlist
+    let credentials: APRSISCredentialStore
+    let transmitter: APRSISTransmitController
     @Published var settings: APRSISSettings {
         didSet {
             if let data = try? JSONEncoder().encode(settings), data.count <= 16_384 {
                 preferences.set(data, forKey: Self.settingsKey)
+            }
+            if settings.accessMode == .transmit,
+               settings.callsign != oldValue.callsign || settings.accessMode != oldValue.accessMode {
+                credentials.refresh(callsign: settings.callsign)
             }
         }
     }
     @Published private(set) var foreground: Bool
     private(set) var activeConfiguration: APRSISConfiguration?
     private let preferences: UserDefaults
+    private let transmitAccess: PhoneAPRSISTransmitAccess
     private var observers: Set<AnyCancellable> = []
 
     var connectBlocker: String? {
         guard foreground else { return "Open Skywave in the foreground before connecting directly to APRS-IS." }
         guard !client.running else { return "Disconnect the current direct APRS-IS feed before changing its settings." }
-        return settings.problem
+        if let problem = settings.problem { return problem }
+        return settings.accessMode == .transmit ? credentials.connectionProblem(callsign: settings.callsign) : nil
     }
 
     var liveFeedProblem: String? {
@@ -46,10 +54,24 @@ import Foundation
         return (try? settings.liveConfiguration(matching: activeConfiguration)) != activeConfiguration
     }
 
+    var mapAreaProblem: String? {
+        guard foreground else { return "Open Skywave in the foreground before receiving an APRS-IS map area." }
+        guard client.connected, let activeConfiguration else { return "Wait until APRS-IS is connected before receiving this map area." }
+        do { _ = try settings.liveConnection(matching: activeConfiguration); return nil }
+        catch { return error.localizedDescription }
+    }
+
     init(client: APRSISSession? = nil, preferences: UserDefaults = .standard,
          watchlist: APRSWatchlist? = nil, initialForeground: Bool = true,
-         internetWatchlist: APRSISWatchlist? = nil) {
-        self.preferences = preferences; self.client = client ?? APRSISSession()
+         internetWatchlist: APRSISWatchlist? = nil, credentials: APRSISCredentialStore? = nil) {
+        self.preferences = preferences
+        let session = client ?? APRSISSession()
+        self.client = session
+        let access = PhoneAPRSISTransmitAccess(foreground: initialForeground)
+        transmitAccess = access
+        transmitter = APRSISTransmitController(session: session, preferences: preferences,
+            namespace: "phoneAPRSIS", allowed: { access.foreground })
+        self.credentials = credentials ?? APRSISCredentialStore(scope: .phone)
         feedPresets = APRSISFeedPresetStore(preferences: preferences, key: Self.feedPresetsKey)
         self.watchlist = internetWatchlist ?? APRSISWatchlist(preferences: preferences, preferenceKey: Self.watchlistKey)
         foreground = initialForeground
@@ -92,6 +114,9 @@ import Foundation
         tools.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &observers)
         inbox.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &observers)
         self.watchlist.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &observers)
+        self.credentials.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &observers)
+        transmitter.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &observers)
+        if settings.accessMode == .transmit { self.credentials.refresh(callsign: settings.callsign) }
     }
 
     func loadFeedPreset(id: UUID) throws {
@@ -114,16 +139,28 @@ import Foundation
         objectWillChange.send()
     }
 
+    func applyMapArea(range: APRSISSubscription.Range) throws {
+        if let mapAreaProblem { throw APRSISConfigurationError.invalid(mapAreaProblem) }
+        guard let activeConfiguration else { return }
+        let configuration = try settings.mapAreaConfiguration(range: range, matching: activeConfiguration)
+        let updatedSettings = try settings.applying(range: range)
+        try client.updateSubscription(configuration.subscription)
+        self.activeConfiguration = configuration
+        settings = updatedSettings
+        objectWillChange.send()
+    }
+
     func connect() throws {
         if let connectBlocker { throw APRSOperationError.invalid(connectBlocker) }
         let configuration = try settings.configuration
+        let passcode = configuration.accessMode == .transmit ? try credentials.requiredPasscode(callsign: configuration.callsign) : nil
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1"
-        _ = try configuration.loginLine(version: version)
         activeConfiguration = configuration
-        try client.start(configuration: configuration, version: version)
+        try client.start(configuration: configuration, version: version, passcode: passcode)
     }
 
     func stop(reason: String = "Direct iPhone APRS-IS disconnected. Saved history is retained.") {
+        transmitter.cancelAll(reason: reason)
         client.stop(reason: reason)
         inbox.cancelPending(reason: "The direct APRS-IS session ended.")
         tools.endSession(); tools.flushHistory()
@@ -131,6 +168,7 @@ import Foundation
     }
 
     func setForeground(_ value: Bool) {
+        transmitAccess.foreground = value
         foreground = value
         if !value {
             stop(reason: "Direct iPhone APRS-IS stopped when Skywave left the foreground. Connect again when ready.")
@@ -143,5 +181,11 @@ import Foundation
         watchlist.receive(internet)
         tools.receive(internet)
         inbox.receive(internet, localCallsign: activeConfiguration?.callsign ?? "", path: "", acknowledge: false, send: nil)
+        transmitter.receive(internet)
     }
+}
+
+@MainActor private final class PhoneAPRSISTransmitAccess {
+    var foreground: Bool
+    init(foreground: Bool) { self.foreground = foreground }
 }

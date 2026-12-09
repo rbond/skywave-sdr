@@ -215,7 +215,10 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
                 Section("Heard stations") {
                     ForEach(stations) { station in
                         Button { self.station = station.id; tool = .stations; showTools = true } label: {
-                            VStack(alignment: .leading) { Text(station.id).bold(); Text(station.packet.body).font(.caption).lineLimit(2).foregroundStyle(.secondary) }
+                            HStack(alignment: .top, spacing: 8) {
+                                APRSActivitySymbol(symbol: station.positionSymbol)
+                                VStack(alignment: .leading) { Text(station.id).bold(); Text(station.packet.body).font(.caption).lineLimit(2).foregroundStyle(.secondary) }
+                            }
                         }
                     }
                 }
@@ -224,7 +227,10 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
                     ForEach(APRSPacketGroup.grouped(tools.history.recent).prefix(60)) { group in
                         let packet = group.packet
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(packet.source).bold()
+                            HStack(spacing: 8) {
+                                APRSActivitySymbol(symbol: APRSActivitySymbolSource.symbol(for: packet), packet: true)
+                                Text(packet.source).bold()
+                            }
                             APRSReceiveGroupLabel(group: group)
                             Text(packet.body).font(.caption.monospaced()).foregroundStyle(.secondary)
                             APRSInspectReceptionButton {
@@ -298,7 +304,7 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
             else if !location.status.isEmpty { Text(location.status).font(.caption).foregroundStyle(.secondary) }
             Text("Use iPhone GPS gets one foreground fix for this beacon. For continuing updates, choose This device → Start Position Updates below. Review and confirm before sending.")
                 .font(.caption).foregroundStyle(.secondary)
-            Picker("Symbol", selection: $receiver.beaconDraft.symbol) { Text("Station").tag("-"); Text("Vehicle").tag(">"); Text("Person").tag("[") }
+            APRSBeaconSymbolPicker(symbol: $receiver.beaconDraft.symbol)
             TextField("Comment · up to 43 ASCII characters", text: $receiver.beaconDraft.comment)
             APRSBeaconNavigationView(navigation: receiver.navigation,
                 latitude: $receiver.beaconDraft.latitude, longitude: $receiver.beaconDraft.longitude,

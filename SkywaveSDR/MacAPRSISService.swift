@@ -12,12 +12,18 @@ typealias MacAPRSISSettings = APRSISSettings
     let inbox: APRSMessageInbox
     let feedPresets: APRSISFeedPresetStore
     let watchlist: APRSISWatchlist
+    let credentials: APRSISCredentialStore
+    let transmitter: APRSISTransmitController
     @Published var settings: MacAPRSISSettings {
         didSet {
             if let data = try? JSONEncoder().encode(settings), data.count <= 16_384 {
                 preferences.set(data, forKey: Self.settingsKey)
             }
             revision += 1
+            if settings.accessMode == .transmit,
+               settings.callsign != oldValue.callsign || settings.accessMode != oldValue.accessMode {
+                credentials.refresh(callsign: settings.callsign)
+            }
         }
     }
     private(set) var activeConfiguration: APRSISConfiguration?
@@ -27,6 +33,12 @@ typealias MacAPRSISSettings = APRSISSettings
     static let settingsKey = "aprsIS.receiveOnly.settings"
     nonisolated static let feedPresetsKey = "aprsIS.receiveOnly.feedPresets.v1"
     nonisolated static let watchlistKey = "aprsIS.watchlist.v1"
+
+    var connectBlocker: String? {
+        guard !client.running else { return "Disconnect the current APRS-IS feed before changing its settings." }
+        if let problem = settings.problem { return problem }
+        return settings.accessMode == .transmit ? credentials.connectionProblem(callsign: settings.callsign) : nil
+    }
 
     var liveFeedProblem: String? {
         guard client.connected, let activeConfiguration else { return "Wait until APRS-IS is connected before applying a feed." }
@@ -39,10 +51,20 @@ typealias MacAPRSISSettings = APRSISSettings
         return (try? settings.liveConfiguration(matching: activeConfiguration)) != activeConfiguration
     }
 
+    var mapAreaProblem: String? {
+        guard client.connected, let activeConfiguration else { return "Wait until APRS-IS is connected before receiving this map area." }
+        do { _ = try settings.liveConnection(matching: activeConfiguration); return nil }
+        catch { return error.localizedDescription }
+    }
+
     init(client: APRSISSession? = nil, preferences: UserDefaults = .standard, watchlist: APRSWatchlist? = nil,
-         observesLifecycle: Bool = true, internetWatchlist: APRSISWatchlist? = nil) {
+         observesLifecycle: Bool = true, internetWatchlist: APRSISWatchlist? = nil,
+         credentials: APRSISCredentialStore? = nil) {
         self.preferences = preferences
-        self.client = client ?? APRSISSession()
+        let session = client ?? APRSISSession()
+        self.client = session
+        transmitter = APRSISTransmitController(session: session, preferences: preferences, namespace: "aprsIS", allowed: { true })
+        self.credentials = credentials ?? APRSISCredentialStore(scope: .mac)
         feedPresets = APRSISFeedPresetStore(preferences: preferences, key: Self.feedPresetsKey)
         self.watchlist = internetWatchlist ?? APRSISWatchlist(preferences: preferences, preferenceKey: Self.watchlistKey)
         if let data = preferences.data(forKey: Self.settingsKey), data.count <= 16_384,
@@ -72,6 +94,9 @@ typealias MacAPRSISSettings = APRSISSettings
         tools.objectWillChange.sink { [weak self] in self?.changed() }.store(in: &observers)
         inbox.objectWillChange.sink { [weak self] in self?.changed() }.store(in: &observers)
         self.watchlist.objectWillChange.sink { [weak self] in self?.changed() }.store(in: &observers)
+        self.credentials.objectWillChange.sink { [weak self] in self?.changed() }.store(in: &observers)
+        transmitter.objectWillChange.sink { [weak self] in self?.changed() }.store(in: &observers)
+        if settings.accessMode == .transmit { self.credentials.refresh(callsign: settings.callsign) }
         if observesLifecycle {
             NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)
                 .sink { [weak self] _ in self?.stop(reason: "Mac sleep ended the APRS-IS session. Connect again when ready.") }.store(in: &observers)
@@ -98,16 +123,31 @@ typealias MacAPRSISSettings = APRSISSettings
         self.activeConfiguration = configuration
         changed()
     }
-    func connect() throws { try start(configuration: settings.configuration) }
+    func applyMapArea(range: APRSISSubscription.Range) throws {
+        if let mapAreaProblem { throw APRSISConfigurationError.invalid(mapAreaProblem) }
+        guard let activeConfiguration else { return }
+        let configuration = try settings.mapAreaConfiguration(range: range, matching: activeConfiguration)
+        let updatedSettings = try settings.applying(range: range)
+        try client.updateSubscription(configuration.subscription)
+        self.activeConfiguration = configuration
+        settings = updatedSettings
+        changed()
+    }
+    func connect() throws {
+        if let connectBlocker { throw APRSOperationError.invalid(connectBlocker) }
+        try start(configuration: settings.configuration)
+    }
     func start(configuration: APRSISConfiguration) throws {
         guard !client.running else { throw APRSOperationError.invalid("Disconnect the current APRS-IS feed before changing its settings.") }
         let validated = try configuration.validated()
+        let passcode = validated.accessMode == .transmit ? try credentials.requiredPasscode(callsign: validated.callsign) : nil
         activeConfiguration = validated
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1"
-        try client.start(configuration: validated, version: version)
+        try client.start(configuration: validated, version: version, passcode: passcode)
         changed()
     }
     func stop(reason: String = "APRS-IS disconnected. Saved history is retained.") {
+        transmitter.cancelAll(reason: reason)
         client.stop(reason: reason)
         tools.endSession(); tools.flushHistory()
         changed()
@@ -118,6 +158,7 @@ typealias MacAPRSISSettings = APRSISSettings
         watchlist.receive(internet)
         tools.receive(internet)
         inbox.receive(internet, localCallsign: activeConfiguration?.callsign ?? "", path: "", acknowledge: false, send: nil)
+        transmitter.receive(internet)
     }
 
     func snapshot() -> RemoteAPRSState {
@@ -138,13 +179,13 @@ typealias MacAPRSISSettings = APRSISSettings
             RemoteAPRSPacket(id: packet.id, time: packet.time, source: Self.bounded(packet.source, 40),
                 line: Self.bounded("\(packet.source)>\(packet.destination)\(packet.path.map { "," + $0 }.joined()):\(packet.body)", 512),
                 message: APRSMessage.parse(packet).map { Self.bounded("\($0.source) → \($0.addressee): \($0.text)", 256) },
-                reception: APRSReceptionHeader(packet: packet).portable, dataBody: APRSDataDecoder.portableBody(packet), receivedVia: packet.receivedVia)
+                reception: APRSReceptionHeader(packet: packet).portable, dataBody: APRSDataDecoder.portableBody(packet), receivedVia: packet.receivedVia, reportedSymbol: packet.symbol)
         }.filter(\.valid)
         let configuration = client.running ? activeConfiguration : (try? settings.configuration)
         let server = configuration.map { "\($0.host):\($0.port)" } ?? settings.server
         return RemoteAPRSState(revision: revision, receiver: "APRS-IS · Internet feed", status: Self.bounded(client.status, 512),
             connected: client.connected, callsign: Self.bounded(configuration?.callsign ?? settings.callsign, 40), path: "",
-            beaconBlocker: "APRS-IS is receive only. Manage the Internet connection on the Mac.", stations: stations, packets: packets,
+            beaconBlocker: "Through Mac APRS-IS viewing is receive only. Send Internet beacons and messages on the Mac or a direct iPhone APRS-IS connection.", stations: stations, packets: packets,
             origin: "aprsIS", packetsPerMinute: tools.packetsPerMinute(at: .now),
             internet: .init(server: Self.bounded(server, 256), filter: Self.bounded(client.running ? client.filterText : "", 512),
                 loginStatus: Self.bounded(client.loginStatus, 512), lastLineAt: client.lastLineAt, lastPacketAt: client.lastPacketAt))

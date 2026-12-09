@@ -85,13 +85,13 @@ import SwiftUI
                     }.disabled(!watchlist.writable || watchlist.settings.callsigns.count >= APRSISWatchlist.maximumStations
                         || (try? APRSISCallsign.normalized(callsign)) == nil)
                     if let addWatchedToFeed {
-                        Button("Add Watched Callsigns to Feed Draft", systemImage: "line.3.horizontal.decrease.circle") {
+                        Button("Add Watched Callsigns to Feed Settings", systemImage: "line.3.horizontal.decrease.circle") {
                             perform {
                                 try addWatchedToFeed()
-                                notice = "Added to the feed draft. Review Connection & feed, then choose Apply Feed while connected or Connect when ready."
+                                notice = "Added to feed settings. Choose Apply Feed while connected or Connect when ready."
                             }
                         }.disabled(!watchlist.writable || watchlist.settings.callsigns.isEmpty)
-                        Text("Watching does not change the feed automatically. The feed supports up to 32 exact callsigns, including any already in its draft.")
+                        Text("Watching does not change the feed automatically. The feed supports up to 32 exact callsigns, including any already in its settings.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }

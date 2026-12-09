@@ -401,7 +401,7 @@
 				CLANG_ENABLE_OBJC_WEAK = YES;
 				CODE_SIGN_ENTITLEMENTS = Config/MacWeather.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 65;
+				CURRENT_PROJECT_VERSION = 66;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = NO;
@@ -419,8 +419,8 @@
 				INFOPLIST_FILE = SkywaveDebugInfo.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Skywave SDR";
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Skywave uses Bluetooth to read identity and live state and apply reviewed tuning on Radtel radios running Ferrite, connect directly to Kenwood radios for APRS and GPS, and scan nearby advertising devices.";
-				INFOPLIST_KEY_NSLocationUsageDescription = "Skywave uses location for nearby radio information and, when you explicitly start position updates, APRS beacon positions and movement-aware beaconing.";
-				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Skywave uses location for nearby radio information and, when you explicitly start position updates, APRS beacon positions and movement-aware beaconing.";
+				INFOPLIST_KEY_NSLocationUsageDescription = "Skywave uses location for nearby radio information, explicitly reviewed APRS-IS Internet beacon positions, and radio APRS beacon positions or movement-aware beaconing after you start position updates.";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Skywave uses location for nearby radio information, explicitly reviewed APRS-IS Internet beacon positions, and radio APRS beacon positions or movement-aware beaconing after you start position updates.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Skywave captures the selected Kenwood USB receiver audio for listening and audio spectrum displays.";
 				MARKETING_VERSION = 0.6.0;
 				OTHER_LDFLAGS = "-lsqlite3";
@@ -441,7 +441,7 @@
 				CODE_SIGN_ENTITLEMENTS = Config/MacRelease.entitlements;
 				CODE_SIGN_IDENTITY = "Developer ID Application";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 65;
+				CURRENT_PROJECT_VERSION = 66;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 44R8K53EEV;
@@ -462,8 +462,8 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "Skywave SDR";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Skywave uses Bluetooth to read identity and live state and apply reviewed tuning on Radtel radios running Ferrite, connect directly to Kenwood radios for APRS and GPS, and scan nearby advertising devices.";
-				INFOPLIST_KEY_NSLocationUsageDescription = "Skywave uses location for nearby radio information and, when you explicitly start position updates, APRS beacon positions and movement-aware beaconing.";
-				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Skywave uses location for nearby radio information and, when you explicitly start position updates, APRS beacon positions and movement-aware beaconing.";
+				INFOPLIST_KEY_NSLocationUsageDescription = "Skywave uses location for nearby radio information, explicitly reviewed APRS-IS Internet beacon positions, and radio APRS beacon positions or movement-aware beaconing after you start position updates.";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Skywave uses location for nearby radio information, explicitly reviewed APRS-IS Internet beacon positions, and radio APRS beacon positions or movement-aware beaconing after you start position updates.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Skywave captures the selected Kenwood USB receiver audio for listening and audio spectrum displays.";
 				MARKETING_VERSION = 0.6.0;
 				OTHER_LDFLAGS = "-lsqlite3";
@@ -480,7 +480,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = Config/RemoteWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 50;
+				CURRENT_PROJECT_VERSION = 53;
 				DEVELOPMENT_TEAM = 44R8K53EEV;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = SkywaveRemoteInfo.plist;
@@ -509,7 +509,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = Config/RemoteWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 50;
+				CURRENT_PROJECT_VERSION = 53;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 44R8K53EEV;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -539,7 +539,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = Config/RemoteWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 50;
+				CURRENT_PROJECT_VERSION = 53;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 44R8K53EEV;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -570,7 +570,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = Config/RemoteWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 50;
+				CURRENT_PROJECT_VERSION = 53;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 44R8K53EEV;
 				GENERATE_INFOPLIST_FILE = YES;

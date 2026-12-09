@@ -64,6 +64,7 @@ struct RemoteAPRSView: View {
                 }
             }
         }
+        .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             if UserDefaults.standard.object(forKey: "remoteAPRSSource") == nil { source = useDirect ? .bbLink : .mac }
             client.setAPRSVisible(source == .mac)
@@ -396,7 +397,10 @@ struct RemoteAPRSContent: View {
                     List { RemoteAPRSStationDetail(station: station) }.navigationTitle(station.id)
                 } label: {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(station.id).font(.headline)
+                        HStack(spacing: 8) {
+                            APRSActivitySymbol(symbol: station.positionSymbol)
+                            Text(station.id).font(.headline)
+                        }
                         Text(station.heardAt, style: .relative).font(.caption).foregroundStyle(.secondary)
                         if !station.weather.isEmpty { Text(station.weather).font(.caption) }
                     }
@@ -428,7 +432,10 @@ struct RemoteAPRSContent: View {
             let packets = state.packets.filter { !messagesOnly || $0.message != nil }
             ForEach(packets) { packet in
                 VStack(alignment: .leading, spacing: 5) {
-                    HStack { Text(packet.source).font(.headline); Spacer(); Text(packet.time, style: .time).font(.caption) }
+                    HStack(spacing: 8) {
+                        APRSActivitySymbol(symbol: APRSActivitySymbolSource.symbol(for: packet), packet: true)
+                        Text(packet.source).font(.headline); Spacer(); Text(packet.time, style: .time).font(.caption)
+                    }
                     APRSReceiveSourceLabel(source: packet.receivedVia)
                     Text(messagesOnly ? packet.message ?? packet.line : packet.line)
                         .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
@@ -469,9 +476,7 @@ struct RemoteAPRSContent: View {
             if !location.status.isEmpty { Text(location.status).font(.caption).foregroundStyle(.secondary) }
             Text("North/east are positive; south/west are negative. Use a position appropriate for the transmitting station.")
                 .font(.caption).foregroundStyle(.secondary)
-            Picker("Symbol", selection: $symbol) {
-                Text("Person").tag("["); Text("Vehicle").tag(">"); Text("House").tag("-")
-            }
+            APRSBeaconSymbolPicker(symbol: $symbol)
             TextField("Comment (43 ASCII characters)", text: $comment).autocorrectionDisabled()
         }.disabled(model.busy)
         Section {

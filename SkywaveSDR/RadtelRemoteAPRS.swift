@@ -77,7 +77,7 @@ import Foundation
             RemoteAPRSPacket(id: packet.id, time: packet.time, source: bound(packet.source, 40),
                 line: bound("\(packet.source)>\(packet.destination)\(packet.path.map { "," + $0 }.joined()):\(packet.body)", 512),
                 message: APRSMessage.parse(packet).map { bound("\($0.source) → \($0.addressee): \($0.text)", 256) },
-                reception: APRSReceptionHeader(packet: packet).portable, dataBody: APRSDataDecoder.portableBody(packet), receivedVia: packet.receivedVia)
+                reception: APRSReceptionHeader(packet: packet).portable, dataBody: APRSDataDecoder.portableBody(packet), receivedVia: packet.receivedVia, reportedSymbol: packet.symbol)
         }
         let setup = receiver?.packetSetupSummary ?? APRSSetupSummary(callsign: "", path: "", transport: "Radtel",
             connected: false, transmitAccess: "Unavailable")

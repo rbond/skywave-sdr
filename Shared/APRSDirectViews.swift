@@ -17,8 +17,10 @@ struct APRSExportDocument: FileDocument {
     @Published private(set) var status = "Distance and bearing use a location you request here."
     private var manager: CLLocationManager?
     private var timeout: Task<Void, Never>?
-    func request() {
-        cancel(); locating = true
+    func request(clearPreviousFix: Bool = false) {
+        cancel()
+        if clearPreviousFix { fix = nil }
+        locating = true
         if manager == nil { manager = CLLocationManager(); manager?.delegate = self; manager?.desiredAccuracy = kCLLocationAccuracyHundredMeters }
         guard let manager else { return }
         status = "Getting your location…"
@@ -145,7 +147,10 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
                 ForEach(APRSPacketGroup.grouped(link.history.recent).prefix(80)) { group in
                     let packet = group.packet
                     VStack(alignment: .leading, spacing: 4) {
-                        HStack { Text(packet.source).bold(); Spacer(); Text(packet.time, style: .time).font(.caption) }
+                        HStack(spacing: 8) {
+                            APRSActivitySymbol(symbol: APRSActivitySymbolSource.symbol(for: packet), packet: true)
+                            Text(packet.source).bold(); Spacer(); Text(packet.time, style: .time).font(.caption)
+                        }
                         APRSReceiveSourceLabel(source: packet.receivedVia)
                         if group.copies > 1 { Text("\(group.copies) matching copies · \(group.sourceLabels.joined(separator: ", "))").font(.caption).foregroundStyle(.secondary) }
                         Text(packet.body).font(.caption.monospaced()).textSelection(.enabled)
@@ -194,7 +199,10 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
                     HStack(alignment: .top) {
                         Button { selected = station } label: {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(station.id).font(.headline)
+                                HStack(spacing: 8) {
+                                    APRSActivitySymbol(symbol: station.positionSymbol)
+                                    Text(station.id).font(.headline)
+                                }
                                 Text(station.packet.time, style: .relative).font(.caption).foregroundStyle(.secondary)
                                 if let origin = location.position, let position = station.position {
                                     Text(String(format: "%.1f mi · %.0f° bearing", origin.distance(to: position) / 1_609.344, origin.bearing(to: position))).font(.caption)

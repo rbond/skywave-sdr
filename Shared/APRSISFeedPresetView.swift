@@ -45,7 +45,7 @@ import SwiftUI
                         Button("Load Preset") {
                             perform {
                                 try load(selected.id)
-                                notice = isConnected ? "Loaded \(selected.name) into the feed draft. Apply Feed when ready." : "Loaded \(selected.name). Connect when ready."
+                                notice = isConnected ? "Loaded \(selected.name). Changes not applied. Choose Apply Feed." : "Loaded \(selected.name). Connect when ready."
                             }
                         }.disabled(loadDisabled)
                         if loadDisabled {

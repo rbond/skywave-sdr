@@ -1,0 +1,7 @@
+# Activity symbols and feed controls
+
+Build the Mac Debug app, then run `zsh Tests/APRSActivitySymbolCheck/run.sh`. The harness links the actual app module and bundles its symbol artwork in an isolated native check app. It uses no Internet, radio or notification service.
+
+December 8 validation passed **24 assertions**. An older car position packet keeps its car symbol after a newer person report; station rows keep the newer position symbol after status/messages; messages/status do not inherit a symbol from history. Optional `reportedSymbol` metadata round-trips through the paired-phone models, older data without it remains decodable, invalid metadata is rejected, and truncated display lines are never decoded as position reports. The production Mac Internet snapshot supplies each packet's own symbol. Existing fixed-station/vehicle/person beacon preview choices match the unchanged outgoing packet bytes; no radio transmission occurs.
+
+Native 320-point renders cover the distinct bundled car/person icons, Activity packet/station rows, beacon previews, current-versus-edited feed settings, invalid pending changes, connected map confirmation and disconnected selection with an adjacent Connect action. Opening the views invokes no callbacks. Renders: `.build/aprs-activity-symbol-check/*.png`; log: `.build/aprs-feed-actions-symbols.log`. These are native Mac/shared-control checks; iPhone touch, VoiceOver/Dynamic Type, notification behavior and physical radio use remain device checks.

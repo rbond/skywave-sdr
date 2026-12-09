@@ -5,6 +5,44 @@ enum APRSISConfigurationError: LocalizedError {
     var errorDescription: String? { if case .invalid(let text) = self { text } else { nil } }
 }
 
+/// Selecting transmit access is separate from a server verifying the login.
+/// Existing saved configurations decode as receive only.
+enum APRSISAccessMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case receiveOnly, transmit
+    var id: Self { self }
+    var label: String { self == .receiveOnly ? "Receive Only" : "Enable Transmit" }
+}
+
+enum APRSISAuthenticationStatus: String, Codable, Sendable {
+    case receiveOnly, verifying, transmitReady, passcodeRejected
+    var label: String {
+        switch self {
+        case .receiveOnly: "Receive Only"
+        case .verifying: "Checking Passcode"
+        case .transmitReady: "Transmit Ready"
+        case .passcodeRejected: "Passcode Rejected"
+        }
+    }
+}
+
+/// An entered/issued credential, never part of Codable connection settings or
+/// feed presets. Clear text is exposed only for Keychain storage and login.
+struct APRSISPasscode: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+    private let value: Int
+    init(_ text: String) throws {
+        let digits = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (1...5).contains(digits.utf8.count),
+              digits.utf8.allSatisfy({ (48...57).contains($0) }),
+              let number = Int(digits), (0...32_767).contains(number) else {
+            throw APRSISConfigurationError.invalid("Enter an APRS-IS passcode from 0 to 32767. Receive Only uses -1 automatically.")
+        }
+        value = number
+    }
+    var stringValue: String { String(value) }
+    var description: String { "APRSISPasscode(<redacted>)" }
+    var debugDescription: String { description }
+}
+
 /// APRS-IS permits a two-character alphanumeric SSID, unlike direct AX.25 RF.
 /// This validator never authorizes transmission or rewrites a received header.
 enum APRSISCallsign {
@@ -85,6 +123,7 @@ struct APRSISConfiguration: Codable, Equatable, Sendable {
     var host: String = Self.defaultHost
     var port: UInt16 = Self.defaultPort
     var subscription: APRSISSubscription
+    var accessMode: APRSISAccessMode = .receiveOnly
 
     var problem: String? {
         do { _ = try validated(); return nil } catch { return error.localizedDescription }
@@ -103,19 +142,39 @@ struct APRSISConfiguration: Codable, Equatable, Sendable {
               hostname.utf8.contains(where: { (48...57).contains($0) || (97...122).contains($0) }), port != 0 else {
             throw APRSISConfigurationError.invalid("Use a TCP server hostname or IP address and a port from 1 to 65535; omit URLs and paths.")
         }
-        return Self(callsign: call, host: hostname, port: port, subscription: try subscription.validated())
+        return Self(callsign: call, host: hostname, port: port, subscription: try subscription.validated(), accessMode: accessMode)
     }
 
-    /// -1 is fixed by the implementation. No passcode or packet-writing API exists.
+    /// A receive-only login always uses -1, even if an unrelated credential is
+    /// supplied. Transmit access requires an explicitly entered credential.
     /// APRS-IS Connecting.aspx: every line includes CRLF in its 512-byte limit.
-    func loginLine(version: String) throws -> String {
+    func loginLine(version: String, passcode: APRSISPasscode? = nil) throws -> String {
         let config = try validated()
         guard !version.isEmpty, version.utf8.count <= 32,
               version.utf8.allSatisfy({ (33...126).contains($0) }) else {
             throw APRSISConfigurationError.invalid("The APRS-IS software version must be one printable ASCII word of at most 32 characters.")
         }
-        let line = "user \(config.callsign) pass -1 vers SkywaveSDR \(version) filter \(config.subscription.filterText)\r\n"
+        let loginPasscode: String
+        if config.accessMode == .transmit {
+            guard let passcode else {
+                throw APRSISConfigurationError.invalid("Enter and save your APRS-IS passcode before connecting with transmit enabled.")
+            }
+            loginPasscode = passcode.stringValue
+        } else { loginPasscode = "-1" }
+        let line = "user \(config.callsign) pass \(loginPasscode) vers SkywaveSDR \(version) filter \(config.subscription.filterText)\r\n"
         guard line.utf8.count <= 512 else { throw APRSISConfigurationError.invalid("The APRS-IS login and subscription are too long.") }
         return line
+    }
+}
+
+extension APRSISConfiguration {
+    private enum CodingKeys: String, CodingKey { case callsign, host, port, subscription, accessMode }
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        callsign = try values.decode(String.self, forKey: .callsign)
+        host = try values.decode(String.self, forKey: .host)
+        port = try values.decode(UInt16.self, forKey: .port)
+        subscription = try values.decode(APRSISSubscription.self, forKey: .subscription)
+        accessMode = try values.decodeIfPresent(APRSISAccessMode.self, forKey: .accessMode) ?? .receiveOnly
     }
 }

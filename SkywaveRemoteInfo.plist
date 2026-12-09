@@ -10,7 +10,7 @@
     <key>UIBackgroundModes</key>
     <array><string>audio</string><string>bluetooth-central</string></array>
     <key>NSLocationWhenInUseUsageDescription</key>
-    <string>Use your iPhone’s position for satellite predictions, nearby APRS-IS traffic, and APRS beacons through Radtel Bluetooth, Kenwood B.B. Link or your Mac. APRS-IS uses a requested fix to choose the listening area. Movement-aware beaconing uses location only after you start updates and review/arm a session, and transmits only in the foreground.</string>
+    <string>Use your iPhone’s position for satellite predictions, nearby APRS-IS traffic, and APRS beacons through Radtel Bluetooth, Kenwood B.B. Link, your Mac or APRS-IS. An APRS-IS location request can choose the listening area or supply a position you explicitly review and publish to the Internet. Movement-aware radio beaconing uses location only after you start updates and review/arm a session. APRS transmissions require Skywave in the foreground.</string>
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>Connect directly to a Radtel running Ferrite for radio state, reviewed tuning and APRS packets, messages and reviewed beacons, or to your B.B. Link adapter for Kenwood APRS. Transmission requires your explicit opt-in.</string>
     <key>ITSAppUsesNonExemptEncryption</key>

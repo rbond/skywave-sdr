@@ -256,7 +256,10 @@ struct BBLinkAPRSView: View {
         Section("Recent stations · \(stations.count)") {
             ForEach(stations, id: \.packet.station) { station in
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(station.packet.station).font(.headline)
+                    HStack(spacing: 8) {
+                        APRSActivitySymbol(symbol: station.positionSymbol)
+                        Text(station.packet.station).font(.headline)
+                    }
                     Text(station.packet.time, style: .relative).font(.caption).foregroundStyle(.secondary)
                     if let position = station.position {
                         Text(String(format: "%.5f, %.5f", position.latitude, position.longitude))
@@ -282,7 +285,10 @@ struct BBLinkAPRSView: View {
             ForEach(APRSPacketGroup.grouped(packets)) { group in
                 let packet = group.packet
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack { Text(packet.source).font(.headline); Spacer(); Text(packet.time, style: .time).font(.caption) }
+                    HStack(spacing: 8) {
+                        APRSActivitySymbol(symbol: APRSActivitySymbolSource.symbol(for: packet), packet: true)
+                        Text(packet.source).font(.headline); Spacer(); Text(packet.time, style: .time).font(.caption)
+                    }
                     APRSReceiveGroupLabel(group: group)
                     Text("\(packet.source)>\(packet.destination)\(packet.path.map { "," + $0 }.joined()):\(packet.body)")
                         .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
@@ -302,9 +308,7 @@ struct BBLinkAPRSView: View {
             TextField("Longitude in decimal degrees", text: $longitude).keyboardType(.numbersAndPunctuation)
             APRSBeaconNavigationView(navigation: model.navigation, latitude: $latitude, longitude: $longitude,
                 review: { model.reviewMovementSession(symbol: symbol, comment: comment) })
-            Picker("Symbol", selection: $symbol) {
-                Text("Person").tag("["); Text("Vehicle").tag(">"); Text("House").tag("-")
-            }
+            APRSBeaconSymbolPicker(symbol: $symbol)
             TextField("Comment (43 ASCII characters)", text: $comment).autocorrectionDisabled()
             TimelineView(.periodic(from: .now, by: 1)) { _ in
                 Button(model.sending ? "Submitting to Bluetooth…" : "Review Beacon") {

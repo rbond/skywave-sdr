@@ -9,38 +9,79 @@ struct APRSMapNavigationControls: View {
     @Binding var selection: String?
     let targets: [APRSMapTarget]
     var visibleRegion: MKCoordinateRegion? = nil
+    var layout: LayoutStyle = .automatic
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    enum LayoutStyle { case automatic, compact }
+    private var compact: Bool {
+        #if os(iOS)
+        true
+        #else
+        layout == .compact
+        #endif
+    }
 
     private var selectedTarget: APRSMapTarget? { targets.first { $0.id == selection && $0.position.valid } }
     private var trackedTargets: [APRSMapTarget] { navigation.trackedTargets(in: targets) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) { fitButton; followButton; trackingMenu; APRSSymbolReferenceButton(); offlineMapsButton }
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 10) { fitButton; followButton }
-                    HStack(spacing: 10) { trackingMenu; APRSSymbolReferenceButton() }
+            if compact {
+                // List measures only these visible rows, with explicit labels
+                // and content height instead of competing layout candidates.
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8),
+                    count: textSize.isAccessibilitySize ? 1 : 2), alignment: .leading, spacing: 8) {
+                    fitButton
+                    followButton
+                    trackingMenu
+                    APRSSymbolReferenceButton()
                     offlineMapsButton
                 }
-                VStack(alignment: .leading, spacing: 8) {
-                    fitButton; followButton; trackingMenu; APRSSymbolReferenceButton(); offlineMapsButton
+                .labelStyle(.titleAndIcon)
+                .buttonStyle(APRSMapActionButtonStyle())
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) { fitButton; followButton; trackingMenu; APRSSymbolReferenceButton(); offlineMapsButton }
+                        // Test the full labels before choosing a row. iOS buttons
+                        // otherwise fit by wrapping their text a few letters at a time.
+                        .fixedSize(horizontal: true, vertical: false)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 10) { fitButton; followButton }
+                        HStack(spacing: 10) { trackingMenu; APRSSymbolReferenceButton() }
+                        offlineMapsButton
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                    VStack(alignment: .leading, spacing: 8) {
+                        fitButton; followButton; trackingMenu; APRSSymbolReferenceButton(); offlineMapsButton
+                    }
                 }
             }
             if let id = navigation.followingID {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        followingLabel(id)
-                        Button("Stop Following") { navigation.followingID = nil }
-                    }
+                if compact {
                     VStack(alignment: .leading, spacing: 6) {
                         followingLabel(id)
                         Button("Stop Following") { navigation.followingID = nil }
+                            .buttonStyle(.borderless)
+                            .frame(minHeight: 44, alignment: .leading)
                     }
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            followingLabel(id)
+                            Button("Stop Following") { navigation.followingID = nil }
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                        VStack(alignment: .leading, spacing: 6) {
+                            followingLabel(id)
+                            Button("Stop Following") { navigation.followingID = nil }
+                        }
+                    }
+                    .accessibilityElement(children: .contain)
                 }
-                .accessibilityElement(children: .contain)
             }
         }
         .font(.caption)
+        .fixedSize(horizontal: false, vertical: true)
         .onAppear { updateFollowing() }
         .onChange(of: targets) { _, _ in updateFollowing() }
         .onChange(of: navigation.followingID) { _, _ in updateFollowing() }
@@ -121,5 +162,21 @@ struct APRSMapNavigationControls: View {
 
     private func coordinate(_ position: APRSPosition) -> CLLocationCoordinate2D {
         .init(latitude: position.latitude, longitude: position.longitude)
+    }
+}
+
+private struct APRSMapActionButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .lineLimit(2)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .padding(.horizontal, 8)
+            .background(.quaternary.opacity(configuration.isPressed ? 0.6 : 0.3),
+                        in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
+            .opacity(enabled ? 1 : 0.5)
     }
 }

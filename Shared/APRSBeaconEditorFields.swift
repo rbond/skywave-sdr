@@ -14,11 +14,7 @@ struct APRSBeaconPositionFields: View {
             Text("Longitude (decimal degrees)").font(.caption)
             TextField("Longitude (east +, west −)", text: $longitude)
             Text("North/east: positive · South/west: negative").font(.caption).foregroundStyle(.secondary)
-            Picker("Symbol", selection: $symbol) {
-                Text("Fixed station").tag("-")
-                Text("Vehicle").tag(">")
-                Text("Person").tag("[")
-            }
+            APRSBeaconSymbolPicker(symbol: $symbol)
             TextField("Comment (optional)", text: $comment, axis: .vertical).lineLimit(2...3)
             Text("\(comment.utf8.count)/43 ASCII characters").font(.caption).foregroundStyle(.secondary)
         }.textFieldStyle(.roundedBorder)

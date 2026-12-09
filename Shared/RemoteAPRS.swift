@@ -130,6 +130,9 @@ struct RemoteAPRSPacket: Codable, Identifiable, Sendable {
     /// Complete relevant body only, never reconstructed from a truncated line.
     var dataBody: String? = nil
     var receivedVia: APRSReceiveSource? = nil
+    /// This packet's own position symbol, independent of later station reports.
+    /// Optional for existing archives and older paired Macs/phones.
+    var reportedSymbol: String? = nil
     var dataPacket: APRSPacket? {
         guard valid, let body = dataBody, let header = reception,
               let packet = APRSPacket(source: header.outer.source, destination: header.outer.destination,
@@ -140,6 +143,7 @@ struct RemoteAPRSPacket: Codable, Identifiable, Sendable {
         time.timeIntervalSince1970.isFinite && source.utf8.count <= 40 && line.utf8.count <= 512
             && (message?.utf8.count ?? 0) <= 256
             && (dataBody?.utf8.count ?? 0) <= 512
+            && (reportedSymbol.map(APRSPacket.validSymbol) ?? true)
             && (reception.map { $0.valid && $0.outer.source == source } ?? true)
     }
 }
@@ -257,7 +261,7 @@ extension RemoteAPRSState {
         let hasMessageOrigins = (radtel?.messages ?? kenwoodMessages?.messages ?? []).contains {
             $0.receivedVia != nil || $0.deliveryReceivedVia != nil || $0.deliveryReceivedAt != nil
         }
-        guard hasMessageOrigins || stations.contains(where: { $0.reception != nil || $0.receivedVia != nil || $0.lastRFHeardAt != nil || $0.lastInternetHeardAt != nil || $0.positionReceivedVia != nil || $0.positionObservations != nil || $0.positionSymbol != nil || $0.trail?.contains(where: { $0.receivedVia != nil || $0.symbol != nil }) == true }) || packets.contains(where: { $0.reception != nil || $0.dataBody != nil || $0.receivedVia != nil }),
+        guard hasMessageOrigins || stations.contains(where: { $0.reception != nil || $0.receivedVia != nil || $0.lastRFHeardAt != nil || $0.lastInternetHeardAt != nil || $0.positionReceivedVia != nil || $0.positionObservations != nil || $0.positionSymbol != nil || $0.trail?.contains(where: { $0.receivedVia != nil || $0.symbol != nil }) == true }) || packets.contains(where: { $0.reception != nil || $0.dataBody != nil || $0.receivedVia != nil || $0.reportedSymbol != nil }),
               (try? SkywaveRemote.frame(.aprs(self))) == nil else { return self }
         let leanStations = stations.map { item in
             var copy = item
@@ -266,7 +270,7 @@ extension RemoteAPRSState {
             copy.trail = item.trail?.map { point in var lean = point; lean.receivedVia = nil; lean.symbol = nil; return lean }
             return copy
         }
-        let leanPackets = packets.map { item in var copy = item; copy.reception = nil; copy.dataBody = nil; copy.receivedVia = nil; return copy }
+        let leanPackets = packets.map { item in var copy = item; copy.reception = nil; copy.dataBody = nil; copy.receivedVia = nil; copy.reportedSymbol = nil; return copy }
         func leanMessages(_ messages: [APRSMessageRecord]) -> [APRSMessageRecord] {
             messages.map { item in
                 var copy = item

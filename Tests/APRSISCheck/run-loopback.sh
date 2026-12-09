@@ -5,6 +5,6 @@ export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 mkdir -p .build/aprs-is-check .build/module-cache
 xcrun swiftc -swift-version 6 -parse-as-library -module-cache-path .build/module-cache \
  Shared/APRSPacket.swift Shared/APRSReception.swift Shared/APRSISConfiguration.swift \
- Shared/APRSISLineFramer.swift Shared/APRSISTransport.swift Shared/APRSISSession.swift \
+ Shared/APRSISLineFramer.swift Shared/APRSISOutboundPacket.swift Shared/APRSISTransport.swift Shared/APRSISSession.swift \
  Tests/APRSISCheck/loopback.swift -o .build/aprs-is-check/loopback
 .build/aprs-is-check/loopback
