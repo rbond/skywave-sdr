@@ -124,8 +124,10 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
     @ObservedObject var link: Source
     @State private var export = false
     @State private var csv = false
+    @State private var exportDocument = APRSExportDocument(text: "")
     @State private var clear = false
     @State private var exportError: String?
+    @State private var exportNotice: String?
     @State private var reception: APRSReceptionRecord?
     var body: some View {
         Form {
@@ -136,12 +138,13 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
                     .font(.caption).foregroundStyle(.secondary)
                 if let scope = link.historyScopeDescription { Text(scope).font(.caption).foregroundStyle(.secondary) }
                 if let date = link.lastPacketAt { LabeledContent("Last heard", value: date.formatted()) }
-                Button("Export Recent Packets…") { csv = false; export = true }.disabled(link.history.recent.isEmpty)
-                Button("Export Stations as CSV…") { csv = true; export = true }.disabled(link.history.stations.isEmpty)
+                Button("Export Recent Packets…") { beginExport(csv: false) }.disabled(link.history.recent.isEmpty)
+                Button("Export Stations as CSV…") { beginExport(csv: true) }.disabled(link.history.stations.isEmpty)
                 Button("Clear Saved Station History", role: .destructive) { clear = true }
                     .disabled(link.history.recent.isEmpty && link.history.stations.isEmpty)
                 if let error = link.storageError { Text(error).foregroundStyle(.orange) }
                 if let exportError { Text(exportError).foregroundStyle(.orange) }
+                if let exportNotice { Text(exportNotice).font(.caption).foregroundStyle(.secondary) }
             }
             Section("Latest packets") {
                 ForEach(APRSPacketGroup.grouped(link.history.recent).prefix(80)) { group in
@@ -161,9 +164,18 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
                 }
             }
         }
-        .fileExporter(isPresented: $export, document: APRSExportDocument(text: csv ? link.history.stationCSV : link.history.tnc2Export),
+        // Standalone sheets must scroll on macOS too; automatic Form uses a column layout.
+        .formStyle(.grouped)
+        .fileExporter(isPresented: $export, document: exportDocument,
                       contentType: csv ? .commaSeparatedText : .plainText, defaultFilename: csv ? "Skywave-APRS-stations" : "Skywave-APRS-packets") { result in
-            if case .failure(let error) = result { exportError = error.localizedDescription }
+            switch result {
+            case .success(let url): exportNotice = "Exported \(url.lastPathComponent)."
+            case .failure(let error):
+                let failure = error as NSError
+                if failure.domain != NSCocoaErrorDomain || failure.code != NSUserCancelledError {
+                    exportError = error.localizedDescription
+                }
+            }
         }
         .confirmationDialog("Clear saved stations, trails and packets?", isPresented: $clear, titleVisibility: .visible) {
             Button("Clear History", role: .destructive) { link.clearSavedHistory() }
@@ -172,6 +184,15 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
             Text("Reception continues. Favorites and message conversations are kept.")
         }
         .sheet(item: $reception) { APRSReceptionInspectorView(record: $0) }
+    }
+
+    private func beginExport(csv: Bool) {
+        self.csv = csv
+        // Freeze the selected archive while the native save picker is open and reception continues.
+        exportDocument = APRSExportDocument(text: csv ? link.history.stationCSV : link.history.tnc2Export)
+        exportError = nil
+        exportNotice = nil
+        export = true
     }
 }
 
@@ -449,8 +470,8 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { timeline in
             Form {
-                Section("Packet setup summary") { APRSSetupSummaryView { link.packetSetupSummary } }
                 Section("Connection health") { APRSConnectionHealthView { link.connectionHealth } }
+                Section("Packet setup summary") { APRSSetupSummaryView { link.packetSetupSummary } }
                 Section("Connection") {
                     LabeledContent("Transport", value: link.usesAdapterStatus ? "iPhone → B.B. Link → Kenwood" : "Mac → Kenwood Bluetooth")
                     LabeledContent("Bluetooth", value: link.adapterConnected ? "Connected" : link.reconnecting ? "Recovering" : "Disconnected")

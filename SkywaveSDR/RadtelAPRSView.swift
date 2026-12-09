@@ -72,10 +72,17 @@ import SwiftUI
         APRSMapOverlay.mappedStations(radio: tools.history, internet: showAPRSIS ? internetOverlay.history : nil,
             filter: mapFilter, at: mapDate)
     }
+    private var submitted: APRSSubmittedBeacon? {
+        showAPRSIS ? internetOverlay.mappedSubmittedBeacon(radio: tools.history, filter: mapFilter, at: .now) : nil
+    }
+    private var offlineMapItems: [APRSOfflineMapItem] {
+        mapped.prefix(350).map { APRSOfflineMapItem(station: $0, isOld: mapFilter.isOld($0, at: mapDate)) }
+            + (submitted.map { [APRSOfflineMapItem(submitted: $0, isOld: mapFilter.isOld(positionAt: $0.submittedAt, at: .now))] } ?? [])
+    }
     private var mapTargets: [APRSMapTarget] {
         mapped.prefix(350).compactMap { station in
             station.position.map { APRSMapTarget(id: station.id, position: $0) }
-        }
+        } + (submitted.map { [APRSMapTarget(id: $0.id, position: $0.position)] } ?? [])
     }
     private var mapInspectionPackets: [APRSPacket] {
         (tools.history.recent + (showAPRSIS ? internetOverlay.history.recent : [])).sorted { $0.time > $1.time }
@@ -133,12 +140,26 @@ import SwiftUI
                 APRSMapFilterControls(filter: $mapFilter)
                 APRSMapNavigationControls(navigation: $mapNavigation, camera: $camera,
                     selection: $mapSelection, targets: mapTargets, visibleRegion: mapVisibleRegion)
+            if let submitted {
+                APRSSubmittedBeaconSummary(beacon: submitted, showOnMap: {
+                    mapSelection = submitted.id
+                    camera = .region(.init(center: coordinate(submitted.position), latitudinalMeters: 30_000, longitudinalMeters: 30_000))
+                })
+            }
                 HSplitView {
                     APRSOfflineMapContainer(camera: $camera, selection: $mapSelection,
-                        items: mapped.prefix(350).map { APRSOfflineMapItem(station: $0, isOld: mapFilter.isOld($0, at: mapDate)) },
+                        items: offlineMapItems,
                         onUserGesture: { mapNavigation.followingID = nil },
                         onVisibleRegionChange: { mapVisibleRegion = $0 }) {
-                        Map(position: $camera, selection: $mapSelection) {
+                        Map(position: $camera) {
+                            if let submitted {
+                                Annotation(submitted.label, coordinate: coordinate(submitted.position)) {
+                                    APRSMapSelectionButton(selection: $mapSelection, id: submitted.id, title: submitted.label) {
+                                        APRSSubmittedBeaconMapIcon(beacon: submitted, isSelected: mapSelection == submitted.id)
+                                            .opacity(mapFilter.isOld(positionAt: submitted.submittedAt, at: .now) ? 0.35 : 1)
+                                    }
+                                }.annotationTitles(.hidden)
+                            }
                             ForEach(mapped.prefix(350)) { station in
                                 if station.trail.count > 1 {
                                     MapPolyline(coordinates: station.trail.map { coordinate($0.position) })
@@ -146,10 +167,11 @@ import SwiftUI
                                 }
                                 if let position = station.position {
                                     Annotation(station.packet.station, coordinate: coordinate(position)) {
-                                        MacAPRSOverlayMapIcon(station: station, isSelected: mapSelection == station.id)
-                                            .opacity(mapFilter.isOld(station, at: mapDate) ? 0.35 : 1)
-                                    }
-                                    .tag(station.id)
+                                        APRSMapSelectionButton(selection: $mapSelection, id: station.id) {
+                                            MacAPRSOverlayMapIcon(station: station, isSelected: mapSelection == station.id)
+                                                .opacity(mapFilter.isOld(station, at: mapDate) ? 0.35 : 1)
+                                        }
+                                    }.annotationTitles(.hidden)
                                 }
                             }
                         }
@@ -187,7 +209,7 @@ import SwiftUI
                             List(APRSPacketGroup.grouped(tools.history.recent)) { group in
                                 let packet = group.packet
                                 VStack(alignment: .leading, spacing: 6) {
-                                    Button { mapSelection = packet.station } label: {
+                                    Button { mapSelection = APRSMapSelection.toggled(current: mapSelection, selecting: packet.station) } label: {
                                         VStack(alignment: .leading, spacing: 3) {
                                             HStack(spacing: 8) {
                                                 APRSActivitySymbol(symbol: APRSActivitySymbolSource.symbol(for: packet), packet: true)
@@ -208,7 +230,7 @@ import SwiftUI
                     }.frame(minWidth: 280, idealWidth: 320)
                 }.frame(height: 390)
                 HStack {
-                    Text("\(min(mapped.count, 350)) of \(mapped.count) positions shown · \(tools.isReceiving ? "Radio receiving + saved history" : "Saved radio history")\(showAPRSIS ? " · APRS-IS overlay" : "")")
+                    Text("\(min(mapped.count, 350)) of \(mapped.count) received positions shown\(submitted == nil ? "" : " + submitted beacon") · \(tools.isReceiving ? "Radio receiving + saved history" : "Saved radio history")\(showAPRSIS ? " · APRS-IS overlay" : "")")
                     Spacer()
                 }.font(.caption).foregroundStyle(.secondary)
             }
@@ -238,7 +260,7 @@ import SwiftUI
             guard let station, mapped.contains(where: { $0.id == station }) else { return }
             panel = .packets
         }
-        .onChange(of: !mapped.contains(where: { $0.id == mapSelection })) { _, missing in
+        .onChange(of: !mapTargets.contains(where: { $0.id == mapSelection })) { _, missing in
             if missing { mapSelection = nil }
         }
         .sheet(isPresented: $showTools) {

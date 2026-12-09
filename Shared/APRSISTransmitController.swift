@@ -44,6 +44,8 @@ private struct APRSISOutboxArchive: Codable {
         let id: UUID
         let packet: APRSISOutboundPacket
         let position: APRSPositionFix
+        let symbol: String
+        let comment: String
         let context: APRSISSendContext
         let createdAt: Date
         let expiresAt: Date
@@ -72,6 +74,8 @@ private struct APRSISOutboxArchive: Codable {
     @Published private(set) var beaconSending = false
     @Published private(set) var lastBeaconSubmittedAt: Date?
     @Published private(set) var submittedBeaconCount = 0
+    @Published private(set) var submittedBeacons: [APRSSubmittedBeacon] = []
+    @Published private(set) var submittedBeaconStorageError: String?
     @Published var automaticAcknowledgements = false {
         didSet {
             if automaticAcknowledgements && !ready {
@@ -86,7 +90,10 @@ private struct APRSISOutboxArchive: Codable {
 
     private let session: APRSISSession
     private let preferences: UserDefaults
+    var beaconDraftPreferences: UserDefaults { preferences }
+    let beaconDraftPreferencePrefix: String
     private let preferenceKey: String
+    private let submittedBeaconKey: String
     private let allowed: @MainActor () -> Bool
     private let now: () -> Date
     private let clock: () -> ContinuousClock.Instant
@@ -115,9 +122,12 @@ private struct APRSISOutboxArchive: Codable {
          sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.session = session; self.preferences = preferences
         preferenceKey = namespace + ".internetOutbox.v1"
+        beaconDraftPreferencePrefix = namespace + ".beaconDraft."
+        submittedBeaconKey = namespace + ".submittedBeacons.v1"
         self.allowed = allowed; self.now = now; self.clock = clock; self.sleep = sleep
         self.retryDelays = retryDelays.isEmpty ? [.seconds(30)] : Array(retryDelays.prefix(4))
         restoreHistory()
+        restoreSubmittedBeacons()
         session.$phase.sink { [weak self] phase in
             guard let self else { return }
             if phase != .connected { self.cancelAll(reason: "The APRS-IS connection ended; pending transmissions were cancelled.") }
@@ -172,7 +182,7 @@ private struct APRSISOutboxArchive: Codable {
             remaining = min(30, 120 - max(0, max(date.timeIntervalSince(position.timestamp), date.timeIntervalSince(position.receivedAt))))
         }
         guard remaining > 0 else { throw APRSOperationError.invalid("Wait for a fresh position before reviewing a beacon.") }
-        let review = BeaconReview(id: UUID(), packet: packet, position: position, context: context,
+        let review = BeaconReview(id: UUID(), packet: packet, position: position, symbol: symbol, comment: comment, context: context,
             createdAt: date, expiresAt: date.addingTimeInterval(remaining), deadline: clock().advanced(by: .seconds(remaining)))
         beaconReview = review
         return review
@@ -208,12 +218,51 @@ private struct APRSISOutboxArchive: Codable {
             guard !Task.isCancelled, ready, (try? session.transmitContext()) == frozen.context else {
                 throw APRSOperationError.invalid("The APRS-IS session ended during beacon submission. Delivery is unknown; review before sending again.")
             }
-            lastBeaconSubmittedAt = now(); submittedBeaconCount += 1
+            let submittedAt = now()
+            lastBeaconSubmittedAt = submittedAt; submittedBeaconCount += 1
+            if let encoded = APRSPacket(tnc2: frozen.packet.tnc2, time: submittedAt),
+               let position = encoded.position, let symbol = encoded.symbol {
+                let record = APRSSubmittedBeacon(source: frozen.context.callsign, position: position,
+                    symbol: symbol, submittedAt: submittedAt)
+                if record.valid {
+                    submittedBeacons.removeAll { $0.source == record.source }
+                    submittedBeacons.insert(record, at: 0)
+                    submittedBeacons = Array(submittedBeacons.prefix(32))
+                    persistSubmittedBeacons()
+                }
+            }
             status = "Beacon submitted to APRS-IS. Publication by other services is not confirmed."
         } catch {
             if beaconOperation == operation { status = "Beacon submission failed: \(error.localizedDescription)" }
             throw error
         }
+    }
+
+    /// A different station identity never inherits another station's local marker.
+    func submittedBeacon(for callsign: String?) -> APRSSubmittedBeacon? {
+        guard let callsign = callsign?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() else { return nil }
+        return submittedBeacons.first { $0.source == callsign }
+    }
+
+    private func restoreSubmittedBeacons() {
+        guard let data = preferences.data(forKey: submittedBeaconKey) else { return }
+        guard data.count <= 32_768,
+              let records = try? JSONDecoder().decode([APRSSubmittedBeacon].self, from: data),
+              records.count <= 32, records.allSatisfy(\.valid),
+              Set(records.map(\.source)).count == records.count else {
+            submittedBeaconStorageError = "Saved submitted beacon positions could not be read. No received history was changed."
+            return
+        }
+        submittedBeacons = records.sorted { $0.submittedAt > $1.submittedAt }
+    }
+
+    private func persistSubmittedBeacons() {
+        do {
+            let data = try JSONEncoder().encode(submittedBeacons)
+            guard data.count <= 32_768 else { throw APRSOperationError.invalid("Submitted beacon history exceeded its storage bound.") }
+            preferences.set(data, forKey: submittedBeaconKey)
+            submittedBeaconStorageError = nil
+        } catch { submittedBeaconStorageError = "Submitted beacon positions could not be saved: \(error.localizedDescription)" }
     }
 
     func prepareMessage(to: String, text: String) throws -> MessageReview {

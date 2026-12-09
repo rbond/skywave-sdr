@@ -1,6 +1,37 @@
 import MapKit
 import SwiftUI
 
+/// Explicit annotation actions avoid native Map selection applying a second change.
+struct APRSMapSelectionButton<Content: View>: View {
+    @Binding var selection: String?
+    let id: String
+    let title: String
+    let content: Content
+
+    init(selection: Binding<String?>, id: String, title: String? = nil, @ViewBuilder content: () -> Content) {
+        _selection = selection
+        self.id = id
+        self.title = title ?? id
+        self.content = content()
+    }
+
+    var body: some View {
+        Button {
+            selection = APRSMapSelection.toggled(current: selection, selecting: id)
+        } label: {
+            VStack(spacing: 3) {
+                content
+                Text(title).font(.caption2.monospaced()).lineLimit(1)
+                    .padding(.horizontal, 3)
+                    .background(.background, in: RoundedRectangle(cornerRadius: 3))
+            }.contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selection == id ? [.isSelected] : [])
+        .accessibilityHint(selection == id ? "Activate again to hide station actions." : "Show station actions.")
+    }
+}
+
 /// Native controls shared by the Mac windows and iPhone source maps. Every
 /// instance owns its state; following moves only this map's camera.
 struct APRSMapNavigationControls: View {

@@ -152,22 +152,35 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
                 TimelineView(.periodic(from: .now, by: 30)) { timeline in
                     let matching = mappedStations(at: timeline.date)
                     let mapped = Array(matching.prefix(80))
+            let submitted = showAPRSIS ? internetOverlay.mappedSubmittedBeacon(radio: tools.history, filter: mapFilter, at: .now) : nil
+            let submittedItems = submitted.map { [APRSOfflineMapItem(submitted: $0, isOld: mapFilter.isOld(positionAt: $0.submittedAt, at: .now))] } ?? []
+            let targets = mapped.compactMap { station in station.position.map { APRSMapTarget(id: station.id, position: $0) } }
+                + (submitted.map { [APRSMapTarget(id: $0.id, position: $0.position)] } ?? [])
                     Section {
                         PhoneAPRSISOverlayControls(isOn: $showAPRSIS, overlay: internetOverlay,
                             openInternet: { showInternetSettings = true })
                         APRSMapFilterControls(filter: $mapFilter)
                         APRSOfflineMapContainer(camera: $camera, selection: $selectedStation,
-                            items: mapped.map { APRSOfflineMapItem(station: $0, isOld: mapFilter.isOld($0, at: timeline.date)) },
+                            items: mapped.map { APRSOfflineMapItem(station: $0, isOld: mapFilter.isOld($0, at: timeline.date)) } + submittedItems,
                             onUserGesture: { mapNavigation.followingID = nil },
                             onVisibleRegionChange: { mapVisibleRegion = $0 }) {
-                            Map(position: $camera, selection: $selectedStation) {
+                            Map(position: $camera) {
+                        if let submitted {
+                            Annotation(submitted.label, coordinate: .init(latitude: submitted.position.latitude, longitude: submitted.position.longitude)) {
+                                APRSMapSelectionButton(selection: $selectedStation, id: submitted.id, title: submitted.label) {
+                                    APRSSubmittedBeaconMapIcon(beacon: submitted, isSelected: selectedStation == submitted.id)
+                                        .opacity(mapFilter.isOld(positionAt: submitted.submittedAt, at: .now) ? 0.4 : 1)
+                                }
+                            }.annotationTitles(.hidden)
+                        }
                                 ForEach(mapped) { station in
                                     if let position = station.position {
                                         Annotation(station.id, coordinate: .init(latitude: position.latitude, longitude: position.longitude)) {
-                                            PhoneAPRSOverlayMapIcon(station: station, isSelected: selectedStation == station.id)
-                                                .opacity(mapFilter.isOld(station, at: timeline.date) ? 0.4 : 1)
-                                        }
-                                        .tag(station.id)
+                                            APRSMapSelectionButton(selection: $selectedStation, id: station.id) {
+                                                PhoneAPRSOverlayMapIcon(station: station, isSelected: selectedStation == station.id)
+                                                    .opacity(mapFilter.isOld(station, at: timeline.date) ? 0.4 : 1)
+                                            }
+                                        }.annotationTitles(.hidden)
                                         if station.trail.count > 1 {
                                             MapPolyline(coordinates: station.trail.map { .init(latitude: $0.position.latitude, longitude: $0.position.longitude) })
                                                 .stroke((station.positionReceivedVia?.isRF == false ? Color.purple : .cyan)
@@ -182,11 +195,18 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
                             }
                         }
                         .frame(height: 310).mapControls { MapCompass(); MapScaleView() }
-                        Text("\(mapped.count) of \(matching.count) positions shown\(showAPRSIS ? " · APRS-IS overlay" : "")")
+                        Text("\(mapped.count) of \(matching.count) received positions shown\(showAPRSIS ? " · APRS-IS overlay" : "")\(submitted == nil ? "" : " + submitted beacon")")
                             .font(.caption).foregroundStyle(.secondary)
                         APRSMapNavigationControls(navigation: $mapNavigation, camera: $camera, selection: $selectedStation,
-                            targets: mapped.compactMap { station in station.position.map { APRSMapTarget(id: station.id, position: $0) } }, visibleRegion: mapVisibleRegion)
-                        if let station = mapped.first(where: { $0.id == selectedStation }) {
+                            targets: targets, visibleRegion: mapVisibleRegion)
+                        if let submitted {
+                    APRSSubmittedBeaconSummary(beacon: submitted, showOnMap: {
+                        selectedStation = submitted.id
+                        camera = .region(.init(center: .init(latitude: submitted.position.latitude, longitude: submitted.position.longitude),
+                            latitudinalMeters: 30_000, longitudinalMeters: 30_000))
+                    })
+                }
+                if let station = mapped.first(where: { $0.id == selectedStation }) {
                             Text(station.id).font(.headline)
                             APRSMapSymbolSummary(symbol: station.positionSymbol)
                             APRSMapPositionSummary(positionAt: station.positionAt, lastPacketAt: station.packet.time,
@@ -207,7 +227,7 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
                             Text("No positions match these input and age filters.").font(.caption).foregroundStyle(.secondary)
                         }
                     }
-                    .onChange(of: mapped.map(\.id)) { _, ids in
+                    .onChange(of: targets.map(\.id)) { _, ids in
                         if let selectedStation, !ids.contains(selectedStation) { self.selectedStation = nil }
                     }
                 }

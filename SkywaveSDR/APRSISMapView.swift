@@ -42,10 +42,19 @@ import SwiftUI
     private var mapped: [APRSStationHistory.Station] {
         mapFilter.mappedStations(from: Array(tools.history.stations.values), at: date)
     }
+    private var submitted: APRSSubmittedBeacon? {
+        let beacon = service.submittedBeacon
+        return mapFilter.submittedBeacon(beacon,
+            latestReceivedAt: beacon.flatMap { tools.history.stations[$0.source]?.positionAt }, at: .now)
+    }
+    private var offlineItems: [APRSOfflineMapItem] {
+        mapped.prefix(350).map { APRSOfflineMapItem(station: $0, isOld: mapFilter.isOld($0, at: date)) }
+            + (submitted.map { [APRSOfflineMapItem(submitted: $0, isOld: mapFilter.isOld(positionAt: $0.submittedAt, at: .now))] } ?? [])
+    }
     private var mapTargets: [APRSMapTarget] {
         mapped.prefix(350).compactMap { station in
             station.position.map { APRSMapTarget(id: station.id, position: $0) }
-        }
+        } + (submitted.map { [APRSMapTarget(id: $0.id, position: $0.position)] } ?? [])
     }
     var body: some View {
         ScrollView {
@@ -84,6 +93,7 @@ import SwiftUI
                             ForEach(Panel.allCases) { Text($0.rawValue).tag($0) }
                         }.pickerStyle(.segmented)
                         if panel != .beacon, let station = mapped.first(where: { $0.id == selection }) { stationDetails(station) }
+                        if panel != .beacon, let submitted, selection == submitted.id { APRSSubmittedBeaconSummary(beacon: submitted) }
                         switch panel {
                         case .packets: packets
                         case .stations: stations
@@ -97,9 +107,16 @@ import SwiftUI
                     }.frame(minWidth: 310, idealWidth: 340)
                 }.frame(height: 430)
                 HStack {
-                    Text("\(mapped.count) mapped positions · \(client.connected ? "Internet reception + saved history" : "Saved Internet history")")
+                    Text("\(mapped.count) received positions\(submitted == nil ? "" : " + submitted beacon") · \(client.connected ? "Internet reception + saved history" : "Saved Internet history")")
                     Spacer()
                 }.font(.caption).foregroundStyle(.secondary)
+                if let submitted {
+                    HStack(alignment: .top) {
+                        APRSSubmittedBeaconSummary(beacon: submitted)
+                        Spacer()
+                        Button("Show Submitted Beacon") { showSubmitted(submitted) }
+                    }
+                }
                 DisclosureGroup("Connection details") { connectionDetails.padding(.top, 8) }
                 if let issue = tools.storageError { Text(issue).font(.caption).foregroundStyle(.orange) }
                 if let issue = inbox.storageError { Text(issue).font(.caption).foregroundStyle(.orange) }
@@ -109,6 +126,10 @@ import SwiftUI
         .onAppear { showAdvanced = service.settings.useCustomServer; openInternetRoute() }
         .onChange(of: internetRoute.event) { _, event in if event != nil { openInternetRoute() } }
         .onChange(of: service.settings) { _, _ in error = nil }
+        .onChange(of: service.transmitter.lastBeaconSubmittedAt) { _, _ in
+            date = .now
+            if let beacon = submitted { showSubmitted(beacon) }
+        }
         .onChange(of: client.phase) { _, phase in
             guard mapAreaNotice == "Connecting to the selected area…" else { return }
             if phase == .connected {
@@ -291,10 +312,18 @@ import SwiftUI
 
     private var map: some View {
         APRSOfflineMapContainer(camera: $camera, selection: $selection,
-            items: mapped.prefix(350).map { APRSOfflineMapItem(station: $0, isOld: mapFilter.isOld($0, at: date)) },
+            items: offlineItems,
             onUserGesture: { mapNavigation.followingID = nil },
             onVisibleRegionChange: { mapVisibleRegion = $0 }) {
-            Map(position: $camera, selection: $selection) {
+            Map(position: $camera) {
+                if let submitted {
+                    Annotation(submitted.label, coordinate: coordinate(submitted.position)) {
+                        APRSMapSelectionButton(selection: $selection, id: submitted.id, title: submitted.label) {
+                            APRSSubmittedBeaconMapIcon(beacon: submitted, isSelected: selection == submitted.id)
+                                .opacity(mapFilter.isOld(positionAt: submitted.submittedAt, at: .now) ? 0.35 : 1)
+                        }
+                    }.annotationTitles(.hidden)
+                }
                 ForEach(mapped.prefix(350)) { station in
                     if station.trail.count > 1 {
                         MapPolyline(coordinates: station.trail.map { coordinate($0.position) })
@@ -302,9 +331,11 @@ import SwiftUI
                     }
                     if let position = station.position {
                         Annotation(station.id, coordinate: coordinate(position)) {
-                            APRSStationMapIcon(symbol: station.positionSymbol, isWeather: station.weather != nil, isSelected: selection == station.id)
-                                .opacity(mapFilter.isOld(station, at: date) ? 0.35 : 1)
-                        }.tag(station.id)
+                            APRSMapSelectionButton(selection: $selection, id: station.id) {
+                                APRSStationMapIcon(symbol: station.positionSymbol, isWeather: station.weather != nil, isSelected: selection == station.id)
+                                    .opacity(mapFilter.isOld(station, at: date) ? 0.35 : 1)
+                            }
+                        }.annotationTitles(.hidden)
                     }
                 }
             }
@@ -317,7 +348,7 @@ import SwiftUI
         }
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(alignment: .topLeading) {
-            if mapped.isEmpty {
+            if mapped.isEmpty && submitted == nil {
                 Text(tools.history.stations.isEmpty ? "APRS-IS position reports appear here after connecting." : "No positions match the map filters.")
                     .font(.caption).padding(8).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6)).padding(8)
                     .allowsHitTesting(false)
@@ -339,7 +370,7 @@ import SwiftUI
     private var packets: some View {
         List(APRSPacketGroup.grouped(tools.history.recent)) { group in
             VStack(alignment: .leading, spacing: 4) {
-                Button { selection = group.packet.station } label: {
+                Button { selection = APRSMapSelection.toggled(current: selection, selecting: group.packet.station) } label: {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 8) {
                             APRSActivitySymbol(symbol: APRSActivitySymbolSource.symbol(for: group.packet), packet: true)
@@ -355,7 +386,7 @@ import SwiftUI
     }
     private var stations: some View {
         List(mapped) { station in
-            Button { selection = station.id } label: {
+            Button { selection = APRSMapSelection.toggled(current: selection, selecting: station.id) } label: {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
                         APRSActivitySymbol(symbol: station.positionSymbol)
@@ -380,10 +411,17 @@ import SwiftUI
             Text("Last complete server line: \(client.lastLineAt.map { APRSConnectionHealth.age($0, at: date) } ?? "None this connection")")
             Text("Last APRS packet: \(client.lastPacketAt.map { APRSConnectionHealth.age($0, at: date) } ?? "None this connection")")
             Text("Reconnect attempt: \(client.reconnectAttempt) · Skipped malformed/unsupported lines: \(client.rejectedLineCount)")
+            Text("The feed also follows your base callsign across device SSIDs. Use a different SSID on each device. APRS-IS sends live traffic, not earlier positions; the originating connection does not receive its own packet back. Submitted-here pins record local sends without claiming reception.")
+                .foregroundStyle(.secondary)
             Text("Server comments keep the connection active without counting as APRS packets. Closing this window keeps the Mac-owned listener running. Disconnect, Mac sleep or quitting ends it.")
                 .foregroundStyle(.secondary)
         }.font(.caption)
     }
+    private func showSubmitted(_ beacon: APRSSubmittedBeacon) {
+        selection = beacon.id
+        camera = .region(.init(center: coordinate(beacon.position), latitudinalMeters: 30_000, longitudinalMeters: 30_000))
+    }
+
     private func coordinate(_ position: APRSPosition) -> CLLocationCoordinate2D {
         .init(latitude: position.latitude, longitude: position.longitude)
     }

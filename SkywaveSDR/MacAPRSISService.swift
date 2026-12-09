@@ -34,6 +34,11 @@ typealias MacAPRSISSettings = APRSISSettings
     nonisolated static let feedPresetsKey = "aprsIS.receiveOnly.feedPresets.v1"
     nonisolated static let watchlistKey = "aprsIS.watchlist.v1"
 
+    var submittedBeacon: APRSSubmittedBeacon? {
+        let call = client.running ? activeConfiguration?.callsign : (try? APRSISCallsign.normalized(settings.callsign))
+        return transmitter.submittedBeacon(for: call)
+    }
+
     var connectBlocker: String? {
         guard !client.running else { return "Disconnect the current APRS-IS feed before changing its settings." }
         if let problem = settings.problem { return problem }
@@ -183,12 +188,14 @@ typealias MacAPRSISSettings = APRSISSettings
         }.filter(\.valid)
         let configuration = client.running ? activeConfiguration : (try? settings.configuration)
         let server = configuration.map { "\($0.host):\($0.port)" } ?? settings.server
+        let relayCall = configuration?.callsign ?? (try? APRSISCallsign.normalized(settings.callsign)) ?? settings.callsign
         return RemoteAPRSState(revision: revision, receiver: "APRS-IS · Internet feed", status: Self.bounded(client.status, 512),
-            connected: client.connected, callsign: Self.bounded(configuration?.callsign ?? settings.callsign, 40), path: "",
+            connected: client.connected, callsign: Self.bounded(relayCall, 40), path: "",
             beaconBlocker: "Through Mac APRS-IS viewing is receive only. Send Internet beacons and messages on the Mac or a direct iPhone APRS-IS connection.", stations: stations, packets: packets,
             origin: "aprsIS", packetsPerMinute: tools.packetsPerMinute(at: .now),
             internet: .init(server: Self.bounded(server, 256), filter: Self.bounded(client.running ? client.filterText : "", 512),
-                loginStatus: Self.bounded(client.loginStatus, 512), lastLineAt: client.lastLineAt, lastPacketAt: client.lastPacketAt))
+                loginStatus: Self.bounded(client.loginStatus, 512), lastLineAt: client.lastLineAt, lastPacketAt: client.lastPacketAt,
+                submittedBeacon: submittedBeacon))
             .boundingReceptionMetadata()
     }
 

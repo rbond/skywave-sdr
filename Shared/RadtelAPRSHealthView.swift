@@ -5,8 +5,8 @@ import SwiftUI
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
             Form {
-                Section("Packet setup summary") { APRSSetupSummaryView { receiver.packetSetupSummary } }
                 Section("Connection health") { APRSConnectionHealthView { receiver.connectionHealth } }
+                Section("Packet setup summary") { APRSSetupSummaryView { receiver.packetSetupSummary } }
                 Section("Radtel \(receiver.transportLabel) KISS") {
                     LabeledContent("Session", value: receiver.phase.rawValue)
                     LabeledContent("Packets this session", value: "\(receiver.packetCount)")

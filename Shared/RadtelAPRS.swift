@@ -43,8 +43,10 @@ import Foundation
         let templateChanged = beaconDraft.callsign != oldValue.callsign || beaconDraft.path != oldValue.path || beaconDraft.symbol != oldValue.symbol || beaconDraft.comment != oldValue.comment
         if templateChanged { navigation.disarm("Beacon fields changed; review the movement session again.") }
         if beaconDraft != oldValue { cancelBeaconReview(); cancelQueuedBeacon(includeAutomatic: templateChanged || navigation.source == .manual) }
+        let prefix = "radtel.\(radioID.uuidString).manualBeacon."
+        preferences.set(beaconDraft.symbol, forKey: prefix + "symbol")
+        preferences.set(beaconDraft.comment, forKey: prefix + "comment")
         if navigation.source == .manual {
-            let prefix = "radtel.\(radioID.uuidString).manualBeacon."
             preferences.set(beaconDraft.latitude, forKey: prefix + "latitude"); preferences.set(beaconDraft.longitude, forKey: prefix + "longitude")
         }
         if beaconDraft.callsign != oldValue.callsign || beaconDraft.path != oldValue.path { stationChanged() }
@@ -169,7 +171,9 @@ import Foundation
         beaconDraft = .init(callsign: preferences.string(forKey: namespace + ".callsign") ?? preferences.string(forKey: "aprsStationCallsign") ?? "",
                             path: preferences.string(forKey: namespace + ".path") ?? preferences.string(forKey: "aprsTransmitPath") ?? "",
                             latitude: preferences.string(forKey: namespace + ".manualBeacon.latitude") ?? "",
-                            longitude: preferences.string(forKey: namespace + ".manualBeacon.longitude") ?? "")
+                            longitude: preferences.string(forKey: namespace + ".manualBeacon.longitude") ?? "",
+                            symbol: preferences.string(forKey: namespace + ".manualBeacon.symbol") ?? "-",
+                            comment: preferences.string(forKey: namespace + ".manualBeacon.comment") ?? "")
         inbox = APRSMessageInbox(historyURL: nil, preferences: preferences, preferenceKey: namespace + ".messages", retryDelays: messageRetryDelays)
         let watchlist = APRSWatchlist(preferences: preferences,
             notify: { APRSWatchNotifications.post($0, radioID: radioID) }, preferenceKey: namespace + ".watchlist")

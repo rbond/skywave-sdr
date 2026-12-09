@@ -65,8 +65,8 @@ enum APRSISCallsign {
     }
 }
 
-/// Typed, additive subscriptions only. There is no arbitrary server command,
-/// client position beacon, wildcard or packet transmission setting.
+/// Typed, additive subscriptions only. User-selected sources remain exact;
+/// a non-persisted own-station family is derived only from a validated login.
 struct APRSISSubscription: Codable, Equatable, Sendable {
     struct Range: Codable, Equatable, Sendable {
         var center: APRSPosition
@@ -74,6 +74,16 @@ struct APRSISSubscription: Codable, Equatable, Sendable {
     }
     var range: Range? = nil
     var callsigns: [String] = []
+    private var ownBase: String? = nil
+    private enum CodingKeys: String, CodingKey { case range, callsigns }
+
+    init(range: Range? = nil, callsigns: [String] = []) {
+        self.range = range; self.callsigns = callsigns
+    }
+
+    /// Effective wire subscriptions expose this for honest feed descriptions,
+    /// without inserting a wildcard into the editable callsigns or presets.
+    var ownStationBase: String? { ownBase }
 
     var problem: String? {
         do { _ = try validated(); return nil } catch { return error.localizedDescription }
@@ -93,7 +103,16 @@ struct APRSISSubscription: Codable, Equatable, Sendable {
         guard range != nil || !unique.isEmpty else {
             throw APRSISConfigurationError.invalid("Choose a nearby area or at least one source callsign before starting APRS-IS.")
         }
-        return Self(range: range, callsigns: unique)
+        var result = Self(range: range, callsigns: unique)
+        result.ownBase = ownBase
+        return result
+    }
+
+    fileprivate func includingOwnStations(for validatedLogin: String) throws -> Self {
+        let call = try APRSISCallsign.normalized(validatedLogin)
+        var result = try validated()
+        result.ownBase = String(call.split(separator: "-")[0])
+        return result
     }
 
     /// Safe for UI previews: invalid settings never become protocol text.
@@ -105,7 +124,12 @@ struct APRSISSubscription: Codable, Equatable, Sendable {
                                 range.center.latitude, range.center.longitude)
             filters.append("r/\(center)/\(range.radiusKM)")
         }
-        if !normalized.callsigns.isEmpty { filters.append("b/" + normalized.callsigns.joined(separator: "/")) }
+        var sources = normalized.callsigns
+        if let ownBase = normalized.ownBase {
+            // Match the bare call and its SSIDs, never a longer callsign prefix.
+            sources += [ownBase, ownBase + "-*"]
+        }
+        if !sources.isEmpty { filters.append("b/" + Set(sources).sorted().joined(separator: "/")) }
         return filters.joined(separator: " ")
     }
 
@@ -127,6 +151,16 @@ struct APRSISConfiguration: Codable, Equatable, Sendable {
 
     var problem: String? {
         do { _ = try validated(); return nil } catch { return error.localizedDescription }
+    }
+
+    /// Own-station traffic must remain visible on another connected device even
+    /// outside the chosen area. This affects only reception; it does not cause
+    /// a server to echo this connection's transmitted packets or replay history.
+    var effectiveSubscription: APRSISSubscription {
+        get throws {
+            let config = try validated()
+            return try config.subscription.includingOwnStations(for: config.callsign)
+        }
     }
 
     func validated() throws -> Self {
@@ -161,7 +195,7 @@ struct APRSISConfiguration: Codable, Equatable, Sendable {
             }
             loginPasscode = passcode.stringValue
         } else { loginPasscode = "-1" }
-        let line = "user \(config.callsign) pass \(loginPasscode) vers SkywaveSDR \(version) filter \(config.subscription.filterText)\r\n"
+        let line = "user \(config.callsign) pass \(loginPasscode) vers SkywaveSDR \(version) filter \(try config.effectiveSubscription.filterText)\r\n"
         guard line.utf8.count <= 512 else { throw APRSISConfigurationError.invalid("The APRS-IS login and subscription are too long.") }
         return line
     }

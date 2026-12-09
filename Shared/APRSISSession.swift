@@ -108,7 +108,7 @@ private final class APRSISSendCancellation: @unchecked Sendable {
         stop()
         self.configuration = validated; self.version = version
         self.passcode = validated.accessMode == .transmit ? passcode : nil
-        filterText = validated.subscription.filterText
+        filterText = try validated.effectiveSubscription.filterText
         totalPacketCount = 0; reconnectAttempt = 0
         beginAttempt(at: now())
         startMonitor()
@@ -123,7 +123,8 @@ private final class APRSISSendCancellation: @unchecked Sendable {
         }
         configuration.subscription = validated
         _ = try configuration.loginLine(version: version, passcode: passcode)
-        self.configuration = configuration; filterText = validated.filterText
+        let effectiveFilter = try configuration.effectiveSubscription.filterText
+        self.configuration = configuration; filterText = effectiveFilter
         submitPendingSubscription()
         pumpPackets()
     }
@@ -392,8 +393,11 @@ private final class APRSISSendCancellation: @unchecked Sendable {
         guard connected, loginWriteCompleted, !writingSubscription, activePacket == nil, let configuration, let transport,
               configuration.subscription != submittedSubscription else { return }
         let token = generation, subscription = configuration.subscription
+        guard let effective = try? configuration.effectiveSubscription else {
+            fail("The APRS-IS subscription or station identity is invalid.", at: now(), retry: false); return
+        }
         writingSubscription = true
-        transport.updateSubscription(subscription) { [weak self] error in
+        transport.updateSubscription(effective) { [weak self] error in
             guard let self, self.generation == token, self.connected else { return }
             self.writingSubscription = false
             if let error { self.fail("The APRS-IS filter could not be submitted: \(Self.bounded(error, 200))", at: self.now()); return }

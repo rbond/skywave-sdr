@@ -127,3 +127,15 @@ struct APRSMapFilter: Equatable, Sendable {
         }
     }
 }
+
+
+extension APRSMapFilter {
+    /// Submitted positions are display-only. A genuine newer received position
+    /// replaces the local marker; filters never turn it into a reception.
+    func submittedBeacon(_ beacon: APRSSubmittedBeacon?, latestReceivedAt: Date?, at date: Date) -> APRSSubmittedBeacon? {
+        guard let beacon, beacon.valid, input != .rf, includes(symbol: beacon.symbol),
+              oldPresentation == .fade || !isOld(positionAt: beacon.submittedAt, at: date),
+              latestReceivedAt.map({ $0 < beacon.submittedAt }) ?? true else { return nil }
+        return beacon
+    }
+}

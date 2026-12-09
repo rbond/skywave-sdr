@@ -19,6 +19,8 @@ struct APRSOfflineMapItem: Identifiable, Equatable, Sendable {
     let receivedVia: APRSReceiveSource?
     let trail: [APRSPosition]
     let isOld: Bool
+    var submittedBeacon: APRSSubmittedBeacon? = nil
+    var submittedOnMac = false
 
     init(station: APRSStationHistory.Station, isOld: Bool = false) {
         id = station.id; position = station.position; symbol = station.positionSymbol
@@ -37,9 +39,18 @@ struct APRSOfflineMapItem: Identifiable, Equatable, Sendable {
         self.isOld = isOld
     }
 
+    init(submitted beacon: APRSSubmittedBeacon, isOld: Bool = false, throughMac: Bool = false) {
+        id = beacon.id; position = beacon.position; symbol = beacon.symbol
+        receivedVia = nil; trail = []; self.isOld = isOld; submittedBeacon = beacon; submittedOnMac = throughMac
+    }
+
+    var displayLabel: String {
+        submittedBeacon.map { $0.source + " · Submitted " + (submittedOnMac ? "on Mac" : "here") } ?? id
+    }
     var isInternet: Bool { receivedVia?.isRF == false }
     var accessibilityDescription: String {
         let description = symbol.flatMap { APRSSymbol(rawValue: $0) }?.accessibilityDescription ?? "APRS symbol not recorded"
+        if submittedBeacon != nil { return "\(displayLabel), \(description), reception not confirmed" }
         return "\(id), \(description), position input: \(receivedVia?.label ?? "not recorded")\(isOld ? ", older position" : "")"
     }
 }
@@ -93,8 +104,12 @@ private typealias APRSOfflineMapRepresentable = UIViewRepresentable
     private var cameraRevision = 0
     private var programmaticChange = false
     private var selectionChange = false
+    private var repeatedSelectionID: String?
     #if os(macOS)
     private var eventMonitor: Any?
+    private var selectionMouseDown: CGPoint?
+    #else
+    private weak var selectionTap: UITapGestureRecognizer?
     #endif
 
     init(parent: APRSOfflineMap) { self.parent = parent }
@@ -107,10 +122,30 @@ private typealias APRSOfflineMapRepresentable = UIViewRepresentable
         map.showsCompass = true; map.showsScale = true
         map.isPitchEnabled = false
         #if os(macOS)
-        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .leftMouseDragged, .magnify, .rotate]) { [weak self, weak map] event in
-            guard let self, let map, event.window === map.window,
-                  map.bounds.contains(map.convert(event.locationInWindow, from: nil)) else { return event }
-            self.beginUserGesture()
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .scrollWheel, .leftMouseDragged, .magnify, .rotate]) { [weak self, weak map] event in
+            guard let self, let map, event.window === map.window else { return event }
+            let point = map.convert(event.locationInWindow, from: nil)
+            guard map.bounds.contains(point) else {
+                if event.type == .leftMouseDragged || event.type == .leftMouseUp {
+                    self.repeatedSelectionID = nil; self.selectionMouseDown = nil
+                }
+                return event
+            }
+            switch event.type {
+            case .leftMouseDown:
+                let id = self.annotationID(at: point, in: map)
+                self.repeatedSelectionID = id == self.parent.selection ? id : nil
+                self.selectionMouseDown = point
+            case .leftMouseUp:
+                defer { self.repeatedSelectionID = nil; self.selectionMouseDown = nil }
+                if let id = self.repeatedSelectionID, let start = self.selectionMouseDown,
+                   hypot(point.x - start.x, point.y - start.y) <= 4 {
+                    self.clearRepeatedSelection(id, in: map)
+                }
+            default:
+                self.repeatedSelectionID = nil
+                self.beginUserGesture()
+            }
             return event
         }
         #else
@@ -123,9 +158,50 @@ private typealias APRSOfflineMapRepresentable = UIViewRepresentable
             gesture.delegate = self; gesture.cancelsTouchesInView = false
             map.addGestureRecognizer(gesture)
         }
+        let tap = UITapGestureRecognizer(target: self, action: #selector(repeatedAnnotationTap(_:)))
+        tap.delegate = self; tap.cancelsTouchesInView = false
+        selectionTap = tap
+        map.addGestureRecognizer(tap)
         #endif
         update(map, parent: parent)
         return map
+    }
+
+    private func annotationID(at point: CGPoint, in map: MKMapView) -> String? {
+        #if os(macOS)
+        var view = map.hitTest(map.convert(point, to: map.superview))
+        #else
+        var view = map.hitTest(point, with: nil)
+        #endif
+        while let current = view {
+            if let pin = current as? MKAnnotationView,
+               let annotation = pin.annotation as? APRSOfflineMapAnnotation { return annotation.item.id }
+            view = current.superview
+        }
+        return nil
+    }
+
+    /// Run after MapKit's normal selection handling, without consuming a pan or first tap.
+    private func clearRepeatedSelection(_ id: String, in map: MKMapView) {
+        DispatchQueue.main.async { [weak self, weak map] in
+            guard let self, let map, map.delegate === self, self.parent.selection == id else { return }
+            self.selectionChange = true
+            for annotation in map.selectedAnnotations where (annotation as? APRSOfflineMapAnnotation)?.item.id == id {
+                map.deselectAnnotation(annotation, animated: false)
+            }
+            self.selectionChange = false
+            self.parent.selection = nil
+        }
+    }
+
+    private func activateAnnotation(_ id: String, in map: MKMapView) {
+        guard map.delegate === self, let annotation = annotations[id] else { return }
+        let next = APRSMapSelection.toggled(current: parent.selection, selecting: id)
+        selectionChange = true
+        if next == nil { map.deselectAnnotation(annotation, animated: false) }
+        else { map.selectAnnotation(annotation, animated: false) }
+        selectionChange = false
+        parent.selection = next
     }
 
     func update(_ map: MKMapView, parent: APRSOfflineMap) {
@@ -291,6 +367,11 @@ private typealias APRSOfflineMapRepresentable = UIViewRepresentable
         let view = (mapView.dequeueReusableAnnotationView(withIdentifier: "APRSOfflineStation") as? APRSOfflineMapAnnotationView)
             ?? APRSOfflineMapAnnotationView(annotation: annotation, reuseIdentifier: "APRSOfflineStation")
         view.annotation = annotation
+        let id = annotation.item.id
+        view.onActivate = { [weak self, weak mapView] in
+            guard let self, let mapView else { return }
+            self.activateAnnotation(id, in: mapView)
+        }
         view.configure(item: annotation.item, selected: parent.selection == annotation.item.id)
         return view
     }
@@ -299,14 +380,19 @@ private typealias APRSOfflineMapRepresentable = UIViewRepresentable
         guard !selectionChange, let annotation = view.annotation as? APRSOfflineMapAnnotation,
               parent.selection != annotation.item.id else { return }
         let id = annotation.item.id
-        DispatchQueue.main.async { [weak self] in self?.parent.selection = id }
+        DispatchQueue.main.async { [weak self, weak mapView] in
+            guard let self, let mapView, mapView.delegate === self,
+                  mapView.selectedAnnotations.contains(where: { ($0 as? APRSOfflineMapAnnotation)?.item.id == id }) else { return }
+            self.parent.selection = id
+        }
     }
 
     func mapView(_ mapView: MKMapView, didDeselect view: MKAnnotationView) {
         guard !selectionChange, let annotation = view.annotation as? APRSOfflineMapAnnotation,
               parent.selection == annotation.item.id else { return }
         DispatchQueue.main.async { [weak self, weak mapView] in
-            guard let self, let mapView,
+            guard let self, let mapView, mapView.delegate === self,
+                  self.parent.selection == annotation.item.id,
                   !mapView.selectedAnnotations.contains(where: { $0 is APRSOfflineMapAnnotation }) else { return }
             self.parent.selection = nil
         }
@@ -315,6 +401,19 @@ private typealias APRSOfflineMapRepresentable = UIViewRepresentable
 
 #if !os(macOS)
 extension APRSOfflineMapCoordinator: UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer === selectionTap, let map = gestureRecognizer.view as? MKMapView {
+            let id = annotationID(at: touch.location(in: map), in: map)
+            repeatedSelectionID = id == parent.selection ? id : nil
+        }
+        return true
+    }
+    @objc private func repeatedAnnotationTap(_ gesture: UITapGestureRecognizer) {
+        defer { repeatedSelectionID = nil }
+        guard gesture.state == .ended, let id = repeatedSelectionID,
+              let map = gesture.view as? MKMapView else { return }
+        clearRepeatedSelection(id, in: map)
+    }
     @objc private func observeGesture(_ gesture: UIGestureRecognizer) {
         if gesture.state == .began { beginUserGesture() }
     }
@@ -326,7 +425,7 @@ extension APRSOfflineMapCoordinator: UIGestureRecognizerDelegate {
 private final class APRSOfflineMapAnnotation: NSObject, MKAnnotation {
     var item: APRSOfflineMapItem
     @objc dynamic var coordinate: CLLocationCoordinate2D
-    var title: String? { item.id }
+    var title: String? { item.displayLabel }
     init(item: APRSOfflineMapItem) {
         self.item = item
         coordinate = .init(latitude: item.position!.latitude, longitude: item.position!.longitude)
@@ -347,13 +446,13 @@ private struct APRSOfflineMapPin: View {
         VStack(spacing: 3) {
             APRSStationMapIcon(symbol: item.symbol, isSelected: selected)
                 .overlay(alignment: .bottomTrailing) {
-                    if item.isInternet {
-                        Image(systemName: "globe").font(.caption2.weight(.semibold))
+                    if item.isInternet || item.submittedBeacon != nil {
+                        Image(systemName: item.submittedBeacon == nil ? "globe" : "paperplane.fill").font(.caption2.weight(.semibold))
                             .foregroundStyle(.purple).padding(2)
                             .background(.background, in: Circle()).offset(x: 3, y: 3)
                     }
                 }
-            Text(item.id).font(.caption2.monospaced()).lineLimit(1)
+            Text(item.displayLabel).font(.caption2.monospaced()).lineLimit(1)
                 .padding(.horizontal, 3).background(.background, in: RoundedRectangle(cornerRadius: 3))
         }
         .opacity(item.isOld ? 0.4 : 1)
@@ -364,10 +463,23 @@ private struct APRSOfflineMapPin: View {
 }
 
 @MainActor private final class APRSOfflineMapAnnotationView: MKAnnotationView {
+    var onActivate: (() -> Void)?
     #if os(macOS)
     private var host: NSHostingView<APRSOfflineMapPin>?
+
+    override func accessibilityPerformPress() -> Bool {
+        guard let onActivate else { return super.accessibilityPerformPress() }
+        onActivate()
+        return true
+    }
     #else
     private var host: UIHostingController<APRSOfflineMapPin>?
+
+    override func accessibilityActivate() -> Bool {
+        guard let onActivate else { return super.accessibilityActivate() }
+        onActivate()
+        return true
+    }
     #endif
 
     func configure(item: APRSOfflineMapItem, selected: Bool) {

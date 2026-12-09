@@ -137,7 +137,7 @@ import Network
         let subscription = APRSISSubscription(callsigns: ["N0NEXT-1"])
         try session.updateSubscription(subscription)
         try await wait("typed filter on wire") { server.lines.count == 2 }
-        let expectedFilter = try subscription.controlLine()
+        let expectedFilter = "#filter b/N0LOCAL/N0LOCAL-*/N0NEXT-1\r\n"
         check(server.lines[1] == Data(expectedFilter.utf8)
               && server.wire == Data((expectedLogin + expectedFilter).utf8), "Actual client output is exactly one login plus one typed #filter comment")
         check(server.sendErrors.isEmpty && server.failure == nil, "Native loopback exchange completes without socket or submission errors")

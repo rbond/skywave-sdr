@@ -50,8 +50,12 @@ import SwiftUI
     let inbox = APRSMessageInbox(historyURL: nil, preferences: preferences, preferenceKey: "UI-QA.received")
     let folder = URL(fileURLWithPath: ".build/aprs-is-transmit-ui-check", isDirectory: true)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    func textFields(in view: NSView) -> [String] {
+        (view as? NSTextField).map { [$0.stringValue] } ?? view.subviews.flatMap { textFields(in: $0) }
+    }
     @discardableResult func render<V: View>(_ view: V, name: String, width: CGFloat = 560, height: CGFloat = 760,
-                         dark: Bool = false, minimumBytes: Int = 5_000) async throws -> Data {
+                         dark: Bool = false, minimumBytes: Int = 5_000,
+                         inspect: (@MainActor (NSView) -> Void)? = nil) async throws -> Data {
         let host = NSHostingView(rootView: view.environment(\.colorScheme, dark ? .dark : .light)
             .frame(width: width, height: height, alignment: .topLeading)
             .background(dark ? Color.black : Color.white))
@@ -62,6 +66,7 @@ import SwiftUI
         try await Task.sleep(for: .milliseconds(200))
         window.setContentSize(.init(width: width, height: height)); host.layoutSubtreeIfNeeded()
         check(host.bounds.width == width && host.bounds.height == height, "\(name) fits the intended native viewport")
+        inspect?(host)
         let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
         host.cacheDisplay(in: host.bounds, to: bitmap)
         let png = bitmap.representation(using: .png, properties: [:])!
@@ -79,7 +84,31 @@ import SwiftUI
     let car = try await render(APRSStationMapIcon(symbol: "/>", isSelected: false), name: "art-car", width: 80, height: 80, minimumBytes: 500)
     let person = try await render(APRSStationMapIcon(symbol: "/[", isSelected: false), name: "art-person", width: 80, height: 80, minimumBytes: 500)
     check(car != person, "Known car and person render different actual artwork rather than identical fallback icons")
-    try await render(APRSISBeaconEditorView(transmitter: transmitter), name: "beacon-receive-only")
+    let draftPrefix = transmitter.beaconDraftPreferencePrefix
+    preferences.set("34.12500", forKey: draftPrefix + "latitude")
+    preferences.set("-84.50000", forKey: draftPrefix + "longitude")
+    preferences.set("A#", forKey: draftPrefix + "symbol")
+    preferences.set("Saved Internet draft", forKey: draftPrefix + "comment")
+    try await render(APRSISBeaconEditorView(transmitter: transmitter), name: "beacon-receive-only") { host in
+        let fields = textFields(in: host)
+        check(fields.contains("34.12500") && fields.contains("-84.50000"),
+              "A new Internet beacon editor restores its saved manual coordinates")
+    }
+    try await render(APRSISBeaconEditorView(transmitter: transmitter), name: "beacon-reopened-draft") { host in
+        let fields = textFields(in: host)
+        check(fields.contains("34.12500") && fields.contains("-84.50000"),
+              "Closing and reopening the Internet editor retains manual coordinates")
+    }
+    let independent = APRSISTransmitController(session: session, preferences: preferences,
+        namespace: "Other-device-QA", allowed: { true })
+    try await render(APRSISBeaconEditorView(transmitter: independent), name: "beacon-independent-draft") { host in
+        let fields = textFields(in: host)
+        check(!fields.contains("34.12500") && !fields.contains("-84.50000"),
+              "Another Internet draft namespace cannot inherit the first device's beacon coordinates")
+    }
+    check(preferences.string(forKey: draftPrefix + "symbol") == "A#"
+        && preferences.string(forKey: draftPrefix + "comment") == "Saved Internet draft",
+          "Reopening preserves the full-table symbol and comment without changing the draft")
     try await render(APRSISBeaconPanel(transmitter: transmitter), name: "beacon-panel-receive-only", width: 320, height: 350)
     try await render(APRSISMessageComposerView(transmitter: transmitter, recipient: "N0PEER-7"),
         name: "composer-receive-only", height: 560)

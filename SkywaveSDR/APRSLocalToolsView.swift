@@ -121,8 +121,8 @@ import SwiftUI
         TimelineView(.periodic(from: .now, by: 1)) { timeline in
             Form {
                 if source != .sdr, !otherWindowOwnsSerial {
-                    Section("Packet setup summary") { APRSSetupSummaryView { serial.packetSetupSummary(callsign: callsign, path: path) } }
                     Section("Connection health") { APRSConnectionHealthView { serial.connectionHealth(inbox: store.inbox) } }
+                    Section("Packet setup summary") { APRSSetupSummaryView { serial.packetSetupSummary(callsign: callsign, path: path) } }
                 }
                 Section("Current reception") {
                     LabeledContent("Input", value: source.label)

@@ -29,6 +29,24 @@ struct APRSPosition: Codable, Equatable, Sendable {
     let longitude: Double
 }
 
+/// A successful local Internet submission, kept apart from received stations.
+/// It records the encoded public position, never a live GPS fix or RF reception.
+struct APRSSubmittedBeacon: Codable, Equatable, Identifiable, Sendable {
+    let source: String
+    let position: APRSPosition
+    let symbol: String
+    let submittedAt: Date
+    var id: String { "submitted:" + source }
+    var label: String { source + " · Submitted here" }
+    var valid: Bool {
+        let parts = source.split(separator: "-", omittingEmptySubsequences: false)
+        let letters = source.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || $0 == 45 }
+        return (3...9).contains(source.utf8.count) && letters && (1...2).contains(parts.count)
+            && parts[0].utf8.count >= 3 && (parts.count == 1 || (1...2).contains(parts[1].utf8.count))
+            && position.valid && APRSPacket.validSymbol(symbol) && submittedAt.timeIntervalSince1970.isFinite
+    }
+}
+
 struct APRSWeather: Codable, Equatable, Sendable {
     var temperatureF: Int?
     var humidity: Int?

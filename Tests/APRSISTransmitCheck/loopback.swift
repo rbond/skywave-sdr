@@ -137,7 +137,7 @@ import Network
         check(server.wire.isEmpty, "Native connection sends no packet or credential before server identification")
         server.send("# aprsc native-transmit-QA\r\n")
         try await wait("login captured") { server.lines.count == 1 }
-        let login = "user N0QA-IS pass 12345 vers SkywaveSDR transmit-loopback filter b/N0PEER\r\n"
+        let login = "user N0QA-IS pass 12345 vers SkywaveSDR transmit-loopback filter b/N0PEER/N0QA/N0QA-*\r\n"
         check(server.lines[0] == Data(login.utf8) && !session.transmitReady, "Native credentialed login has exact CRLF and grants no readiness by itself")
         server.send("# logresp N0QA-IS verified, server TX-LOOPBACK\r\n")
         try await wait("verified native session") { session.transmitReady }
@@ -166,7 +166,7 @@ import Network
         if case .failure(let error) = ackState.result { throw error }
         check(beforeData.duration(to: messageState.completedAt!) >= .milliseconds(950), "Native global pacing separates actual packet submission even when session test pacing is disabled")
         try await wait("all native lines captured") { server.lines.count == 5 }
-        let filter = "#filter b/N0NEXT\r\n"
+        let filter = "#filter b/N0NEXT/N0QA/N0QA-*\r\n"
         check(server.lines == [login, beacon.line, message.line, filter, ack.line].map { Data($0.utf8) },
             "Native wire serializes login, typed beacon/message, pending filter and ACK without byte interleaving")
         check(server.wire == Data((login + beacon.line + message.line + filter + ack.line).utf8), "Actual TCP capture contains only the intended bounded lines")

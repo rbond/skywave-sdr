@@ -146,7 +146,8 @@ extension PhoneAPRSISService: StationService {}
         let authorized = service.activeConfiguration!, count = wires.values.count, wire = wires.last
         service.settings.callsigns = "N0NEXT"
         try service.applyFeed()
-        check(wire.controls.last == "#filter b/N0NEXT\r\n" && wires.values.count == count && wire.cancellations == 0
+        let expectedLiveFilter = try service.activeConfiguration!.effectiveSubscription.controlLine()
+        check(wire.controls.last == expectedLiveFilter && wires.values.count == count && wire.cancellations == 0
               && service.client.transmitReady && service.activeConfiguration?.accessMode == .transmit,
               "\(label): live feed updates preserve verification, identity and the same socket")
         try service.applyMapArea(range: .init(center: .init(latitude: 33.7, longitude: -84.4), radiusKM: 25))

@@ -209,9 +209,16 @@ struct RemoteAPRSContent: View {
                             ForEach(APRSPhonePanel.allCases.filter { !state.isInternet || $0 != .beacon }, id: \.self) { Text($0.rawValue).tag($0) }
                         }.pickerStyle(.segmented).labelsHidden()
                     }
-                    if let health = state.connectionHealth {
+                    if !state.isInternet {
                         Section {
-                            DisclosureGroup("Connection health · Mac radio") { APRSConnectionHealthView { health } }
+                            DisclosureGroup("Connection health · Mac radio") {
+                                if let health = state.connectionHealth {
+                                    APRSConnectionHealthView { health }
+                                } else {
+                                    Text("Current connection health has not been provided by the Mac for this radio session.")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
                             Text("Reported by the Mac. The phone-to-Mac connection is separate.").font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -344,13 +351,30 @@ struct RemoteAPRSContent: View {
     @ViewBuilder private func mapSection(_ state: RemoteAPRSState) -> some View {
         TimelineView(.periodic(from: .now, by: 30)) { timeline in
             let mapped = Array(mapFilter.mappedStations(from: state.stations, at: timeline.date).prefix(80))
+            let localBeacon = state.internet?.submittedBeacon
+            let submitted = mapFilter.submittedBeacon(localBeacon,
+                latestReceivedAt: localBeacon.flatMap { state.receivedPositionTime(forStation: $0.source) }, at: .now)
+            let submittedItems = submitted.map { [APRSOfflineMapItem(submitted: $0,
+                isOld: mapFilter.isOld(positionAt: $0.submittedAt, at: .now), throughMac: true)] } ?? []
+            let targets = mapped.compactMap { station -> APRSMapTarget? in
+                guard let latitude = station.latitude, let longitude = station.longitude else { return nil }
+                return APRSMapTarget(id: station.id, position: .init(latitude: latitude, longitude: longitude))
+            } + (submitted.map { [APRSMapTarget(id: $0.id, position: $0.position)] } ?? [])
             Section(state.isInternet ? "Internet positions · up to 80" : "Map positions · up to 80") {
                 APRSMapFilterControls(filter: $mapFilter)
                 APRSOfflineMapContainer(camera: $camera, selection: $selected,
-                    items: mapped.map { APRSOfflineMapItem(station: $0, isOld: mapFilter.isOld(positionAt: $0.positionAt, at: timeline.date)) },
+                    items: mapped.map { APRSOfflineMapItem(station: $0, isOld: mapFilter.isOld(positionAt: $0.positionAt, at: timeline.date)) } + submittedItems,
                     onUserGesture: { mapNavigation.followingID = nil },
                     onVisibleRegionChange: { mapVisibleRegion = $0 }) {
-                    Map(position: $camera, selection: $selected) {
+                    Map(position: $camera) {
+                        if let submitted {
+                            Annotation(submitted.source + " · Submitted on Mac", coordinate: .init(latitude: submitted.position.latitude, longitude: submitted.position.longitude)) {
+                                APRSMapSelectionButton(selection: $selected, id: submitted.id, title: submitted.source + " · Submitted on Mac") {
+                                    APRSSubmittedBeaconMapIcon(beacon: submitted, isSelected: selected == submitted.id, throughMac: true)
+                                        .opacity(mapFilter.isOld(positionAt: submitted.submittedAt, at: .now) ? 0.4 : 1)
+                                }
+                            }.annotationTitles(.hidden)
+                        }
                         ForEach(mapped) { station in
                             if let trail = station.trail, trail.count > 1 {
                                 MapPolyline(coordinates: trail.map { .init(latitude: $0.latitude, longitude: $0.longitude) })
@@ -358,10 +382,11 @@ struct RemoteAPRSContent: View {
                             }
                             if let lat = station.latitude, let lon = station.longitude {
                                 Annotation(station.id, coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon)) {
-                                    APRSStationMapIcon(symbol: station.positionSymbol, isWeather: !station.weather.isEmpty, isSelected: selected == station.id)
-                                        .opacity(mapFilter.isOld(positionAt: station.positionAt, at: timeline.date) ? 0.4 : 1)
-                                }
-                                .tag(station.id)
+                                    APRSMapSelectionButton(selection: $selected, id: station.id) {
+                                        APRSStationMapIcon(symbol: station.positionSymbol, isWeather: !station.weather.isEmpty, isSelected: selected == station.id)
+                                            .opacity(mapFilter.isOld(positionAt: station.positionAt, at: timeline.date) ? 0.4 : 1)
+                                    }
+                                }.annotationTitles(.hidden)
                             }
                         }
                     }
@@ -371,12 +396,17 @@ struct RemoteAPRSContent: View {
                     }
                 }
                 .frame(height: 320).listRowInsets(EdgeInsets())
-                Text("\(mapped.count) mapped positions").font(.caption).foregroundStyle(.secondary)
+                Text("\(mapped.count) received positions\(submitted == nil ? "" : " + submitted beacon")").font(.caption).foregroundStyle(.secondary)
                 APRSMapNavigationControls(navigation: $mapNavigation, camera: $camera, selection: $selected,
-                    targets: mapped.compactMap { station in
-                        guard let latitude = station.latitude, let longitude = station.longitude else { return nil }
-                        return APRSMapTarget(id: station.id, position: .init(latitude: latitude, longitude: longitude))
-                    }, visibleRegion: mapVisibleRegion)
+                    targets: targets, visibleRegion: mapVisibleRegion)
+                if let submitted {
+                    APRSSubmittedBeaconSummary(beacon: submitted, throughMac: true)
+                    Button("Show Mac’s Submitted Beacon") {
+                        selected = submitted.id
+                        camera = .region(.init(center: .init(latitude: submitted.position.latitude, longitude: submitted.position.longitude),
+                            latitudinalMeters: 30_000, longitudinalMeters: 30_000))
+                    }
+                }
                 if let station = mapped.first(where: { $0.id == selected }) {
                     RemoteAPRSStationDetail(station: station)
                 } else {
@@ -384,7 +414,7 @@ struct RemoteAPRSContent: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            .onChange(of: mapped.map(\.id)) { _, ids in
+            .onChange(of: targets.map(\.id)) { _, ids in
                 if let selected, !ids.contains(selected) { self.selected = nil }
             }
         }

@@ -110,6 +110,32 @@ extension PhoneAPRSISService: InternetService {}
               "Reviewed production-service beacon reaches only its typed Internet writer")
         check(service.client.packetCount == 0 && service.tools.history.stations.isEmpty && service.inbox.records.isEmpty,
               "Outgoing beacon is not echoed into received packet, station or inbox counts")
+        let own = service.transmitter.submittedBeacon(for: call)
+        check(own?.source == call && own?.symbol == "A#" && own?.position == APRSPosition(latitude: 40, longitude: -75),
+              "Production service exposes a display-only local submission with the actual outgoing position")
+
+        if let mac = service as? MacAPRSISService {
+            let snapshot = mac.snapshot()
+            check(snapshot.valid && snapshot.internet?.submittedBeacon == own && snapshot.stations.isEmpty && snapshot.packets.isEmpty,
+                  "Through Mac relays the bounded submitted position without making up received stations or packets")
+            var document = try JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot)) as! [String: Any]
+            var internet = document["internet"] as! [String: Any]
+            internet.removeValue(forKey: "submittedBeacon"); document["internet"] = internet
+            let legacy = try JSONDecoder().decode(RemoteAPRSState.self, from: JSONSerialization.data(withJSONObject: document))
+            check(legacy.valid && legacy.internet?.submittedBeacon == nil,
+                  "A legacy Mac Internet snapshot without the optional submitted position remains compatible")
+            let object = RemoteAPRSStation(id: "OBJECT · " + call, source: call, heardAt: .now,
+                latitude: 42, longitude: -76, positionAt: .now, detail: "Object from the same reporter", weather: "")
+            let objectSnapshot = RemoteAPRSState(revision: 1, receiver: snapshot.receiver, status: snapshot.status,
+                connected: true, callsign: call, path: "", beaconBlocker: snapshot.beaconBlocker,
+                stations: [object], packets: [], origin: "aprsIS", internet: snapshot.internet)
+            check(objectSnapshot.valid && objectSnapshot.receivedPositionTime(forStation: call) == nil
+                && APRSMapFilter().submittedBeacon(own, latestReceivedAt: objectSnapshot.receivedPositionTime(forStation: call), at: .now) == own,
+                  "A newer object from the same reporter cannot hide that reporter's submitted station position")
+            var mismatched = snapshot
+            mismatched.internet?.submittedBeacon = .init(source: "N0OTHER-I", position: .init(latitude: 40, longitude: -75), symbol: "/>", submittedAt: .now)
+            check(!mismatched.valid, "A relayed submission cannot claim a different current station identity")
+        }
         let review = try service.transmitter.prepareMessage(to: "N0PEER-I", text: "service test")
         let starts = wire.starts
         try service.applyMapArea(range: .init(center: .init(latitude: 41, longitude: -74), radiusKM: 25))
@@ -165,6 +191,14 @@ extension PhoneAPRSISService: InternetService {}
     let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot)) as! [String: Any]
     check(json["passcode"] == nil && json["credentials"] == nil,
           "Paired snapshot exposes station/status but no credential fields")
+    let savedMacSettings = mac.settings
+    mac.settings.callsign = "n0mac-is"; mac.settings.useArea = true; mac.settings.latitude = "invalid"
+    check(!mac.client.running && mac.snapshot().valid && mac.snapshot().internet?.submittedBeacon?.source == "N0MAC-IS",
+          "Disconnected lowercase station with an invalid edited receive area keeps its canonical submitted marker and a valid relay")
+    mac.settings.callsign = "N0OTHER-I"
+    check(mac.snapshot().valid && mac.snapshot().internet?.submittedBeacon == nil,
+          "Switching account identity cannot relay another callsign's saved submission")
+    mac.settings = savedMacSettings
     check(protected.map { preferences.string(forKey: $0) } == beforeRadio,
           "Internet beacons/messages leave existing radio identity and path preferences unchanged")
     print("PASS: \(checks) actual Mac and exact-phone APRS-IS transmit-service integration checks; injected credentials/writers, received accounting, live filters, incoming ACK pipeline, lifecycle cancellation, RO/rejected access, separate outboxes and read-only legacy relay. No Keychain, public network or RF.")

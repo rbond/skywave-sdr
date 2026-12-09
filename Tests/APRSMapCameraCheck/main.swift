@@ -10,6 +10,35 @@ import MapKit
         .init(id: id, position: .init(latitude: latitude, longitude: longitude))
     }
     static func main() {
+        let firstPacket = APRSPacket(tnc2: "N0LOCAL-7>APRS:>First retained packet")!
+        let nextPacket = APRSPacket(tnc2: "N0LOCAL-7>APRS:>Another packet from the same station")!
+        var history = APRSStationHistory(); history.receive(firstPacket); history.receive(nextPacket)
+        let receivedIDs = history.recent.map(\.id)
+        var selected: String?
+        selected = APRSMapSelection.toggled(current: selected, selecting: firstPacket.station)
+        expect(selected == "N0LOCAL-7", "The first station activation selects it")
+        selected = APRSMapSelection.toggled(current: selected, selecting: firstPacket.station)
+        expect(selected == nil, "Activating the selected station again clears the selection")
+        selected = APRSMapSelection.toggled(current: selected, selecting: "N0OTHER-9")
+        expect(selected == "N0OTHER-9", "A different station can be selected after deselection")
+        selected = APRSMapSelection.toggled(current: selected, selecting: firstPacket.station)
+        expect(selected == firstPacket.station, "Activating a different station replaces the current focus")
+        selected = APRSMapSelection.toggled(current: selected, selecting: nextPacket.station)
+        expect(selected == nil && firstPacket.id != nextPacket.id,
+               "Packet rows share station focus, so another packet from that same station clears its focus")
+        selected = APRSMapSelection.toggled(current: "N0LOCAL-7", selecting: "N0LOCAL-9")
+        expect(selected == "N0LOCAL-9", "Distinct SSIDs remain distinct station selections")
+        let submittedID = "submitted:N0LOCAL-7"
+        selected = APRSMapSelection.toggled(current: firstPacket.station, selecting: submittedID)
+        expect(selected == submittedID, "A submitted marker and a received station retain separate selection identities")
+        selected = APRSMapSelection.toggled(current: selected, selecting: submittedID)
+        expect(selected == nil, "Submitted markers support the same repeat-to-deselect behavior")
+        var radioSelection: String? = "N0LOCAL-7"
+        let internetSelection: String? = "N0LOCAL-7"
+        radioSelection = APRSMapSelection.toggled(current: radioSelection, selecting: "N0LOCAL-7")
+        expect(radioSelection == nil && internetSelection == "N0LOCAL-7", "Deselecting one map does not clear another map's focus")
+        expect(history.recent.map(\.id) == receivedIDs && history.stations.count == 1,
+               "Selection changes preserve received packets and station history")
         let local = target("LOCAL", 39.75, -104.99), distant = target("DISTANT", 42, -70)
         expect(APRSMapNavigation.region(fitting: []) == nil, "Empty maps must not jump to a fabricated region")
         expect(APRSMapNavigation.region(fitting: [target("BAD", .nan, 0)]) == nil, "Invalid positions must not affect the camera")

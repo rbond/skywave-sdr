@@ -170,6 +170,65 @@ import SwiftUI
                 }
                 check(view.bounds.width > 0 && view.bounds.height > 0 && !view.isHidden,
                     "Selected station has a visible native annotation view with nonzero bounds")
+                let historyEncoder = JSONEncoder(); historyEncoder.outputFormatting = [.sortedKeys]
+                let retainedBeforeSelection = try historyEncoder.encode(history)
+                let coordinateBeforeSelection = annotation.coordinate
+                check(view.accessibilityPerformPress() && state.selection == nil
+                    && !map.selectedAnnotations.contains { $0 === annotation },
+                    "Activating the selected offline marker clears both the binding and native annotation selection")
+                coordinator.update(map, parent: presentation())
+                check(view.accessibilityPerformPress() && state.selection == item.id
+                    && map.selectedAnnotations.contains { $0 === annotation },
+                    "Activating the same offline marker again restores its binding and native annotation selection")
+                coordinator.update(map, parent: presentation())
+
+                // A native didSelect callback is queued. Clear that selection before it runs;
+                // the older callback must not resurrect the card after an explicit dismissal.
+                _ = view.accessibilityPerformPress()
+                map.selectAnnotation(annotation, animated: false)
+                state.selection = item.id
+                _ = view.accessibilityPerformPress()
+                try await Task.sleep(for: .milliseconds(150))
+                check(state.selection == nil && !map.selectedAnnotations.contains { $0 === annotation },
+                    "A queued native selection cannot restore a marker after an explicit accessibility dismissal")
+                _ = view.accessibilityPerformPress()
+                coordinator.update(map, parent: presentation())
+
+                // Queue both events before dispatch: MapKit can track mouse-up inside mouse-down.
+                // Fetching through NSApplication also exercises the coordinator's local event monitor.
+                @MainActor func clickMarker() {
+                    let location = view.convert(.init(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+                    for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                        let event = NSEvent.mouseEvent(with: kind, location: location, modifierFlags: [],
+                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                            context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+                        NSApp.postEvent(event, atStart: false)
+                    }
+                    for _ in 0..<2 {
+                        if let event = NSApp.nextEvent(matching: [.leftMouseDown, .leftMouseUp],
+                            until: Date().addingTimeInterval(0.1), inMode: .default, dequeue: true) {
+                            NSApp.sendEvent(event)
+                        }
+                    }
+                }
+                clickMarker()
+                try await Task.sleep(for: .milliseconds(200))
+                check(state.selection == nil && !map.selectedAnnotations.contains { $0 === annotation },
+                    "Clicking an already selected offline marker again collapses its selection")
+                coordinator.update(map, parent: presentation())
+                // First-click selection is owned by MapKit. The hidden test window cannot
+                // become key, so use its native selection API to exercise that delegate path.
+                map.selectAnnotation(annotation, animated: false)
+                try await Task.sleep(for: .milliseconds(200))
+                check(state.selection == item.id && map.selectedAnnotations.contains { $0 === annotation },
+                    "MapKit can select the same offline marker again after a repeated-click dismissal")
+                coordinator.update(map, parent: presentation())
+                let retainedAfterSelection = try historyEncoder.encode(history)
+                check(presentation().items == [item] && retainedAfterSelection == retainedBeforeSelection
+                    && map.annotations.filter { !($0 is MKUserLocation) }.count == 1
+                    && annotation.coordinate.latitude == coordinateBeforeSelection.latitude
+                    && annotation.coordinate.longitude == coordinateBeforeSelection.longitude,
+                    "Repeated selection changes no display item, retained history, coordinate or annotation inventory")
                 if let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
                     view.cacheDisplay(in: view.bounds, to: bitmap)
                     if let png = bitmap.representation(using: .png, properties: [:]) {
@@ -184,7 +243,14 @@ import SwiftUI
                 }
                 check(!APRSOfflineMapCoordinator.validRegion(.init(center: .init(latitude: .nan, longitude: 0),
                     span: .init(latitudeDelta: 1, longitudeDelta: 1))), "Non-finite camera commands are rejected")
-                print("PASS: \(count) offline map renderer assertions; disk-only exact/parent/cache behavior, corrupt/missing/deleted tiles, source/symbol projection, native camera/selection and gesture cancellation. No physical radio or public tile service used.")
+                _ = view.accessibilityPerformPress()
+                map.selectAnnotation(annotation, animated: false)
+                coordinator.dismantle(map)
+                try await Task.sleep(for: .milliseconds(150))
+                check(state.selection == nil, "A queued native selection cannot update the binding after the map is dismantled")
+                _ = view.accessibilityPerformPress()
+                check(state.selection == nil, "An old annotation accessibility callback cannot reactivate a dismantled map")
+                print("PASS: \(count) offline map renderer assertions; disk-only exact/parent/cache behavior, corrupt/missing/deleted tiles, source/symbol projection, native camera/selection, repeated-marker mouse dismissal/accessibility toggle and gesture cancellation. No physical radio or public tile service used. First-click mouse selection in a key window and iPhone touch/VoiceOver remain device checks.")
             } catch { print("FAIL: \(error)"); status = 1 }
             finished = true
         }

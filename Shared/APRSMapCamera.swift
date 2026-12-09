@@ -1,5 +1,12 @@
 import MapKit
 
+/// Packet rows and map pins share station focus; activating it again closes its actions.
+enum APRSMapSelection {
+    static func toggled(current: String?, selecting id: String) -> String? {
+        current == id ? nil : id
+    }
+}
+
 /// Only the filtered positions actually offered to this map. Camera work never
 /// receives a radio service, packet sender, location provider or feed settings.
 struct APRSMapTarget: Identifiable, Equatable {

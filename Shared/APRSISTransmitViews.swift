@@ -53,10 +53,10 @@ struct APRSISMessageComposeRequest: Identifiable {
     @StateObject private var location = APRSObserverLocation()
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
-    @State private var latitude = ""
-    @State private var longitude = ""
-    @State private var symbol = "/>"
-    @State private var comment = ""
+    @AppStorage private var latitude: String
+    @AppStorage private var longitude: String
+    @AppStorage private var symbol: String
+    @AppStorage private var comment: String
     @State private var deviceFix: APRSPositionFix?
     @State private var requestedLocation = false
     @State private var review: APRSISTransmitController.BeaconReview?
@@ -64,6 +64,16 @@ struct APRSISMessageComposeRequest: Identifiable {
     @State private var sending = false
     @State private var submitted = false
     @State private var submissionTask: Task<Void, Never>?
+
+    init(transmitter: APRSISTransmitController) {
+        self.transmitter = transmitter
+        let preferences = transmitter.beaconDraftPreferences
+        let prefix = transmitter.beaconDraftPreferencePrefix
+        _latitude = AppStorage(wrappedValue: "", prefix + "latitude", store: preferences)
+        _longitude = AppStorage(wrappedValue: "", prefix + "longitude", store: preferences)
+        _symbol = AppStorage(wrappedValue: "/>", prefix + "symbol", store: preferences)
+        _comment = AppStorage(wrappedValue: "", prefix + "comment", store: preferences)
+    }
 
     var body: some View {
         NavigationStack {
@@ -118,6 +128,16 @@ struct APRSISMessageComposeRequest: Identifiable {
         .frame(minWidth: 500, idealWidth: 560, minHeight: 600, idealHeight: 720)
         #endif
         .onChange(of: location.fix?.timestamp) { _, _ in receiveLocation() }
+        .onChange(of: latitude) { _, value in
+            if let deviceFix, value != deviceFix.latitudeText { self.deviceFix = nil }
+            invalidateReviewForDraftChange()
+        }
+        .onChange(of: longitude) { _, value in
+            if let deviceFix, value != deviceFix.longitudeText { self.deviceFix = nil }
+            invalidateReviewForDraftChange()
+        }
+        .onChange(of: symbol) { _, _ in invalidateReviewForDraftChange() }
+        .onChange(of: comment) { _, _ in invalidateReviewForDraftChange() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { endPresentation() }
         }
@@ -133,18 +153,12 @@ struct APRSISMessageComposeRequest: Identifiable {
                 #endif
                 .disabled(location.locating)
                 .accessibilityLabel("Beacon latitude in decimal degrees")
-                .onChange(of: latitude) { _, value in
-                    if let deviceFix, value != deviceFix.latitudeText { self.deviceFix = nil }
-                }
             TextField("Longitude (decimal degrees)", text: $longitude)
                 #if os(iOS)
                 .keyboardType(.numbersAndPunctuation)
                 #endif
                 .disabled(location.locating)
                 .accessibilityLabel("Beacon longitude in decimal degrees")
-                .onChange(of: longitude) { _, value in
-                    if let deviceFix, value != deviceFix.longitudeText { self.deviceFix = nil }
-                }
             Button("Use Current Location", systemImage: "location") {
                 requestedLocation = true; location.request(clearPreviousFix: true)
             }.disabled(location.locating)
@@ -158,7 +172,9 @@ struct APRSISMessageComposeRequest: Identifiable {
                     .font(.caption).foregroundStyle(.secondary)
             }
         } header: { Text("Beacon position") }
-        footer: { Text("Enter a position or request this device’s location. The receive area and map center do not set your beacon position.") }
+        footer: {
+            Text("Coordinates, symbol and comment are remembered on this device. Saved coordinates reopen as manual entry; request Current Location for a fresh fix. The receive area and map center do not set your beacon position.")
+        }
     }
 
     private func beaconReview(_ review: APRSISTransmitController.BeaconReview) -> some View {
@@ -168,8 +184,8 @@ struct APRSISMessageComposeRequest: Identifiable {
                     .font(.headline)
                 Text("\(review.position.latitudeText), \(review.position.longitudeText)")
                     .font(.body.monospaced()).textSelection(.enabled)
-                APRSISTransmitSymbolSummary(symbol: symbol)
-                if !comment.isEmpty { Text(comment).textSelection(.enabled) }
+                APRSISTransmitSymbolSummary(symbol: review.symbol)
+                if !review.comment.isEmpty { Text(review.comment).textSelection(.enabled) }
                 Text("This position, callsign and comment will be public on the APRS network.")
                     .font(.callout)
                 Text(review.packet.tnc2).font(.caption.monospaced()).textSelection(.enabled)
@@ -219,6 +235,13 @@ struct APRSISMessageComposeRequest: Identifiable {
             } catch { self.review = nil; issue = error.localizedDescription }
             sending = false; submissionTask = nil
         }
+    }
+
+    private func invalidateReviewForDraftChange() {
+        guard !sending, let review else { return }
+        transmitter.cancelReview(review)
+        self.review = nil
+        issue = "Beacon fields changed. Review the updated position and symbol before sending."
     }
 
     private func endPresentation() {

@@ -131,7 +131,8 @@ extension PhoneAPRSISService: ActivityService {}
         check(service.hasPendingFeedChanges && wire.controls.count == 1 && service.activeConfiguration == firstConfiguration,
             "\(label): editing fields is draft-only until explicit Apply")
         try service.applyFeed()
-        check(wire.controls.count == 2 && wire.controls.last == "#filter r/40.00000/-75.00000/100 b/N0NET/N0PEER\r\n",
+        let expectedAppliedFilter = try service.activeConfiguration!.effectiveSubscription.controlLine()
+        check(wire.controls.count == 2 && wire.controls.last == expectedAppliedFilter,
             "\(label): Apply submits the typed incoming filter on the existing socket")
         check(service.client.connected && wire.starts.count == 1 && wire.cancellations == 0 && !service.hasPendingFeedChanges
             && service.activeConfiguration == service.client.configuration, "\(label): Apply retains the socket and updates the requested active configuration")
@@ -186,7 +187,8 @@ extension PhoneAPRSISService: ActivityService {}
         check(wire.controls.count == 5 && service.activeConfiguration?.subscription.callsigns == ["N0TWO"],
             "\(label): quick edits serialize filter writes while retaining newest requested subscription")
         wire.finishUpdate()
-        check(wire.controls.count == 6 && wire.controls.last == "#filter b/N0TWO\r\n", "\(label): completing an in-flight filter sends the newest request next")
+        let expectedCoalescedFilter = try service.activeConfiguration!.effectiveSubscription.controlLine()
+        check(wire.controls.count == 6 && wire.controls.last == expectedCoalescedFilter, "\(label): completing an in-flight filter sends the newest request next")
         wire.finishUpdate()
         let stale = wire.onEvent, sightingsBefore = service.watchlist.lastSeen, alertsBefore = state.alerts.count
         wire.onEvent?(.closed("simulated disconnect"))
@@ -199,7 +201,8 @@ extension PhoneAPRSISService: ActivityService {}
         state.now += 3; service.client.checkTimeouts(at: state.now)
         check(wires.wires.count == 2, "\(label): existing bounded reconnect policy creates one replacement transport")
         let replacement = wires.wires[1]; replacement.connect()
-        check(replacement.controls.count == 1 && replacement.controls[0].contains("filter b/N0TWO")
+        let expectedReconnectedFilter = try service.activeConfiguration!.effectiveSubscription.filterText
+        check(replacement.controls.count == 1 && replacement.controls[0].hasSuffix(" filter \(expectedReconnectedFilter)\r\n")
             && service.client.configuration?.subscription.callsigns == ["N0TWO"], "\(label): reconnect uses the last requested feed, never an unapplied draft")
         check(encoded(service.tools.history) == history && state.alerts.count == alertsBefore,
             "\(label): reconnect/history presentation never replays alerts")
@@ -253,7 +256,8 @@ extension PhoneAPRSISService: ActivityService {}
               "\(label): Receive This Map Area changes only the active area")
         check(service.settings.callsigns == "N0PENDING" && service.hasPendingFeedChanges,
               "\(label): pending followed callsigns remain unapplied and visible")
-        check(wire.controls.count == 2 && wire.controls.last == "#filter r/40.00000/-75.00000/25 b/N0PEER\r\n"
+        let expectedMapFilter = try service.activeConfiguration!.effectiveSubscription.controlLine()
+        check(wire.controls.count == 2 && wire.controls.last == expectedMapFilter
               && mapState.wires.count == 1 && session.packetCount == packetCount && encoded(service.tools.history) == retained,
               "\(label): immediate area request keeps socket, packet count and history")
         service.settings.callsigns = "BAD/INPUT"

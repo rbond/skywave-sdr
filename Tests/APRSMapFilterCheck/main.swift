@@ -11,6 +11,27 @@ import Foundation
         func packet(_ age: Double, _ input: APRSReceiveSource?, _ body: String, source: String = "N0PEER") -> APRSPacket {
             APRSPacket(tnc2: "\(source)>APRS,TCPIP*,qAR,GATE:\(body)", time: now.addingTimeInterval(-age))!.received(on: input ?? rf)
         }
+        let own = APRSSubmittedBeacon(source: "N0LOCAL-I", position: .init(latitude: 40, longitude: -75), symbol: "/>", submittedAt: now)
+        var ownFilter = APRSMapFilter()
+        check(own.valid && ownFilter.submittedBeacon(own, latestReceivedAt: nil, at: now) == own,
+              "A submitted own position can render without any received station history")
+        ownFilter.input = .rf
+        check(ownFilter.submittedBeacon(own, latestReceivedAt: nil, at: now) == nil,
+              "A local Internet submission is never shown as an RF observation")
+        ownFilter.input = .internet; ownFilter.stationKinds = [.weather]
+        check(ownFilter.submittedBeacon(own, latestReceivedAt: nil, at: now) == nil,
+              "Submitted markers respect the selected symbol types")
+        ownFilter.stationKinds = []; ownFilter.oldPresentation = .hide
+        check(ownFilter.submittedBeacon(own, latestReceivedAt: nil, at: now.addingTimeInterval(1_801)) == nil,
+              "Saved submitted coordinates cannot bypass the hide-old-position filter")
+        ownFilter.oldPresentation = .fade
+        check(ownFilter.submittedBeacon(own, latestReceivedAt: now, at: now) == nil,
+              "A genuine equal-or-newer received position supersedes its local submitted marker")
+        check(ownFilter.submittedBeacon(own, latestReceivedAt: now.addingTimeInterval(-1), at: now) == own,
+              "An older received position cannot hide a newly submitted position")
+        let invalidMarker = APRSSubmittedBeacon(source: "N0BAD---X", position: own.position, symbol: own.symbol, submittedAt: now)
+        check(!invalidMarker.valid && ownFilter.submittedBeacon(invalidMarker, latestReceivedAt: nil, at: now) == nil,
+              "Malformed remote marker identity never renders as a submitted station")
         var history = APRSStationHistory()
         let oldRF = packet(2_520, rf, "!3400.00N/08400.00W>Old RF position")
         let newInternet = packet(300, internet, "!3500.00N/08500.00W>New Internet position")

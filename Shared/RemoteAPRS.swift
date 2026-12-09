@@ -156,8 +156,10 @@ struct RemoteAPRSISState: Codable, Sendable {
     let loginStatus: String
     var lastLineAt: Date? = nil
     var lastPacketAt: Date? = nil
+    /// Optional display-only submission, never included in received station/packet counts.
+    var submittedBeacon: APRSSubmittedBeacon? = nil
     var valid: Bool {
-        server.utf8.count <= 256 && filter.utf8.count <= 512 && loginStatus.utf8.count <= 512
+        (submittedBeacon?.valid ?? true) && server.utf8.count <= 256 && filter.utf8.count <= 512 && loginStatus.utf8.count <= 512
             && (lastLineAt?.timeIntervalSince1970.isFinite ?? true)
             && (lastPacketAt?.timeIntervalSince1970.isFinite ?? true)
     }
@@ -200,6 +202,7 @@ struct RemoteAPRSState: Codable, Sendable {
             && (kenwoodMessages?.valid ?? true) && (kenwoodMessages == nil || radtel == nil)
             && (radtel?.valid ?? true) && ((origin == "radtel") == (radtel != nil))
             && (internet?.valid ?? true) && (isInternet == (internet != nil))
+            && (internet?.submittedBeacon.map { $0.source == callsign } ?? true)
             && (!isInternet || (service == nil && packetConnection == nil && kenwoodBands == nil
                 && connectionHealth == nil && radtel == nil && kenwoodMessages == nil && path.isEmpty && beaconBlocker != nil
                 && packets.allSatisfy { $0.receivedVia?.isRF != true }
@@ -223,6 +226,11 @@ struct RemoteAPRSMessageState: Codable, Sendable {
 }
 
 extension RemoteAPRSState {
+    /// Objects/items share their reporter's source but do not locate that station.
+    func receivedPositionTime(forStation source: String) -> Date? {
+        stations.first { $0.id == source && $0.source == source }?.positionAt
+    }
+
     var messageState: RemoteAPRSMessageState? {
         if let radtel {
             return .init(context: radtel.context, messageBlocker: radtel.messageBlocker, messages: radtel.messages,
@@ -261,7 +269,7 @@ extension RemoteAPRSState {
         let hasMessageOrigins = (radtel?.messages ?? kenwoodMessages?.messages ?? []).contains {
             $0.receivedVia != nil || $0.deliveryReceivedVia != nil || $0.deliveryReceivedAt != nil
         }
-        guard hasMessageOrigins || stations.contains(where: { $0.reception != nil || $0.receivedVia != nil || $0.lastRFHeardAt != nil || $0.lastInternetHeardAt != nil || $0.positionReceivedVia != nil || $0.positionObservations != nil || $0.positionSymbol != nil || $0.trail?.contains(where: { $0.receivedVia != nil || $0.symbol != nil }) == true }) || packets.contains(where: { $0.reception != nil || $0.dataBody != nil || $0.receivedVia != nil || $0.reportedSymbol != nil }),
+        guard internet?.submittedBeacon != nil || hasMessageOrigins || stations.contains(where: { $0.reception != nil || $0.receivedVia != nil || $0.lastRFHeardAt != nil || $0.lastInternetHeardAt != nil || $0.positionReceivedVia != nil || $0.positionObservations != nil || $0.positionSymbol != nil || $0.trail?.contains(where: { $0.receivedVia != nil || $0.symbol != nil }) == true }) || packets.contains(where: { $0.reception != nil || $0.dataBody != nil || $0.receivedVia != nil || $0.reportedSymbol != nil }),
               (try? SkywaveRemote.frame(.aprs(self))) == nil else { return self }
         let leanStations = stations.map { item in
             var copy = item
@@ -282,10 +290,12 @@ extension RemoteAPRSState {
         if let messages = leanRadtel?.messages { leanRadtel?.messages = leanMessages(messages) }
         var leanKenwoodMessages = kenwoodMessages
         if let messages = leanKenwoodMessages?.messages { leanKenwoodMessages?.messages = leanMessages(messages) }
+        var leanInternet = internet
+        leanInternet?.submittedBeacon = nil
         return Self(revision: revision, receiver: receiver, status: status, connected: connected,
             callsign: callsign, path: path, beaconBlocker: beaconBlocker, stations: leanStations, packets: leanPackets,
             service: service, kenwoodBands: kenwoodBands, packetConnection: packetConnection,
-            origin: origin, packetsPerMinute: packetsPerMinute, connectionHealth: connectionHealth, radtel: leanRadtel, kenwoodMessages: leanKenwoodMessages, internet: internet)
+            origin: origin, packetsPerMinute: packetsPerMinute, connectionHealth: connectionHealth, radtel: leanRadtel, kenwoodMessages: leanKenwoodMessages, internet: leanInternet)
     }
 }
 

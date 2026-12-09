@@ -114,7 +114,7 @@ import Network
             check(server.wire.isEmpty && !session.transmitReady, "TCP readiness sends no credential before banner and grants no permission")
             check(server.send("# aprsc authentication-QA\r\n"), "Local server submits identification")
             try await wait("actual login bytes") { server.lines.count == 1 }
-            let expected = "user N0QA-IS pass \(mode == .receiveOnly ? "-1" : "12345") vers SkywaveSDR auth-loopback filter b/N0PEER\r\n"
+            let expected = "user N0QA-IS pass \(mode == .receiveOnly ? "-1" : "12345") vers SkywaveSDR auth-loopback filter b/N0PEER/N0QA/N0QA-*\r\n"
             check(server.wire == Data(expected.utf8) && server.lines == [Data(expected.utf8)], "Native transport sends exactly the chosen login mode and credential")
             check(!session.transmitReady && session.phase == .loggingIn, "A completed native socket write cannot grant readiness")
             check(server.send("# logresp N0QA-IS \(verification), server AUTH-LOOPBACK\r\n"), "Local server submits matching verification result")
@@ -124,7 +124,7 @@ import Network
             check(session.transmitReady == ready && session.authenticationStatus == status, "Native server response and explicit access selection jointly determine readiness")
             try session.updateSubscription(.init(callsigns: ["N0NEXT"]))
             try await wait("native filter bytes") { server.lines.count == 2 }
-            let filter = "#filter b/N0NEXT\r\n"
+            let filter = "#filter b/N0NEXT/N0QA/N0QA-*\r\n"
             check(server.wire == Data((expected + filter).utf8) && session.authenticationStatus == status,
                 "Same native socket sends only the new filter and preserves authentication state")
             check(server.sendErrors.isEmpty && server.failure == nil, "Loopback exchange has no socket errors")

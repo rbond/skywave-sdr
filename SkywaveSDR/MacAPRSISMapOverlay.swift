@@ -7,6 +7,7 @@ import SwiftUI
 @MainActor final class MacAPRSISMapOverlay: ObservableObject {
     @Published private(set) var enabled = false
     @Published private(set) var history = APRSStationHistory()
+    @Published private(set) var lastSubmittedBeacon: APRSSubmittedBeacon?
     @Published private(set) var status = ""
     private let service: MacAPRSISService
     private var observation: AnyCancellable?
@@ -26,12 +27,18 @@ import SwiftUI
             capture()
             observation = service.objectWillChange.sink { [weak self] _ in self?.scheduleCapture() }
         } else {
-            history = APRSStationHistory(); status = ""
+            history = APRSStationHistory(); lastSubmittedBeacon = nil; status = ""
         }
     }
 
     func mappedStations(radio: APRSStationHistory, filter: APRSMapFilter, at date: Date) -> [APRSStationHistory.Station] {
         APRSMapOverlay.mappedStations(radio: radio, internet: enabled ? history : nil, filter: filter, at: date)
+    }
+
+    func mappedSubmittedBeacon(radio: APRSStationHistory, filter: APRSMapFilter, at date: Date) -> APRSSubmittedBeacon? {
+        guard enabled, let beacon = lastSubmittedBeacon else { return nil }
+        let latest = [radio.stations[beacon.source]?.positionAt, history.stations[beacon.source]?.positionAt].compactMap { $0 }.max()
+        return filter.submittedBeacon(beacon, latestReceivedAt: latest, at: date)
     }
 
     private func scheduleCapture() {
@@ -49,6 +56,7 @@ import SwiftUI
     private func capture() {
         guard enabled else { return }
         history = service.tools.history
+        lastSubmittedBeacon = service.submittedBeacon
         if service.client.connected {
             status = "APRS-IS connected · \(history.stations.count) retained Internet stations"
         } else if service.client.running {

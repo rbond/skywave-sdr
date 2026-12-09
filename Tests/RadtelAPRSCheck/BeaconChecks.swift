@@ -75,6 +75,37 @@ private final class BeaconFactory: @unchecked Sendable {
         connect: { factory.connect($0, $1, $2) }, now: { time }, isForeground: { foreground })
     let draft = APRSBeaconDraft(callsign: "N0USER-9", path: "WIDE1-1,WIDE2-1", latitude: "33.5", longitude: "-84.5", symbol: ">", comment: "Reviewed USB")
     model.beaconDraft = draft
+    let reopenedDraft = RadtelAPRS(radioID: radioID, hub: hub, preferences: prefs,
+        discover: { [port] }, connect: { factory.connect($0, $1, $2) }, isForeground: { true })
+    check(reopenedDraft.beaconDraft == draft,
+          "Radtel reopening retains the radio's selected icon, comment and manual coordinates")
+    check(reopenedDraft.navigation.source == .manual && reopenedDraft.navigation.fix == nil
+          && !reopenedDraft.navigation.tracking && !reopenedDraft.navigation.armed
+          && !reopenedDraft.beaconTransmitEnabled && reopenedDraft.beaconPreview == nil && !reopenedDraft.active,
+          "Saved beacon fields never restore a GPS fix, transmit permission, connection or reviewed arm")
+    let separateDraft = RadtelAPRS(radioID: UUID(), hub: hub, preferences: prefs,
+        discover: { [port] }, connect: { factory.connect($0, $1, $2) }, isForeground: { true })
+    check(separateDraft.beaconDraft.latitude.isEmpty && separateDraft.beaconDraft.longitude.isEmpty
+          && separateDraft.beaconDraft.symbol == "-" && separateDraft.beaconDraft.comment.isEmpty,
+          "Different physical Radtels retain independent beacon choices")
+    reopenedDraft.navigation.select(.device)
+    reopenedDraft.beaconDraft.latitude = "44.25"; reopenedDraft.beaconDraft.longitude = "-72.25"
+    reopenedDraft.beaconDraft.symbol = "["; reopenedDraft.beaconDraft.comment = "Last selected icon"
+    let afterDevicePosition = RadtelAPRS(radioID: radioID, hub: hub, preferences: prefs,
+        discover: { [port] }, connect: { factory.connect($0, $1, $2) }, isForeground: { true })
+    check(afterDevicePosition.beaconDraft.latitude == draft.latitude && afterDevicePosition.beaconDraft.longitude == draft.longitude,
+          "Live position updates do not overwrite the last entered manual coordinates")
+    check(afterDevicePosition.beaconDraft.symbol == "[" && afterDevicePosition.beaconDraft.comment == "Last selected icon",
+          "The latest icon and comment persist independently of the selected position source")
+    let legacyRadio = UUID(), legacyPrefix = "radtel.\(legacyRadio.uuidString)"
+    prefs.set("12.5", forKey: legacyPrefix + ".manualBeacon.latitude")
+    prefs.set("-33.5", forKey: legacyPrefix + ".manualBeacon.longitude")
+    let legacyDraft = RadtelAPRS(radioID: legacyRadio, hub: hub, preferences: prefs,
+        discover: { [port] }, connect: { factory.connect($0, $1, $2) }, isForeground: { true })
+    check(legacyDraft.beaconDraft.latitude == "12.5" && legacyDraft.beaconDraft.longitude == "-33.5"
+          && legacyDraft.beaconDraft.symbol == "-" && legacyDraft.beaconDraft.comment.isEmpty,
+          "Existing coordinate-only preferences remain compatible with the default radio icon")
+    model.beaconDraft = draft
     let expected = try draft.packet()
     check(APRSInputSource.radtel.activityPanels.contains(.beacon) && APRSInputSource.radtel.supportsTransmission,
           "Radtel exposes beacon and message UI while permission is gated by the session")

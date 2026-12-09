@@ -165,10 +165,17 @@ private struct LocalAPRSMapView: View {
         APRSMapOverlay.mappedStations(radio: displayHistory, internet: overlayVisible ? internetOverlay.history : nil,
             filter: mapFilter, at: mapDate)
     }
+    private var submitted: APRSSubmittedBeacon? {
+        overlayVisible ? internetOverlay.mappedSubmittedBeacon(radio: displayHistory, filter: mapFilter, at: .now) : nil
+    }
+    private var offlineMapItems: [APRSOfflineMapItem] {
+        mapped.prefix(350).map { APRSOfflineMapItem(station: $0, isOld: mapFilter.isOld($0, at: mapDate)) }
+            + (submitted.map { [APRSOfflineMapItem(submitted: $0, isOld: mapFilter.isOld(positionAt: $0.submittedAt, at: .now))] } ?? [])
+    }
     private var mapTargets: [APRSMapTarget] {
         mapped.prefix(350).compactMap { station in
             station.position.map { APRSMapTarget(id: station.id, position: $0) }
-        }
+        } + (submitted.map { [APRSMapTarget(id: $0.id, position: $0.position)] } ?? [])
     }
     private var mapSessionID: UUID? {
         if inputSource == .sdr { return run }
@@ -272,7 +279,7 @@ private struct LocalAPRSMapView: View {
                                                      latitudinalMeters: 18_000, longitudinalMeters: 18_000))
             }
         }
-        .onChange(of: !mapped.contains(where: { $0.id == selection })) { _, missing in
+        .onChange(of: !mapTargets.contains(where: { $0.id == selection })) { _, missing in
             if missing { selection = nil }
         }
         .onChange(of: showAPRSIS) { _, _ in internetOverlay.setEnabled(overlayVisible) }
@@ -362,6 +369,16 @@ private struct LocalAPRSMapView: View {
                 }
             }
             if inputSource != .sdr {
+                DisclosureGroup("Connection health") {
+                    if inputSource == .kenwoodBluetooth {
+                        APRSConnectionHealthView { bluetoothLink.connectionHealth }
+                    } else if otherWindowOwnsSerial {
+                        Text("The other APRS window owns the USB connection. Open that window to view its connection health.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        APRSConnectionHealthView { serialInput.connectionHealth(inbox: inbox) }
+                    }
+                }
                 DisclosureGroup("Packet setup summary") {
                     if inputSource == .kenwoodBluetooth {
                         APRSSetupSummaryView { bluetoothLink.packetSetupSummary }
@@ -404,6 +421,12 @@ private struct LocalAPRSMapView: View {
             APRSMapFilterControls(filter: $mapFilter)
             APRSMapNavigationControls(navigation: $mapNavigation, camera: $camera,
                 selection: $selection, targets: mapTargets, visibleRegion: mapVisibleRegion)
+            if let submitted {
+                APRSSubmittedBeaconSummary(beacon: submitted, showOnMap: {
+                    selection = submitted.id
+                    camera = .region(.init(center: coordinate(submitted.position), latitudinalMeters: 30_000, longitudinalMeters: 30_000))
+                })
+            }
             if sample { Text("Tools show saved reception; samples are preview-only.").font(.caption).foregroundStyle(.secondary) }
             HSplitView {
                 map.frame(minWidth: 430)
@@ -454,7 +477,7 @@ private struct LocalAPRSMapView: View {
                         List(APRSPacketGroup.grouped(recent)) { group in
                             let packet = group.packet
                             VStack(alignment: .leading, spacing: 6) {
-                                Button { selection = packet.station } label: {
+                                Button { selection = APRSMapSelection.toggled(current: selection, selecting: packet.station) } label: {
                                     VStack(alignment: .leading, spacing: 3) {
                                         HStack(spacing: 8) {
                                             APRSActivitySymbol(symbol: APRSActivitySymbolSource.symbol(for: packet), packet: true)
@@ -486,7 +509,7 @@ private struct LocalAPRSMapView: View {
             }
             .frame(height: mapHeight)
             HStack {
-                Text("\(stations.count) radio stations · \(min(mapped.count, 350)) of \(mapped.count) positions shown\(overlayVisible ? " · APRS-IS overlay" : "")").monospacedDigit()
+                Text("\(stations.count) radio stations · \(min(mapped.count, 350)) of \(mapped.count) received positions shown\(overlayVisible ? " · APRS-IS overlay" : "")\(submitted == nil ? "" : " + submitted beacon")").monospacedDigit()
                 Spacer()
             }
             .font(.caption).foregroundStyle(.secondary)
@@ -748,10 +771,18 @@ private struct LocalAPRSMapView: View {
 
     private var map: some View {
         APRSOfflineMapContainer(camera: $camera, selection: $selection,
-            items: mapped.prefix(350).map { APRSOfflineMapItem(station: $0, isOld: mapFilter.isOld($0, at: mapDate)) },
+            items: offlineMapItems,
             onUserGesture: { mapNavigation.followingID = nil },
             onVisibleRegionChange: { mapVisibleRegion = $0 }) {
-            Map(position: $camera, selection: $selection) {
+            Map(position: $camera) {
+                if let submitted {
+                    Annotation(submitted.label, coordinate: coordinate(submitted.position)) {
+                        APRSMapSelectionButton(selection: $selection, id: submitted.id, title: submitted.label) {
+                            APRSSubmittedBeaconMapIcon(beacon: submitted, isSelected: selection == submitted.id)
+                                .opacity(mapFilter.isOld(positionAt: submitted.submittedAt, at: .now) ? 0.35 : 1)
+                        }
+                    }.annotationTitles(.hidden)
+                }
                 ForEach(mapped.prefix(350), id: \.packet.station) { station in
                     if station.trail.count > 1 {
                         MapPolyline(coordinates: station.trail.map { coordinate($0.position) })
@@ -759,10 +790,11 @@ private struct LocalAPRSMapView: View {
                     }
                     if let location = station.position {
                         Annotation(station.packet.station, coordinate: coordinate(location)) {
-                            MacAPRSOverlayMapIcon(station: station, isSelected: selection == station.packet.station)
-                                .opacity(mapFilter.isOld(station, at: mapDate) ? 0.35 : 1)
-                        }
-                        .tag(station.packet.station)
+                            APRSMapSelectionButton(selection: $selection, id: station.packet.station) {
+                                MacAPRSOverlayMapIcon(station: station, isSelected: selection == station.packet.station)
+                                    .opacity(mapFilter.isOld(station, at: mapDate) ? 0.35 : 1)
+                            }
+                        }.annotationTitles(.hidden)
                     }
                 }
             }
@@ -775,7 +807,7 @@ private struct LocalAPRSMapView: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(alignment: .topLeading) {
-            if mapped.isEmpty {
+            if mapped.isEmpty && submitted == nil {
                 Text(stations.isEmpty && !overlayVisible ? "Received coordinates appear on the map." : "No positions match the map filters.").font(.caption).padding(8)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6)).padding(8)
                     .allowsHitTesting(false)

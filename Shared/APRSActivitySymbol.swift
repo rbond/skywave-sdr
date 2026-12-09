@@ -43,3 +43,38 @@ struct APRSBeaconSymbolPicker: View {
         }
     }
 }
+
+
+/// A local submission badge is deliberately different from received Internet/RF input.
+struct APRSSubmittedBeaconMapIcon: View {
+    let beacon: APRSSubmittedBeacon
+    var isSelected = false
+    var throughMac = false
+    var body: some View {
+        APRSStationMapIcon(symbol: beacon.symbol, isSelected: isSelected)
+            .overlay(alignment: .bottomTrailing) {
+                Image(systemName: "paperplane.fill").font(.caption2.weight(.semibold))
+                    .foregroundStyle(.blue).padding(3)
+                    .background(.background, in: Circle()).offset(x: 3, y: 3)
+            }
+            .accessibilityLabel("\(beacon.source), submitted \(throughMac ? "on Mac" : "here") via APRS-IS, reception not confirmed")
+    }
+}
+
+struct APRSSubmittedBeaconSummary: View {
+    let beacon: APRSSubmittedBeacon
+    var throughMac = false
+    var showOnMap: (() -> Void)? = nil
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label("\(beacon.source) · Submitted \(throughMac ? "on Mac" : "here")", systemImage: "paperplane")
+                .font(.callout.weight(.semibold))
+            Text("\(beacon.submittedAt.formatted(date: .abbreviated, time: .shortened)) · "
+                + String(format: "%.5f, %.5f", locale: Locale(identifier: "en_US_POSIX"), beacon.position.latitude, beacon.position.longitude))
+                .font(.caption).foregroundStyle(.secondary)
+            Text("Saved outgoing position. Reception by another station is not confirmed.")
+                .font(.caption).foregroundStyle(.secondary)
+            if let showOnMap { Button("Show Submitted Beacon", action: showOnMap) }
+        }.fixedSize(horizontal: false, vertical: true)
+    }
+}

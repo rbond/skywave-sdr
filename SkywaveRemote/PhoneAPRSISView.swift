@@ -53,6 +53,20 @@ import SwiftUI
     private var mapped: [APRSStationHistory.Station] {
         mapFilter.mappedStations(from: stations, at: date)
     }
+    private var submitted: APRSSubmittedBeacon? {
+        let beacon = service.submittedBeacon
+        return mapFilter.submittedBeacon(beacon,
+            latestReceivedAt: beacon.flatMap { tools.history.stations[$0.source]?.positionAt }, at: .now)
+    }
+    private var mapTargets: [APRSMapTarget] {
+        mapped.prefix(200).compactMap { station in
+            station.position.map { APRSMapTarget(id: station.id, position: $0) }
+        } + (submitted.map { [APRSMapTarget(id: $0.id, position: $0.position)] } ?? [])
+    }
+    private var offlineItems: [APRSOfflineMapItem] {
+        mapped.prefix(200).map { APRSOfflineMapItem(station: $0, isOld: mapFilter.isOld($0, at: date)) }
+            + (submitted.map { [APRSOfflineMapItem(submitted: $0, isOld: mapFilter.isOld(positionAt: $0.submittedAt, at: .now))] } ?? [])
+    }
     private var server: String {
         if client.running, let configuration = service.activeConfiguration {
             return "\(configuration.host):\(configuration.port)"
@@ -117,6 +131,10 @@ import SwiftUI
         }
         .onChange(of: activityRoute.event) { _, _ in openActivityRoute() }
         .onChange(of: service.settings) { _, _ in connectionError = nil }
+        .onChange(of: service.transmitter.lastBeaconSubmittedAt) { _, _ in
+            date = .now
+            if let beacon = submitted { showSubmitted(beacon) }
+        }
         .onChange(of: client.phase) { _, phase in
             guard mapAreaNotice == "Connecting to the selected area…" else { return }
             if phase == .connected {
@@ -186,6 +204,7 @@ import SwiftUI
             }
         } footer: {
             Text("No Mac required. Backgrounding stops the Internet connection; reconnect explicitly after returning.")
+            Text("Your base callsign and device SSIDs are included in the live feed. Use a distinct SSID on each device and connect before the next beacon; earlier positions are not downloaded.")
         }
     }
 
@@ -246,10 +265,18 @@ import SwiftUI
     private var mapSection: some View {
         Section {
             APRSOfflineMapContainer(camera: $camera, selection: $selectedStation,
-                items: mapped.prefix(200).map { APRSOfflineMapItem(station: $0, isOld: mapFilter.isOld($0, at: date)) },
+                items: offlineItems,
                 onUserGesture: { mapNavigation.followingID = nil },
                 onVisibleRegionChange: { mapVisibleRegion = $0 }) {
-                Map(position: $camera, selection: $selectedStation) {
+                Map(position: $camera) {
+                    if let submitted {
+                        Annotation(submitted.label, coordinate: coordinate(submitted.position)) {
+                            APRSMapSelectionButton(selection: $selectedStation, id: submitted.id, title: submitted.label) {
+                                APRSSubmittedBeaconMapIcon(beacon: submitted, isSelected: selectedStation == submitted.id)
+                                    .opacity(mapFilter.isOld(positionAt: submitted.submittedAt, at: .now) ? 0.35 : 1)
+                            }
+                        }.annotationTitles(.hidden)
+                    }
                     ForEach(mapped.prefix(200)) { station in
                         if station.trail.count > 1 {
                             MapPolyline(coordinates: station.trail.map { coordinate($0.position) })
@@ -257,9 +284,11 @@ import SwiftUI
                         }
                         if let position = station.position {
                             Annotation(station.id, coordinate: coordinate(position)) {
-                                APRSStationMapIcon(symbol: station.positionSymbol, isWeather: station.weather != nil, isSelected: selectedStation == station.id)
-                                    .opacity(mapFilter.isOld(station, at: date) ? 0.35 : 1)
-                            }.tag(station.id)
+                                APRSMapSelectionButton(selection: $selectedStation, id: station.id) {
+                                    APRSStationMapIcon(symbol: station.positionSymbol, isWeather: station.weather != nil, isSelected: selectedStation == station.id)
+                                        .opacity(mapFilter.isOld(station, at: date) ? 0.35 : 1)
+                                }
+                            }.annotationTitles(.hidden)
                         }
                     }
                 }
@@ -272,12 +301,10 @@ import SwiftUI
             }
             .frame(height: 310).listRowInsets(EdgeInsets())
             VStack(alignment: .leading, spacing: 12) {
-                Text("\(min(200, mapped.count)) shown · \(mapped.count) matching positions")
+                Text("\(min(200, mapped.count)) received positions shown · \(mapped.count) matching\(submitted == nil ? "" : " + submitted beacon")")
                     .font(.caption).foregroundStyle(.secondary)
                 APRSMapNavigationControls(navigation: $mapNavigation, camera: $camera, selection: $selectedStation,
-                    targets: Array(mapped.prefix(200)).compactMap { station in
-                        station.position.map { APRSMapTarget(id: station.id, position: $0) }
-                    }, visibleRegion: mapVisibleRegion)
+                    targets: mapTargets, visibleRegion: mapVisibleRegion)
                 Divider()
                 APRSISMapAreaActions(running: client.running, available: !location.locating && feedMapRegion != nil,
                     blocker: service.mapAreaProblem, selected: selectedMapArea,
@@ -287,6 +314,10 @@ import SwiftUI
             .labelStyle(.titleAndIcon)
             .buttonStyle(.borderless)
             .fixedSize(horizontal: false, vertical: true)
+            if let submitted {
+                APRSSubmittedBeaconSummary(beacon: submitted)
+                Button("Show Submitted Beacon") { showSubmitted(submitted) }
+            }
             if let station = mapped.first(where: { $0.id == selectedStation }) {
                 NavigationLink {
                     PhoneAPRSISStationDetail(tools: tools, watchlist: service.watchlist, transmitter: service.transmitter, station: station)
@@ -303,7 +334,7 @@ import SwiftUI
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
-        .onChange(of: mapped.prefix(200).map(\.id)) { _, ids in
+        .onChange(of: mapTargets.map(\.id)) { _, ids in
             if let selectedStation, !ids.contains(selectedStation) { self.selectedStation = nil }
         }
     }
@@ -468,6 +499,11 @@ import SwiftUI
         cancelLocation()
     }
     private func cancelLocation() { requestedLocation = false; location.cancel() }
+    private func showSubmitted(_ beacon: APRSSubmittedBeacon) {
+        selectedStation = beacon.id
+        camera = .region(.init(center: coordinate(beacon.position), latitudinalMeters: 30_000, longitudinalMeters: 30_000))
+    }
+
     private func coordinate(_ position: APRSPosition) -> CLLocationCoordinate2D {
         .init(latitude: position.latitude, longitude: position.longitude)
     }

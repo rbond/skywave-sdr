@@ -79,7 +79,7 @@ import Foundation
         state.advance(31)
         check(sender.reviewProblem(expired) != nil, "Monotonic beacon review expires")
         do { try await sender.submitBeacon(expired); preconditionFailure("Expired beacon submitted") } catch { checks += 1 }
-        check(wire.packets.isEmpty, "Expired beacon emits no packet")
+        check(wire.packets.isEmpty && sender.submittedBeacons.isEmpty, "Expired beacon emits no packet or submitted-position marker")
         let live = try APRSPositionFix(source: .device, provider: "Device fix", latitude: 40, longitude: -75,
             timestamp: state.date.addingTimeInterval(-119), receivedAt: state.date.addingTimeInterval(-119), accuracy: 20)
         let freshReview = try sender.prepareBeacon(position: live, symbol: "/[", comment: "")
@@ -92,11 +92,24 @@ import Foundation
             timestamp: state.date, receivedAt: state.date, accuracy: 1_001)
         rejects("Inaccurate device position cannot prepare") { _ = try sender.prepareBeacon(position: inaccurate, symbol: "/>", comment: "") }
         let beacon = try sender.prepareBeacon(position: manual(), symbol: "A#", comment: "QA")
+        check(sender.submittedBeacons.isEmpty && beacon.symbol == "A#" && beacon.comment == "QA",
+              "Preparing a frozen beacon review creates no submitted marker")
         try await sender.submitBeacon(beacon)
         check(wire.packets.count == 1 && wire.packets[0].kind == .beacon && wire.packets[0].tnc2.contains("N0CALL-I>APRS,TCPIP*"),
               "Reviewed beacon uses direct Internet text and full overlay symbol")
         check(sender.submittedBeaconCount == 1 && sender.status?.contains("submitted") == true,
               "Beacon reports submission without claiming service publication or recipient delivery")
+        let submitted = sender.submittedBeacon(for: configuration.callsign)
+        check(submitted?.source == configuration.callsign && submitted?.position == APRSPacket(tnc2: wire.packets[0].tnc2)?.position
+            && submitted?.symbol == "A#" && submitted?.submittedAt == state.date,
+              "Successful submission saves the actual encoded position and symbol separately from reception")
+        check(sender.submittedBeacon(for: "N0OTHER-I") == nil,
+              "Changing station identity cannot display another station's submitted marker")
+        let markerRestore = APRSISTransmitController(session: APRSISSession(automaticMonitoring: false), preferences: preferences, namespace: "phone-test", allowed: { true })
+        check(markerRestore.submittedBeacon(for: configuration.callsign) == submitted && markerRestore.submittedBeaconCount == 0,
+              "A relaunch restores the display-only submitted position without replay or new session send counts")
+        check(APRSISTransmitController(session: session, preferences: preferences, namespace: "other-marker", allowed: { true }).submittedBeacons.isEmpty,
+              "Mac and phone submission-marker namespaces remain independent")
         check(sender.reviewProblem(beacon) != nil && sender.beaconProblem != nil, "Beacon review is single use and 30-second paced")
         rejects("Double tap cannot prepare another beacon inside pacing interval") { _ = try sender.prepareBeacon(position: manual(), symbol: "/>", comment: "") }
         check(sender.transmitProblem == nil, "Beacon cooldown does not block messaging")
@@ -216,7 +229,10 @@ import Foundation
         try retrySession.start(configuration: configuration, version: "qa", passcode: passcode); retryWire.connect()
         let retryReview = try retrySender.prepareMessage(to: "N0PEER", text: "bounded retry")
         _ = try retrySender.confirmSend(retryReview)
-        try await Task.sleep(for: .milliseconds(120))
+        let retryDeadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while retrySender.records.first?.delivery != .timedOut && ContinuousClock.now < retryDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         check(retryWire.packets.count == 4 && retrySender.records.first?.delivery == .timedOut,
               "Four bounded attempts stop at the retry window")
         retrySender.receive(APRSPacket(tnc2: "N0PEER>APRS,TCPIP*::N0CALL-I :ack\(retryReview.identifier)")!.received(on: .init(kind: .aprsIS)))
@@ -239,7 +255,13 @@ import Foundation
         await spin()
         check(queuedWire.packets.count == 1 && queuedWire.packets[0].kind == .message,
               "Cancelling the UI submission task reaches the nested beacon and prevents its queued write")
+        check(queuedSender.submittedBeacons.isEmpty,
+              "A cancelled queued beacon cannot create a submitted-position marker")
         queuedSession.stop()
+        preferences.set(Data("not a marker archive".utf8), forKey: "bad-marker.submittedBeacons.v1")
+        let badMarker = APRSISTransmitController(session: session, preferences: preferences, namespace: "bad-marker", allowed: { true })
+        check(badMarker.submittedBeacons.isEmpty && badMarker.submittedBeaconStorageError != nil,
+              "Malformed saved marker data never invents a public position")
         print("PASS: \(checks) APRS-IS transmit-controller checks; reviewed single-use beacons, freshness/expiry/pacing, personal outbox/retries/live ACKs, opt-in ACK isolation, bounded history, stop/background/reconnect and queued cancellation. Fake transports and isolated preferences only; no Keychain, public network or RF.")
     }
 }

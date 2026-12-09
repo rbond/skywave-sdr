@@ -7,6 +7,7 @@ import Foundation
 @MainActor final class PhoneAPRSISMapOverlay: ObservableObject {
     @Published private(set) var enabled = false
     @Published private(set) var history = APRSStationHistory()
+    @Published private(set) var lastSubmittedBeacon: APRSSubmittedBeacon?
     @Published private(set) var status = ""
     private let service: PhoneAPRSISService
     private var observation: AnyCancellable?
@@ -26,7 +27,7 @@ import Foundation
             capture()
             observation = service.objectWillChange.sink { [weak self] _ in self?.scheduleCapture() }
         } else {
-            history = APRSStationHistory(); status = ""
+            history = APRSStationHistory(); lastSubmittedBeacon = nil; status = ""
         }
     }
 
@@ -48,6 +49,12 @@ import Foundation
         }.filter { ids.insert($0.id).inserted }
     }
 
+    func mappedSubmittedBeacon(radio: APRSStationHistory, filter: APRSMapFilter, at date: Date) -> APRSSubmittedBeacon? {
+        guard enabled, let beacon = lastSubmittedBeacon else { return nil }
+        let latest = [radio.stations[beacon.source]?.positionAt, history.stations[beacon.source]?.positionAt].compactMap { $0 }.max()
+        return filter.submittedBeacon(beacon, latestReceivedAt: latest, at: date)
+    }
+
     private func scheduleCapture() {
         guard enabled, refresh == nil else { return }
         let token = generation
@@ -64,6 +71,7 @@ import Foundation
     private func capture() {
         guard enabled else { return }
         history = service.tools.history
+        lastSubmittedBeacon = service.submittedBeacon
         if service.client.connected {
             status = "iPhone APRS-IS connected · \(history.stations.count) retained Internet stations"
         } else if service.client.running {

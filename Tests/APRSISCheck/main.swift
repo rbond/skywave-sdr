@@ -69,8 +69,29 @@ import Foundation
         check(validated.subscription.callsigns == ["CW1234", "N0PEER-9"], "Exact source subscriptions normalize and deduplicate")
         check(subscription.filterText == "r/39.74000/-104.99000/50 b/CW1234/N0PEER-9", "Nearby and exact source filters form an additive OR subscription")
         let login = try validated.loginLine(version: "0.6.0")
-        check(login == "user N0LOCAL-7 pass -1 vers SkywaveSDR 0.6.0 filter r/39.74000/-104.99000/50 b/CW1234/N0PEER-9\r\n", "Receive-only login has fixed -1 and one CRLF terminator")
+        check(login == "user N0LOCAL-7 pass -1 vers SkywaveSDR 0.6.0 filter r/39.74000/-104.99000/50 b/CW1234/N0LOCAL/N0LOCAL-*/N0PEER-9\r\n", "Receive-only login has fixed -1 and one CRLF terminator")
         check(try subscription.controlLine() == "#filter r/39.74000/-104.99000/50 b/CW1234/N0PEER-9\r\n", "Live filter changes are comments, never APRS message packets")
+        let effective = try validated.effectiveSubscription
+        check(effective.filterText == "r/39.74000/-104.99000/50 b/CW1234/N0LOCAL/N0LOCAL-*/N0PEER-9",
+              "Effective subscription adds the exact bare call and hyphen-delimited SSIDs, never a broader callsign prefix")
+        check(effective.ownStationBase == "N0LOCAL" && effective.callsigns == validated.subscription.callsigns
+              && validated.subscription.ownStationBase == nil && !effective.filterText.contains("N0LOCAL*"),
+              "Own-family generation does not mutate the exact user sources or match unrelated longer callsigns")
+        let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
+        check(try encoder.encode(effective) == encoder.encode(validated.subscription),
+              "Derived own-family metadata never changes persisted subscription JSON or feed presets")
+        let decoded = try JSONDecoder().decode(APRSISSubscription.self, from: encoder.encode(effective))
+        check(decoded == validated.subscription && decoded.ownStationBase == nil,
+              "Preset round-trip preserves exact user choices and regenerates the family from each device login")
+        let foreignMetadata = Data("{\"callsigns\":[\"N0PEER\"],\"ownBase\":\"BAD*\"}".utf8)
+        let untrusted = try JSONDecoder().decode(APRSISSubscription.self, from: foreignMetadata)
+        check(untrusted.ownStationBase == nil && untrusted.filterText == "b/N0PEER",
+              "Serialized input cannot inject an automatic family wildcard")
+        var invalidFamily = configuration; invalidFamily.callsign = "N0LOCAL*"
+        rejects("Effective subscriptions require a validated login, not a caller-supplied wildcard") { _ = try invalidFamily.effectiveSubscription }
+        var bareFamily = configuration; bareFamily.callsign = "n0local"
+        check(try bareFamily.effectiveSubscription.ownStationBase == "N0LOCAL",
+              "Bare calls and callsign-SSIDs derive the same normalized own-station family")
         check(try APRSISCallsign.normalized("N0CALL-0") == "N0CALL", "SSID zero uses canonical bare-call login")
         check(try APRSISCallsign.normalized("AE5PL-TS") == "AE5PL-TS", "APRS-IS alphanumeric suffix is accepted without changing RF address rules")
         var custom = configuration; custom.host = " 127.0.0.1 "; custom.port = 12345
@@ -105,6 +126,9 @@ import Foundation
             callsigns: (0..<32).map { String(format: "CALL%05d", $0) })
         check(try APRSISConfiguration(callsign: "N0LOCAL-7", subscription: longest).loginLine(version: String(repeating: "v", count: 32)).utf8.count <= 512,
               "Maximum supported subscription fits the complete 512-byte login bound")
+        let maximumEffective = try APRSISConfiguration(callsign: "N0LOCAL-7", subscription: longest).effectiveSubscription
+        check(try maximumEffective.controlLine().utf8.count <= 512 && maximumEffective.callsigns.count == 32,
+              "Own-family filter retains all 32 user sources within the 512-byte control-line limit")
 
         let framed = Data("N0PEER>APRS:>Every split\r\n".utf8)
         for split in 0...framed.count {
@@ -214,15 +238,27 @@ import Foundation
         try updates.session.updateSubscription(next)
         check(updates.current.filters.isEmpty, "A subscription changed during login waits for login acceptance")
         updates.current.automaticFilterCompletion = false; updates.accept()
-        check(updates.current.filters == ["#filter b/N0NEXT-1\r\n"], "Pending subscription is submitted as a typed comment after login")
+        check(updates.current.filters == ["#filter b/N0LOCAL/N0LOCAL-*/N0NEXT-1\r\n"], "Pending subscription is submitted as a typed comment after login")
+        check(updates.session.configuration?.subscription == next && updates.session.configuration?.subscription.ownStationBase == nil,
+              "Live configuration retains original user choices while the wire copy includes the login family")
         try updates.session.updateSubscription(.init(callsigns: ["N0SKIP"]))
         try updates.session.updateSubscription(.init(callsigns: ["N0FINAL"]))
-        check(updates.current.filters.count == 1 && updates.session.filterText == "b/N0FINAL", "Overlapping changes coalesce while preserving the latest requested filter")
+        check(updates.current.filters.count == 1 && updates.session.filterText == "b/N0FINAL/N0LOCAL/N0LOCAL-*", "Overlapping changes coalesce while preserving the latest requested filter")
         updates.current.filterCompletions.removeFirst()(nil)
-        check(updates.current.filters.last == "#filter b/N0FINAL\r\n" && updates.current.filters.count == 2, "Completion submits only the latest coalesced subscription")
+        check(updates.current.filters.last == "#filter b/N0FINAL/N0LOCAL/N0LOCAL-*\r\n" && updates.current.filters.count == 2, "Completion submits only the latest coalesced subscription")
         let lateCompletion = updates.current.filterCompletions.removeFirst()
         updates.session.stop(); lateCompletion("late failure")
         check(updates.session.phase == .stopped && updates.session.nextRetryAt == nil, "A stale filter completion cannot reconnect or write after Stop")
+
+        let ownReconnect = Fixture(); try ownReconnect.connected()
+        try ownReconnect.session.updateSubscription(next)
+        ownReconnect.current.emit(.closed("offline fixture")); ownReconnect.clock.advance(2)
+        ownReconnect.session.checkTimeouts(); ownReconnect.identify(); ownReconnect.accept()
+        check(ownReconnect.current.logins.last?.hasSuffix("filter b/N0LOCAL/N0LOCAL-*/N0NEXT-1\r\n") == true
+              && ownReconnect.current.filters.isEmpty && ownReconnect.session.configuration?.subscription == next,
+              "Reconnect retains the last user feed and derives its own-station family again without extra controls")
+        check(ownReconnect.packets.isEmpty && ownReconnect.session.packetCount == 0,
+              "Subscribing to own stations never invents received packets or their freshness")
 
         let reentrant = Fixture(); try reentrant.connected()
         reentrant.session.onPacket = { [unowned reentrant] packet in

@@ -35,6 +35,11 @@ import Foundation
     private let transmitAccess: PhoneAPRSISTransmitAccess
     private var observers: Set<AnyCancellable> = []
 
+    var submittedBeacon: APRSSubmittedBeacon? {
+        let call = client.running ? activeConfiguration?.callsign : (try? APRSISCallsign.normalized(settings.callsign))
+        return transmitter.submittedBeacon(for: call)
+    }
+
     var connectBlocker: String? {
         guard foreground else { return "Open Skywave in the foreground before connecting directly to APRS-IS." }
         guard !client.running else { return "Disconnect the current direct APRS-IS feed before changing its settings." }
