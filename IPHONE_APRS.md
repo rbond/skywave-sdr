@@ -1,6 +1,6 @@
 # Kenwood APRS on iPhone
 
-**Current upload: 0.1.0 (53)** — internal-only TestFlight, uploaded December 8, 2026 at 10:01 PM Eastern; Apple processing confirmed. Includes station passcodes/verified login, reviewed APRS-IS beacons under Show → Beacon, two-way Messages and improved map spacing. Receive Only remains the default; sending requires Transmit Ready and foreground use. Mac has matching source under Activity → Beacon; released Mac installers predate this work. Personal Testing availability, installation and physical-device checks remain unverified. See [distribution notes](TESTFLIGHT_SETUP.md).
+**Current upload: 0.1.0 (53)** — internal-only TestFlight, uploaded December 8, 2026 at 10:01 PM Eastern; Apple accepted the upload for processing. Includes station passcodes/verified login, reviewed APRS-IS beacons under Show → Beacon, two-way Messages and improved map spacing. Receive Only remains the default; sending requires Transmit Ready and foreground use. The **Mac 0.6.0 (66) installers** now include the matching Activity → Beacon/Messages controls: M1/RSP2pro/ATSC is Developer ID signed only; M2/RTL-SDR contains an Apple-notarized, stapled app inside a signed DMG. Through Mac Internet remains a read-only view. This Mac release did not rebuild or re-upload the phone. Current Personal Testing availability, installation, physical-device Keychain/location and live recipient delivery remain unverified. See [distribution notes](TESTFLIGHT_SETUP.md).
 
 ## APRS-IS station setup, Beacon Now, Messages and map spacing · build 53
 
