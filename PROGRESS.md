@@ -1,5 +1,22 @@
 # Checkpoint — November 6, 2026
 
+## Verified Mac build 68 — December 10, 2026
+
+Both **Skywave SDR 0.6.0 (68)** installers were verified from clean source checkpoint **`62d4e3e2d3d0b004a4a993e034556e7a92ded70e`** on `main`. **M1/RSP2pro/ATSC is Developer ID signed only; only the M2/RTL-SDR app was submitted to Apple, notarized, stapled and accepted by Gatekeeper.** Both DMG containers are Developer ID signed. The Apple ticket applies to the M2 app; neither DMG is claimed notarized or stapled. No M1 submission was made.
+
+| Edition | Installer | Size | SHA-256 |
+| --- | --- | --- | --- |
+| M1 / RSP2pro / ATSC | [Skywave-SDR-M1-RSP2pro-with-ATSC.dmg](</Users/bbond/Documents/Misc/Skywave Installers/0.6.0-build-68/Skywave-SDR-M1-RSP2pro-with-ATSC.dmg>) | 288,219,219 bytes (288.2 MB) | `e4f98682a929439c7d919229c02e9260845035c7da85ec011c7288cf7d9ab7c4` |
+| M2 / RTL-SDR / without ATSC | [Skywave-SDR-M2-RTL-SDR-without-ATSC.dmg](</Users/bbond/Documents/Misc/Skywave Installers/0.6.0-build-68/Skywave-SDR-M2-RTL-SDR-without-ATSC.dmg>) | 100,187,300 bytes (100.2 MB) | `b213262919691db8a775515266a8d6cf19ac2c13484f520edc6be87a30b0a922` |
+
+Build 68 includes HD Weather/Traffic maps, transparent-image inspection, traffic mosaics, shared downloaded-map locations and Receiver Desk station pins; Mac APRS location/zoom controls; receiver feature guides and offline Kenwood manuals; balloon helper cleanup, remote connection buffering and SDRplay rediscovery after Cockpit Weather Stop. HD Weather/Traffic and the new Mac map controls remain Mac-only. I/Q recording and retunable playback remain planned, not implemented.
+
+Mounted-image checks verified versions/source, linked Release inputs, exact packaged manual hashes, nested signatures, Hardened Runtime and all-Mac WeatherKit provisioning. Packaged offline decoder fixtures passed (M1: FT8=14, FT4=15, WSPR=9; M2: FT8=14, FT4=15, WSPR=9); M1 also passed its finite synthetic ATSC graph. All **4623 frozen tracked-file hashes** matched through final verification. Working release records: `.build/releases/0.6.0-build-68/`. The installer table links the verified copies available when this section was recorded.
+
+**Skywave Remote 0.1.0 (55)** has a verified internal TestFlight upload receipt dated **December 10, 2026 at 4:47 PM Eastern**. It adds the shared offline-map downloader and connection-buffering fixes plus Radio Setup support manuals. This records upload evidence; current TestFlight availability and physical installation are not asserted.
+
+Packaging and verification did not replace or restart installed apps or access physical radios. Physical installation/launch, live reception in the updated features, macOS location authorization, iPhone interaction/accessibility and live service acceptance remain separate checks. The dated development and release records below are retained as history.
+
 ## Release preparation — Mac 68 and iPhone 55 · December 10, 2026
 
 Today's feature and maintenance changes are prepared as **Skywave SDR 0.6.0 (68)** and **Skywave Remote 0.1.0 (55)**. Mac 68 includes HD Weather/Traffic maps, saved locations/stations, APRS map controls, receiver feature/support guides, balloon helper cleanup and SDRplay rediscovery after external receiver use. Shared offline-map download handling, remote connection backpressure and Radio Setup support/manuals warrant an iPhone update; build 54 remains compatible. The I/Q recording/playback entry is roadmap-only. Mac installer verification, M2 notarization and an iPhone 55 archive are pending at this source checkpoint; no TestFlight 55 upload is claimed here. M1 packaging is signed-only, while M2 is intended to be notarized and stapled. Physical iPhone, on-air and accessibility acceptance remain separate checks described below.
