@@ -115,6 +115,24 @@ struct BalloonSampleDecimator {
     }
 }
 
+private final class BalloonDiagnosticTail: @unchecked Sendable {
+    private let lock = NSLock()
+    private var bytes = Data()
+
+    func append(_ data: Data) {
+        lock.withLock {
+            bytes.append(data)
+            if bytes.count > 4_096 { bytes = Data(bytes.suffix(4_096)) }
+        }
+    }
+
+    var lastLine: String? {
+        lock.withLock {
+            String(decoding: bytes, as: UTF8.self).split(whereSeparator: \.isNewline).last.map(String.init)
+        }
+    }
+}
+
 @MainActor
 final class BalloonReceiver: ObservableObject {
     @Published private(set) var tracks: [BalloonTelemetry.TrackID: BalloonTrack] = [:]
@@ -221,10 +239,27 @@ final class BalloonReceiver: ObservableObject {
     private func consume(messages: Pipe, diagnostics: Pipe, session: RadioSession, feedFinished: DispatchGroup) {
         let running = children
         let feed = sampleFeed
+        let diagnosticTail = BalloonDiagnosticTail()
+        let diagnosticsFinished = DispatchGroup()
+        // rtl_fm must be able to report errors while the telemetry pipe stays open.
+        // Waiting until exit to read stderr can fill that pipe and stall reception.
+        DispatchQueue.global(qos: .utility).async(group: diagnosticsFinished) {
+            let handle = diagnostics.fileHandleForReading
+            defer { try? handle.close() }
+            while true {
+                let data = handle.availableData
+                guard !data.isEmpty else { break }
+                diagnosticTail.append(data)
+            }
+        }
         DispatchQueue.global(qos: .utility).async {
             var pending = Data()
             let handle = messages.fileHandleForReading
-            while let data = try? handle.read(upToCount: 8_192), !data.isEmpty {
+            defer { try? handle.close() }
+            while true {
+                // RS41 reports are small and sparse; do not wait for an 8 KB batch.
+                let data = handle.availableData
+                guard !data.isEmpty else { break }
                 pending.append(data)
                 let lines = pending.split(separator: 10, omittingEmptySubsequences: false)
                 let points = lines.dropLast().compactMap { BalloonTelemetry.read(Data($0), source: .live) }
@@ -240,9 +275,8 @@ final class BalloonReceiver: ObservableObject {
             for child in running { child.waitUntilExit() }
             feed?.cancel()
             feedFinished.wait()
-            let diagnosticData = (try? diagnostics.fileHandleForReading.readToEnd()) ?? Data()
-            let detail = String(decoding: diagnosticData.suffix(4_096), as: UTF8.self)
-                .split(whereSeparator: \.isNewline).last.map(String.init)
+            diagnosticsFinished.wait()
+            let detail = diagnosticTail.lastLine
             DispatchQueue.main.async {
                 for child in running {
                     SkywaveLog.decoderExit("Weather balloon decoder stage", status: child.terminationStatus,

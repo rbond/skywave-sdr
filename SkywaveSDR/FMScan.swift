@@ -621,6 +621,12 @@ final class RadioSession: ObservableObject {
     @Published private(set) var receiverRequestError: String?
     func clearReceiverRequestError() { receiverRequestError = nil }
 
+    /// Inventory discovery does not tune, start or stop any receiver. It can
+    /// run while another physical receiver continues its existing activity.
+    func refreshReceiverDiscovery() {
+        radio.discover()
+    }
+
     func updateReceiverSelection(_ devices: [RadioDevice]) {
         let devices = includingActiveReceivers(devices)
         let inventoryChanged = availableReceivers != devices
@@ -812,6 +818,10 @@ final class RadioSession: ObservableObject {
         externalReceiverLeases.removeAll { $0.name == name }
         SkywaveLog.event(.decoder, "\(name) released its receiver.")
         if shouldRestore { restore() }
+        // Busy SDRplay devices can be omitted by the driver during a helper's
+        // capture. Once its native handle is closed, replace that stale list
+        // even when another receiver is still listening.
+        refreshReceiverDiscovery()
     }
 
     /// Compatibility for callers with a single reservation. Never release an arbitrary owner.

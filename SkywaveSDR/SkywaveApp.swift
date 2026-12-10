@@ -173,7 +173,7 @@ struct SkywaveApp: App {
         Window("Antenna A/B Test", id: "antenna-test") { AntennaTestView(session: session) }.defaultSize(width: 920, height: 710)
         Window("Broadcast FM Scan",id:"fm-scan") { FMScanView(session:session) }
             .defaultSize(width:1100,height:600)
-        Window("HD Radio Weather",id:"hd-weather") { HDWeatherView(session:session) }.defaultSize(width:1000,height:800)
+        Window("HD Weather/Traffic",id:"hd-weather") { HDWeatherView(session:session) }.defaultSize(width:1000,height:800)
         Window("GOES Satellite Weather", id: "goes-weather") { GOESWeatherView(session: session) }
             .defaultSize(width: 1080, height: 760)
         Window("Backyard Weather Sensors", id: "weather-sensors") { WeatherSensorView(session: session) }
@@ -1062,8 +1062,7 @@ struct ReceiverView: View {
             Text("Receiver Details").font(.headline)
             HStack {
                 compactReceiverSelector
-                Button("Refresh") { radio.discover() }
-                    .disabled(session.scanning)
+                Button("Refresh") { session.refreshReceiverDiscovery() }
             }
             if session.listeningReceiver?.family == .sdrplay {
                 Picker("Antenna input", selection: Binding(get: { session.selectedAntenna }, set: session.selectAntenna)) {

@@ -1,0 +1,67 @@
+import SwiftUI
+
+/// Opening a feature is navigation. Its existing receiver picker and Start
+/// action retain control of receiver selection, reservations and reception.
+struct SDRSetupFeaturesView: View {
+    let receiverName: String
+    let kind: SDRSetupReceiverKind
+    let features: [SDRSetupFeature]
+    let open: (SDRSetupFeature) -> Void
+    @State private var expandedGroups: Set<String> = []
+
+    var body: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 14) {
+                Label("3. Features for this receiver", systemImage: "radio").font(.headline)
+                Text("Open a feature, choose \(receiverName) in its receiver selector, then start reception there.")
+                    .font(.callout).foregroundStyle(.secondary)
+
+                ForEach(features.filter { $0.group == .essentials }) { feature in
+                    featureRow(feature)
+                }
+                ForEach(SDRSetupFeatureGroup.allCases.filter { $0 != .essentials }) { group in
+                    let rows = features.filter { $0.group == group }
+                    if !rows.isEmpty {
+                        DisclosureGroup(isExpanded: Binding(
+                            get: { expandedGroups.contains(group.rawValue) },
+                            set: { expanded in
+                                if expanded { expandedGroups.insert(group.rawValue) }
+                                else { expandedGroups.remove(group.rawValue) }
+                            })) {
+                            VStack(alignment: .leading, spacing: 14) {
+                                ForEach(rows) { feature in featureRow(feature) }
+                            }.padding(.top, 10)
+                        } label: {
+                            Text("\(group.title) (\(rows.count))").font(.callout.weight(.medium))
+                        }
+                    }
+                }
+
+                if kind == .sdrplay {
+                    Text("Use Antenna A or B above 30 MHz. High-Z is for frequencies up to 30 MHz.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else if kind == .rtlSDR {
+                    Text("HF-only features appear for receivers with recognized HF support. RTL-SDR tuner coverage varies; choose bands supported by your hardware.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Text("These features receive only. Decoder requirements and receiver availability are checked in each feature.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(5)
+        }
+    }
+
+    private func featureRow(_ feature: SDRSetupFeature) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(feature.title).font(.callout.weight(.medium))
+                Text(feature.detail).font(.caption).foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 12)
+            Button("Open") { open(feature) }
+                .accessibilityLabel("Open \(feature.title)")
+        }
+    }
+}

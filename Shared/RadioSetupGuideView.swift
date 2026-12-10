@@ -53,7 +53,7 @@ struct RadioSetupGuideView: View {
     }
 }
 
-enum RadioSetupRadio {
+enum RadioSetupRadio: Hashable {
     case kenwood, radtel, rtlSDR, sdrplay
     var title: String {
         switch self {
@@ -74,6 +74,9 @@ struct RadioSetupRadioView: View {
             case .radtel: radtel
             case .rtlSDR: rtlSDR
             case .sdrplay: sdrplay
+            }
+            Section {
+                ReceiverSupportView(radio: radio)
             }
         }
         .navigationTitle(radio.title)
@@ -128,6 +131,7 @@ struct RadioSetupRadioView: View {
     @ViewBuilder private var sdrConnection: some View {
         Section("USB on Mac · network on iPhone") {
             Text("Connect the SDR to the Mac over USB and select it in Receiver Setup. On iPhone use the gear → Connect to Mac…, then Radio → Receiver. Live Audio and Spectrum use the Mac’s receiver session. No Bluetooth pairing, handheld menu numbers or direct iPhone USB SDR driver are involved.")
+            Text("On the Mac, Receiver Setup lists compatible features for the selected SDR. Open a feature there to choose its settings and start reception. On iPhone, use the Radio, Spectrum, Digital and APRS interfaces through the Mac.")
         }
     }
     @ViewBuilder private var kenwood: some View {
@@ -191,6 +195,12 @@ struct RadioSetupRadioView: View {
         Section("Keep the two ports separate") {
             Text("An independently verified USB Link for the same radio can remain open while Bluetooth carries KISS, provided the cable is set to Link and no other app owns it. To return Bluetooth to Link, stop Bluetooth APRS first and move KISS off Bluetooth on the handheld. Skywave does not switch ports automatically.")
             Text("For Through Mac, verify/select the Radtel on the Mac, then use APRS → Through Mac → Radio on Mac → Radtel on iPhone. Use Start Radtel APRS to confirm a verified Mac connection, then choose receive-only or the reviewed transmit permissions. Use Stop Radtel APRS to end the shared connection. Direct phone transmit access resets when the phone leaves the foreground.")
+        }
+        Section("Features by connection") {
+            guide("iPhone · Bluetooth Link", "Use Radio → Radtel · Direct Bluetooth for live state and supported VFO tuning and squelch controls. Inspect APRS setup; reviewed changes require supported firmware and radio state.")
+            guide("iPhone · Bluetooth KISS", "Use APRS → Radtel for maps, packets, history, messages and reviewed beacons. Position beacons can use the iPhone’s location. This endpoint cannot also provide Link state or native radio GPS.")
+            guide("iPhone · Through Mac", "Use the Mac’s verified USB or Bluetooth KISS connection for Radtel APRS, including session start/stop, reviewed beacons and messages. Cable audio is not relayed to iPhone.")
+            guide("Mac · USB/Bluetooth Link", "Receiver Desk provides live state and supported, reviewed controls. USB Link with firmware advertising cable audio also supports listening, WAV recording and audio spectrum/waterfall. GNSS Lab reads native radio GPS on the Mac through an already-open verified USB or Bluetooth Link.")
         }
         Section("References") {
             Link("Ferrite user guide · Bluetooth, APRS and menu map", destination: URL(string: "https://ferritefw.dev/manual/")!)

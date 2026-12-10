@@ -15,6 +15,7 @@ import SwiftUI
     @State private var showHistory = false
     @State private var mapFilter = APRSMapFilter()
     @State private var camera: MapCameraPosition = .automatic
+    @StateObject private var mapLocation = APRSMacMapLocation()
     @State private var mapNavigation = APRSMapNavigation()
     @State private var mapVisibleRegion: MKCoordinateRegion?
     @State private var selection: String?
@@ -106,6 +107,7 @@ import SwiftUI
                             }
                         }
                     }.frame(minWidth: 310, idealWidth: 340)
+                        .padding(.leading, 12)
                 }.frame(height: 430)
                 HStack {
                     Text("\(mapped.count) received positions\(submitted == nil ? "" : " + submitted beacon") · \(client.connected ? "Internet reception + saved history" : "Saved Internet history")")
@@ -317,7 +319,7 @@ import SwiftUI
     private var map: some View {
         APRSOfflineMapContainer(camera: $camera, selection: $selection,
             items: offlineItems,
-            onUserGesture: { mapNavigation.followingID = nil },
+            onUserGesture: { mapNavigation.followingID = nil; mapLocation.cancel() },
             onVisibleRegionChange: { mapVisibleRegion = $0 }) {
             Map(position: $camera) {
                 if let submitted {
@@ -349,6 +351,10 @@ import SwiftUI
             }
             .mapStyle(.standard(pointsOfInterest: .excludingAll))
             .mapControls { MapCompass(); MapScaleView() }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            APRSMacMapControls(camera: $camera, navigation: $mapNavigation,
+                visibleRegion: mapVisibleRegion, location: mapLocation)
         }
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(alignment: .topLeading) {

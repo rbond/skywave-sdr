@@ -12,7 +12,7 @@ case "$variant" in
     *) usage >&2; exit 2 ;;
 esac
 version="${2:-0.6.0}"
-build="${3:-67}"
+build="${3:-68}"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build" =~ ^[0-9]+$ && $# -le 3 ]] || { usage >&2; exit 2; }
 skip_notarization="${SKYWAVE_SKIP_NOTARIZATION:-0}"
 [[ "$skip_notarization" == 0 || "$skip_notarization" == 1 ]] || { echo "SKYWAVE_SKIP_NOTARIZATION must be 0 or 1." >&2; exit 2; }
@@ -220,6 +220,18 @@ download FCC data after installation.
 iPhone companion: install Skywave Remote 0.1.0 (54) or newer from TestFlight
 for the current APRS-IS, SDR controls and Kenwood/Radtel Through Mac messages
 and controls. Older builds retain their existing core features.
+
+Skywave Remote 0.1.0 (55), when available in TestFlight, adds the updated
+offline-map downloader, connection buffering and Radio Setup support manuals.
+Build 54 remains compatible with this Mac release.
+
+HD Weather/Traffic places received HERE images over online or downloaded maps.
+Use Image Only to inspect transparency, associate downloaded areas with saved
+locations, and pin a known-good HD station for next time. This viewer is Mac-only.
+Mac APRS maps add Center on My Location and zoom controls. Explicit location
+requests move only the map; they do not change a beacon position.
+Receiver Setup adds feature guides and offline Kenwood support manuals.
+Stopping Cockpit Weather refreshes receiver discovery so SDRplay remains visible.
 
 APRS-IS: open APRS-IS Map in the Mac sidebar, then Connection & feed to set
 your station callsign/SSID and listening area or followed callsigns. Receive Only

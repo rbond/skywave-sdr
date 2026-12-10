@@ -78,10 +78,19 @@ import SwiftUI
     @State private var pendingDeleteID: UUID?
     @State private var pendingRename: APRSOfflineMapPackage?
     @State private var renamed = ""
+    @State private var downloadLocationID: String
+    let locations: [APRSOfflineMapLocation]
+    let purpose: APRSOfflineMapPurpose
     let showArea: (MKCoordinateRegion) -> Void
 
-    init(store: APRSOfflineMapStore? = nil, initialRegion: MKCoordinateRegion?, showArea: @escaping (MKCoordinateRegion) -> Void) {
+    init(store: APRSOfflineMapStore? = nil, initialRegion: MKCoordinateRegion?,
+         locations: [APRSOfflineMapLocation] = [], initialLocationID: String? = nil,
+         purpose: APRSOfflineMapPurpose = .aprs, showArea: @escaping (MKCoordinateRegion) -> Void) {
         self.showArea = showArea
+        var seen: Set<String> = []
+        self.locations = locations.filter { $0.valid && seen.insert($0.id).inserted }
+        self.purpose = purpose
+        _downloadLocationID = State(initialValue: self.locations.first(where: { $0.id == initialLocationID })?.id ?? "")
         _store = ObservedObject(wrappedValue: store ?? .shared)
         _previewCamera = State(initialValue: initialRegion.map(MapCameraPosition.region) ?? .automatic)
         _previewRegion = State(initialValue: initialRegion)
@@ -110,7 +119,9 @@ import SwiftUI
                 Section("Map display") {
                     Toggle("Use Downloaded Maps", isOn: $store.useOfflineMaps)
                         .disabled(store.packages.isEmpty && !store.useOfflineMaps)
-                    Text("Saved areas are available to every APRS map on this device. Radio reception and Internet feeds keep their own connections.")
+                    Text(purpose == .hdWeather
+                         ? "Saved areas are shared with APRS maps on this Mac. They provide roads, water and place labels beneath received weather and traffic images."
+                         : "Saved areas are available to every APRS map on this device. Radio reception and Internet feeds keep their own connections.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Download an area") {
@@ -126,6 +137,14 @@ import SwiftUI
                     Button("Use Visible Area", systemImage: "viewfinder") { useVisibleArea() }
                         .disabled(previewRegion == nil || store.downloadProgress != nil)
                     TextField("Map name", text: $name)
+                    if !locations.isEmpty {
+                        Picker("Location", selection: $downloadLocationID) {
+                            Text("No location").tag("")
+                            ForEach(locations) { Text($0.name).tag($0.id) }
+                        }
+                        Text("Associate this area with a saved location. Use Manage Profiles in HD Weather/Traffic or Receiver Desk to create or rename locations.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     Picker("Detail", selection: $detail) {
                         ForEach(APRSOfflineDetail.allCases) { Text($0.label).tag($0) }
                     }
@@ -175,6 +194,7 @@ import SwiftUI
                     ForEach(store.packages) { package in
                         VStack(alignment: .leading, spacing: 7) {
                             Text(package.name).font(.headline)
+                            packageLocation(package)
                             Text("\(Self.bytes(package.byteCount)) · \(package.tileCount) tiles · downloaded \(package.downloadedAt.formatted(date: .abbreviated, time: .omitted))")
                                 .font(.caption).foregroundStyle(.secondary)
                             ViewThatFits(in: .horizontal) {
@@ -186,12 +206,14 @@ import SwiftUI
                 }
                 Section {
                     APRSOfflineAttribution()
-                    Text("Offline maps provide a basemap for received or retained stations. Live APRS-IS reception still requires Internet access. Saved maps do not synchronize between devices.")
+                    Text(purpose == .hdWeather
+                         ? "Downloaded maps provide geography beneath images received over the air. They do not download weather or traffic data. Saved maps do not synchronize between devices."
+                         : "Offline maps provide a basemap for received or retained stations. Live APRS-IS reception still requires Internet access. Saved maps do not synchronize between devices.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle("Offline APRS Maps")
+            .navigationTitle(purpose == .hdWeather ? "HD Weather/Traffic Offline Maps" : "Offline APRS Maps")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .alert("Delete Downloaded Map?", isPresented: Binding(get: { pendingDeleteID != nil }, set: { if !$0 { pendingDeleteID = nil } })) {
                 Button("Delete", role: .destructive) {
@@ -199,7 +221,11 @@ import SwiftUI
                     pendingDeleteID = nil
                 }
                 Button("Cancel", role: .cancel) { pendingDeleteID = nil }
-            } message: { Text("The saved map can be downloaded again. APRS history, favourites and radio connections are kept separately.") }
+            } message: {
+                Text(purpose == .hdWeather
+                     ? "The saved map can be downloaded again. Received images and radio connections are kept separately. This also removes the saved area from APRS maps on this Mac."
+                     : "The saved map can be downloaded again. APRS history, favourites and radio connections are kept separately.")
+            }
             .alert("Rename Downloaded Map", isPresented: Binding(get: { pendingRename != nil }, set: { if !$0 { pendingRename = nil } })) {
                 TextField("Map name", text: $renamed)
                 Button("Save") {
@@ -220,6 +246,25 @@ import SwiftUI
         }
         Button("Rename") { renamed = package.name; pendingRename = package }
         Button("Delete", role: .destructive) { pendingDeleteID = package.id }
+    }
+
+    @ViewBuilder private func packageLocation(_ package: APRSOfflineMapPackage) -> some View {
+        if !locations.isEmpty {
+            Picker("Location", selection: Binding(get: { package.location?.id ?? "" }, set: { id in
+                let location = locations.first { $0.id == id } ?? (package.location?.id == id ? package.location : nil)
+                perform { try store.setLocation(id: package.id, location: location) }
+            })) {
+                Text("No location").tag("")
+                ForEach(locations) { Text($0.name).tag($0.id) }
+                if let saved = package.location, !locations.contains(where: { $0.id == saved.id }) {
+                    Text("\(saved.name) · unavailable location").tag(saved.id)
+                }
+            }
+            .accessibilityLabel("Location for \(package.name)")
+        } else if let location = package.location {
+            Label("Location: \(location.name)", systemImage: "mappin.and.ellipse")
+                .font(.caption).foregroundStyle(.secondary)
+        }
     }
 
     private func coordinateField(_ title: String, text: Binding<String>) -> some View {
@@ -248,7 +293,8 @@ import SwiftUI
 
     private func startDownload() {
         guard let selectedBounds else { return }
-        perform { try store.startDownload(name: name, bounds: selectedBounds, detail: detail) }
+        let location = locations.first { $0.id == downloadLocationID }
+        perform { try store.startDownload(name: name, bounds: selectedBounds, detail: detail, location: location) }
     }
     private func perform(_ action: () throws -> Void) {
         do { try action(); localError = nil }

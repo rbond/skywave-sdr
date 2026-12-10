@@ -5,11 +5,23 @@ protocol APRSOfflineHTTPTransport: Sendable {
     func data(from url: URL, maximumBytes: Int) async throws -> Data
 }
 
-/// A fresh ephemeral request with a hard response bound, app User-Agent and
-/// redirect host policy. Tile rendering never calls this transport.
-struct APRSOfflineHTTPClient: APRSOfflineHTTPTransport {
+/// One ephemeral session reuses connections across a download's tile requests.
+/// Each task keeps its own response bound and redirect/cancellation policy.
+/// Tile rendering never calls this transport.
+final class APRSOfflineHTTPClient: APRSOfflineHTTPTransport {
+    private let session: URLSession
+
+    init(configuration: URLSessionConfiguration = .ephemeral) {
+        configuration.urlCache = nil; configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.httpMaximumConnectionsPerHost = 3
+        configuration.timeoutIntervalForRequest = 30; configuration.timeoutIntervalForResource = 60
+        let queue = OperationQueue(); queue.maxConcurrentOperationCount = 1
+        session = URLSession(configuration: configuration, delegate: nil, delegateQueue: queue)
+    }
+    deinit { session.invalidateAndCancel() }
+
     func data(from url: URL, maximumBytes: Int) async throws -> Data {
-        try await Request(url: url, maximumBytes: maximumBytes).run()
+        try await Request(url: url, maximumBytes: maximumBytes, session: session).run()
     }
 
     private final class Request: NSObject, URLSessionDataDelegate, @unchecked Sendable {
@@ -17,12 +29,14 @@ struct APRSOfflineHTTPClient: APRSOfflineHTTPTransport {
         let maximumBytes: Int
         private let lock = NSLock()
         private var continuation: CheckedContinuation<Data, Error>?
-        private var session: URLSession?
+        private let session: URLSession
         private var task: URLSessionDataTask?
         private var buffer = Data()
         private var cancelled = false
         private var finished = false
-        init(url: URL, maximumBytes: Int) { self.url = url; self.maximumBytes = maximumBytes }
+        init(url: URL, maximumBytes: Int, session: URLSession) {
+            self.url = url; self.maximumBytes = maximumBytes; self.session = session
+        }
         func run() async throws -> Data {
             try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in begin(continuation) }
@@ -34,17 +48,10 @@ struct APRSOfflineHTTPClient: APRSOfflineHTTPTransport {
                 lock.unlock(); value.resume(throwing: CancellationError()); return
             }
             continuation = value
-            let config = URLSessionConfiguration.ephemeral
-            config.urlCache = nil; config.requestCachePolicy = .reloadIgnoringLocalCacheData
-            config.httpMaximumConnectionsPerHost = 3
-            config.timeoutIntervalForRequest = 30; config.timeoutIntervalForResource = 60
-            let queue = OperationQueue(); queue.maxConcurrentOperationCount = 1
-            let session = URLSession(configuration: config, delegate: self, delegateQueue: queue)
-            self.session = session
             var request = URLRequest(url: url)
             request.setValue(APRSOfflineProvider.userAgent, forHTTPHeaderField: "User-Agent")
             request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
-            let task = session.dataTask(with: request); self.task = task
+            let task = session.dataTask(with: request); task.delegate = self; self.task = task
             lock.unlock(); task.resume()
         }
         private func cancel() {
@@ -55,12 +62,17 @@ struct APRSOfflineHTTPClient: APRSOfflineHTTPTransport {
             lock.lock()
             guard !finished else { lock.unlock(); return }
             finished = true; let value = continuation; continuation = nil
-            let session = session; self.session = nil; lock.unlock()
-            value?.resume(with: result); session?.invalidateAndCancel()
+            let task = task; self.task = nil; lock.unlock()
+            value?.resume(with: result); task?.cancel()
         }
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                         newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-            completionHandler(request.url.map(APRSOfflineProvider.validURL) == true ? request : nil)
+            guard request.url.map(APRSOfflineProvider.validURL) == true else {
+                completionHandler(nil)
+                finish(.failure(APRSOfflineMapError.invalid("The map service redirected outside the supported download source.")))
+                return
+            }
+            completionHandler(request)
         }
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
@@ -92,8 +104,9 @@ actor APRSOfflineMapDownloader {
     let transport: any APRSOfflineHTTPTransport
     init(root: URL, transport: any APRSOfflineHTTPTransport) { self.root = root; self.transport = transport }
 
-    func download(id: UUID, name: String, plan: APRSOfflineMapPlan,
+    func download(id: UUID, name: String, plan: APRSOfflineMapPlan, location: APRSOfflineMapLocation? = nil,
                   progress: @escaping @Sendable (APRSOfflineDownloadProgress) async -> Void) async throws -> APRSOfflineMapPackage {
+        guard location?.valid ?? true else { throw APRSOfflineMapError.invalid("Choose a valid location for this map.") }
         struct Metadata: Decodable { let tiles: [String]; let minzoom: Int; let maxzoom: Int }
         let metadataData = try await transport.data(from: APRSOfflineProvider.metadataURL, maximumBytes: 131_072)
         let metadata = try JSONDecoder().decode(Metadata.self, from: metadataData)
@@ -141,7 +154,8 @@ actor APRSOfflineMapDownloader {
         }
         try Task.checkCancellation()
         let package = APRSOfflineMapPackage(id: id, name: name, bounds: plan.bounds, minZoom: 0,
-            maxZoom: plan.detail.maxZoom, tileCount: count, byteCount: bytes, downloadedAt: .now, sourceTemplate: template)
+            maxZoom: plan.detail.maxZoom, tileCount: count, byteCount: bytes, downloadedAt: .now, sourceTemplate: template,
+            location: location)
         guard package.valid, count == plan.tiles.count else { throw APRSOfflineMapError.invalid("The map download did not complete.") }
         try JSONEncoder().encode(package).write(to: partial.appendingPathComponent("package.json"), options: .atomic)
         try manager.moveItem(at: partial, to: destination)
@@ -190,11 +204,13 @@ actor APRSOfflineMapDownloader {
     }
     var totalBytes: Int64 { packages.reduce(0) { $0 + $1.byteCount } }
 
-    func startDownload(name: String, bounds: APRSOfflineBounds, detail: APRSOfflineDetail) throws {
+    func startDownload(name: String, bounds: APRSOfflineBounds, detail: APRSOfflineDetail,
+                       location: APRSOfflineMapLocation? = nil) throws {
         guard foreground else { throw APRSOfflineMapError.invalid("Open Skywave in the foreground to download a map.") }
         guard task == nil else { throw APRSOfflineMapError.invalid("Finish or cancel the current map download first.") }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard APRSOfflineMapPackage.validName(trimmed) else { throw APRSOfflineMapError.invalid("Enter a short map name without line breaks.") }
+        guard location?.valid ?? true else { throw APRSOfflineMapError.invalid("Choose a valid location for this map.") }
         guard packages.count + unreadablePackageIDs.count < APRSOfflineMapPlan.maximumPackages else {
             throw APRSOfflineMapError.invalid("Up to 10 downloaded areas are kept on this device. Remove an area before downloading another.")
         }
@@ -204,7 +220,7 @@ actor APRSOfflineMapDownloader {
         downloadProgress = .init(name: trimmed, completedTiles: 0, totalTiles: plan.tiles.count, bytes: 0)
         task = Task { [weak self, downloader] in
             do {
-                _ = try await downloader.download(id: id, name: trimmed, plan: plan) { [weak self] value in
+                _ = try await downloader.download(id: id, name: trimmed, plan: plan, location: location) { [weak self] value in
                     await self?.updateProgress(value, id: id)
                 }
                 self?.finish(id: id, error: nil)
@@ -220,6 +236,13 @@ actor APRSOfflineMapDownloader {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard APRSOfflineMapPackage.validName(name) else { throw APRSOfflineMapError.invalid("Enter a short map name without line breaks.") }
         package.name = name
+        try JSONEncoder().encode(package).write(to: root.appendingPathComponent(id.uuidString).appendingPathComponent("package.json"), options: .atomic)
+        reload()
+    }
+    func setLocation(id: UUID, location: APRSOfflineMapLocation?) throws {
+        guard var package = packages.first(where: { $0.id == id }) else { return }
+        guard location?.valid ?? true else { throw APRSOfflineMapError.invalid("Choose a valid location for this map.") }
+        package.location = location
         try JSONEncoder().encode(package).write(to: root.appendingPathComponent(id.uuidString).appendingPathComponent("package.json"), options: .atomic)
         reload()
     }

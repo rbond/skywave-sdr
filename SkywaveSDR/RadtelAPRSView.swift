@@ -51,6 +51,7 @@ import SwiftUI
     @State private var confirmsKISS = false
     @State private var allowTransmit = false
     @State private var camera: MapCameraPosition = .automatic
+    @StateObject private var mapLocation = APRSMacMapLocation()
     @State private var mapNavigation = APRSMapNavigation()
     @State private var mapVisibleRegion: MKCoordinateRegion?
     @State private var mapSelection: String?
@@ -149,7 +150,7 @@ import SwiftUI
                 HSplitView {
                     APRSOfflineMapContainer(camera: $camera, selection: $mapSelection,
                         items: offlineMapItems,
-                        onUserGesture: { mapNavigation.followingID = nil },
+                        onUserGesture: { mapNavigation.followingID = nil; mapLocation.cancel() },
                         onVisibleRegionChange: { mapVisibleRegion = $0 }) {
                         Map(position: $camera) {
                             if let submitted {
@@ -181,6 +182,10 @@ import SwiftUI
                         }
                         .mapStyle(.standard(pointsOfInterest: .excludingAll))
                         .mapControls { MapCompass(); MapScaleView() }
+                    }
+                    .overlay(alignment: .bottomTrailing) {
+                        APRSMacMapControls(camera: $camera, navigation: $mapNavigation,
+                            visibleRegion: mapVisibleRegion, location: mapLocation)
                     }
                     .frame(minWidth: 410).clipShape(RoundedRectangle(cornerRadius: 8))
                     VStack(alignment: .leading, spacing: 8) {
@@ -228,6 +233,7 @@ import SwiftUI
                             }
                         }
                     }.frame(minWidth: 280, idealWidth: 320)
+                        .padding(.leading, 12)
                 }.frame(height: 390)
                 HStack {
                     Text("\(min(mapped.count, 350)) of \(mapped.count) received positions shown\(submitted == nil ? "" : " + submitted beacon") · \(tools.isReceiving ? "Radio receiving + saved history" : "Saved radio history")\(showAPRSIS ? " · APRS-IS overlay" : "")")

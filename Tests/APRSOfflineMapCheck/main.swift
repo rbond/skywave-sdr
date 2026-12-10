@@ -35,6 +35,7 @@ actor FakeMaps: APRSOfflineHTTPTransport {
         preconditionFailure("Download did not finish or cancel")
     }
     static func main() async throws {
+        try await checkOfflineHTTPClient { check($0, $1) }
         let root = URL(fileURLWithPath: ".build/offline-map-store-check/data", isDirectory: true).appendingPathComponent(UUID().uuidString)
         let suite = "APRSOfflineQA." + UUID().uuidString, prefs = UserDefaults(suiteName: suite)!
         defer { prefs.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: root) }
@@ -62,13 +63,29 @@ actor FakeMaps: APRSOfflineHTTPTransport {
         let fixture = try Data(contentsOf: URL(fileURLWithPath: "Tests/APRSOfflineVectorCheck/Fixtures/denver-13-1706-3108.pbf"))
         let fake = FakeMaps(tile: fixture)
         let store = APRSOfflineMapStore(directory: root, preferences: prefs, transport: fake)
+        let home = APRSOfflineMapLocation(id: "receiver-profile:home", name: "Home")
+        let field = APRSOfflineMapLocation(id: "receiver-profile:field", name: "Field site")
+        let invalidLocation = APRSOfflineMapLocation(id: "", name: "Home")
+        check(home.valid && !invalidLocation.valid && !APRSOfflineMapLocation(id: "home", name: "Bad\nname").valid,
+              "Location associations keep a bounded printable identity and display name")
         check(store.packages.isEmpty && !store.useOfflineMaps, "Opening maps never starts a download or changes display mode")
-        try store.startDownload(name: "  Denver  ", bounds: bounds, detail: .street)
+        check((try? store.startDownload(name: "Invalid location", bounds: bounds, detail: .street, location: invalidLocation)) == nil
+              && store.downloadProgress == nil, "Invalid location metadata cannot start a download")
+        let requestsAfterInvalidLocation = await fake.requests
+        check(requestsAfterInvalidLocation == 0, "Invalid location metadata is refused before contacting the provider")
+        try store.startDownload(name: "  Denver  ", bounds: bounds, detail: .street, location: home)
         check(store.downloadProgress != nil && store.packages.isEmpty, "Partial downloads are not published as ready maps")
         try await wait(store)
         check(store.error == nil && store.packages.count == 1, "A complete validated area is published")
         let package = store.packages[0]
         check(package.name == "Denver" && package.tileCount == plan.tiles.count, "Stored metadata describes actual area and completed tiles")
+        check(package.location == home && package.formatVersion == 1,
+              "Downloads retain the chosen existing location without changing the package format")
+        var legacyObject = try JSONSerialization.jsonObject(with: JSONEncoder().encode(package)) as! [String: Any]
+        legacyObject.removeValue(forKey: "location")
+        let legacyPackage = try JSONDecoder().decode(APRSOfflineMapPackage.self, from: JSONSerialization.data(withJSONObject: legacyObject))
+        check(legacyPackage.location == nil && legacyPackage.valid && legacyPackage.id == package.id,
+              "Previously downloaded packages without location metadata remain valid and unassigned")
         check(package.byteCount == Int64(fixture.count * plan.tiles.count), "Stored byte count matches actual tile data")
         let maximumActive = await fake.maximumActive
         check(maximumActive > 1 && maximumActive <= 3, "Actual download request concurrency stays within provider limit")
@@ -77,9 +94,28 @@ actor FakeMaps: APRSOfflineHTTPTransport {
         let saved = APRSOfflineMapStore(directory: root, preferences: prefs, transport: fake)
         let requestsAfterReload = await fake.requests
         check(saved.packages == store.packages, "Downloaded areas survive a new store without network access")
+        check(saved.packages.first?.location == home, "Location association survives app/store reload")
         check(requestsBeforeReload == requestsAfterReload, "Restoring saved maps makes no map-server requests")
         try store.rename(id: package.id, name: "Field day")
-        check(store.packages[0].name == "Field day", "Rename changes local metadata only")
+        check(store.packages[0].name == "Field day" && store.packages[0].location == home,
+              "Renaming an area preserves its location association")
+        try store.setLocation(id: package.id, location: field)
+        let reassigned = APRSOfflineMapStore(directory: root, preferences: prefs, transport: fake)
+        check(store.packages[0].location == field && reassigned.packages[0].location == field,
+              "Reassigning a saved map to another existing location persists immediately")
+        check((try? store.setLocation(id: package.id, location: invalidLocation)) == nil && store.packages[0].location == field,
+              "Invalid reassignment preserves the existing association")
+        let afterInvalidReassignment = APRSOfflineMapStore(directory: root, preferences: prefs, transport: fake)
+        check(afterInvalidReassignment.packages[0].location == field && afterInvalidReassignment.unreadablePackageIDs.isEmpty,
+              "Invalid reassignment leaves readable on-disk metadata intact")
+        try store.setLocation(id: package.id, location: nil)
+        let unassigned = APRSOfflineMapStore(directory: root, preferences: prefs, transport: fake)
+        check(store.packages[0].location == nil && unassigned.packages[0].location == nil,
+              "Clearing a map's location persists without deleting its area")
+        let requestsAfterLocationChanges = await fake.requests
+        let retainedTile = try Data(contentsOf: root.appendingPathComponent(package.id.uuidString).appendingPathComponent(plan.tiles[0].relativePath))
+        check(requestsAfterLocationChanges == requestsBeforeReload && retainedTile == fixture,
+              "Location changes preserve downloaded tiles and make no provider requests")
         store.useOfflineMaps = true
         check(prefs.bool(forKey: "aprs.offlineMaps.useDownloaded"), "Offline display preference is device-local and persistent")
         store.setForeground(false)
@@ -135,7 +171,7 @@ actor FakeMaps: APRSOfflineHTTPTransport {
               "A download with real 39,818-value map dictionaries completes rather than rejecting its property table")
         check(denseStore.packages.first?.byteCount == Int64(denseFixture.count * 13),
               "Dense dictionary downloads publish their complete validated tile data")
-        print("PASS: \(checks) offline map planning/store checks; bounded dateline-safe plans, atomic download/persistence, cancellation, foreground policy and device-local management. Fake map service; no radios or APRS network.")
+        print("PASS: \(checks) offline map planning/store checks; bounded dateline-safe plans, atomic download/persistence, legacy packages, location association/reassignment, cancellation, foreground policy and device-local management. Fake map service; no radios or APRS network.")
 
         let liveNewYork = CommandLine.arguments.contains("--live-new-york")
         if CommandLine.arguments.contains("--live") || liveNewYork {

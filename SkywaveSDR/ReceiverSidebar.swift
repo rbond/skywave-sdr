@@ -35,7 +35,7 @@ struct ReceiverSidebar: View, Equatable {
                 sidebarSection("Weather") {
                     shortcut("NOAA Weather Radio", icon: "cloud.bolt.rain", window: "noaa-wx")
                     shortcut("Aviation WX", icon: "airplane", window: "aviation-wx")
-                    shortcut("HD Weather", icon: "cloud.rain", window: "hd-weather")
+                    shortcut("HD Weather/Traffic", icon: "cloud.rain", window: "hd-weather")
                     shortcut("GOES Satellite Weather", icon: "globe.americas.fill", window: "goes-weather")
                     shortcut("Backyard Sensors", icon: "thermometer.medium", window: "weather-sensors")
                     shortcut("Marine Warning Inbox", icon: "envelope", window: "navtex-inbox")

@@ -68,6 +68,7 @@ private struct LocalAPRSMapView: View {
     }
     @State private var selection: String?
     @State private var camera: MapCameraPosition = .automatic
+    @StateObject private var mapLocation = APRSMacMapLocation()
     @State private var mapNavigation = APRSMapNavigation()
     @State private var mapVisibleRegion: MKCoordinateRegion?
     @State private var sample = false
@@ -514,6 +515,7 @@ private struct LocalAPRSMapView: View {
                     }
                 }
                 .frame(minWidth: 290, idealWidth: 320)
+                .padding(.leading, 12)
             }
             .frame(height: mapHeight)
             HStack {
@@ -780,7 +782,7 @@ private struct LocalAPRSMapView: View {
     private var map: some View {
         APRSOfflineMapContainer(camera: $camera, selection: $selection,
             items: offlineMapItems,
-            onUserGesture: { mapNavigation.followingID = nil },
+            onUserGesture: { mapNavigation.followingID = nil; mapLocation.cancel() },
             onVisibleRegionChange: { mapVisibleRegion = $0 }) {
             Map(position: $camera) {
                 if let submitted {
@@ -812,6 +814,10 @@ private struct LocalAPRSMapView: View {
             }
             .mapStyle(.standard(pointsOfInterest: .excludingAll))
             .mapControls { MapCompass(); MapScaleView() }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            APRSMacMapControls(camera: $camera, navigation: $mapNavigation,
+                visibleRegion: mapVisibleRegion, location: mapLocation)
         }
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(alignment: .topLeading) {

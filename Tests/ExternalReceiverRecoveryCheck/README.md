@@ -1,0 +1,7 @@
+# External receiver inventory recovery
+
+After building macOS Debug into `.build/Xcode`, run `zsh Tests/ExternalReceiverRecoveryCheck/run.sh`. Set `SKYWAVE_DERIVED_DATA` to use another Debug build. The harness links the production app objects and invokes actual `ReceiverRadio`, `RadioSession` and `IPhoneReceiverRouter` behavior with isolated preferences, a temporary pins database and a synthetic mutable I/Q backend. No USB receiver, Bluetooth route, audio output, decoder helper or network source is opened. Outbound IP access is denied during the fixture.
+
+The backend deliberately omits a busy SDRplay while an RTL GMRS stream continues delivering samples. The external Cockpit Weather reservation must keep that SDRplay visible and unavailable to phones. Synthetic Cancel leaves it occupied; native Close makes it discoverable again, and external Stop must refresh the stale raw inventory so the Mac and phone lists recover. Checks compare live RTL connection operations, frequency, mode, receiver assignment and progressing production telemetry across refresh and weather cleanup. Duplicate/unknown cleanup must remain inert. A later genuine physical unplug must remove the idle SDRplay from Mac and phone choices.
+
+Related ownership checks in `Tests/RadioArchitectureCheck/native.sh` verify native parent/child leases remain reserved until Close. This fixture covers inventory recovery rather than replacing those tests. Physical SDRplay API behavior, live GMRS/Cockpit Weather reception and iPhone interaction remain hardware checks; no installed app is changed.

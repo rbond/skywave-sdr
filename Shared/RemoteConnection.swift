@@ -65,11 +65,11 @@ private final class RemoteConnectionIO: @unchecked Sendable {
     private var accepting = false
     private var closed = false
     private var pendingMessages = 0
+    private var queuedBytes = 0
     private var transmittedBytes: UInt64 = 0
     var transmittedByteCount: UInt64 { lock.withLock { transmittedBytes } }
     private var audioReceiver: (@Sendable (RemoteAudioChunk) -> Void)?
     // Queue-owned state follows.
-    private var queuedBytes = 0
     private var event: (@Sendable (RemoteConnectionEvent) -> Void)?
     private var deadline: DispatchWorkItem?
     private var pendingCallbacks = 0
@@ -110,7 +110,10 @@ private final class RemoteConnectionIO: @unchecked Sendable {
     @discardableResult func send(_ message: RemoteMessage, droppingIfBusy: Bool = false) -> Bool {
         let admitted = lock.withLock { () -> Bool in
             guard accepting, !closed, pendingMessages < 128 else { return false }
-            if droppingIfBusy && pendingMessages > 2 { return false }
+            // Callers cache unchanged state after a true return. Reject busy
+            // updates here so they can retry; an admitted update must not be
+            // silently dropped later on the worker queue.
+            if droppingIfBusy && (pendingMessages > 2 || queuedBytes > 16_384) { return false }
             pendingMessages += 1
             return true
         }
@@ -118,16 +121,19 @@ private final class RemoteConnectionIO: @unchecked Sendable {
         queue.async { [self] in
             defer { lock.withLock { pendingMessages -= 1 } }
             guard !lock.withLock({ closed }) else { return }
-            if droppingIfBusy && queuedBytes > 16_384 { return }
             do {
                 let data = try SkywaveRemote.frame(message)
-                guard queuedBytes + data.count <= 524_288 else {
+                let reserved = lock.withLock { () -> Bool in
+                    guard queuedBytes + data.count <= 524_288 else { return false }
+                    queuedBytes += data.count
+                    return true
+                }
+                guard reserved else {
                     finish("The remote connection is too slow. Reconnect to try again."); return
                 }
-                queuedBytes += data.count
                 connection.send(content: data, completion: .contentProcessed { [weak self] error in
                     guard let self else { return }
-                    self.queuedBytes -= data.count
+                    self.lock.withLock { self.queuedBytes -= data.count }
                     if let error { self.finish(error.localizedDescription) }
                     else { self.lock.withLock { self.transmittedBytes += UInt64(data.count) } }
                 })

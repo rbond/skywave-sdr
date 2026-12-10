@@ -79,6 +79,23 @@ struct APRSOfflineMapPlan: Equatable, Sendable {
     }
 }
 
+/// References an existing app location; the saved name is a display fallback
+/// when that location is renamed, removed, or unavailable to another caller.
+struct APRSOfflineMapLocation: Codable, Identifiable, Equatable, Sendable {
+    let id: String
+    let name: String
+    var valid: Bool {
+        !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && id.utf8.count <= 160
+            && !id.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
+            && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && name.utf8.count <= 320
+            && !name.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
+    }
+}
+
+enum APRSOfflineMapPurpose: Sendable {
+    case aprs, hdWeather
+}
+
 struct APRSOfflineMapPackage: Codable, Identifiable, Equatable, Sendable {
     var formatVersion = 1
     let id: UUID
@@ -90,12 +107,15 @@ struct APRSOfflineMapPackage: Codable, Identifiable, Equatable, Sendable {
     let byteCount: Int64
     let downloadedAt: Date
     let sourceTemplate: String
+    /// Optional so packages downloaded before location association still load.
+    var location: APRSOfflineMapLocation? = nil
     var valid: Bool {
         formatVersion == 1 && Self.validName(name) && bounds.valid && minZoom == 0 && (0...14).contains(maxZoom)
             && (1...APRSOfflineMapPlan.maximumTiles).contains(tileCount)
             && byteCount > 0 && byteCount <= APRSOfflineMapPlan.maximumBytes
             && downloadedAt.timeIntervalSince1970.isFinite
             && APRSOfflineProvider.validTemplate(sourceTemplate)
+            && (location?.valid ?? true)
     }
     static func validName(_ name: String) -> Bool {
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && name.utf8.count <= 80

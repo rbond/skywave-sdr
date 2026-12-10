@@ -43,6 +43,12 @@ struct ReceiverSetupView: View {
         _kenwoodSetup = StateObject(wrappedValue: kenwoodSetup ?? KenwoodSetupModel())
     }
     private var usesKenwood: Bool { source == .kenwood }
+    private var supportRadios: [RadioSetupRadio] {
+        if source == .radtel { return [.radtel] }
+        if usesKenwood { return [.kenwood] }
+        guard let device = inspectedSDR else { return [.rtlSDR, .sdrplay] }
+        return [device.family == .sdrplay ? .sdrplay : .rtlSDR]
+    }
     private var inspectedSDR: RadioDevice? {
         receiver.devices.first { $0.id == inspectedSDRID } ?? receiver.devices.first { $0.id == session.selectedDevice } ?? receiver.devices.first
     }
@@ -58,6 +64,7 @@ struct ReceiverSetupView: View {
     private var currentKenwoodUse: KenwoodPortUse? { kenwoodUse.use(for: kenwoodPortID) }
     private var canConfigureKenwood: Bool { kenwoodPort != nil && kenwoodUse.startBlocker(for: kenwoodPortID) == nil && !kenwoodSetup.isBusy }
     @State private var receiver = RadioSnapshot()
+    @State private var discoveredRTLReceiverCount = 0
     @State private var checking = false
     @State private var lastDiscovery = Date.distantPast
     @State private var showDemo = false
@@ -84,29 +91,34 @@ struct ReceiverSetupView: View {
                 }
                 Text("Connect your receiver and choose how you want to use it.")
                     .foregroundStyle(.secondary)
+                receiverOverview
                 if source == .radtel {
-                    receiverPicker
                     FerriteRadioPanel(hub: ferrite, refreshUSB: { FerriteMacDiscovery.refresh() }, openAPRS: { radioID in
                         UserDefaults.standard.set(radioID.uuidString, forKey: "radtelAPRSRadioID")
                         openWindow(id: "radtel-aprs")
                     })
-                    Button("Open GNSS Lab", systemImage: "location.circle") { openWindow(id: "gps-lab") }
-                    Text("GNSS Lab can read native Radtel GPS through an already-open USB or Bluetooth Link. The other transport may keep receiving KISS APRS.")
-                        .font(.caption).foregroundStyle(.secondary)
+                    RadtelSetupFeaturesView { openWindow(id: $0) }
                 } else {
                     hardware
-                    if usesKenwood { kenwoodFeatures } else { findStation }
+                    if usesKenwood { kenwoodFeatures }
+                    else {
+                        findStation
+                        sdrFeatures
+                    }
                 }
                 RadioConnectionsSetupView(registry: session.registry)
                 DisclosureGroup("Try a demo without hardware", isExpanded: $showDemo) {
                     if showDemo { ReceiverDemoView() }
                 }
+                ReceiverSupportView(radios: supportRadios)
+                    .id(supportRadios)
             }
             .padding(24)
         }
         .frame(minWidth: 690, minHeight: 590)
         .task {
             receiver = session.radio.snapshot()
+            discoveredRTLReceiverCount = receiver.devices.filter { $0.family == .rtlSDR }.count
             receiver.devices = session.receiverDevices
             inspectedSDRID = session.selectedDevice
             refreshKenwood()
@@ -129,6 +141,7 @@ struct ReceiverSetupView: View {
         .onDisappear { kenwoodSetup.cancel() }
         .onReceive(Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()) { _ in
             receiver = session.radio.snapshot()
+            discoveredRTLReceiverCount = receiver.devices.filter { $0.family == .rtlSDR }.count
             receiver.devices = session.receiverDevices
             session.updateReceiverSelection(receiver.devices)
             if Date().timeIntervalSince(lastDiscovery) >= 3 {
@@ -136,6 +149,30 @@ struct ReceiverSetupView: View {
                 if !receiver.running, !session.scanning, receiver.devices.isEmpty { checkHardware() }
                 else { lastDiscovery = .now }
             }
+        }
+    }
+
+    private var receiverOverview: some View {
+        GroupBox("Receiver availability") {
+            VStack(alignment: .leading, spacing: 9) {
+                receiverPicker
+                Text("Select any receiver to inspect its status. Active sessions keep their tuner assignments.")
+                    .font(.caption).foregroundStyle(.secondary)
+                ForEach(receiver.devices) { device in
+                    HStack { Text(device.name); Spacer(); Text(receiverRole(device)).foregroundStyle(.secondary) }
+                        .font(.callout)
+                }
+                ForEach(kenwoodHardware.ports) { port in
+                    HStack {
+                        Text(port.name)
+                        Spacer()
+                        Text(kenwoodUse.use(for: port.id).map { "\($0.owner.rawValue) · \($0.phase.rawValue)" } ?? "USB detected")
+                            .foregroundStyle(.secondary)
+                    }.font(.callout)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(5)
         }
     }
 
@@ -147,23 +184,6 @@ struct ReceiverSetupView: View {
                     Spacer()
                     Button("Check Again") { checkHardware() }
                         .disabled(checking || kenwoodSetup.isBusy)
-                }
-                receiverPicker
-                Text("Select any receiver to inspect its status. Active sessions keep their tuner assignments.")
-                    .font(.caption).foregroundStyle(.secondary)
-                if receiver.devices.count + kenwoodHardware.ports.count > 1 {
-                    ForEach(receiver.devices) { device in
-                        HStack { Text(device.name); Spacer(); Text(receiverRole(device)).foregroundStyle(.secondary) }
-                            .font(.callout)
-                    }
-                    ForEach(kenwoodHardware.ports) { port in
-                        HStack {
-                            Text(port.name)
-                            Spacer()
-                            Text(kenwoodUse.use(for: port.id).map { "\($0.owner.rawValue) · \($0.phase.rawValue)" } ?? "USB detected")
-                                .foregroundStyle(.secondary)
-                        }.font(.callout)
-                    }
                 }
                 if usesKenwood { kenwoodDetails }
                 else if receiver.devices.isEmpty {
@@ -337,6 +357,26 @@ struct ReceiverSetupView: View {
         }
     }
 
+    @ViewBuilder private var sdrFeatures: some View {
+        if let device = inspectedSDR {
+            let kind: SDRSetupReceiverKind = device.family == .sdrplay ? .sdrplay
+                : device.name.hasPrefix(RTLReceiver.gpsBiasTProductName) ? .rtlSDRBlogV4 : .rtlSDR
+            SDRSetupFeaturesView(receiverName: device.name, kind: kind,
+                features: SDRSetupFeature.available(for: kind, rtlReceiverCount: discoveredRTLReceiverCount)) { feature in
+                openWindow(id: feature.windowID)
+            }
+            .id(device.physicalIdentity)
+        } else {
+            GroupBox {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("3. Features for this receiver", systemImage: "radio").font(.headline)
+                    Text("Connect and select an SDR above to see its compatible features.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(5)
+            }
+        }
+    }
+
     private var kenwoodFeatures: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 14) {
@@ -457,9 +497,8 @@ struct ReceiverSetupView: View {
     private func checkHardware() {
         lastDiscovery = Date()
         refreshKenwood()
-        guard !receiver.running, !session.scanning, !session.listeningBusy else { return }
         checking = true
-        session.radio.discover()
+        session.refreshReceiverDiscovery()
         Task {
             try? await Task.sleep(for: .milliseconds(600))
             checking = false
