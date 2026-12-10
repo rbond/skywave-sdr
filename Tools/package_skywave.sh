@@ -12,7 +12,7 @@ case "$variant" in
     *) usage >&2; exit 2 ;;
 esac
 version="${2:-0.6.0}"
-build="${3:-66}"
+build="${3:-67}"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build" =~ ^[0-9]+$ && $# -le 3 ]] || { usage >&2; exit 2; }
 skip_notarization="${SKYWAVE_SKIP_NOTARIZATION:-0}"
 [[ "$skip_notarization" == 0 || "$skip_notarization" == 1 ]] || { echo "SKYWAVE_SKIP_NOTARIZATION must be 0 or 1." >&2; exit 2; }
@@ -217,7 +217,7 @@ $receiver
 Digital Modes uses the bundled WSJT-X decoding helpers. The Nearby window can
 download FCC data after installation.
 
-iPhone companion: install Skywave Remote 0.1.0 (53) or newer from TestFlight
+iPhone companion: install Skywave Remote 0.1.0 (54) or newer from TestFlight
 for the current APRS-IS, SDR controls and Kenwood/Radtel Through Mac messages
 and controls. Older builds retain their existing core features.
 
@@ -234,9 +234,21 @@ On Mac choose Activity -> Beacon, then Beacon Now. On direct iPhone APRS-IS
 choose Show -> Beacon. Enter coordinates or explicitly request current location,
 choose a full APRS symbol/comment and review the public position/Internet route
 before Send Beacon Once. The receive area and map center never set a beacon
-position. Automatic Internet beaconing is not included. Activity -> Messages
-(iPhone Show -> Messages) offers reviewed two-way messages, a separate outgoing
-history, recipient acknowledgements/rejections, bounded retries and cancellation.
+position. Configure automatic beaconing offers explicitly reviewed, timed
+Internet sessions using entered coordinates or requested GPS, with interval or
+movement-aware timing and a visible Stop control. Leaving that APRS-IS page,
+backgrounding the phone, disconnecting, sleep or losing transmit readiness ends
+the session; it never restarts automatically. Stale or inaccurate GPS pauses
+automatic sends. Sent Beacon History offers separate submitted-position trails
+and CSV/TNC2/GPX exports; history never replays transmissions.
+
+Activity -> Messages (iPhone Show -> Messages) groups personal conversations by
+exact callsign/SSID with local unread state, search, replies and recent recipients.
+Supported radio and Internet pages share Connection and station, Conversations,
+Compose and collapsed Connection-specific settings. Review Message freezes the
+sender, recipient, text and route; Send Message submits from that separate review.
+Recipient acknowledgements/rejections, bounded retries and cancellation retain
+each source's existing policy.
 Automatic acknowledgements require a separate connection-scoped opt-in.
 Internet submission does not confirm recipient delivery or an RF broadcast.
 Skywave does not gate Internet packets to RF; Kenwood/Radtel send routes and
@@ -288,7 +300,11 @@ USB/Bluetooth session, with the Mac's transmit permission and matching peer ACKs
 Bluetooth keeps one attempt/120-second ACK wait and requires Mac foreground;
 USB keeps up to four attempts within 330 seconds. Connection changes invalidate
 reviews; leaving Through Mac cancels phone-owned attempts without stopping the
-shared radio. Automatic ACKs remain a separate Mac opt-in. Stop another Kenwood
+shared radio. Internet and radio sent-beacon histories are independent; Mac USB,
+Bluetooth and Radtel logs retain up to 500 attempts. Through Mac RF history is a
+read-only capture of at most 30 newest records, with capture time and total count.
+Handed to TNC describes a completed host write, not confirmed RF delivery.
+Automatic ACKs remain a separate Mac opt-in. Stop another Kenwood
 session before changing features; USB and Bluetooth share ownership protection.
 
 Radtel RT-950 Pro running Ferrite v0.9.8 adds Receiver Setup discovery, verified
@@ -354,7 +370,10 @@ payload-free report and does not enable adapter debug logging or operate a radio
 GNSS Lab offers Kenwood USB GPS and Kenwood Bluetooth GPS. Bluetooth GPS is
 receive-only: stop APRS and leave KISS, enable GPS (400) and PC output (405),
 and set GPS output (981) to Bluetooth. Enable RMC/GGA and GSA/GSV in Menu 406.
-WSPR/digital-mode audio continues using USB. Receiver Desk layouts are preserved.
+WSPR/digital-mode audio continues using USB. Receiver Desk's top activity bars
+show Kenwood and Radtel USB/Bluetooth GPS sessions, their current state, Open GNSS
+Lab and Stop. Kenwood bars remain until close/settings restoration finishes.
+Radtel GPS Stop preserves its shared Link and independent APRS connection.
 
 Satellite Pass Planner includes offline pass maps, live predicted position,
 receive-Doppler worksheets, sunlight/eclipse indicators and named observing
