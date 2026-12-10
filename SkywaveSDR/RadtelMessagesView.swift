@@ -6,8 +6,18 @@ import SwiftUI
     @ObservedObject var receiver: RadtelAPRS
     var initialRecipient = ""
     var library: APRSMessageLibrary? = nil
+    var additionalSettings: AnyView? = nil
     var body: some View {
+        APRSMessageView(inbox: receiver.inbox, callsign: $receiver.beaconDraft.callsign, path: $receiver.beaconDraft.path,
+            source: .radtel, settingsLocked: receiver.messageStationLocked,
+            transmitBlocker: receiver.messageBlocker, send: receiver.messageSender(), transmitRoute: receiver.transmitRoute,
+            initialRecipient: initialRecipient, library: library, conversationScope: .radtel(receiver.radioID),
+            sourceSettings: AnyView(settings), authorizationID: receiver.messageAccessID.uuidString)
+            .padding(.trailing, 4)
+    }
+    private var settings: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if let additionalSettings { additionalSettings }
             Toggle("Auto-ack numbered messages to my exact callsign / SSID", isOn: Binding(get: { receiver.automaticAcknowledgements }, set: { receiver.setAutomaticAcknowledgements($0) }))
                 .disabled(receiver.messageBlocker != nil)
             Text("Enable APRS transmit in Radtel APRS Map’s connection controls to send beacons and messages. Automatic ACKs have their own opt-in. Check the Radtel’s APRS frequency, modem, power and antenna; KISS cannot read those settings. Messages may continue while Skywave is in the background with the Mac awake.")
@@ -19,11 +29,6 @@ import SwiftUI
                 Button("I Restarted the Radio and Restored the KISS Port") { receiver.acknowledgeBeaconRecovery() }
                     .disabled(receiver.active)
             }
-            APRSMessageView(inbox: receiver.inbox, callsign: $receiver.beaconDraft.callsign, path: $receiver.beaconDraft.path,
-                source: .radtel, settingsLocked: receiver.messageStationLocked,
-                transmitBlocker: receiver.messageBlocker, send: receiver.messageSender(), transmitRoute: receiver.transmitRoute,
-                initialRecipient: initialRecipient, library: library)
-                .frame(minHeight: 520)
         }.textFieldStyle(.roundedBorder).padding(.trailing, 4)
     }
 }

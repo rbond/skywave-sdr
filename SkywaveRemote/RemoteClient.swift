@@ -189,6 +189,7 @@ final class RemoteClient: ObservableObject {
                 key = saved
             } else { key = try RemotePairing.normalize(enteredKey) }
             selectedMac = mac
+            aprs.setConversationScope("through-mac:" + mac.account)
             pendingKey = key
             let peer = RemoteConnection(NWConnection(to: mac.endpoint, using: try RemotePairing.parameters(key: key)))
             connection = peer
@@ -240,6 +241,7 @@ final class RemoteClient: ObservableObject {
         spectrumSupported = false; spectrum.clear()
         beaconTimeout?.cancel(); beaconTimeout = nil
         aprsSupported = false; aprs.clear()
+        aprs.setConversationScope(nil)
         aprsSourceChoiceSupported = false; aprsISViewSupported = false; aprsRelaySource = preferredAPRSRelaySource
         kenwoodMessagesSupported = false
         radtelAPRSControlSupported = false

@@ -63,7 +63,8 @@ import Foundation
         pending = []; lastSentenceAt = nil; sentenceCount = 0
         active = true; stopping = false; connected = false; failed = false
         RadioDiagnosticEvents.shared.record(.gpsStarted, for: .kenwoodBluetooth, at: now())
-        status = "Opening Kenwood Bluetooth GPS…"; onState?()
+        status = "Opening Kenwood Bluetooth GPS…"
+        ownership.setDetail(token, status); onState?()
         transport.connect(id)
     }
 
@@ -73,7 +74,9 @@ import Foundation
         stopping = true; connected = false; failed = failure
         timer?.cancel(); timer = nil
         ownership.update(reservation, phase: .stopping)
-        status = "Closing Kenwood Bluetooth GPS…"; onState?()
+        status = "Closing Kenwood Bluetooth GPS…"
+        if let reservation { ownership.setDetail(reservation, status) }
+        onState?()
         transport.disconnect { [weak self] in
             guard let self else { return }
             self.ownership.end(self.reservation); self.reservation = nil
@@ -124,6 +127,7 @@ import Foundation
             : fresh ? "GPS reports received · waiting for a current fix. Give the radio a clear view of the sky."
             : "Bluetooth connected · waiting for GPS/NMEA. Leave KISS mode, enable GPS (400) and PC output (405), and set Menu 981 to Bluetooth."
         ownership.update(reservation, phase: fresh ? .receiving : .connected)
+        if let reservation { ownership.setDetail(reservation, status) }
         onUpdate?(pending, current); pending.removeAll(keepingCapacity: true)
         onState?()
     }

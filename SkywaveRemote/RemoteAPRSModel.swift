@@ -5,6 +5,8 @@ import Foundation
 @MainActor
 final class RemoteAPRSModel: ObservableObject {
     @Published private(set) var state: RemoteAPRSState?
+    /// Read-marker identity only. This never selects a radio or authorizes commands.
+    @Published private(set) var conversationScope: String?
     @Published private(set) var preview: RemoteBeaconPreview?
     @Published private(set) var busy = false
     @Published private(set) var messagePreview: RemoteRadtelMessagePreview?
@@ -18,6 +20,13 @@ final class RemoteAPRSModel: ObservableObject {
     private var serviceRequest: UUID?
     private var requestID: UUID?
     private var token: UUID?
+
+    func setConversationScope(_ value: String?) {
+        let bounded = value.flatMap { !$0.isEmpty && $0.utf8.count <= 1_024 ? $0 : nil }
+        guard conversationScope != bounded else { return }
+        clear()
+        conversationScope = bounded
+    }
 
     func accept(_ state: RemoteAPRSState) {
         if let previous = self.state, previous.origin != state.origin || previous.messageState?.context != state.messageState?.context {

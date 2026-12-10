@@ -165,6 +165,67 @@ struct RemoteAPRSISState: Codable, Sendable {
     }
 }
 
+/// Captured outgoing RF evidence. These fields neither choose a writer nor assert reception.
+/// Keep the wire DTO independent of the local history store for older standalone peers.
+struct RemoteAPRSSentBeaconRecord: Codable, Identifiable, Sendable {
+    let id: UUID
+    let sourceOwnerKey: String
+    let tnc2: String
+    let createdAt: Date
+    let updatedAt: Date
+    let origin: String
+    let positionSource: String
+    let status: String
+    let detail: String?
+    let routeLabel: String
+    let route: APRSTransmitRoute?
+
+    var packet: APRSPacket? { APRSPacket(tnc2: tnc2, time: createdAt) }
+    var valid: Bool {
+        guard !sourceOwnerKey.isEmpty, sourceOwnerKey.utf8.count <= 256,
+              tnc2.utf8.count <= 512, tnc2.utf8.allSatisfy({ (32...126).contains($0) }),
+              createdAt.timeIntervalSince1970.isFinite, updatedAt.timeIntervalSince1970.isFinite,
+              updatedAt >= createdAt, ["manual", "fixed", "movement"].contains(origin),
+              ["manual", "device", "radio"].contains(positionSource),
+              ["submitting", "submitted", "cancelled", "failed", "uncertain"].contains(status),
+              (detail?.utf8.count ?? 0) <= 1_000, !routeLabel.isEmpty, routeLabel.utf8.count <= 160,
+              let packet, packet.position != nil, let symbol = packet.symbol,
+              APRSPacket.validSymbol(symbol), ["=", "!"].contains(String(packet.body.prefix(1))),
+              packet.body.dropFirst(20).utf8.count <= 43,
+              (try? APRSAddress(packet.source).text) == packet.source,
+              packet.destination == "APRS", (try? APRSOutboundPacket.route(packet.path.joined(separator: ",")).map(\.text)) == packet.path
+        else { return false }
+        return route.map { $0.valid && $0.via.isRF && (try? APRSAddress($0.callsign).text) == packet.source
+            && (try? APRSOutboundPacket.route($0.path).map(\.text)) == packet.path } ?? true
+    }
+}
+
+struct RemoteAPRSSentBeaconHistory: Codable, Identifiable, Sendable {
+    let sourceID: String
+    let sourceLabel: String
+    let sourceOrigin: String
+    let capturedAt: Date
+    var records: [RemoteAPRSSentBeaconRecord]
+    let totalRecords: Int
+    let persistent: Bool
+    var id: String { sourceID }
+    var valid: Bool {
+        !sourceID.isEmpty && sourceID.utf8.count <= 256 && !sourceLabel.isEmpty && sourceLabel.utf8.count <= 160
+            && ["usb", "kenwoodBluetooth", "radtel"].contains(sourceOrigin)
+            && capturedAt.timeIntervalSince1970.isFinite && records.count <= 30
+            && (records.count...500).contains(totalRecords) && records.allSatisfy { $0.valid && $0.sourceOwnerKey == sourceID }
+            && Set(records.map(\.id)).count == records.count
+            && records.allSatisfy { row in
+                guard let kind = row.route?.via.kind else { return true }
+                switch sourceOrigin {
+                case "usb": return kind == .kenwoodUSB || kind == .usbTNC
+                case "kenwoodBluetooth": return kind == .kenwoodBluetooth || kind == .bbLink
+                default: return kind == .radtelUSB || kind == .radtelBluetooth
+                }
+            }
+    }
+}
+
 /// Bounded snapshots are sent only while the APRS tab is visible, at most twice a second.
 struct RemoteAPRSState: Codable, Sendable {
     let revision: Int
@@ -187,6 +248,8 @@ struct RemoteAPRSState: Codable, Sendable {
     var radtel: RemoteRadtelAPRSState? = nil
     var kenwoodMessages: RemoteAPRSMessageState? = nil
     var internet: RemoteAPRSISState? = nil
+    /// Missing means this peer has not supplied captured outgoing RF history.
+    var sentBeaconHistory: RemoteAPRSSentBeaconHistory? = nil
     var isInternet: Bool { origin == "aprsIS" }
     var valid: Bool {
         receiver.utf8.count <= 256 && status.utf8.count <= 512 && callsign.utf8.count <= 40 && path.utf8.count <= 160
@@ -203,6 +266,11 @@ struct RemoteAPRSState: Codable, Sendable {
             && (radtel?.valid ?? true) && ((origin == "radtel") == (radtel != nil))
             && (internet?.valid ?? true) && (isInternet == (internet != nil))
             && (internet?.submittedBeacon.map { $0.source == callsign } ?? true)
+            && (sentBeaconHistory.map { $0.valid && $0.sourceOrigin == (origin ?? "usb") && !isInternet } ?? true)
+            && (sentBeaconHistory?.records.allSatisfy { record in
+                guard let expected = radtel?.radioID, let actual = record.route?.via.radioID else { return true }
+                return actual == expected
+            } ?? true)
             && (!isInternet || (service == nil && packetConnection == nil && kenwoodBands == nil
                 && connectionHealth == nil && radtel == nil && kenwoodMessages == nil && path.isEmpty && beaconBlocker != nil
                 && packets.allSatisfy { $0.receivedVia?.isRF != true }
@@ -266,6 +334,23 @@ extension RemoteAPRSState {
     /// Header/data inspection is optional enrichment. Preserve legacy history/control
     /// fields if a full snapshot would exceed the existing 256 KiB wire budget.
     func boundingReceptionMetadata() -> Self {
+        var bounded = self
+        // Outgoing history is optional. Trim it before sacrificing existing received
+        // packet, station, setup or control evidence. Preserve the total so an empty
+        // bounded capture never claims that the Mac has no history.
+        while (try? SkywaveRemote.frame(.aprs(bounded))) == nil,
+              let history = bounded.sentBeaconHistory, !history.records.isEmpty {
+            bounded.sentBeaconHistory?.records = Array(history.records.prefix(history.records.count / 2))
+        }
+        if (try? SkywaveRemote.frame(.aprs(bounded))) == nil, bounded.sentBeaconHistory != nil {
+            bounded.sentBeaconHistory = nil
+        }
+        if sentBeaconHistory != nil {
+            // Re-enter only after removing this invocation's optional history, or
+            // return an already-fitting capture without touching older metadata.
+            if (try? SkywaveRemote.frame(.aprs(bounded))) != nil { return bounded }
+            return bounded.boundingReceptionMetadata()
+        }
         let hasMessageOrigins = (radtel?.messages ?? kenwoodMessages?.messages ?? []).contains {
             $0.receivedVia != nil || $0.deliveryReceivedVia != nil || $0.deliveryReceivedAt != nil
         }

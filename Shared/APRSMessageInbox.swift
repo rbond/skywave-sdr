@@ -44,6 +44,7 @@ struct APRSMessageRecord: Identifiable, Codable, Sendable {
 /// Shared by all APRS inputs. Only the caller's explicit KISS sender can transmit.
 @MainActor
 final class APRSMessageInbox: ObservableObject {
+    let conversations: APRSRadioConversationStore
     @Published private(set) var records: [APRSMessageRecord] = []
     @Published private(set) var storageError: String?
     @Published private(set) var acknowledgementStatus = ""
@@ -71,6 +72,9 @@ final class APRSMessageInbox: ObservableObject {
         self.historyURL = historyURL
         self.preferences = preferences
         self.preferenceKey = preferenceKey
+        let readPreferences = preferences ?? (historyURL == nil ? nil : .standard)
+        let readKey = preferences == nil ? "radioConversationRead:" + (historyURL?.standardizedFileURL.path ?? UUID().uuidString) : preferenceKey
+        conversations = APRSRadioConversationStore(preferences: readPreferences, key: readKey + ".read.v1")
         self.retryDelays = retryDelays.isEmpty ? [.seconds(30)] : retryDelays
         if let data = preferences?.data(forKey: preferenceKey), data.count <= 2_000_000 {
             records = Array(((try? JSONDecoder().decode([APRSMessageRecord].self, from: data)) ?? []).prefix(500))

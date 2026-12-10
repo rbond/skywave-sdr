@@ -261,6 +261,31 @@ struct SkywaveApp: App {
         }
     }
 }
+struct GPSReceiverActivityBanner: View {
+    let title: String
+    let detail: String
+    let phase: String
+    let receiving: Bool
+    let stopping: Bool
+    var stop: () -> Void
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Label(title, systemImage: "location.circle").font(.headline)
+                Text(detail).font(.caption).lineLimit(1).help(detail)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            Label(phase, systemImage: "circle.fill")
+                .font(.caption).foregroundStyle(receiving ? Color.green : Color.orange).fixedSize()
+            Button("Open GNSS Lab") { openWindow(id: "gps-lab") }
+            Button("Stop", action: stop).disabled(stopping)
+        }
+        .padding(9)
+        .background(.cyan.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
 struct ReceiverView: View {
     @ObservedObject private var aprsMessageRoute = APRSMessageRoute.shared
     @ObservedObject private var internetStationRoute = APRSISActivityRoute.shared
@@ -276,18 +301,21 @@ struct ReceiverView: View {
     var radioStatusBar: AnyView? = nil
     @ObservedObject private var radtelAPRS: RadtelAPRSManager
     @ObservedObject private var radtelAudio = RadtelAudioManager.shared
+    @ObservedObject private var ferrite: FerriteRadioHub
     var inspectedReceiverID: UInt32? = nil
 
     init(session: RadioSession, spaceWeatherAlerts: SpaceWeatherAlerts, kenwood: KenwoodDeskModel,
          usesKenwood: Bool, receiverSelector: AnyView, compactReceiverSelector: AnyView = AnyView(EmptyView()),
          readOnlyRadioPanel: AnyView? = nil, radioStatusBar: AnyView? = nil,
-         inspectedReceiverID: UInt32? = nil, radtelAPRS: RadtelAPRSManager = .shared) {
+         inspectedReceiverID: UInt32? = nil, radtelAPRS: RadtelAPRSManager = .shared,
+         ferrite: FerriteRadioHub? = nil) {
         self.session = session; self.spaceWeatherAlerts = spaceWeatherAlerts; self.kenwood = kenwood
         self.usesKenwood = usesKenwood; self.receiverSelector = receiverSelector
         self.compactReceiverSelector = compactReceiverSelector; self.inspectedReceiverID = inspectedReceiverID
         self.readOnlyRadioPanel = readOnlyRadioPanel
         self.radioStatusBar = radioStatusBar
         self.radtelAPRS = radtelAPRS
+        self.ferrite = ferrite ?? .shared
         self._externalTelemetry = ObservedObject(wrappedValue: session.externalReceiverTelemetry)
     }
     @Environment(\.openWindow) private var openWindow
@@ -366,7 +394,7 @@ struct ReceiverView: View {
     }
 
     private enum ActivityBanner: Identifiable {
-        case sdr(ScanBand), aprs(APRSSerialActivity), kenwoodBluetooth(MacKenwoodBluetoothActivity), kenwood(KenwoodDigitalActivity), external(String), phone(PhoneReceiverActivity), desk(DeskReceiverActivity), deskKenwood, phoneKenwood(KenwoodPortUse), kenwoodData(KenwoodPortUse), radtel(RadtelAPRS), radtelAudio(RadtelCableAudio)
+        case sdr(ScanBand), aprs(APRSSerialActivity), kenwoodBluetooth(MacKenwoodBluetoothActivity), kenwood(KenwoodDigitalActivity), external(String), phone(PhoneReceiverActivity), desk(DeskReceiverActivity), deskKenwood, phoneKenwood(KenwoodPortUse), kenwoodData(KenwoodPortUse), kenwoodGPS(KenwoodPortUse), radtel(RadtelAPRS), radtelAudio(RadtelCableAudio), radtelGPS(String, FerriteGPSActivity)
         var id: String {
             switch self {
             case .sdr(let band): "sdr:\(band)"
@@ -379,8 +407,10 @@ struct ReceiverView: View {
             case .deskKenwood: "kenwood-desk-audio"
             case .phoneKenwood(let use): "phone-kenwood:\(use.id)"
             case .kenwoodData(let use): "kenwood-data:\(use.id)"
+            case .kenwoodGPS(let use): "kenwood-gps:\(use.id)"
             case .radtel(let receiver): "radtel-aprs:\(receiver.radioID)"
             case .radtelAudio(let receiver): "radtel-audio:\(receiver.radioID)"
+            case .radtelGPS(let endpointID, let activity): "radtel-gps:\(endpointID):\(activity.ownerID)"
             }
         }
     }
@@ -388,6 +418,7 @@ struct ReceiverView: View {
         var banners = session.receiverActivities.map(ActivityBanner.sdr)
         banners += radtelAPRS.activeReceivers.map(ActivityBanner.radtel)
         banners += radtelAudio.activeReceivers.map(ActivityBanner.radtelAudio)
+        banners += ferrite.gpsActivities.sorted { $0.key < $1.key }.map { .radtelGPS($0.key, $0.value) }
         if let activity = session.usbAPRSActivity { banners.append(.aprs(activity)) }
         if let activity = session.kenwoodBluetoothActivity { banners.append(.kenwoodBluetooth(activity)) }
         banners += session.kenwoodDigitalActivities.map(ActivityBanner.kenwood)
@@ -397,6 +428,7 @@ struct ReceiverView: View {
         if kenwood.busy { banners.append(.deskKenwood) }
         banners += kenwoodUse.phoneAudioUses.map(ActivityBanner.phoneKenwood)
         banners += kenwoodUse.uses.filter { $0.owner == .dstarData }.map(ActivityBanner.kenwoodData)
+        banners += kenwoodUse.uses.filter { $0.owner == .gnss || $0.owner == .bluetoothGNSS }.map(ActivityBanner.kenwoodGPS)
         func isSelected(_ banner: ActivityBanner) -> Bool {
             switch banner {
             case .kenwood: usesKenwood
@@ -409,7 +441,8 @@ struct ReceiverView: View {
             case .deskKenwood: usesKenwood
             case .phoneKenwood: usesKenwood
             case .kenwoodData: usesKenwood
-            case .radtel, .radtelAudio: readOnlyRadioPanel != nil
+            case .kenwoodGPS: usesKenwood
+            case .radtel, .radtelAudio, .radtelGPS: readOnlyRadioPanel != nil
             }
         }
         return banners.sorted { isSelected($0) && !isSelected($1) }
@@ -627,8 +660,10 @@ struct ReceiverView: View {
                             case .deskKenwood: kenwoodDeskPlaybackBanner
                             case .phoneKenwood(let use): phoneKenwoodBanner(use)
                             case .kenwoodData(let use): kenwoodDataBanner(use)
+                            case .kenwoodGPS(let use): kenwoodGPSBanner(use)
                             case .radtel(let receiver): RadtelAPRSActivityBanner(receiver: receiver)
                             case .radtelAudio(let receiver): RadtelCableAudioActivityBanner(receiver: receiver)
+                            case .radtelGPS(let endpointID, let activity): radtelGPSBanner(endpointID: endpointID, activity: activity)
                             }
                         }
                     }
@@ -654,6 +689,23 @@ struct ReceiverView: View {
                 .font(.caption).foregroundStyle(kenwood.receiving ? Color.green : Color.orange)
             Button("Stop Kenwood") { kenwood.stop() }
         }.padding(9).background(.cyan.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func kenwoodGPSBanner(_ use: KenwoodPortUse) -> some View {
+        GPSReceiverActivityBanner(title: "Kenwood · \(use.owner == .bluetoothGNSS ? "Bluetooth" : "USB") GPS",
+            detail: use.detail ?? "GNSS Lab · \(use.phase.rawValue)", phase: use.phase.rawValue,
+            receiving: use.phase == .receiving, stopping: use.phase == .stopping,
+            stop: { kenwoodUse.stop(use.id) })
+    }
+
+    private func radtelGPSBanner(endpointID: String, activity: FerriteGPSActivity) -> some View {
+        let radio = ferrite.radio(for: endpointID)
+        let endpoint = radio?.endpoints.first { $0.id == endpointID }
+        let transport = endpoint?.kind == .bluetoothLE ? "Bluetooth" : "USB"
+        return GPSReceiverActivityBanner(title: "Radtel · \(transport) GPS\(radio.map { " · \($0.hardwareIdentity.suffix(6).uppercased())" } ?? "")",
+            detail: activity.status, phase: activity.phase.rawValue,
+            receiving: activity.phase == .fix, stopping: false,
+            stop: { _ = ferrite.stopGPSActivity(endpointID: endpointID, ownerID: activity.ownerID) })
     }
 
     private func kenwoodDataBanner(_ use: KenwoodPortUse) -> some View {
@@ -1862,7 +1914,7 @@ struct ReceiverView: View {
         let receiving = activity?.connected ?? kenwood.receiving
         let detail = activity?.status ?? kenwood.status
         return HStack(spacing: 12) {
-            Label("Kenwood TH-D74", systemImage: "cable.connector")
+            Label("Kenwood TH-D74", systemImage: activity?.usesBluetooth == true ? "antenna.radiowaves.left.and.right" : "cable.connector")
             Label(activity?.phase ?? kenwood.receptionPhase, systemImage: "circle.fill")
                 .foregroundStyle(receiving ? Color.green : Color.secondary).fixedSize()
             if let frequency = activity == nil ? kenwood.receiverState?.frequency : activity?.audioActivity?.frequency {

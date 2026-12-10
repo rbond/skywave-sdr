@@ -119,9 +119,13 @@ struct BBLinkCheck {
         review()
         let exact = try APRSOutboundPacket.beacon(from: "N0CALL-2", path: "WIDE1-1", latitude: 40, longitude: -75, symbol: "[", comment: "")
         check(model.preview?.packet.tnc2 == exact.tnc2 && transport.dataWrites.isEmpty, "Review freezes exact callsign, path and position without sending")
+        check(model.sentBeaconHistory.records.isEmpty, "Radio reception and beacon review create no outgoing history")
         model.transmit(); model.transmit()
         check(transport.dataWrites == [KISSFrame.data(exact.ax25)] && model.preview == nil, "Confirmation sends exactly one packet")
         check(model.result?.contains("unconfirmed") == true, "BLE submission never claims RF delivery")
+        check(model.sentBeaconHistory.records.count == 1 && model.sentBeaconHistory.records[0].status == .submitted
+              && model.sentBeaconHistory.records[0].tnc2 == exact.tnc2,
+              "Bluetooth history records the actual frozen host handoff without adding a reception")
         review(); model.transmit()
         check(transport.dataWrites.count == 1, "Rapid second attempt is blocked")
         date += 11; transport.radio(true); review()
@@ -143,8 +147,13 @@ struct BBLinkCheck {
         model.transmit()
         let lateCompletion = transport.pending; transport.pending = nil
         check(model.sending, "Await completion of flow-controlled Bluetooth submission")
+        let interruptedHistory = model.sentBeaconHistory
+        check(interruptedHistory.records.first?.status == .submitting && !interruptedHistory.canClear,
+              "Flow-controlled Bluetooth history stays pending until its writer settles")
         transport.holdDisconnect = true
         model.stop(reason: "Backgrounded")
+        check(interruptedHistory.records.first?.status == .uncertain && interruptedHistory.canClear,
+              "Interrupted Bluetooth submission remains uncertain and does not strand pending history")
         check(model.result?.contains("partly or fully") == true, "Interrupted submissions report uncertainty")
         let connections = transport.connections
         model.connect(transport.device, allowTransmit: true)
@@ -152,6 +161,8 @@ struct BBLinkCheck {
         transport.holdDisconnect = false; transport.disconnected?(); transport.disconnected = nil
         model.connect(transport.device, allowTransmit: false); transport.open(); transport.radio(true)
         lateCompletion?(.success(()))
+        check(interruptedHistory.records.first?.status == .uncertain,
+              "A late old-connection Bluetooth completion cannot erase known submission uncertainty")
         check(!model.sending && !model.transmitEnabled && model.result == nil, "Late completion cannot affect the new session")
         check(transport.dataWrites.count == 2, "Background/stop/reconnect never retries a packet")
         model.stop()

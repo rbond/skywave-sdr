@@ -98,6 +98,7 @@ struct RemoteAPRSContent: View {
     @State private var showRadtelStop = false
     @State private var radtelStopContext: UUID?
     @State private var showMessages = false
+    @State private var sentHistory: RemoteAPRSSentBeaconHistory?
     @State private var confirmsRadioSettings = false
     @State private var showStart = false
     @State private var showStop = false
@@ -301,6 +302,10 @@ struct RemoteAPRSContent: View {
             Text("Stops the shared Radtel KISS connection for the Mac and all phones, including movement beaconing and further message attempts. Already-submitted packets cannot be recalled. The radio's KISS setting is unchanged.")
         }
         .onChange(of: model.preview?.id) { _, _ in confirmsRadioSettings = false }
+        .sheet(item: $sentHistory) { capture in
+            APRSSentBeaconHistoryView(records: capture.historyRecords, sourceLabel: capture.sourceLabel,
+                guidance: capture.guidance)
+        }
         .sheet(isPresented: $showMessages) {
             NavigationStack {
                 RemoteAPRSMessagesView(model: model, prepare: prepareMessage, send: sendMessage, cancel: cancelMessage)
@@ -521,6 +526,20 @@ struct RemoteAPRSContent: View {
             Text("Each transmission needs a preview and confirmation. Automatic beaconing stays on the Mac.")
                 .font(.caption).foregroundStyle(.secondary)
         }
+        }
+        if !state.isInternet {
+            Section("Sent beacons · Through Mac") {
+                if let capture = state.sentBeaconHistory {
+                    Button("Sent Beacon History & Export…", systemImage: "clock.arrow.circlepath") {
+                        sentHistory = capture
+                    }
+                    Text("Read-only Mac capture · \(capture.records.count) of \(capture.totalRecords) retained attempts. Open the Mac for its complete history and clearing.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("Sent-beacon history is unavailable from this Mac or selected source. Update Skywave on the Mac and reconnect; history remains available on the transmitting device.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
         }
     }
 }

@@ -1,5 +1,11 @@
 import Foundation
 
+@MainActor protocol APRSDevicePositionTracking: AnyObject {
+    func start(_ update: @escaping @MainActor (Result<APRSPositionFix, Error>) -> Void)
+    func stop()
+}
+
+
 typealias APRSPositionPacketSender = @MainActor @Sendable (APRSOutboundPacket, APRSPositionFix, TimeInterval) async throws -> Void
 
 enum APRSPositionAccessError: Error { case denied }

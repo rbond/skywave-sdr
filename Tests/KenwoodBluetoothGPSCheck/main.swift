@@ -61,11 +61,18 @@ func kenwoodBluetoothGPSCheckMain() -> Int32 {
         ownership.end(usb)
         receiver.startKenwoodBluetooth(transport.device.id)
         check(receiver.busy && receiver.source == .kenwoodBluetooth && transport.opens == 1, "GPS did not reserve/connect")
+        check(ownership.uses.first?.phase == .starting && ownership.uses.first?.detail == gps.status,
+              "Opening GPS activity was not published to Receiver Desk")
+        let deskActivity = KenwoodDeskActivity.current(portID: "saved-usb-port", digital: [], aprs: nil, uses: ownership.uses)
+        check(deskActivity?.portID == ownership.uses.first?.portID && deskActivity?.windowID == "gps-lab" && deskActivity?.connected == false,
+              "A saved USB selection hid the opening Bluetooth GPS activity")
         check(!ownership.begin(id: UUID(), portID: "other-usb", owner: .gnss), "USB interrupted Bluetooth GPS")
         check(!ownership.begin(id: UUID(), portID: "bt-aprs", owner: .bluetoothAPRS), "Bluetooth APRS interrupted GPS")
         check(ownership.startBlocker(for: "other-usb")?.contains("GNSS Lab Bluetooth") == true, "USB blocker did not identify GPS")
         transport.onEvent?(.radioOpened(name: transport.device.name, address: [1, 2, 3, 4, 5, 6]))
         check(gps.connected && receiver.status.contains("waiting"), "Connected without GPS was shown as a fix")
+        check(ownership.uses.first?.phase == .connected && ownership.uses.first?.detail?.contains("waiting for GPS/NMEA") == true,
+              "Connected GPS activity did not show that it was waiting for reports")
         let utc = DateFormatter(); utc.locale = Locale(identifier: "en_US_POSIX"); utc.timeZone = TimeZone(secondsFromGMT: 0)
         utc.dateFormat = "HHmmss"; let time = utc.string(from: clock)
         utc.dateFormat = "ddMMyy"; let date = utc.string(from: clock)
@@ -83,11 +90,19 @@ func kenwoodBluetoothGPSCheckMain() -> Int32 {
         check(receiver.fix.map { abs($0.latitude - 48.1173) < 0.00001 } == true, "GPS position missing")
         check(receiver.fix?.altitude == 545.4 && receiver.satellites.count == 2, "Altitude or satellite reports missing")
         check(receiver.satellites.allSatisfy(\.used), "GSA/GSV satellite use missing")
+        check(ownership.uses.first?.phase == .receiving && ownership.uses.first?.detail == gps.status,
+              "Receiver Desk did not receive the live Bluetooth GPS state")
+        check(ownership.uses.first?.detail?.contains("48.1173") == false && ownership.uses.first?.detail?.contains("4807.038") == false,
+              "GPS activity exposed position coordinates")
         clock = clock.addingTimeInterval(9); gps.tick()
         check(receiver.fix == nil && receiver.satellites.allSatisfy { !$0.used }, "Stale fix retained")
         check(receiver.status.contains("waiting"), "Stale stream not identified")
-        receiver.stop()
+        check(ownership.uses.first?.phase == .connected && ownership.uses.first?.detail == gps.status,
+              "Receiver Desk retained a stale receiving state")
+        ownership.stop(ownership.uses.first!.id)
         check(receiver.busy && gps.stopping && ownership.uses.count == 1, "Ownership released before physical close")
+        check(ownership.uses.first?.phase == .stopping && ownership.uses.first?.detail == "Closing Kenwood Bluetooth GPS…",
+              "Receiver Desk Stop did not publish asynchronous GPS shutdown")
         transport.onEvent?(.bytes(Array(rmc.utf8))); gps.tick()
         check(receiver.fix == nil && gps.sentenceCount == 4, "Late data accepted during close")
         transport.finishClose()

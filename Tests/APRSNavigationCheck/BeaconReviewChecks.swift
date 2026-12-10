@@ -19,6 +19,9 @@ import Foundation
     review(); let successfulID = beacon.preview!.id
     beacon.transmitReviewed(successfulID, confirmed: true); await settle()
     check(frames == [packet.ax25] && !beacon.isSending, "Confirmed USB review submits exactly its frozen packet")
+    check(beacon.sentBeaconHistory.records.count == 1 && beacon.sentBeaconHistory.records[0].status == .submitted
+          && beacon.sentBeaconHistory.records[0].tnc2 == packet.tnc2 && beacon.sentBeaconHistory.records[0].origin == .manual,
+          "USB sent history records only the actual frozen TNC handoff")
     beacon.transmitReviewed(successfulID, confirmed: true); await settle()
     check(frames.count == 1, "Consumed USB review cannot replay")
     review(); let changed = beacon.preview!.id; connection = UUID()
@@ -56,6 +59,31 @@ import Foundation
     check(beacon.preview == nil && frames.count == 1, "A beacon review cannot describe a path different from its frozen packet")
     connection = nil; review()
     check(beacon.preview == nil && frames.count == 1, "Receive-only or disconnected USB cannot create a review")
+    check(beacon.sentBeaconHistory.records.count == 1,
+          "Unconfirmed, cancelled, stale and disconnected reviews create no fictitious sent attempts")
+
+    let interrupted = APRSBeaconTransmitter(now: { date }, clock: { clock })
+    let interruptedConnection = UUID()
+    var completion: CheckedContinuation<Void, Error>?
+    interrupted.reviewOnce(packet, connection: { interruptedConnection }, send: { _ in
+        try await withCheckedThrowingContinuation { completion = $0 }
+    })
+    interrupted.transmitReviewed(interrupted.preview!.id, confirmed: true)
+    for _ in 0..<200 where completion == nil { await Task.yield() }
+    check(completion != nil && interrupted.sentBeaconHistory.records.first?.status == .submitting
+          && !interrupted.sentBeaconHistory.canClear,
+          "An active USB writer remains a submitting attempt and cannot be cleared")
+    let oldHistory = interrupted.sentBeaconHistory
+    interrupted.stop(reason: "Synthetic source change")
+    check(oldHistory.records.first?.status == .uncertain && oldHistory.canClear,
+          "Stopping an invoked USB writer preserves honest uncertainty without replay")
+    interrupted.setHistorySource(namespace: "qa.other-usb", label: "Other synthetic USB")
+    check(interrupted.sentBeaconHistory.records.isEmpty,
+          "Selecting a different USB source never relabels the previous radio's log")
+    completion?.resume(); completion = nil
+    for _ in 0..<100 { await Task.yield() }
+    check(oldHistory.records.first?.status == .uncertain && interrupted.sentBeaconHistory.records.isEmpty,
+          "A late old-source callback cannot complete or populate the new source's history")
     print("USB beacon reviews: \(checks) checks passed; injected sender only, no RF.")
     return checks
 }

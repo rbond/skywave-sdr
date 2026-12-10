@@ -35,10 +35,10 @@ import Foundation
     private let transmitAccess: PhoneAPRSISTransmitAccess
     private var observers: Set<AnyCancellable> = []
 
-    var submittedBeacon: APRSSubmittedBeacon? {
-        let call = client.running ? activeConfiguration?.callsign : (try? APRSISCallsign.normalized(settings.callsign))
-        return transmitter.submittedBeacon(for: call)
+    var currentCallsign: String? {
+        client.running ? activeConfiguration?.callsign : (try? APRSISCallsign.normalized(settings.callsign))
     }
+    var submittedBeacon: APRSSubmittedBeacon? { transmitter.submittedBeacon(for: currentCallsign) }
 
     var connectBlocker: String? {
         guard foreground else { return "Open Skywave in the foreground before connecting directly to APRS-IS." }
@@ -75,7 +75,7 @@ import Foundation
         let access = PhoneAPRSISTransmitAccess(foreground: initialForeground)
         transmitAccess = access
         transmitter = APRSISTransmitController(session: session, preferences: preferences,
-            namespace: "phoneAPRSIS", allowed: { access.foreground })
+            namespace: "phoneAPRSIS", automaticPositionProvider: { APRSDevicePosition() }, allowed: { access.foreground })
         self.credentials = credentials ?? APRSISCredentialStore(scope: .phone)
         feedPresets = APRSISFeedPresetStore(preferences: preferences, key: Self.feedPresetsKey)
         self.watchlist = internetWatchlist ?? APRSISWatchlist(preferences: preferences, preferenceKey: Self.watchlistKey)

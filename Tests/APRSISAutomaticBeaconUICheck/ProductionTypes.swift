@@ -1,0 +1,6 @@
+@testable import SkywaveSDR
+
+typealias APRSISAutomaticBeaconing = SkywaveSDR.APRSISAutomaticBeaconing
+typealias APRSISAutomaticBeaconDraft = SkywaveSDR.APRSISAutomaticBeaconDraft
+typealias APRSISTransmitSymbolButton = SkywaveSDR.APRSISTransmitSymbolButton
+typealias APRSISTransmitSymbolSummary = SkywaveSDR.APRSISTransmitSymbolSummary

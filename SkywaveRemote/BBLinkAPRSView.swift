@@ -338,6 +338,7 @@ struct BBLinkAPRSView: View {
                     }
                 }.disabled(model.beaconBlocker != nil || coordinates == nil)
             }
+            APRSSentBeaconHistoryButton(store: model.sentBeaconHistory, currentCallsign: model.callsign)
         }
     }
 }

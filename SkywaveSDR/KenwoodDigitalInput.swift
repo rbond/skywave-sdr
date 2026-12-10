@@ -70,7 +70,7 @@ enum KenwoodDeskActivity: Equatable, Identifiable {
 
     static func current(portID: String, digital: [KenwoodDigitalActivity], aprs: APRSSerialActivity?,
                         uses: [KenwoodPortUse]) -> Self? {
-        if let data = uses.first(where: { $0.owner == .dstarData || $0.owner == .bluetoothAPRS }) { return .other(data) }
+        if let data = uses.first(where: { $0.owner == .dstarData || $0.owner == .bluetoothAPRS || $0.owner == .bluetoothGNSS }) { return .other(data) }
         let use = uses.first { $0.owner != .receiverDesk && (portID.isEmpty || $0.portID == portID) }
         if let use, use.phase == .stopping { return .other(use) }
         if let activity = digital.first(where: { portID.isEmpty || $0.portID == portID }) { return .audio(activity) }
@@ -89,6 +89,11 @@ enum KenwoodDeskActivity: Equatable, Identifiable {
     }
     var audioActivity: KenwoodDigitalActivity? { if case .audio(let value) = self { value } else { nil } }
     var packetActivity: APRSSerialActivity? { if case .packets(let value) = self { value } else { nil } }
+    var isGPS: Bool {
+        if case .other(let use) = self { return use.owner == .gnss || use.owner == .bluetoothGNSS }
+        return false
+    }
+    var usesBluetooth: Bool { RadioConnectionIdentity.kenwoodPort(portID).kind == .bluetoothClassic }
     var listeningBand: KenwoodBand? {
         switch self { case .audio(let value): value.listeningBand; case .packets: nil; case .other(let use): use.listeningBand }
     }

@@ -163,7 +163,7 @@ func kenwoodDeskActivityCheckMain() -> Int32 {
                 precondition(!otherInput.isRunning && otherInput.status.contains("in use"))
                 precondition(KenwoodUseMonitor.shared.use(for: port.id)?.id == useBefore && unchangedSDRs())
 
-                precondition(activity()?.audioActivity == nil && activity()?.windowID == "aprs-map" && activity()?.openLabel == "Open APRS Map")
+                precondition(activity()?.audioActivity == nil && activity()?.windowID == "kenwood-aprs" && activity()?.openLabel == "Open APRS Map")
                 let beacon = try! APRSOutboundPacket.beacon(from: "N0TEST", path: "", latitude: 33.9526, longitude: -84.5499, symbol: "-", comment: "QA")
                 transport.emit(source == .kiss ? KISSFrame.data(beacon.ax25) : Array("N0TEST>APRS:!3357.16N/08432.99W>QA\r\n".utf8))
                 await wait { input.packetCount == 1 }
@@ -203,10 +203,36 @@ func kenwoodDeskActivityCheckMain() -> Int32 {
             KenwoodUseMonitor.shared.begin(id: useID, portID: port.id, owner: .gnss)
             KenwoodUseMonitor.shared.update(useID, phase: .connected)
             precondition(activity()?.title == "GNSS Lab" && activity()?.windowID == "gps-lab" && activity()?.connected == true)
+            KenwoodUseMonitor.shared.setDetail(useID, "Kenwood USB GPS connected · waiting for a current fix.")
+            precondition(activity()?.status.contains("waiting for a current fix") == true && activity()?.audioActivity == nil)
+            await render("usb-gps-waiting", inspectedReceiverID: rtl.id)
+            KenwoodUseMonitor.shared.update(useID, phase: .receiving)
+            KenwoodUseMonitor.shared.setDetail(useID, "Kenwood USB GPS position received · 12 NMEA sentences · 8 satellites reported.")
+            await render("usb-gps-receiving", inspectedReceiverID: rsp.id, expectedPhase: "Receiving")
+            await render("usb-gps-selected-desk", expectedPhase: "Receiving")
             KenwoodUseMonitor.shared.update(useID, phase: .stopping)
             precondition(activity()?.phase == "Stopping" && activity()?.connected == false)
+            KenwoodUseMonitor.shared.setDetail(useID, "Stopping Kenwood GPS and restoring its original settings…")
+            await render("usb-gps-restoring", inspectedReceiverID: rtl.id, expectedPhase: "Stopping")
             KenwoodUseMonitor.shared.end(useID)
             precondition(activity() == nil && !desk.busy && unchangedSDRs())
+            let bluetoothGPSUse = UUID()
+            var stoppedGPSFromBanner = false
+            precondition(KenwoodUseMonitor.shared.begin(id: bluetoothGPSUse, portID: "kenwood-bluetooth-gps:\(UUID())", owner: .bluetoothGNSS,
+                stop: { stoppedGPSFromBanner = true }))
+            KenwoodUseMonitor.shared.update(bluetoothGPSUse, phase: .receiving)
+            KenwoodUseMonitor.shared.setDetail(bluetoothGPSUse, "Kenwood Bluetooth GPS position received · 20 NMEA sentences.")
+            precondition(activity()?.windowID == "gps-lab" && activity()?.status.contains("Bluetooth GPS position received") == true,
+                         "Saved USB port hid the Bluetooth GNSS owner")
+            precondition(activity()?.isGPS == true && activity()?.usesBluetooth == true)
+            await render("bluetooth-gps-from-saved-usb", inspectedReceiverID: rtl.id, expectedPhase: "Receiving")
+            await render("bluetooth-gps-selected-desk", expectedPhase: "Receiving")
+            KenwoodUseMonitor.shared.stop(bluetoothGPSUse)
+            precondition(stoppedGPSFromBanner)
+            KenwoodUseMonitor.shared.update(bluetoothGPSUse, phase: .stopping)
+            await render("bluetooth-gps-closing", inspectedReceiverID: rsp.id, expectedPhase: "Stopping")
+            KenwoodUseMonitor.shared.end(bluetoothGPSUse)
+            precondition(activity() == nil && unchangedSDRs())
             let phoneUse = UUID()
             var stoppedFromBanner = false
             KenwoodUseMonitor.shared.begin(id: phoneUse, portID: port.id, owner: .iPhoneRemote,

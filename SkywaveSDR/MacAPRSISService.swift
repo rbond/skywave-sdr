@@ -34,10 +34,10 @@ typealias MacAPRSISSettings = APRSISSettings
     nonisolated static let feedPresetsKey = "aprsIS.receiveOnly.feedPresets.v1"
     nonisolated static let watchlistKey = "aprsIS.watchlist.v1"
 
-    var submittedBeacon: APRSSubmittedBeacon? {
-        let call = client.running ? activeConfiguration?.callsign : (try? APRSISCallsign.normalized(settings.callsign))
-        return transmitter.submittedBeacon(for: call)
+    var currentCallsign: String? {
+        client.running ? activeConfiguration?.callsign : (try? APRSISCallsign.normalized(settings.callsign))
     }
+    var submittedBeacon: APRSSubmittedBeacon? { transmitter.submittedBeacon(for: currentCallsign) }
 
     var connectBlocker: String? {
         guard !client.running else { return "Disconnect the current APRS-IS feed before changing its settings." }
@@ -68,7 +68,7 @@ typealias MacAPRSISSettings = APRSISSettings
         self.preferences = preferences
         let session = client ?? APRSISSession()
         self.client = session
-        transmitter = APRSISTransmitController(session: session, preferences: preferences, namespace: "aprsIS", allowed: { true })
+        transmitter = APRSISTransmitController(session: session, preferences: preferences, namespace: "aprsIS", automaticPositionProvider: { APRSDevicePosition() }, allowed: { true })
         self.credentials = credentials ?? APRSISCredentialStore(scope: .mac)
         feedPresets = APRSISFeedPresetStore(preferences: preferences, key: Self.feedPresetsKey)
         self.watchlist = internetWatchlist ?? APRSISWatchlist(preferences: preferences, preferenceKey: Self.watchlistKey)

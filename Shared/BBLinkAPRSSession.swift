@@ -17,6 +17,8 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
     let watchlist: APRSWatchlist
     let navigation: APRSBeaconNavigation
     private var navigationObservation: AnyCancellable?
+    @Published private(set) var sentBeaconHistory: APRSSentBeaconHistoryStore
+    private var sentHistoryObservation: AnyCancellable?
 
     @Published private(set) var devices: [BBLinkDevice] = []
     @Published private(set) var scanning = false
@@ -107,6 +109,7 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
          registry: RadioRegistry? = nil) {
         self.transport = transport; self.preferences = preferences; self.startTimers = startTimers; self.now = now
         navigation = APRSBeaconNavigation(now: now, timers: startTimers)
+        sentBeaconHistory = APRSSentBeaconHistoryStore(preferences: nil, namespace: "rf.kenwood.bluetooth.unassigned", now: now)
         self.registry = registry ?? RadioRegistry.using(preferences)
         self.watchlist = watchlist ?? APRSWatchlist(preferences: preferences, now: now)
         self.setupSettle = setupSettle; self.setupTimeout = setupTimeout
@@ -135,10 +138,23 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
         }
         transport.onEvent = { [weak self] event in self?.accept(event) }
         navigationObservation = navigation.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        observeSentHistory()
         navigation.radioUnavailable = "This KISS connection does not expose a live Kenwood GPS stream. Use device location for movement beaconing. Radio GPS in GNSS Lab uses a separate, exclusive session."
     }
 
     deinit { monitor?.cancel(); archiveTask?.cancel(); recoveryTask?.cancel() }
+
+    private func observeSentHistory() {
+        sentHistoryObservation = sentBeaconHistory.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
+    }
+    private func selectSentHistory(address: [UInt8]) {
+        guard address.count == 6, address.contains(where: { $0 != 0 }) else { return }
+        let identity = address.map { String(format: "%02X", $0) }.joined()
+        let namespace = "rf.kenwood.\(usesAdapterStatus ? "bb-link" : "bluetooth").\(identity)"
+        guard sentBeaconHistory.namespace != namespace else { return }
+        sentBeaconHistory = APRSSentBeaconHistoryStore(preferences: preferences, namespace: namespace, now: now)
+        observeSentHistory()
+    }
 
     var activitySessionID: UUID { context }
     var usesAdapterStatus: Bool { transport.usesAdapterStatus }
@@ -220,6 +236,9 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
             } catch { status = error.localizedDescription; return }
         }
         cancelReview(); context = UUID(); decoder = KISSStreamDecoder()
+        sentBeaconHistory = APRSSentBeaconHistoryStore(preferences: nil,
+            namespace: "rf.kenwood.bluetooth.unassigned.\(device.id.uuidString)", now: now)
+        observeSentHistory()
         pairedAddress = nil; lastRadioReply = nil; openedAt = nil; packetSettings = nil; radioQueryPending = false
         result = nil; automaticAcknowledgements = false; diagnosticSettingsFailed = false; diagnosticFailedCommand = nil
         startedAt = now(); lastBytesAt = nil; sessionPacketCount = 0; undecodedFrames = 0; packetTimes = []; checkingRadio = true
@@ -236,6 +255,7 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
     }
     private func stopSession(reason: String, recover: Bool) {
         navigation.stop("Packet connection stopped; movement session ended.")
+        sentBeaconHistory.interruptPending("Bluetooth submission was interrupted. TNC acceptance and RF transmission are unknown; no automatic retry.")
         if running { RadioDiagnosticEvents.shared.record(.stopped, for: diagnosticConnection, at: now()) }
         recoveryTask?.cancel(); recoveryTask = nil
         reconnecting = recover
@@ -345,9 +365,18 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
         if let lastAttempt, now().timeIntervalSince(lastAttempt) < 10 {
             result = "Wait at least 10 seconds between beacon attempts, then review again."; return
         }
+        let history = sentBeaconHistory
+        let historyID: UUID
+        do { historyID = try history.begin(packet: reviewed.packet, origin: .manual, positionSource: reviewed.position?.source,
+            routeLabel: usesAdapterStatus ? "B.B. Link → Kenwood" : "Kenwood Bluetooth", route: reviewed.route) }
+        catch { result = error.localizedDescription; return }
         lastAttempt = now(); writing = true; sending = true
         let connection = context
         transport.write(KISSFrame.data(reviewed.packet.ax25)) { [weak self] outcome in
+            switch outcome {
+            case .success: history.finish(historyID, status: .submitted)
+            case .failure(let error): history.finish(historyID, status: .uncertain, detail: error.localizedDescription)
+            }
             guard let self, self.context == connection else { return }
             self.writing = false; self.sending = false
             switch outcome {
@@ -383,6 +412,7 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
             RadioDiagnosticEvents.shared.record(.transportOpened, for: diagnosticConnection, at: now())
             adapterConnected = true; radioConnected = true; checkingRadio = false
             adapterName = name; pairedAddress = address; openedAt = now()
+            selectSentHistory(address: address)
             status = "Kenwood Bluetooth connected · \(transmitEnabled ? "reviewed beacons enabled" : "receive only"). Keep the radio in KISS 12/96; Read Packet Settings verifies tuning."
         case .closed(let message): connectionLost(message)
         case .bytes(let bytes):
@@ -426,6 +456,7 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
         if payload[1] == 1 {
             guard expectedRadio == nil || expectedRadio == address else { stop(reason: "The paired radio changed. Connect explicitly before using it."); return }
             expectedRadio = address
+            selectSentHistory(address: address)
             if let endpoint = registryEndpoint, let id = RadioConnectionIdentity.bluetoothUUID(address: address) {
                 do {
                     physicalRadioID = try registry.identify(endpoint: endpoint, driver: .kenwood,
@@ -548,7 +579,7 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
         preferences.set(messageNotifications, forKey: "directAPRSMessageNotifications")
         if enabled && !messageNotifications { result = "Allow APRS message notifications in system notification settings." }
     }
-    private func packetSender(allowBackground: Bool) -> APRSPacketSender {
+    private func packetSender(allowBackground: Bool, beacon: APRSOutboundPacket? = nil, position: APRSPositionFix? = nil) -> APRSPacketSender {
         let connection = context, station = callsign, route = path
         return { [weak self] bytes in
             guard let self, self.context == connection, self.callsign == station, self.path == route else {
@@ -556,10 +587,22 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
             }
             if let blocker = self.transmissionBlocker(allowBackground: allowBackground) { throw APRSOperationError.invalid(blocker) }
             guard !self.writing else { throw APRSOperationError.invalid("The radio is busy. Review and send again.") }
+            try Task.checkCancellation()
+            let history = self.sentBeaconHistory
+            let historyID = try beacon.map { try history.begin(packet: $0, origin: .movement, positionSource: position?.source,
+                routeLabel: self.usesAdapterStatus ? "B.B. Link → Kenwood" : "Kenwood Bluetooth", route: self.transmitRoute) }
             self.writing = true; self.sending = true
             defer { if self.context == connection { self.writing = false; self.sending = false } }
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                self.transport.write(KISSFrame.data(bytes)) { continuation.resume(with: $0) }
+                self.transport.write(KISSFrame.data(bytes)) { outcome in
+                    if let historyID {
+                        switch outcome {
+                        case .success: history.finish(historyID, status: .submitted)
+                        case .failure(let error): history.finish(historyID, status: .uncertain, detail: error.localizedDescription)
+                        }
+                    }
+                    continuation.resume(with: outcome)
+                }
             }
         }
     }
@@ -585,7 +628,7 @@ final class BBLinkAPRSSession: ObservableObject, APRSStationToolsSource {
                 if let last = self.lastAttempt, self.now().timeIntervalSince(last) < 10 { throw APRSOperationError.invalid("Wait before another beacon session.") }
                 self.lastAttempt = self.now()
                 try await withTaskCancellationHandler(operation: {
-                    do { try await self.packetSender(allowBackground: false)(packet.ax25) }
+                    do { try await self.packetSender(allowBackground: false, beacon: packet, position: fix)(packet.ax25) }
                     catch { self.stop(reason: "Movement beacon submission failed or was uncertain. No automatic retry."); throw error }
                 }, onCancel: {
                     Task { @MainActor [weak self] in

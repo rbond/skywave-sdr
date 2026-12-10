@@ -185,6 +185,32 @@ extension PhoneAPRSISService: InternetService {}
         && mac.transmitter.records.allSatisfy { $0.from == "N0MAC-IS" }
         && phone.transmitter.records.allSatisfy { $0.from == "N0PHONE-I" },
           "Mac and direct-phone outgoing history remain separate even with shared test preferences")
+    for (service, wire, _, call) in cases {
+        service.settings.accessMode = .transmit
+        try service.connect(); wire.connected()
+        let automatic = service.transmitter.automatic
+        automatic.draft.latitude = "40"; automatic.draft.longitude = "-75"
+        automatic.draft.intervalMinutes = 1; automatic.draft.sessionMinutes = 15
+        let review = try automatic.prepareReview()
+        let before = wire.packets.count
+        check(!automatic.armed && wire.packets.count == before,
+              "Production service preparing an automatic session never sends or arms it")
+        try automatic.start(review, confirmed: true); await spin()
+        check(automatic.armed && automatic.submitted == 1 && wire.packets.count == before + 1
+            && wire.packets.last?.source == call && wire.packets.last?.kind == .beacon,
+              "Explicitly armed production Mac and phone sessions submit only through their typed Internet writer")
+        check(service.transmitter.beaconHistory.records.contains { $0.source == call && $0.origin == .automatic && $0.status == .submitted },
+              "The real service persists an automatic submission in its own outgoing beacon history")
+        if let phone = service as? PhoneAPRSISService { phone.setForeground(false) }
+        else { service.stop(reason: "Simulated Mac sleep during automatic session") }
+        let after = wire.packets.count
+        check(!automatic.armed && !automatic.tracking && !service.client.running,
+              "Production background/sleep shutdown disarms automatic sessions and stops device tracking")
+        if let phone = service as? PhoneAPRSISService { phone.setForeground(true) }
+        await spin(); automatic.tick(); await spin()
+        check(!automatic.armed && wire.packets.count == after && !service.client.running,
+              "Production services never restart automatic beaconing or reconnect on foreground return")
+    }
     let snapshot = mac.snapshot()
     check(snapshot.beaconBlocker != nil && snapshot.origin == "aprsIS" && snapshot.path.isEmpty,
           "Through Mac Internet snapshot retains a read-only blocker and no RF path")
@@ -201,5 +227,5 @@ extension PhoneAPRSISService: InternetService {}
     mac.settings = savedMacSettings
     check(protected.map { preferences.string(forKey: $0) } == beforeRadio,
           "Internet beacons/messages leave existing radio identity and path preferences unchanged")
-    print("PASS: \(checks) actual Mac and exact-phone APRS-IS transmit-service integration checks; injected credentials/writers, received accounting, live filters, incoming ACK pipeline, lifecycle cancellation, RO/rejected access, separate outboxes and read-only legacy relay. No Keychain, public network or RF.")
+    print("PASS: \(checks) actual Mac and exact-phone APRS-IS transmit-service integration checks; injected credentials/writers, received accounting, live filters, incoming ACK pipeline, automatic sessions/history/lifecycle, RO/rejected access, separate outboxes and read-only legacy relay. No Keychain, public network or RF.")
 }

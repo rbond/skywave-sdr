@@ -60,6 +60,7 @@ import SwiftUI
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 header
+                APRSISAutomaticBeaconStatusView(automatic: service.transmitter.automatic)
                 DisclosureGroup("Connection & feed", isExpanded: $showConnection) {
                     VStack(alignment: .leading, spacing: 12) {
                         APRSISFeedPresetView(store: service.feedPresets, settings: $service.settings,
@@ -100,7 +101,7 @@ import SwiftUI
                         case .messages: messages
                         case .beacon:
                             ScrollView {
-                                APRSISBeaconPanel(transmitter: service.transmitter)
+                                APRSISBeaconPanel(transmitter: service.transmitter, localCallsign: service.currentCallsign)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             }
                         }
@@ -157,7 +158,10 @@ import SwiftUI
                 camera = .region(.init(center: coordinate(position), latitudinalMeters: 30_000, longitudinalMeters: 30_000))
             }
         }
-        .onDisappear { requestedLocation = false; location.cancel() }
+        .onDisappear {
+            requestedLocation = false; location.cancel()
+            service.transmitter.automatic.stop("APRS-IS window closed; automatic beaconing stopped.")
+        }
         .task {
             while !Task.isCancelled {
                 date = .now
@@ -400,7 +404,7 @@ import SwiftUI
     }
     private var messages: some View {
         ScrollView {
-            APRSISMessagesView(transmitter: service.transmitter, inbox: inbox, initialRecipient: selection ?? "")
+            APRSISMessagesView(transmitter: service.transmitter, inbox: inbox, initialRecipient: selection ?? "", localCallsign: service.currentCallsign)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(8)
         }
     }

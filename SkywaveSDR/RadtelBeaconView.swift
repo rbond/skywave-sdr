@@ -26,6 +26,7 @@ import SwiftUI
                 Text("A one-shot review sends one packet. Movement beaconing uses its own reviewed arm and live position source above. Automatic message acknowledgements have a separate opt-in in APRS Tools.")
                     .font(.caption).foregroundStyle(.secondary)
                 if let result = receiver.beaconResult { Text(result).font(.callout).textSelection(.enabled) }
+                APRSSentBeaconHistoryButton(store: receiver.sentBeaconHistory, currentCallsign: receiver.beaconDraft.callsign)
                 if receiver.beaconRecoveryRequired {
                     Button("I Restarted the Radio and Restored the KISS Port") { receiver.acknowledgeBeaconRecovery() }
                         .disabled(receiver.active)

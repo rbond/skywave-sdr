@@ -18,6 +18,7 @@ import Foundation
     private var radioID: UUID?
     private var provider: String?
     private var ownerID = UUID()
+    private var activityPhase = FerriteGPSActivity.Phase.waiting
     private var loop: Task<Void, Never>?
     private var phaseObserver: AnyCancellable?
     private var sleepObserver: AnyCancellable?
@@ -65,8 +66,9 @@ import Foundation
         self.endpoint = endpoint; self.session = session; radioID = radio.id; provider = radio.hardwareIdentity
         ownerID = UUID(); generation = UUID(); active = true; failed = false; reading = false
         observation = nil; fix = nil; receivedAt = nil; readCount = 0; lastReadAt = nil
+        activityPhase = .waiting
         status = "Reading Radtel GPS through the existing \(endpoint.kind == .usbSerial ? "USB" : "Bluetooth") Link…"
-        publishActivity()
+        publishActivity(registerStop: true)
         RadioDiagnosticEvents.shared.record(.gpsStarted, for: connection)
         phaseObserver = session.$phase.sink { [weak self] phase in
             guard phase != .live else { return }
@@ -110,6 +112,8 @@ import Foundation
             observation = value; receivedAt = readStarted; fix = value.position
             readCount = min(1_000_000_000, readCount + 1); lastReadAt = now()
             failed = false; status = value.detail
+            activityPhase = value.position != nil ? .fix :
+                (value.gpsStatus == 2 && [2, 3].contains(value.kind) && value.reportedAge > 30 ? .stale : .waiting)
             expire(); publishActivity(); onUpdate?()
         } catch {
             guard active, generation == token else { return }
@@ -127,6 +131,7 @@ import Foundation
         if wallAge < -3 || wallAge > 30 || elapsed > .seconds(max(0, 30 - ageAtRead)) ||
             session?.state?.isFresh(at: now()) != true {
             self.fix = nil
+            activityPhase = .stale
             status = "Radtel GPS fix is no longer current. Waiting for a fresh radio fix."
             publishActivity(); onUpdate?()
         }
@@ -145,9 +150,18 @@ import Foundation
         onUpdate?()
     }
 
-    private func publishActivity() {
+    private func publishActivity(registerStop: Bool = false) {
         guard active, let endpoint else { return }
-        hub.setGPSActivity(.init(ownerID: ownerID, readCount: readCount, lastReadAt: lastReadAt, fixAt: fix?.timestamp),
-                           endpointID: endpoint.id, ownerID: ownerID)
+        let owner = ownerID, endpointID = endpoint.id
+        let activity = FerriteGPSActivity(ownerID: owner, readCount: readCount, lastReadAt: lastReadAt, fixAt: fix?.timestamp,
+                                         phase: activityPhase, status: status)
+        if registerStop {
+            hub.beginGPSActivity(activity, endpointID: endpointID) { [weak self] in
+                guard let self, self.active, self.ownerID == owner, self.endpoint?.id == endpointID else { return }
+                self.stop()
+            }
+        } else {
+            hub.setGPSActivity(activity, endpointID: endpointID, ownerID: owner)
+        }
     }
 }

@@ -143,6 +143,8 @@ import Network
         try await Task.sleep(for: .milliseconds(180))
         precondition(!server.messages.contains(where: songMessage), "Old Macs must never receive unknown song messages")
         client.disconnect()
+        precondition(client.aprs.conversationScope == nil,
+                     "Disconnecting removes the previous Mac's persistent read-marker scope")
 
         server.songSupported = true
         server.messages = []
@@ -269,6 +271,9 @@ import Network
         let connection = RemoteAPRSPacketConnection(id: UUID(), band: 0, frequency: 144_390_000, bitsPerSecond: 1200,
             power: 2, verifiedAt: Date(), kiss: true)
         let model = RemoteAPRSModel()
+        precondition(model.conversationScope == nil, "Disconnected relay has no shared read-marker identity")
+        model.setConversationScope("through-mac:fixture-one")
+        precondition(model.conversationScope == "through-mac:fixture-one")
         var state = RemoteAPRSState(revision: 1, receiver: "TH-D74", status: "Connected", connected: true,
             callsign: "N0TEST", path: "", beaconBlocker: nil, stations: [], packets: [], packetConnection: connection)
         precondition(state.packetSetupSummary.frequencyHz == 144_390_000 && state.packetSetupSummary.power == "Low"
@@ -277,6 +282,17 @@ import Network
         var noRead = state; noRead.packetConnection = nil
         precondition(noRead.packetSetupSummary.frequencyHz == nil && noRead.packetSetupSummary.readAt == nil,
                      "Older Mac metadata cannot invent a radio-settings read")
+        model.accept(state)
+        model.clear()
+        precondition(model.state == nil && model.conversationScope == "through-mac:fixture-one",
+                     "Closing an APRS tab preserves the connected Mac's stable read-marker scope")
+        model.accept(state)
+        model.setConversationScope("through-mac:fixture-two")
+        precondition(model.state == nil && model.conversationScope == "through-mac:fixture-two",
+                     "Changing Mac identity clears stale radio snapshots before opening another archive")
+        model.setConversationScope(String(repeating: "x", count: 1_025))
+        precondition(model.conversationScope == nil, "An oversized remote identity cannot create a persistent read key")
+        model.setConversationScope("through-mac:fixture-one")
         model.accept(state)
         let request = UUID(); model.begin(request)
         let preview = RemoteBeaconPreview(id: request, token: UUID(), tnc2: "N0TEST>APRS:Test", expiresAt: Date().addingTimeInterval(60),
@@ -426,6 +442,8 @@ import Network
             throw error
         }
         precondition(client.kenwoodListeningSupported)
+        precondition(client.aprs.conversationScope == "through-mac:" + mac!.account,
+                     "The production client supplies its selected Mac identity for radio conversation read status")
         precondition(client.signalControlsSupported)
         let signalBaseline = server.status
         let controls = RemoteSignalControls(receiverID: "sdr:test", mode: "Broadcast FM", frequency: 94_900_000,

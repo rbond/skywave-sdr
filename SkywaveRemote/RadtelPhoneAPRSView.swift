@@ -337,6 +337,7 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
             Text("Check the position and radio settings before sending. Automatic movement beacons need the separate reviewed arm and remain foreground-only on iPhone.").font(.caption).foregroundStyle(.secondary)
             if let result = receiver.beaconResult { Text(result).font(.callout).textSelection(.enabled) }
             RadtelPhoneRecoveryView(receiver: receiver)
+            APRSSentBeaconHistoryButton(store: receiver.sentBeaconHistory, currentCallsign: receiver.beaconDraft.callsign)
         }
         .onChange(of: location.fix) { _, fix in
             guard scenePhase != .background, let fix else { return }

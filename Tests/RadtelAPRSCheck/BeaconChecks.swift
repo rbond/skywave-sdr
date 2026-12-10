@@ -161,6 +161,10 @@ private final class BeaconFactory: @unchecked Sendable {
     check(wire.written == [KISSFrame.data(expected.ax25)] && model.beaconPreview == nil, "Exactly the frozen reviewed AX.25 packet, single KISS port-0 data frame, no replay")
     check(model.tools.packetCount == 0 && model.inbox.records.isEmpty, "Outgoing submission is not injected into received station/message history")
     check(model.beaconResult?.contains("unconfirmed") == true, "USB handoff never claims RF delivery")
+    check(model.sentBeaconHistory.records.count == 1 && model.sentBeaconHistory.records[0].status == .submitted
+          && model.sentBeaconHistory.records[0].tnc2 == expected.tnc2
+          && model.sentBeaconHistory.records[0].route?.via.radioID == radioID,
+          "Radtel history retains the actual frozen TNC handoff and its physical radio route")
     model.reviewBeacon(); model.transmitBeacon(model.beaconPreview!.id, confirmsRadioSettings: true)
     check(wire.written.count == 1, "Beacon attempts are rate-limited without retries")
 
@@ -168,11 +172,15 @@ private final class BeaconFactory: @unchecked Sendable {
     try await wait("Worker held before queued write") { wire.readBlocked }
     model.reviewBeacon(); model.transmitBeacon(model.beaconPreview!.id, confirmsRadioSettings: true)
     check(model.beaconSending && hub.registry.leases.count == 2, "Queued beacon holds the radio's control reservation")
+    check(model.sentBeaconHistory.records.first?.status == .submitting && !model.sentBeaconHistory.canClear,
+          "Queued Radtel history stays pending while its authoritative worker owns the attempt")
     let interrupted = RadtelAPRS(radioID: radioID, hub: hub, preferences: prefs, discover: { [port] }, isForeground: { true })
     check(interrupted.beaconRecoveryRequired && !interrupted.beaconTransmitEnabled, "In-flight recovery state is saved before any write and never rearms on relaunch")
     model.setBeaconAccess(false); wire.resumeRead()
     try await Task.sleep(for: .milliseconds(30))
     check(wire.written.count == 1 && !model.beaconSending && hub.registry.leases.count == 1, "Disabling transmit cancels queued frame and releases control before any write")
+    check(model.sentBeaconHistory.records.first?.status == .cancelled && model.sentBeaconHistory.canClear,
+          "Proven pre-write Radtel cancellation is recorded separately from submission uncertainty")
 
     model.setBeaconAccess(true); time.addTimeInterval(11); wire.pauseRead()
     try await wait("Foreground gate") { wire.readBlocked }
@@ -180,6 +188,8 @@ private final class BeaconFactory: @unchecked Sendable {
     foreground = false; wire.resumeRead()
     try await wait("Foreground cancellation") { !model.beaconSending }
     check(wire.written.count == 1, "Queued work cannot send after leaving the foreground")
+    check(model.sentBeaconHistory.records.first?.status == .cancelled,
+          "Foreground-gated queued work cannot become a submitted history record")
     model.reviewBeacon(); check(model.beaconPreview == nil, "Background review is blocked")
     foreground = true
 
@@ -190,6 +200,8 @@ private final class BeaconFactory: @unchecked Sendable {
     check(!model.beaconSending && hub.registry.leases.count == 1 && wire.written.count == 1, "Stop cancels queued RF while retaining the USB owner through close")
     wire.resumeRead(); await model.stopAndWait()
     check(hub.registry.leases.isEmpty && !model.beaconRecoveryRequired, "Cancelled-before-write Stop closes cleanly without uncertain-write recovery")
+    check(model.sentBeaconHistory.records.first?.status == .cancelled && model.sentBeaconHistory.canClear,
+          "Stopping a queued Radtel write completes its history before releasing the source")
     model.start(endpointID: endpoint.id, confirmsCableAndKISS: true, allowBeaconTransmit: true)
     try await wait("Restart after queued cancellation") { model.connected }
 
@@ -206,8 +218,12 @@ private final class BeaconFactory: @unchecked Sendable {
     newWire.failNextWrite(); model.reviewBeacon(); model.transmitBeacon(model.beaconPreview!.id, confirmsRadioSettings: true)
     try await wait("Failed write closed") { !model.active }
     check(model.beaconRecoveryRequired && !model.beaconTransmitEnabled && newWire.written.count == 1 && hub.registry.leases.isEmpty, "Partial/uncertain submission closes and never retries or leaks ownership")
+    check(model.sentBeaconHistory.records.first?.status == .uncertain,
+          "A partial Radtel serial write is retained as uncertain, never successful or silently discarded")
     let restored = RadtelAPRS(radioID: radioID, hub: hub, preferences: prefs, discover: { [port] }, connect: { factory.connect($0, $1, $2) }, isForeground: { true })
     check(restored.beaconRecoveryRequired && !restored.beaconTransmitEnabled, "Relaunch does not rearm and preserves uncertain-write recovery")
+    check(restored.sentBeaconHistory.records.first?.status == .uncertain && restored.sentBeaconHistory.canClear,
+          "Relaunch restores the physical radio's outgoing history without retrying its uncertain attempt")
     let openedBeforeRecovery = factory.wires.count
     model.start(endpointID: endpoint.id, confirmsCableAndKISS: true, allowBeaconTransmit: true)
     check(factory.wires.count == openedBeforeRecovery && !model.active, "Recovery blocks another writable session")
@@ -241,6 +257,8 @@ private final class BeaconFactory: @unchecked Sendable {
     writingWire.resumeWrite(); await inProgress.stopAndWait()
     check(writingWire.written.count == 1 && inProgress.beaconHandoffs == 1 && hub.registry.leases.isEmpty,
           "Already-started submission is reported honestly, never repeated, and releases ownership after completion")
+    check(inProgress.sentBeaconHistory.records.first?.status == .submitted,
+          "A proven completed host write retains its handoff even when Stop was requested during that write")
 
     // Reviewed movement sessions use the same physical writer/recovery path.
     func livePosition() throws -> APRSPositionFix {

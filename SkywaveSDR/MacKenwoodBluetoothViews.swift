@@ -208,6 +208,7 @@ struct KenwoodBluetoothBeaconInput {
                 Text("A one-shot review sends one packet. Movement beaconing uses its own reviewed arm and live position source above. Automatic message acknowledgements have a separate opt-in in APRS Tools.")
                     .font(.caption).foregroundStyle(.secondary)
                 if let result = link.result { Text(result).font(.callout).textSelection(.enabled) }
+                APRSSentBeaconHistoryButton(store: link.sentBeaconHistory, currentCallsign: link.callsign)
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.trailing, 4)
         }
         .textFieldStyle(.roundedBorder)

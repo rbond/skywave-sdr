@@ -329,19 +329,11 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
     @State private var draft = ""
     @State private var error: String?
     @State private var review: APRSMessageDraft?
-    @State private var mine = true
     @FocusState private var messageFocused: Bool
     private let composerID = "direct-aprs-message-composer"
+    private let policy = "One submission attempt, with up to 120 seconds to receive a matching APRS acknowledgement. Changing connection or leaving the foreground cancels pending attempts."
     init(link: BBLinkAPRSSession, recipient: Binding<String>, library: APRSMessageLibrary? = nil) {
         self.link = link; inbox = link.inbox; _recipient = recipient; self.library = library ?? .shared
-    }
-    private var local: String? { try? APRSAddress(link.callsign).text }
-    private var partner: String? { try? APRSAddress(recipient).text }
-    private var shown: [APRSMessageRecord] {
-        inbox.records.filter { record in
-            (!mine || record.source == local || record.addressee == local || record.kind == .bulletin)
-                && (recipient.isEmpty || record.source == partner || record.addressee == partner)
-        }
     }
     private var validation: String? {
         do { _ = try APRSOutboundPacket.message(from: link.callsign, to: recipient, path: link.path, text: draft, identifier: "00001"); return nil }
@@ -349,64 +341,46 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
     }
     var body: some View {
         ScrollViewReader { scroll in
-            Form {
-                Section("Message access") {
+            ScrollView {
+                APRSMessagesLayout {
+                    APRSTransmitRouteView(route: link.transmitRoute)
+                    LabeledContent("Station", value: link.callsign.isEmpty ? "Not configured" : link.callsign)
+                    LabeledContent("Path", value: link.path.isEmpty ? "Direct RF" : link.path)
+                    if let blocker = link.beaconBlocker {
+                        Text(blocker).font(.callout).foregroundStyle(.orange)
+                    } else {
+                        Label("Ready to review messages", systemImage: "checkmark.circle").foregroundStyle(.green)
+                    }
+                    Text(policy).font(.caption).foregroundStyle(.secondary)
+                } conversations: {
+                    APRSRadioConversationsView(records: inbox.records, readStatus: inbox.conversations,
+                        localCallsign: link.callsign, scope: .bluetoothRadio(link.physicalRadioID), showsHeading: false,
+                        initialPeer: recipient, reply: { peer in
+                            review = nil; error = nil; recipient = peer
+                            withAnimation { scroll.scrollTo(composerID, anchor: .top) }
+                            messageFocused = true
+                        }, cancel: { inbox.cancel($0) })
+                    if !inbox.acknowledgementStatus.isEmpty { Text(inbox.acknowledgementStatus).font(.caption) }
+                    if let issue = inbox.storageError { Text(issue).font(.caption).foregroundStyle(.orange) }
+                } compose: {
+                    APRSMessageComposerFields(recipient: $recipient, text: $draft, library: library,
+                        canReview: link.beaconBlocker == nil && validation == nil,
+                        problem: draft.isEmpty ? nil : validation, focusMessage: $messageFocused) {
+                            do { review = try APRSMessageDraft(recipient: recipient, text: draft); error = nil }
+                            catch { self.error = error.localizedDescription }
+                        }
+                        .id(composerID)
+                    if let error { Text(error).font(.caption).foregroundStyle(.orange) }
+                } settings: {
                     Toggle("Notify for new messages to my callsign", isOn: Binding(get: { link.messageNotifications }, set: { enabled in Task { await link.setMessageNotifications(enabled) } }))
                     Toggle("Automatically acknowledge messages to me", isOn: Binding(get: { link.automaticAcknowledgements }, set: { link.setAutomaticAcknowledgements($0) }))
                         .disabled(link.beaconBlocker != nil && !link.automaticAcknowledgements)
                     Text("Acknowledgements transmit short RF replies. This switch resets after disconnect, radio setup or disabling transmit. Notifications apply to new messages addressed to your exact callsign/SSID.")
                         .font(.caption).foregroundStyle(.secondary)
-                }
-                Section("Send a message") {
-                    APRSTransmitRouteView(route: link.transmitRoute)
-                    APRSMessageAidsView(library: library, recipient: $recipient, text: $draft)
-                    TextField("Recipient callsign / SSID", text: $recipient).autocorrectionDisabled()
-                        .id(composerID)
-                    TextField("Message · up to 67 ASCII characters", text: $draft, axis: .vertical).lineLimit(2...4)
-                        .focused($messageFocused)
-                    Text("\(draft.utf8.count)/67 · \(link.callsign) · \(link.path.isEmpty ? "Direct RF" : link.path)").font(.caption)
-                    if let blocker = link.beaconBlocker { Text(blocker).font(.caption).foregroundStyle(.orange) }
-                    if let validation, !draft.isEmpty { Text(validation).font(.caption).foregroundStyle(.secondary) }
-                    Button("Review Message…") {
-                        do { review = try APRSMessageDraft(recipient: recipient, text: draft); error = nil }
-                        catch { self.error = error.localizedDescription }
-                    }.disabled(link.beaconBlocker != nil || validation != nil)
-                    Text("One submission attempt. Acknowledged means the recipient's APRS station replied; submitted alone does not confirm RF reception. Changing connection or leaving the foreground cancels pending attempts.")
+                    Text("Configure station callsign, path and transmit access in this radio's connection controls. Direct Kenwood Bluetooth requires Read Packet Settings before sending.")
                         .font(.caption).foregroundStyle(.secondary)
-                    if let error { Text(error).font(.caption).foregroundStyle(.orange) }
                 }
-                Section(recipient.isEmpty ? "Conversations" : "Conversation · \(recipient.uppercased())") {
-                    Toggle("My messages and bulletins", isOn: $mine)
-                    if !recipient.isEmpty { Button("Show All Conversations") { recipient = "" } }
-                    ForEach(shown.prefix(200)) { record in
-                        VStack(alignment: .leading, spacing: 5) {
-                            HStack { Text("\(record.source) → \(record.addressee)").bold(); Spacer(); Text(record.lastHeard, style: .time).font(.caption) }
-                            Text(record.text).textSelection(.enabled)
-                            if let route = record.transmitRoute { Text(route.summary).font(.caption).foregroundStyle(.secondary) }
-                            APRSMessageOriginView(record: record)
-                            Text(record.direction == .sent ? record.delivery.label : record.kind.rawValue.capitalized).font(.caption).foregroundStyle(.secondary)
-                            if let detail = record.detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
-                            HStack {
-                                if record.direction == .received && record.kind == .text,
-                                   (try? APRSOutboundPacket.messageRecipient(record.source)) != nil {
-                                    Button("Reply") {
-                                        review = nil; error = nil
-                                        recipient = record.source
-                                        withAnimation { scroll.scrollTo(composerID, anchor: .top) }
-                                        messageFocused = true
-                                    }
-                                    .buttonStyle(.borderless)
-                                    .accessibilityLabel("Reply to \(record.source)")
-                                    .accessibilityHint("Opens the message composer and keyboard. Review is required before sending.")
-                                }
-                                if record.delivery == .waiting { Button("Cancel Waiting") { inbox.cancel(record.id) } }
-                            }
-                        }
-                    }
-                    if shown.isEmpty { Text("Messages appear here as they are heard.").foregroundStyle(.secondary) }
-                    if !inbox.acknowledgementStatus.isEmpty { Text(inbox.acknowledgementStatus).font(.caption) }
-                    if let issue = inbox.storageError { Text(issue).font(.caption).foregroundStyle(.orange) }
-                }
+                .padding()
             }
             .sheet(item: $review) { reviewed in
                 APRSDirectMessageReview(link: link, recipient: reviewed.recipient, text: reviewed.text) {
@@ -435,33 +409,29 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
     @State private var route: APRSTransmitRoute?
     @State private var consumed = false
     @Environment(\.dismiss) private var dismiss
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("Review RF message") {
-                    Text("\(link.callsign) → \(recipient.uppercased())").font(.headline)
-                    APRSTransmitRouteView(route: route)
-                    Text(text).textSelection(.enabled)
-                    if route == nil { Text(path.isEmpty ? "Direct RF" : path).font(.caption) }
-                    TimelineView(.periodic(from: .now, by: 1)) { timeline in
-                        Button("Send Message Once") {
-                            guard !consumed, route == link.transmitRoute, connection == link.activitySessionID, station == link.callsign, path == link.path,
-                                  Date().timeIntervalSince(created) < 60, link.beaconBlocker == nil else { return }
-                            consumed = true; submit()
-                        }
-                            .disabled(consumed || route != link.transmitRoute || connection != link.activitySessionID || station != link.callsign || path != link.path
-                                      || timeline.date.timeIntervalSince(created) >= 60 || link.beaconBlocker != nil)
-                    }
-                    Text("Review expires in 60 seconds and is valid only for this connection and station. The recipient's acknowledgement is separate from Bluetooth submission.").font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .navigationTitle("Message Preview")
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+    private var problem: String? {
+        if consumed { return "This review was already used. Review again before sending another message." }
+        guard connection != nil else { return "Preparing the sending route…" }
+        guard route == link.transmitRoute, connection == link.activitySessionID,
+              station == link.callsign, path == link.path else {
+            return "The connection, station or sending route changed. Close this review and review again."
         }
-        .onAppear { connection = link.activitySessionID; station = link.callsign; path = link.path; route = link.transmitRoute }
-        #if os(macOS)
-        .frame(minWidth: 520, minHeight: 350)
-        #endif
+        guard Date().timeIntervalSince(created) < 60 else { return "This 60-second review expired. Review again." }
+        return link.beaconBlocker
+    }
+    var body: some View {
+        APRSMessageReviewPage(station: station, recipient: recipient.uppercased(), text: text,
+            routeSummary: route?.summary ?? "Kenwood Bluetooth · RF", path: path,
+            policy: "One submission attempt, followed by up to 120 seconds waiting for the recipient's APRS acknowledgement. This single-use review expires after 60 seconds and is valid only for this connection and station.",
+            problem: { problem }, send: {
+                guard problem == nil else { return }
+                consumed = true; submit()
+            }, cancel: { dismiss() })
+        .onAppear {
+            if connection == nil {
+                connection = link.activitySessionID; station = link.callsign; path = link.path; route = link.transmitRoute
+            }
+        }
     }
 }
 

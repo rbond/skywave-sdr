@@ -454,10 +454,16 @@ private struct LocalAPRSMapView: View {
                             APRSDirectMessagesView(link: bluetoothLink, recipient: $bluetoothRecipient)
                                 .formStyle(.grouped)
                         } else {
+                        ScrollView {
                         APRSMessageView(inbox: inputSource == .sdr ? sdrTools.inbox : inbox, callsign: $stationCallsign, path: $transmitPath,
                                         source: inputSource, settingsLocked: stationSettingsLocked,
-                                        transmitBlocker: transmitBlocker, send: packetSender, connection: serialInput.packetConnection,
-                                        transmitRoute: serialInput.transmitRoute(callsign: stationCallsign, path: transmitPath), initialRecipient: messageRecipient)
+                                        transmitBlocker: transmitBlocker, send: packetSender, connection: inputSource == .sdr ? nil : serialInput.packetConnection,
+                                        transmitRoute: inputSource == .sdr ? nil : serialInput.transmitRoute(callsign: stationCallsign, path: transmitPath), initialRecipient: messageRecipient,
+                                        conversationScope: .input(inputSource,
+                                            route: inputSource == .sdr ? nil : serialInput.transmitRoute(callsign: stationCallsign, path: transmitPath),
+                                            kenwoodConnection: window == .kenwood))
+                            .padding(.trailing, 4)
+                        }
                         }
                     case .beacon:
                         if inputSource == .kenwoodBluetooth {
@@ -469,7 +475,9 @@ private struct LocalAPRSMapView: View {
                                        readRadioGPS: selectedSerialPort?.supportsKenwoodSetup == true ? { await readBeaconGPS() } : nil,
                                        transmissionID: { ownsSerial && inputSource == .kiss && serialInput.canTransmit ? serialInput.transmissionIdentity : nil },
                                        positionSend: ownsSerial ? serialInput.positionBeaconSender() : nil,
-                                       radioGPSStatus: kenwoodGPS.status)
+                                       radioGPSStatus: kenwoodGPS.status,
+                                       historyStore: session.kenwoodRemoteAPRS.sentHistory(portID: serialPortID,
+                                           source: inputSource, isKenwood: window == .kenwood))
                         }
                     case .packets:
                         if let selection, let station = mapped.first(where: { $0.id == selection }) { details(station) }

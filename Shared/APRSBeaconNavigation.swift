@@ -1,11 +1,6 @@
 import Combine
 import Foundation
 
-@MainActor protocol APRSDevicePositionTracking: AnyObject {
-    func start(_ update: @escaping @MainActor (Result<APRSPositionFix, Error>) -> Void)
-    func stop()
-}
-
 struct APRSMovementReview: Identifiable {
     let id = UUID()
     let sourceRevision: UUID

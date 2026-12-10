@@ -225,7 +225,7 @@ import Foundation
         let retryWire = InternetWire()
         let retrySession = APRSISSession(transportFactory: { retryWire }, automaticMonitoring: false, minimumPacketInterval: .zero)
         let retrySender = APRSISTransmitController(session: retrySession, preferences: preferences, namespace: "retry-test", allowed: { true },
-            retryDelays: [.milliseconds(12), .milliseconds(12), .milliseconds(12), .milliseconds(12)])
+            retryDelays: [.milliseconds(100), .milliseconds(100), .milliseconds(100), .milliseconds(100)])
         try retrySession.start(configuration: configuration, version: "qa", passcode: passcode); retryWire.connect()
         let retryReview = try retrySender.prepareMessage(to: "N0PEER", text: "bounded retry")
         _ = try retrySender.confirmSend(retryReview)
@@ -262,6 +262,96 @@ import Foundation
         let badMarker = APRSISTransmitController(session: session, preferences: preferences, namespace: "bad-marker", allowed: { true })
         check(badMarker.submittedBeacons.isEmpty && badMarker.submittedBeaconStorageError != nil,
               "Malformed saved marker data never invents a public position")
+        // Exercise the three features together through the actual app-owned sender.
+        let featureState = TestState(), featureWire = InternetWire()
+        let featureSession = APRSISSession(transportFactory: { featureWire }, now: { featureState.date },
+            automaticMonitoring: false, minimumPacketInterval: .zero)
+        let featureSender = APRSISTransmitController(session: featureSession, preferences: preferences,
+            namespace: "three-features", automaticTimers: false, allowed: { featureState.allowed },
+            now: { featureState.date }, clock: { featureState.instant })
+        let featureInbox = APRSMessageInbox(historyURL: nil, preferences: preferences, preferenceKey: "three-features.received")
+        featureInbox.beginConnection()
+        featureSession.onPacket = { [weak featureSender, weak featureInbox] packet in
+            featureInbox?.receive(packet, localCallsign: configuration.callsign, path: "", acknowledge: false, send: nil)
+            featureSender?.receive(packet)
+        }
+        try featureSession.start(configuration: configuration, version: "qa", passcode: passcode)
+        featureWire.connect()
+        let automatic = featureSender.automatic
+        automatic.draft.latitude = "40.125"
+        automatic.draft.longitude = "-75.25"
+        automatic.draft.symbol = "A#"
+        automatic.draft.comment = "Automatic QA"
+        automatic.draft.intervalMinutes = 1
+        automatic.draft.sessionMinutes = 15
+        check(featureWire.packets.isEmpty && !automatic.armed && featureSender.beaconHistory.records.isEmpty,
+              "Opening all three feature stores and editing the draft never sends")
+        let automaticReview = try automatic.prepareReview()
+        check(featureWire.packets.isEmpty, "An automatic review alone creates no wire or sent-log attempt")
+        try automatic.start(automaticReview, confirmed: true)
+        await spin(120)
+        check(automatic.armed && automatic.submitted == 1 && featureWire.packets.count == 1,
+              "Explicit Start sends one initial automatic beacon through the central typed writer")
+        check(featureSender.beaconHistory.records.first?.origin == .automatic
+            && featureSender.beaconHistory.records.first?.status == .submitted,
+              "Automatic submission enters the chronological sent history")
+        check(featureSender.submittedBeacon(for: configuration.callsign)?.symbol == "A#"
+            && featureSession.packetCount == 0 && featureInbox.records.isEmpty,
+              "A submitted map marker never becomes a received packet or conversation")
+        rejects("An active automatic session blocks a separate manual review") {
+            _ = try featureSender.prepareBeacon(position: manual(), symbol: "/>", comment: "")
+        }
+        let personal = try featureSender.prepareMessage(to: "N0PEER-7", text: "Messages remain independent")
+        _ = try featureSender.confirmSend(personal)
+        await spin(120)
+        check(featureWire.packets.last?.kind == .message
+            && featureSender.records.first?.delivery == .awaitingAcknowledgement && automatic.armed,
+              "Conversation messaging remains available during automatic beaconing")
+        let address = configuration.callsign.padding(toLength: 9, withPad: " ", startingAt: 0)
+        featureWire.line("N0PEER-7>APRS,TCPIP*::\(address):ack\(personal.identifier)")
+        featureWire.line("N0PEER-7>APRS,TCPIP*::\(address):An incoming reply{F1")
+        check(featureSender.records.first?.delivery == .acknowledged,
+              "The existing matching ACK engine still acknowledges outgoing conversation messages")
+        let threads = APRSISConversationProjection.conversations(localCallsign: configuration.callsign,
+            incoming: featureInbox.records, outgoing: featureSender.records)
+        check(threads.count == 1 && threads[0].peer == "N0PEER-7" && threads[0].messages.count == 2,
+              "A conversation combines the authoritative sent record and incoming personal reply")
+        check(featureSender.conversations.unreadCount(in: threads[0]) == 1,
+              "An ACK does not create an unread personal message")
+        featureSender.conversations.markRead(threads[0])
+        check(featureSender.conversations.unreadCount(in: threads[0]) == 0,
+              "Marking the thread read changes read status without touching delivery")
+        featureState.advance(60); automatic.tick(); await spin(120)
+        check(automatic.submitted == 2 && featureSender.beaconHistory.records.count == 2
+            && featureSender.submittedBeacons.count == 1,
+              "Each interval is logged while the existing map keeps only the latest submitted marker")
+        check(featureSession.packetCount == 2,
+              "Only the actual incoming ACK and reply count as received packets")
+        featureWire.sendError = .submissionUncertain
+        featureState.advance(60); automatic.tick(); await spin(120)
+        check(!automatic.armed && featureSender.beaconHistory.records.first?.status == .uncertain
+            && featureSender.beaconHistory.canClear,
+              "An uncertain automatic write stops the session and terminates its history attempt")
+        let featureWrites = featureWire.packets.count
+        featureState.advance(180); automatic.tick(); await spin()
+        check(featureWire.packets.count == featureWrites,
+              "Uncertain automatic beaconing never silently replays after a later tick")
+        let restoredFeatures = APRSISTransmitController(session: APRSISSession(automaticMonitoring: false),
+            preferences: preferences, namespace: "three-features", automaticTimers: false, allowed: { true })
+        check(!restoredFeatures.automatic.armed && restoredFeatures.beaconHistory.records.count == 3,
+              "Relaunch restores the sent timeline and draft without automatic authorization")
+        check(restoredFeatures.conversations.unreadCount(in: threads[0]) == 0,
+              "Conversation read status survives relaunch independently of the message engine")
+        try featureSender.beaconHistory.clear()
+        check(featureSender.beaconHistory.records.isEmpty && featureSender.submittedBeacons.isEmpty,
+              "Clearing sent history also removes its saved local map markers")
+        let clearedFeatures = APRSISTransmitController(session: APRSISSession(automaticMonitoring: false),
+            preferences: preferences, namespace: "three-features", automaticTimers: false, allowed: { true })
+        check(clearedFeatures.beaconHistory.records.isEmpty && clearedFeatures.submittedBeacons.isEmpty,
+              "A cleared sent archive does not reimport old marker positions on relaunch")
+        featureSender.cancelAll(); featureSession.stop()
+        check(queuedSender.beaconHistory.records.first?.status == .cancelled && queuedSender.beaconHistory.canClear,
+              "Cancelling a queued manual write completes its history record and releases Clear")
         print("PASS: \(checks) APRS-IS transmit-controller checks; reviewed single-use beacons, freshness/expiry/pacing, personal outbox/retries/live ACKs, opt-in ACK isolation, bounded history, stop/background/reconnect and queued cancellation. Fake transports and isolated preferences only; no Keychain, public network or RF.")
     }
 }

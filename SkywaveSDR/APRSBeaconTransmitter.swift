@@ -15,6 +15,13 @@ struct APRSUSBBeaconReview: Identifiable {
 @MainActor
 final class APRSBeaconTransmitter: ObservableObject {
     let navigation = APRSBeaconNavigation()
+    @Published private(set) var sentBeaconHistory: APRSSentBeaconHistoryStore
+    private var historyObservation: AnyCancellable?
+    private var historyPreferences: UserDefaults?
+    private var historyLabel: String
+    private struct HistoryKey: Hashable { let namespace: String; let preferences: ObjectIdentifier? }
+    private final class WeakHistory { weak var value: APRSSentBeaconHistoryStore?; init(_ value: APRSSentBeaconHistoryStore) { self.value = value } }
+    private var historySources: [HistoryKey: WeakHistory] = [:]
     private var navigationObservation: AnyCancellable?
     @Published private(set) var isAutomatic = false
     @Published private(set) var isSending = false
@@ -33,15 +40,44 @@ final class APRSBeaconTransmitter: ObservableObject {
     private let latenessTolerance: Duration
 
     init(minuteDuration: Duration = .seconds(60), latenessTolerance: Duration = .seconds(30),
-         now: @escaping () -> Date = Date.init, clock: @escaping () -> ContinuousClock.Instant = { .now }) {
+         now: @escaping () -> Date = Date.init, clock: @escaping () -> ContinuousClock.Instant = { .now },
+         preferences: UserDefaults? = nil, historyNamespace: String = "rf.usb.unassigned", historyLabel: String = "USB KISS") {
         self.minuteDuration = minuteDuration
         self.latenessTolerance = latenessTolerance
         self.now = now; self.clock = clock
+        self.historyPreferences = preferences; self.historyLabel = historyLabel
+        sentBeaconHistory = APRSSentBeaconHistoryStore(preferences: preferences, namespace: historyNamespace, now: now)
+        historySources[.init(namespace: historyNamespace, preferences: preferences.map(ObjectIdentifier.init))] = WeakHistory(sentBeaconHistory)
+        observeHistory()
         navigation.radioUnavailable = "Kenwood USB radio GPS is a one-time import using Use Radio GPS below; it pauses KISS and cannot supply a continuous movement source. Device location can track without interrupting KISS."
         navigationObservation = navigation.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
     }
 
     deinit { task?.cancel() }
+
+    /// A stable physical/endpoint identity, never a transient connection UUID.
+    func setHistorySource(namespace: String, label: String, preferences: UserDefaults? = nil) {
+        historyLabel = label
+        if let preferences { historyPreferences = preferences }
+        let selected = historyStore(namespace: namespace, preferences: historyPreferences)
+        guard selected !== sentBeaconHistory else { return }
+        stop(reason: "The radio source changed; beacon operation stopped. Review again on the selected source.")
+        sentBeaconHistory = selected
+        observeHistory()
+    }
+    /// Lookup for a particular window; it never changes the active writer.
+    /// Nil preferences explicitly selects an in-memory, unassigned source.
+    func historyStore(namespace: String, preferences: UserDefaults? = nil) -> APRSSentBeaconHistoryStore {
+        let key = HistoryKey(namespace: namespace, preferences: preferences.map(ObjectIdentifier.init))
+        if let existing = historySources[key]?.value { return existing }
+        historySources = historySources.filter { $0.value.value != nil }
+        let store = APRSSentBeaconHistoryStore(preferences: preferences, namespace: namespace, now: now)
+        historySources[key] = WeakHistory(store)
+        return store
+    }
+    private func observeHistory() {
+        historyObservation = sentBeaconHistory.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
+    }
 
     func reviewOnce(_ packet: APRSOutboundPacket, position: APRSPositionFix? = nil, route: APRSTransmitRoute? = nil,
                     connection: @escaping @MainActor () -> UUID?, send: @escaping APRSPacketSender) {
@@ -73,24 +109,25 @@ final class APRSBeaconTransmitter: ObservableObject {
         let send = reviewedSender
         cancelReview()
         guard allowed, let send else { status = "The beacon review was not confirmed, expired or its connection changed. Review again."; return }
-        sendOnce(preview.packet, send: send)
+        sendOnce(preview.packet, position: preview.position, route: preview.route, send: send)
     }
 
     func cancelReview() { preview = nil; reviewedSender = nil; reviewedConnection = nil }
 
-    func sendOnce(_ packet: APRSOutboundPacket, send: @escaping APRSPacketSender) {
+    func sendOnce(_ packet: APRSOutboundPacket, position: APRSPositionFix? = nil, route: APRSTransmitRoute? = nil,
+                  send: @escaping APRSPacketSender) {
         guard !isAutomatic, !isSending, !navigation.armed else { return }
         cancelReview()
         generation = UUID()
         let token = generation
         isSending = true
         task = Task { [weak self] in
-            _ = await self?.transmit(packet, send: send, token: token)
+            _ = await self?.transmit(packet, send: send, token: token, origin: .manual, position: position, route: route)
             if self?.generation == token { self?.task = nil }
         }
     }
 
-    func start(_ packet: APRSOutboundPacket, every minutes: Int, send: @escaping APRSPacketSender) throws {
+    func start(_ packet: APRSOutboundPacket, every minutes: Int, route: APRSTransmitRoute? = nil, send: @escaping APRSPacketSender) throws {
         guard (1...1_440).contains(minutes) else {
             throw APRSOperationError.invalid("Choose an automatic beacon interval from 1 to 1440 whole minutes.")
         }
@@ -108,7 +145,7 @@ final class APRSBeaconTransmitter: ObservableObject {
         SkywaveLog.event(.receiver, "APRS automatic beaconing started (every \(minutes) minutes).")
         // Keep only a weak reference across sleeps; destroying the owner cancels its schedule.
         task = Task { [weak self] in
-            guard await self?.transmit(packet, send: send, token: token) == true else { return }
+            guard await self?.transmit(packet, send: send, token: token, origin: .fixed, route: route) == true else { return }
             while !Task.isCancelled, self?.generation == token, self?.isAutomatic == true {
                 let due = ContinuousClock.now.advanced(by: interval)
                 self?.nextBeaconAt = Date.now.addingTimeInterval(Double(minutes) * 60)
@@ -117,7 +154,7 @@ final class APRSBeaconTransmitter: ObservableObject {
                 guard !Task.isCancelled, self?.generation == token, self?.isAutomatic == true else { return }
                 // A long main-thread stall must not flush overdue beacons in a burst.
                 if ContinuousClock.now > due.advanced(by: tolerance) { continue }
-                guard await self?.transmit(packet, send: send, token: token) == true else { return }
+                guard await self?.transmit(packet, send: send, token: token, origin: .fixed, route: route) == true else { return }
             }
         }
     }
@@ -125,6 +162,7 @@ final class APRSBeaconTransmitter: ObservableObject {
     func stop(reason: String = "Automatic beaconing stopped.") {
         cancelReview()
         navigation.stop(reason)
+        sentBeaconHistory.interruptPending("The beacon operation stopped during a host write. TNC acceptance and RF transmission are unknown; no automatic retry.")
         guard isAutomatic || isSending || task != nil else { return }
         let automatic = isAutomatic
         generation = UUID()
@@ -135,8 +173,9 @@ final class APRSBeaconTransmitter: ObservableObject {
     }
 
     func reviewMovement(template: APRSBeaconTemplate, label: String = "USB KISS", connection: @escaping @MainActor () -> String?, send: @escaping APRSPacketSender,
-                        positionSend: APRSPositionPacketSender? = nil) {
+                        positionSend: APRSPositionPacketSender? = nil, route: APRSTransmitRoute? = nil) {
         cancelReview()
+        let history = sentBeaconHistory, routeLabel = historyLabel
         navigation.configure(template: template, label: label, context: connection, busy: { [weak self] in
             guard let self else { return "Beacon service unavailable." }
             return self.isAutomatic || self.isSending ? "Another beacon operation is running." : nil
@@ -144,23 +183,40 @@ final class APRSBeaconTransmitter: ObservableObject {
             guard let self, self.navigation.armed, self.navigation.sending,
                   self.navigation.positionProblem(movement: true) == nil, fix.problem(at: .now, maximumAge: 30, movement: true) == nil else { throw CancellationError() }
             try Task.checkCancellation()
-            if let positionSend { try await positionSend(packet,fix,30) }
-            else { try await send(packet.ax25) }
+            let historyID = try history.begin(packet: packet, origin: .movement, positionSource: fix.source, routeLabel: routeLabel, route: route)
+            do {
+                if let positionSend { try await positionSend(packet,fix,30) }
+                else { try await send(packet.ax25) }
+                try Task.checkCancellation()
+                history.finish(historyID, status: .submitted)
+            } catch {
+                history.finish(historyID, status: .uncertain, detail: error.localizedDescription)
+                throw error
+            }
         })
     }
 
-    private func transmit(_ packet: APRSOutboundPacket, send: APRSPacketSender, token: UUID) async -> Bool {
+    private func transmit(_ packet: APRSOutboundPacket, send: APRSPacketSender, token: UUID,
+                          origin: APRSSentBeaconRecord.Origin, position: APRSPositionFix? = nil, route: APRSTransmitRoute? = nil) async -> Bool {
         guard generation == token, !Task.isCancelled else { return false }
         isSending = true; nextBeaconAt = nil
+        let history = sentBeaconHistory
+        var historyID: UUID?
+        var writerInvoked = false
         do {
             try Task.checkCancellation()
+            historyID = try history.begin(packet: packet, origin: origin, positionSource: position?.source, routeLabel: historyLabel, route: route)
+            try Task.checkCancellation()
+            writerInvoked = true
             try await send(packet.ax25)
             try Task.checkCancellation()
+            if let historyID { history.finish(historyID, status: .submitted) }
             guard generation == token else { return false }
             isSending = false; sentCount += 1
             status = "Beacon handed to the TNC at \(Date.now.formatted(date: .omitted, time: .standard))."
             return true
         } catch {
+            if let historyID { history.finish(historyID, status: writerInvoked ? .uncertain : .cancelled, detail: error.localizedDescription) }
             guard generation == token else { return false }
             stop(reason: "Beacon not completed: \(error.localizedDescription)\(isAutomatic ? " Automatic beaconing stopped; start it again when ready." : "")")
             return false

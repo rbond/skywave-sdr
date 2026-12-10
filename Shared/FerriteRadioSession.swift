@@ -802,10 +802,13 @@ struct FerritePacketActivity: Equatable {
 
 /// Privacy-safe GNSS activity; positions stay in the observing feature.
 struct FerriteGPSActivity: Equatable {
+    enum Phase: String { case waiting = "Waiting for fix", fix = "GPS fix", stale = "Fix expired" }
     let ownerID: UUID
     let readCount: Int
     let lastReadAt: Date?
     let fixAt: Date?
+    var phase: Phase = .waiting
+    var status = "Waiting for radio GPS."
 }
 struct FerriteAudioActivity: Equatable {
     let ownerID: UUID
@@ -827,13 +830,34 @@ struct FerriteAudioActivity: Equatable {
     @Published private(set) var packetActivities: [String: FerritePacketActivity] = [:]
     @Published private(set) var gpsActivities: [String: FerriteGPSActivity] = [:]
     @Published private(set) var audioActivities: [String: FerriteAudioActivity] = [:]
+    private var gpsStopActions: [String: (ownerID: UUID, stop: () -> Void)] = [:]
     func setAudioActivity(_ activity: FerriteAudioActivity?, endpointID: String, ownerID: UUID) {
         if let activity { audioActivities[endpointID] = activity }
         else if audioActivities[endpointID]?.ownerID == ownerID { audioActivities[endpointID] = nil }
     }
+    func beginGPSActivity(_ activity: FerriteGPSActivity, endpointID: String, stop: @escaping () -> Void) {
+        gpsStopActions[endpointID] = (activity.ownerID, stop)
+        gpsActivities[endpointID] = activity
+    }
     func setGPSActivity(_ activity: FerriteGPSActivity?, endpointID: String, ownerID: UUID) {
-        if let activity { gpsActivities[endpointID] = activity }
-        else if gpsActivities[endpointID]?.ownerID == ownerID { gpsActivities[endpointID] = nil }
+        if let activity {
+            guard activity.ownerID == ownerID else { return }
+            // Only beginGPSActivity may register a new observer. Late updates
+            // cannot reclaim a replacement's activity, even after it stops.
+            guard gpsActivities[endpointID]?.ownerID == ownerID else { return }
+            gpsActivities[endpointID] = activity
+        } else if gpsActivities[endpointID]?.ownerID == ownerID {
+            gpsActivities[endpointID] = nil
+            if gpsStopActions[endpointID]?.ownerID == ownerID { gpsStopActions[endpointID] = nil }
+        }
+    }
+    /// Stop only the GPS observer shown by the caller, leaving Link and APRS
+    /// ownership untouched. An old banner cannot stop a replacement observer.
+    @discardableResult func stopGPSActivity(endpointID: String, ownerID: UUID) -> Bool {
+        guard gpsActivities[endpointID]?.ownerID == ownerID,
+              let action = gpsStopActions[endpointID], action.ownerID == ownerID else { return false }
+        action.stop()
+        return true
     }
     @Published private(set) var usbKISSSelections: [String: UUID] = [:]
     @Published private(set) var bluetoothKISSSelections: [String: UUID] = [:]

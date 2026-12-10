@@ -98,7 +98,10 @@ import Foundation
             connectionHealth: receiver?.connectionHealth,
             radtel: .init(context: context, radioID: receiver?.radioID, connectionID: receiver?.connectionID,
                 setup: relaySetup, messageBlocker: receiver?.messageBlocker ?? (receiver == nil ? missing : nil), messages: rows,
-                control: receiver.map { controlState($0) }))
+                control: receiver.map { controlState($0) }),
+            sentBeaconHistory: receiver.flatMap {
+                RemoteAPRSSentBeaconHistory(store: $0.sentBeaconHistory, sourceLabel: bound("\(radioLabel) · \($0.transportLabel) KISS", 160), origin: "radtel")
+            })
             .boundingReceptionMetadata()
         // Message status is optional enrichment too. JSON escaping must never
         // push this newer relay beyond the established wire-frame budget.

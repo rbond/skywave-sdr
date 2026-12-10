@@ -71,9 +71,8 @@ private final class NoSDR: ScanRadio, @unchecked Sendable {
     func snapshot() -> RadioSnapshot { .init(status: "No hardware", running: false) }
 }
 
-@MainActor private func render(_ input: GPSSignalReceiver, _ prefs: UserDefaults, _ name: String, _ size: NSSize) async throws {
-    let session = RadioSession(radio: NoSDR(), preferences: prefs)
-    let host = NSHostingView(rootView: GPSSignalLabView(session: session, receiver: input).defaultAppStorage(prefs).preferredColorScheme(.dark))
+@MainActor private func renderView<V: View>(_ view: V, _ prefs: UserDefaults, _ name: String, _ size: NSSize) async throws {
+    let host = NSHostingView(rootView: view.defaultAppStorage(prefs).preferredColorScheme(.dark))
     host.frame = .init(origin: .zero, size: size)
     let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false; window.contentView = host; window.alphaValue = 0
@@ -83,9 +82,29 @@ private final class NoSDR: ScanRadio, @unchecked Sendable {
     let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
     host.cacheDisplay(in: host.bounds, to: bitmap)
     try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: ".build/radtel-gnss/\(name).png"))
-    precondition(host.bounds.size == size && host.fittingSize.width <= size.width + 1, "GNSS layout expanded beyond its original window bounds: \(name) bounds \(host.bounds.size), fitting \(host.fittingSize), requested \(size)")
+    precondition(host.bounds.size == size && host.fittingSize.width <= size.width + 1, "GPS layout expanded beyond its original window bounds: \(name) bounds \(host.bounds.size), fitting \(host.fittingSize), requested \(size)")
     window.close()
     try await Task.sleep(for: .milliseconds(100))
+}
+
+@MainActor private func render(_ input: GPSSignalReceiver, _ prefs: UserDefaults, _ name: String, _ size: NSSize) async throws {
+    let session = RadioSession(radio: NoSDR(), preferences: prefs)
+    try await renderView(GPSSignalLabView(session: session, receiver: input), prefs, name, size)
+}
+
+@MainActor private func renderDesk(_ input: GPSSignalReceiver, _ prefs: UserDefaults, _ name: String, _ size: NSSize) async throws {
+    let hub = input.radtelGPS.hub, radioID = hub.radio(for: input.radtelGPS.endpoint!.id)!.id
+    let folder = URL(fileURLWithPath: ".build/radtel-gnss/desk-data")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let session = RadioSession(radio: NoSDR(), preferences: prefs, pinDatabaseURL: folder.appendingPathComponent("pins.sqlite"),
+                               transmissionFolder: folder.appendingPathComponent("clips"), backgroundRadio: NoSDR())
+    let manager = RadtelAPRSManager(hub: hub, preferences: prefs)
+    let view = ReceiverView(session: session, spaceWeatherAlerts: SpaceWeatherAlerts(), kenwood: KenwoodDeskModel(),
+        usesKenwood: false, receiverSelector: AnyView(Text("Radtel RT-950 Pro")),
+        readOnlyRadioPanel: AnyView(RadtelDeskPanel(hub: hub, radioID: radioID, aprs: manager)),
+        radioStatusBar: AnyView(RadtelDeskStatusBar(radioID: radioID, hub: hub, aprs: manager)),
+        radtelAPRS: manager, ferrite: hub)
+    try await renderView(view.frame(width: size.width, height: size.height), prefs, name, size)
 }
 
 @_cdecl("radtel_gps_check_main") func radtelGPSCheckMain() -> Int32 {
@@ -117,21 +136,30 @@ private final class NoSDR: ScanRadio, @unchecked Sendable {
                 check(hub.sessions[cable.id]?.hello?.supportsLineCommands == false, "GPS fixture unexpectedly has optional terminal capability")
                 check(gps.blocker(for: cable) == nil && gps.blocker(for: bluetooth) == nil, "Verified USB/BLE Link unavailable: USB \(gps.blocker(for: cable) ?? "ready") / BLE \(gps.blocker(for: bluetooth) ?? "ready"); \(hub.sessions[cable.id]?.status ?? "missing")")
                 let leases = hub.registry.leases.count
-                input.startRadtel(cable); await gps.poll()
+                input.startRadtel(cable)
+                check(hub.gpsActivities[cable.id]?.phase == .waiting && hub.gpsActivities[cable.id]?.status.contains("Reading") == true,
+                      "Waiting GPS activity was not published before the first read")
+                await gps.poll()
                 check(input.busy && input.source == .radtel && gps.readCount == 1, "USB GPS did not start")
                 check(usb.opens == 1 && ble.opens == 1 && hub.registry.leases.count == leases, "GNSS opened a second connection or acquired control")
                 check(input.fix.map { abs($0.latitude - 34.1234567) < 0.0000001 && abs($0.longitude + 84.7654321) < 0.0000001 } == true, "Signed RADIO coordinates were decoded incorrectly")
                 check(gps.fix.map { abs($0.timestamp.timeIntervalSince(date.addingTimeInterval(-2))) < 1 && $0.source == .radio } == true, "GPS provenance or source age lost")
                 check(gps.observation?.kind == 3 && gps.observation?.satellites == 8 && gps.status.contains("3D"), "Native 3D status or reported satellite count lost")
+                check(hub.gpsActivities[cable.id]?.phase == .fix && hub.gpsActivities[cable.id]?.status == gps.status &&
+                      !String(describing: hub.gpsActivities[cable.id]).contains("34.123"), "GPS activity lost current status or leaked coordinates")
                 check(input.utcClock == nil && input.fix?.utc == "" && input.fix?.altitude == nil && input.fix?.hdop == nil && input.satellites.isEmpty, "Host time or unsupported GPS details fabricated")
                 let snapshot = hub.diagnosticSnapshot(cable)
                 let report = RadioDiagnosticReport(snapshot: snapshot, symptom: .gps, at: .now)
                 check(snapshot.activity == .gps && snapshot.gpsRecords == 1 && snapshot.gpsSentences == nil, "Binary GPS diagnosed as NMEA")
                 check(report.checks.first { $0.id == "gps" }?.state == .passed && !report.text().contains("34.123"), "Diagnostics lost fix evidence or leaked coordinates")
                 check(report.checks.first { $0.id == "gps-details" }?.state == .unavailable, "Unsupported satellite/UTC data not explained")
+                try await renderDesk(input, prefs, "receiver-desk-usb-live", NSSize(width: 1000, height: 720))
+                check(gps.active && hub.sessions[cable.id]?.phase == .live && usb.opens == 1 && usb.closes == 0,
+                      "Rendering or closing the USB Receiver Desk stopped GPS or changed the Link")
                 for kind: UInt8 in [0,1,4] {
                     usb.record[2] = kind; await gps.poll()
                     check(input.fix == nil && gps.active && !input.problem, "Fixed/absent/phone position promoted to native GPS or stopped observation")
+                    check(hub.gpsActivities[cable.id]?.phase == .waiting, "Unavailable native position retained a current activity fix")
                 }
                 usb.record[2] = 2; await gps.poll()
                 check(input.fix != nil && gps.status.contains("2D"), "Native 2D fix rejected")
@@ -144,8 +172,15 @@ private final class NoSDR: ScanRadio, @unchecked Sendable {
                 usb.record[12] = 2; await gps.poll()
                 timeOffset = 31; steady = steady.advanced(by: .seconds(31)); gps.expire()
                 check(input.fix == nil && hub.diagnosticSnapshot(cable).fixAt == nil, "Stalled GPS retained a current map or diagnostic fix")
-                timeOffset = 0; input.stop()
+                check(hub.gpsActivities[cable.id]?.phase == .stale && hub.gpsActivities[cable.id]?.status.contains("no longer current") == true,
+                      "Stalled GPS activity did not explain its stale fix")
+                let oldUSBOwner = hub.gpsActivities[cable.id]!.ownerID
+                let closesBeforeGPSStop = usb.closes + ble.closes
+                timeOffset = 0
+                check(hub.stopGPSActivity(endpointID: cable.id, ownerID: oldUSBOwner), "GPS activity stop action was not registered")
                 check(!input.busy && !gps.active && hub.sessions[cable.id]?.phase == .live && hub.registry.leases.count == leases, "Stop closed shared Link or released its ownership")
+                check(usb.closes + ble.closes == closesBeforeGPSStop && !hub.stopGPSActivity(endpointID: cable.id, ownerID: oldUSBOwner),
+                      "GPS activity stop closed a transport or remained registered after Stop")
                 let before = usb.frames.count; await gps.poll()
                 check(usb.frames.count == before && hub.gpsActivities[cable.id] == nil, "Stopped observer read again or retained live diagnostics")
 
@@ -156,17 +191,30 @@ private final class NoSDR: ScanRadio, @unchecked Sendable {
                 check(gps.blocker(for: cable)?.contains("KISS") == true && gps.blocker(for: bluetooth) == nil, "KISS endpoint conflict affected independent Link")
                 input.startRadtel(bluetooth); await gps.poll()
                 check(input.busy && input.source == .radtelBluetooth && input.fix != nil, "Bluetooth GPS failed beside USB KISS")
+                try await renderDesk(input, prefs, "receiver-desk-bluetooth-live", NSSize(width: 1000, height: 720))
+                check(gps.active && hub.packetActivities[cable.id]?.packetCount == 3 && ble.opens == 1 && ble.closes == 0,
+                      "Rendering or closing the Bluetooth Receiver Desk stopped GPS or independent APRS")
                 let control = try hub.registry.acquireFerriteControl(parentID: packetLease, expectedRadioID: hub.radios[0].id)
                 await gps.poll()
                 check(input.fix != nil && hub.registry.leases.contains { $0.id == control }, "Read-only GPS displaced packet transmit ownership")
                 hub.registry.release(control)
-                input.stop()
+                let oldBluetoothActivity = hub.gpsActivities[bluetooth.id]!
+                check(!hub.stopGPSActivity(endpointID: bluetooth.id, ownerID: oldUSBOwner) && gps.active,
+                      "An unrelated observer owner stopped Bluetooth GPS")
+                check(hub.stopGPSActivity(endpointID: bluetooth.id, ownerID: oldBluetoothActivity.ownerID), "Bluetooth GPS activity did not stop")
                 check(hub.packetActivities[cable.id]?.packetCount == 3 && hub.sessions[bluetooth.id]?.phase == .live && hub.registry.leases.contains { $0.id == packetLease }, "GPS Stop interrupted APRS or Bluetooth Link")
                 check(ble.opens == 1 && !ble.frames.contains { ![1,2,16,52].contains($0.type) }, "Bluetooth GPS reopened or sent a mode/settings/TX command")
 
                 // Invalid native coordinates stop observation without turning a
                 // damaged payload into a fix or closing a healthy shared Link.
                 input.startRadtel(bluetooth)
+                let replacementOwner = hub.gpsActivities[bluetooth.id]!.ownerID
+                check(replacementOwner != oldBluetoothActivity.ownerID && !hub.stopGPSActivity(endpointID: bluetooth.id, ownerID: oldBluetoothActivity.ownerID) && gps.active,
+                      "A stale activity banner stopped a replacement observer")
+                hub.setGPSActivity(nil, endpointID: bluetooth.id, ownerID: oldBluetoothActivity.ownerID)
+                hub.setGPSActivity(oldBluetoothActivity, endpointID: bluetooth.id, ownerID: oldBluetoothActivity.ownerID)
+                check(hub.gpsActivities[bluetooth.id]?.ownerID == replacementOwner,
+                      "A late activity removal or update displaced a replacement observer")
                 let normal = ble.record
                 ble.record.replaceSubrange(4..<8, with: [255,255,255,127]); await gps.poll()
                 check(!input.busy && input.problem && input.fix == nil && hub.sessions[bluetooth.id]?.phase == .live, "Invalid latitude accepted or unrelated Link closed")

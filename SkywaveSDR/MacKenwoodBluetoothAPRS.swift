@@ -161,7 +161,10 @@ struct MacKenwoodBluetoothActivity: Equatable {
             status: bound(link.status, 512), connected: link.radioConnected, callsign: bound(link.callsign, 40), path: bound(link.path, 160),
             beaconBlocker: "Bluetooth relay is read-only. Review transmissions on the Mac.", stations: stations, packets: packets,
             service: service, packetConnection: connection, origin: "kenwoodBluetooth", packetsPerMinute: rate,
-            connectionHealth: health).boundingReceptionMetadata()
+            connectionHealth: health,
+            sentBeaconHistory: RemoteAPRSSentBeaconHistory(store: link.sentBeaconHistory,
+                sourceLabel: bound("\(link.adapterName) · Bluetooth KISS", 160), origin: "kenwoodBluetooth"))
+            .boundingReceptionMetadata()
     }
     var relaySelected: Bool { active || preferences.string(forKey: "aprsInputSource") == APRSInputSource.kenwoodBluetooth.rawValue }
 }

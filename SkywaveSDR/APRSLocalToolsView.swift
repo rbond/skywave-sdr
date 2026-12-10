@@ -85,20 +85,19 @@ import SwiftUI
                             description: Text("Open the other APRS window to manage its messages. This window cannot send or cancel its work."))
                     } else {
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 12) {
-                            Toggle("Notify for new messages to my callsign", isOn: Binding(get: { store.messageNotifications }, set: { enabled in
-                                Task { await store.setMessageNotifications(enabled) }
-                            }))
-                            Text("Notifications are opt-in and apply to new messages addressed to your exact callsign/SSID. Saved packets and samples do not notify.")
-                                .font(.caption).foregroundStyle(.secondary)
-                            if let notice = store.notificationNotice { Text(notice).font(.caption).foregroundStyle(.orange) }
+                        Group {
                             if let radtel {
-                                RadtelMessagesView(receiver: radtel, initialRecipient: recipient, library: library)
+                                RadtelMessagesView(receiver: radtel, initialRecipient: recipient, library: library,
+                                    additionalSettings: AnyView(notificationSettings))
                             } else {
                             APRSMessageView(inbox: store.inbox, callsign: $callsign, path: $path, source: source,
                                 settingsLocked: settingsLocked, transmitBlocker: blocker, send: sender,
                                 connection: source == .sdr || source == .radtel ? nil : serial.packetConnection,
-                                transmitRoute: serial.transmitRoute(callsign: callsign, path: path), initialRecipient: recipient, library: library)
+                                transmitRoute: source == .sdr ? nil : serial.transmitRoute(callsign: callsign, path: path), initialRecipient: recipient, library: library,
+                                conversationScope: .input(source, route: source == .sdr ? nil : serial.transmitRoute(callsign: callsign, path: path),
+                                    kenwoodConnection: window == .kenwood || (window == nil &&
+                                        (serial.isKenwoodSession || UserDefaults.standard.string(forKey: MacAPRSSelection.kissRadioKey) == MacAPRSRadioSource.kenwood.rawValue))),
+                                sourceSettings: AnyView(notificationSettings))
                             }
                         }.padding()
                     }
@@ -115,6 +114,17 @@ import SwiftUI
             .onAppear { recipient = initialRecipient }
         }
         .frame(minWidth: 660, idealWidth: 720, minHeight: 640)
+    }
+
+    private var notificationSettings: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle("Notify for new messages to my callsign", isOn: Binding(get: { store.messageNotifications }, set: { enabled in
+                Task { await store.setMessageNotifications(enabled) }
+            }))
+            Text("Notifications are opt-in and apply to new messages addressed to your exact callsign/SSID. Saved packets and samples do not notify.")
+                .font(.caption).foregroundStyle(.secondary)
+            if let notice = store.notificationNotice { Text(notice).font(.caption).foregroundStyle(.orange) }
+        }
     }
 
     private var health: some View {

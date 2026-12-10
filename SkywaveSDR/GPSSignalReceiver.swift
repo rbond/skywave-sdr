@@ -231,6 +231,7 @@ final class GPSSignalReceiver: ObservableObject {
         busy = true; stopping = false
         status = "Opening Kenwood GPS; its TNC mode and GPS output will be restored when stopped…"
         kenwoodRun = token
+        KenwoodUseMonitor.shared.setDetail(token, status)
         let worker = Task.detached(priority: .utility) { [weak self] in
             guard let port = discover().first(where: { $0.id == portID }), port.supportsKenwoodSetup else {
                 throw KenwoodControlError.message("Select a connected TH-D74 USB port.")
@@ -244,6 +245,8 @@ final class GPSSignalReceiver: ObservableObject {
                 Task { @MainActor [weak self] in
                     guard let self, self.kenwoodRun == token, !self.stopping else { return }
                     KenwoodBandMonitor.shared.record(settings, for: portID)
+                    KenwoodUseMonitor.shared.update(token, phase: .connected)
+                    KenwoodUseMonitor.shared.setDetail(token, "Connected · configuring Kenwood USB GPS output…")
                 }
             }) { [weak self] lines, fix in
                 Task { @MainActor [weak self] in
@@ -278,7 +281,7 @@ final class GPSSignalReceiver: ObservableObject {
     private func updateKenwood(lines: [String], fix current: KenwoodGPSFix?) {
         diagnosticNMEACount = min(1_000_000_000, diagnosticNMEACount + lines.count)
         diagnosticFixAt = current?.timestamp
-        KenwoodUseMonitor.shared.update(kenwoodRun, phase: .connected)
+        KenwoodUseMonitor.shared.update(kenwoodRun, phase: current == nil ? .connected : .receiving)
         for line in lines { parsed.ingestNMEA(line) }
         satellites = parsed.satellites(live: true).map { satellite in
             var satellite = satellite
@@ -292,8 +295,9 @@ final class GPSSignalReceiver: ObservableObject {
             return GPSSignalFix(latitude: current.latitude, longitude: current.longitude, altitude: matched?.altitude,
                                 hdop: matched?.hdop, satellitesUsed: matched?.satellitesUsed ?? 0, utc: GPSUTCClock.text(seconds: seconds))
         }
-        status = current != nil ? "Kenwood GPS position received."
+        status = current != nil ? "Kenwood USB GPS position received · \(diagnosticNMEACount) NMEA sentences · \(satellites.count) satellites reported."
             : "Kenwood GPS connected · no current fix. Enable GPS (400), USB GPS output (981) and give the radio a clear view of the sky."
+        if let kenwoodRun { KenwoodUseMonitor.shared.setDetail(kenwoodRun, status) }
     }
 
     func start(executable: URL, session: RadioSession, input: URL? = nil,
@@ -486,8 +490,9 @@ final class GPSSignalReceiver: ObservableObject {
         if source == .kenwoodBluetooth { bluetoothGPS.stop(); return }
         if source == .kenwood {
             KenwoodUseMonitor.shared.update(kenwoodRun, phase: .stopping)
-            kenwoodRun = nil
             status = "Stopping Kenwood GPS and restoring its original settings…"
+            if let kenwoodRun { KenwoodUseMonitor.shared.setDetail(kenwoodRun, status) }
+            kenwoodRun = nil
             kenwoodTask?.cancel()
             return
         }

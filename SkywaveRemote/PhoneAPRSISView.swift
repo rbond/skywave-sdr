@@ -77,6 +77,9 @@ import SwiftUI
     var body: some View {
         List {
             statusSection
+            if service.transmitter.automatic.armed || service.transmitter.automatic.tracking {
+                Section { APRSISAutomaticBeaconStatusView(automatic: service.transmitter.automatic) }
+            }
             Section {
                 DisclosureGroup("Connection & feed", isExpanded: $showConnection) {
                     APRSISFeedPresetView(store: service.feedPresets, settings: $service.settings,
@@ -107,7 +110,7 @@ import SwiftUI
             case .messages: messagesSection
             case .beacon:
                 Section("Beacon · APRS-IS") {
-                    APRSISBeaconPanel(transmitter: service.transmitter)
+                    APRSISBeaconPanel(transmitter: service.transmitter, localCallsign: service.currentCallsign)
                 }
             }
             Section("History & data") {
@@ -153,7 +156,10 @@ import SwiftUI
         }
         .onChange(of: location.fix?.timestamp) { _, _ in applyLocation() }
         .onChange(of: scenePhase) { _, phase in if phase == .background { cancelLocation() } }
-        .onDisappear { cancelLocation() }
+        .onDisappear {
+            cancelLocation()
+            service.transmitter.automatic.stop("Left APRS-IS; automatic beaconing stopped.")
+        }
         .task {
             while !Task.isCancelled {
                 date = .now
@@ -398,7 +404,7 @@ import SwiftUI
 
     private var messagesSection: some View {
         Section("Messages · APRS-IS") {
-            APRSISMessagesView(transmitter: service.transmitter, inbox: inbox, initialRecipient: selectedStation ?? "")
+            APRSISMessagesView(transmitter: service.transmitter, inbox: inbox, initialRecipient: selectedStation ?? "", localCallsign: service.currentCallsign)
         }
     }
 

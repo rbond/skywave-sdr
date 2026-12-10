@@ -54,6 +54,37 @@ final class KenwoodRemoteAPRS {
     private var serviceSignature = ""
     private var lastPacketRate = -1
     private var lastHealth: APRSConnectionHealth?
+    private var sentHistorySourceLabel = "USB packet radio"
+    private var sentHistorySignature = ""
+    private var sentHistoryIsKenwood = false
+
+    private func sentHistoryNamespace(portID: String, source: APRSInputSource, isKenwood: Bool) -> String {
+        let key = "\(isKenwood ? "kenwood" : "tnc"):\(source.rawValue):\(portID)"
+        let archiveKey = "usbSentBeaconHistorySources.v1"
+        var mapping = preferences.dictionary(forKey: archiveKey) as? [String: String] ?? [:]
+        mapping = mapping.filter { $0.key.utf8.count <= 1_024 && !$0.value.isEmpty && $0.value.utf8.count <= 256 }
+        let port = serial.ports.first { $0.id == portID }
+        let namespace = port.map { "usb:\(isKenwood ? "kenwood" : "tnc"):\(source.rawValue):\($0.physicalUSBIdentity ?? portID)" }
+            ?? mapping[key] ?? "usb:\(isKenwood ? "kenwood" : "tnc"):\(source.rawValue):\(portID)"
+        if namespace.utf8.count <= 256, mapping[key] != namespace {
+            // This lookup only remembers identity; it never changes a radio or arms a sender.
+            if mapping.count >= 512 { mapping = [:] }
+            mapping[key] = namespace; preferences.set(mapping, forKey: archiveKey)
+        }
+        return namespace
+    }
+
+    /// Read the chosen window's physical source without replacing an active writer's store.
+    func sentHistory(portID: String, source: APRSInputSource, isKenwood: Bool) -> APRSSentBeaconHistoryStore {
+        guard !portID.isEmpty, source == .kiss || source == .kenwood else {
+            return beacon.historyStore(namespace: "usb:unselected:\(isKenwood ? "kenwood" : "tnc")", preferences: nil)
+        }
+        let namespace = sentHistoryNamespace(portID: portID, source: source, isKenwood: isKenwood)
+        guard namespace.utf8.count <= 256 else {
+            return beacon.historyStore(namespace: "usb:unselected:\(isKenwood ? "kenwood" : "tnc")", preferences: nil)
+        }
+        return beacon.historyStore(namespace: namespace, preferences: preferences)
+    }
 
     init(serial: APRSSerialInput? = nil, beacon: APRSBeaconTransmitter? = nil,
          inbox: APRSMessageInbox? = nil, preferences: UserDefaults = .standard, watchlist: APRSWatchlist? = nil) {
@@ -186,6 +217,16 @@ final class KenwoodRemoteAPRS {
 
     func synchronize() {
         let active = activity
+        // The history owner is a physical USB/source identity, not a reconnect or
+        // review generation. Generic USB TNCs share this transmitter too.
+        if let portID = serial.activePortID, let input = serial.activity?.source {
+            let port = serial.ports.first { $0.id == portID }
+            let label = "\(port?.name ?? "USB packet radio") · USB \(input == .kiss ? "KISS" : "APRS output")"
+            sentHistorySourceLabel = Self.bounded(label, 160)
+            sentHistoryIsKenwood = serial.isKenwoodSession
+            beacon.setHistorySource(namespace: sentHistoryNamespace(portID: portID, source: input, isKenwood: serial.isKenwoodSession),
+                label: sentHistorySourceLabel, preferences: preferences)
+        }
         if let active {
             let identity = "\(active.kenwoodPortID ?? ""):\(active.source):\(serial.transmissionIdentity)"
             if identity != sourceIdentity {
@@ -249,6 +290,10 @@ final class KenwoodRemoteAPRS {
 
     func snapshot() -> RemoteAPRSState {
         synchronize()
+        let sentHistory = sentHistoryIsKenwood && (activity != nil || !serial.isRunning)
+            ? RemoteAPRSSentBeaconHistory(store: beacon.sentBeaconHistory, sourceLabel: sentHistorySourceLabel, origin: "usb") : nil
+        let sentKey = sentHistory.map { "\($0.sourceID)|\($0.totalRecords)|\($0.persistent)|" + $0.records.map { "\($0.id)|\($0.status)|\($0.updatedAt.timeIntervalSince1970)" }.joined(separator: ";") } ?? ""
+        if sentHistorySignature != sentKey { sentHistorySignature = sentKey; revision += 1 }
         let health = serial.connectionHealth(inbox: inbox)
         if health != lastHealth { lastHealth = health; revision += 1 }
         let rate = tools.packetsPerMinute(at: .now)
@@ -284,7 +329,7 @@ final class KenwoodRemoteAPRS {
             connected: activity?.isConnected == true, callsign: Self.bounded(callsign, 40), path: Self.bounded(path, 160), beaconBlocker: blocker.map { Self.bounded($0, 512) },
             stations: stations, packets: packets, service: service,
             kenwoodBands: bands, packetConnection: serial.packetConnection?.remoteStatus, origin: "usb", packetsPerMinute: rate,
-            connectionHealth: activity == nil ? nil : health).boundingReceptionMetadata()
+            connectionHealth: activity == nil ? nil : health, sentBeaconHistory: sentHistory).boundingReceptionMetadata()
     }
 
     func prepare(_ draft: RemoteBeaconDraft, owner: UUID) throws -> RemoteBeaconPreview {
@@ -317,11 +362,32 @@ final class KenwoodRemoteAPRS {
         }
         lastAttempt = .now; sending = true; revision += 1
         defer { sending = false; revision += 1 }
+        let history = beacon.sentBeaconHistory
+        let route = serial.transmitRoute(callsign: callsign, path: path)
+        var historyID: UUID?
+        var writerStarted = false
         do {
+            historyID = try history.begin(packet: request.packet, origin: .manual,
+                routeLabel: sentHistorySourceLabel, route: route)
+            try Task.checkCancellation()
+            writerStarted = true
             try await request.sender(request.packet.ax25)
+            let uncertain = Task.isCancelled || history.records.first(where: { $0.id == historyID })?.status == .uncertain
+            if let historyID {
+                history.finish(historyID, status: uncertain ? .uncertain : .submitted,
+                    detail: uncertain ? "The phone request or source ended during the host write. The frame may have reached the TNC; it will not be replayed." : nil)
+            }
+            if uncertain {
+                return RemoteBeaconResult(id: entry.request,
+                    message: "Beacon submission is uncertain. It may have reached the TNC; check the radio before trying again. It will not be retried automatically.")
+            }
             SkywaveLog.event(.receiver, "iPhone APRS beacon handed to Kenwood KISS TNC.")
             return RemoteBeaconResult(id: entry.request, message: "Beacon handed to the Kenwood TNC. RF reception by another station is not confirmed.")
         } catch {
+            if let historyID {
+                history.finish(historyID, status: writerStarted ? .uncertain : (error is CancellationError ? .cancelled : .failed),
+                    detail: error.localizedDescription)
+            }
             return RemoteBeaconResult(id: entry.request, message: "Beacon not completed: \(error.localizedDescription). It will not be retried automatically.")
         }
     }

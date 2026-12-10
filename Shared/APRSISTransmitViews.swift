@@ -10,16 +10,25 @@ struct APRSISMessageComposeRequest: Identifiable {
 /// Internet route and the existing reviewed, single-use sender.
 @MainActor struct APRSISBeaconPanel: View {
     @ObservedObject var transmitter: APRSISTransmitController
+    var localCallsign: String? = nil
+    @State private var showingHistory = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Label("APRS-IS Beacon", systemImage: "location.circle").font(.headline)
             Text(transmitter.stationSummary).font(.subheadline.weight(.medium))
                 .fixedSize(horizontal: false, vertical: true)
-            Text("Choose a position, symbol and comment, then review before publishing. Each confirmation sends one beacon via APRS-IS.")
+            Text("Beacon Now reviews and sends one position. Automatic beaconing starts only after you review and arm a timed session.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             APRSISBeaconButton(transmitter: transmitter)
+            Button("Sent Beacon History & Export…", systemImage: "clock.arrow.circlepath") { showingHistory = true }
+                .buttonStyle(.bordered).labelStyle(.titleAndIcon)
+            if let error = transmitter.beaconHistory.storageError {
+                Text(error).font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            APRSISAutomaticBeaconPanel(automatic: transmitter.automatic)
             if let problem = transmitter.transmitProblem {
                 Text(problem).font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -32,6 +41,10 @@ struct APRSISMessageComposeRequest: Identifiable {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
+        .sheet(isPresented: $showingHistory) {
+            APRSISBeaconHistoryView(store: transmitter.beaconHistory,
+                currentCallsign: localCallsign ?? transmitter.conversationCallsign)
+        }
     }
 }
 
@@ -42,8 +55,8 @@ struct APRSISMessageComposeRequest: Identifiable {
     var body: some View {
         Button("Beacon Now", systemImage: "location.circle") { showing = true }
             .buttonStyle(.bordered).controlSize(.large).labelStyle(.titleAndIcon)
-            .disabled(!transmitter.ready)
-            .help(transmitter.transmitProblem ?? "Review one position beacon sent via APRS-IS")
+            .disabled(!transmitter.ready || transmitter.automatic.armed)
+            .help(transmitter.beaconProblem ?? "Review one position beacon sent via APRS-IS")
             .sheet(isPresented: $showing) { APRSISBeaconEditorView(transmitter: transmitter) }
     }
 }
@@ -262,6 +275,69 @@ struct APRSISMessageComposeRequest: Identifiable {
     private func cancelLocation() { requestedLocation = false; location.cancel() }
 }
 
+/// Draft validation only; the existing controller remains the send authority.
+@MainActor enum APRSISMessageDraftValidation {
+    static func problem(transmitter: APRSISTransmitController, recipient: String, text: String) -> String? {
+        if transmitter.historyNeedsReset { return transmitter.storageError ?? "Reset the saved APRS-IS outbox before sending." }
+        if let issue = transmitter.transmitProblem { return issue }
+        guard let station = transmitter.conversationCallsign else { return "Connect an APRS-IS station before reviewing a message." }
+        do {
+            let recipient = try APRSISCallsign.normalized(recipient)
+            guard !["ALL", "CQ", "QST", "BEACON", "ID"].contains(recipient), !recipient.hasPrefix("BLN"), !text.hasPrefix("?") else {
+                return "Choose an individual station and personal message. Group messages and queries are not supported."
+            }
+            _ = try APRSISOutboundPacket.message(from: station, to: recipient, text: text, identifier: "AA")
+            return nil
+        } catch { return error.localizedDescription }
+    }
+}
+
+@MainActor struct APRSISMessageDraftFields: View {
+    @ObservedObject var transmitter: APRSISTransmitController
+    @Binding var recipient: String
+    @Binding var text: String
+    var library: APRSMessageLibrary? = nil
+    var issue: String? = nil
+    var focusMessage: FocusState<Bool>.Binding? = nil
+    let review: @MainActor () -> Void
+    private var problem: String? { APRSISMessageDraftValidation.problem(transmitter: transmitter, recipient: recipient, text: text) }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Send via APRS-IS · Internet").font(.subheadline.weight(.semibold))
+            APRSMessageComposerFields(recipient: $recipient, text: $text, library: library,
+                canReview: problem == nil,
+                problem: issue ?? ((!recipient.isEmpty || !text.isEmpty) ? problem : transmitter.transmitProblem),
+                focusMessage: focusMessage, review: review)
+            Text("APRS messages are public. Use the recipient's exact callsign and SSID. Delivery to a radio depends on an eligible Internet gateway.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// Shared frozen presentation with the original APRS-IS review and send authority.
+@MainActor struct APRSISMessageReviewScreen: View {
+    @ObservedObject var transmitter: APRSISTransmitController
+    let review: APRSISTransmitController.MessageReview
+    let onSubmitted: @MainActor () -> Void
+    let onCancelled: @MainActor () -> Void
+    let onEdit: @MainActor () -> Void
+    let onFailure: @MainActor (String) -> Void
+    var body: some View {
+        APRSMessageReviewPage(station: review.context.callsign, recipient: review.to, text: review.text,
+            routeSummary: "Send via APRS-IS · Internet", packet: review.packet.tnc2,
+            policy: "Up to four bounded attempts. Only a matching recipient acknowledgement confirms delivery. Single-use review expires at \(review.expiresAt.formatted(date: .omitted, time: .standard)).",
+            problem: { transmitter.reviewProblem(review) }, send: {
+                do { _ = try transmitter.confirmSend(review); onSubmitted() }
+                catch { transmitter.cancelReview(review); onFailure(error.localizedDescription) }
+            }, cancel: {
+                transmitter.cancelReview(review); onCancelled()
+            }, edit: {
+                transmitter.cancelReview(review); onEdit()
+            })
+            .onDisappear { transmitter.cancelReview(review) }
+    }
+}
+
 @MainActor struct APRSISMessageComposerView: View {
     @ObservedObject var transmitter: APRSISTransmitController
     @Environment(\.dismiss) private var dismiss
@@ -271,82 +347,48 @@ struct APRSISMessageComposeRequest: Identifiable {
     @State private var review: APRSISTransmitController.MessageReview?
     @State private var issue: String?
     var onSubmitted: () -> Void = {}
+    var library: APRSMessageLibrary? = nil
 
-    init(transmitter: APRSISTransmitController, recipient: String = "", onSubmitted: @escaping () -> Void = {}) {
-        self.transmitter = transmitter; _recipient = State(initialValue: recipient); self.onSubmitted = onSubmitted
+    init(transmitter: APRSISTransmitController, recipient: String = "", onSubmitted: @escaping () -> Void = {}, library: APRSMessageLibrary? = nil) {
+        self.transmitter = transmitter; _recipient = State(initialValue: recipient)
+        self.onSubmitted = onSubmitted; self.library = library
     }
     var body: some View {
-        NavigationStack {
-            Form {
-                if let review { messageReview(review) }
-                else {
-                    Section {
-                        Text(transmitter.stationSummary).font(.subheadline.weight(.semibold))
-                        TextField("Recipient callsign / SSID", text: $recipient)
-                            #if os(iOS)
-                            .textInputAutocapitalization(.characters).autocorrectionDisabled()
-                            #endif
-                            .accessibilityLabel("APRS message recipient callsign and SSID")
-                        TextField("Message", text: $text, axis: .vertical).lineLimit(3...6)
-                            .accessibilityLabel("APRS message text")
-                        Text("\(text.utf8.count)/67 ASCII characters")
-                            .font(.caption).foregroundStyle(text.utf8.count > 67 ? Color.orange : .secondary)
-                    } header: { Text("New Internet message") }
-                    footer: { Text("APRS messages are public. Use the recipient’s exact callsign and SSID. Delivery to a radio depends on an eligible Internet gateway.") }
-                    Section {
-                        Button("Review Message", systemImage: "doc.text.magnifyingglass", action: prepare)
-                            .buttonStyle(.borderedProminent).labelStyle(.titleAndIcon)
-                            .disabled(!transmitter.ready || transmitter.historyNeedsReset || recipient.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || text.isEmpty)
-                        if transmitter.historyNeedsReset, let issue = transmitter.storageError {
-                            Text(issue).font(.caption).foregroundStyle(.orange)
+        VStack(spacing: 0) {
+            if let review {
+                APRSISMessageReviewScreen(transmitter: transmitter, review: review,
+                    onSubmitted: { onSubmitted(); dismiss() },
+                    onCancelled: { self.review = nil; dismiss() },
+                    onEdit: { self.review = nil; issue = nil },
+                    onFailure: { self.review = nil; issue = $0 })
+            } else {
+                NavigationStack {
+                    Form {
+                        Section("Connection and station") { Text(transmitter.stationSummary) }
+                        Section("Compose") {
+                            APRSISMessageDraftFields(transmitter: transmitter, recipient: $recipient, text: $text,
+                                library: library, issue: issue, review: prepare)
                         }
-                        if let problem = transmitter.transmitProblem { Text(problem).font(.caption).foregroundStyle(.secondary) }
                     }
+                    .formStyle(.grouped).navigationTitle("APRS-IS Message")
+                    #if os(iOS)
+                    .navigationBarTitleDisplayMode(.inline)
+                    #endif
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
                 }
-                if let issue { Section { Text(issue).font(.callout).foregroundStyle(.orange) } }
             }
-            .formStyle(.grouped)
-            .navigationTitle("APRS-IS Message")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
         }
         #if os(macOS)
         .frame(minWidth: 480, idealWidth: 540, minHeight: 420, idealHeight: 560)
         #endif
         .onDisappear { cancelReview() }
+        .onChange(of: recipient) { _, _ in cancelReview() }
+        .onChange(of: text) { _, _ in cancelReview() }
         .onChange(of: scenePhase) { _, phase in if phase == .background { cancelReview() } }
     }
     private func cancelReview() {
         if let review { transmitter.cancelReview(review) }
         review = nil
-    }
-    private func messageReview(_ review: APRSISTransmitController.MessageReview) -> some View {
-        Group {
-            Section("Review message") {
-                Label("Send via APRS-IS · \(review.context.callsign)", systemImage: "globe.americas").font(.headline)
-                Text("To: \(review.to)").font(.headline)
-                Text(review.text).textSelection(.enabled)
-                Text(review.packet.tnc2).font(.caption.monospaced()).textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Section {
-                TimelineView(.periodic(from: .now, by: 1)) { _ in
-                    let problem = transmitter.reviewProblem(review)
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(problem ?? "Single-use review · expires at \(review.expiresAt.formatted(date: .omitted, time: .standard))")
-                            .font(.caption).foregroundStyle(problem == nil ? Color.secondary : .orange)
-                        Button("Send via APRS-IS", systemImage: "paperplane") {
-                            do { _ = try transmitter.confirmSend(review); onSubmitted(); dismiss() }
-                            catch { self.review = nil; issue = error.localizedDescription }
-                        }
-                        .buttonStyle(.borderedProminent).labelStyle(.titleAndIcon).disabled(problem != nil)
-                    }
-                }
-                Button("Edit & Review Again") { transmitter.cancelReview(review); self.review = nil; issue = nil }
-            }
-        }
     }
     private func prepare() {
         do { review = try transmitter.prepareMessage(to: recipient, text: text); issue = nil }
@@ -354,105 +396,21 @@ struct APRSISMessageComposeRequest: Identifiable {
     }
 }
 
-/// Callers own scrolling: this content works inside an iPhone List row or the
-/// Mac activity panel's ScrollView without introducing another list viewport.
+/// Threaded Internet conversations reuse the existing sender and received inbox.
 @MainActor struct APRSISMessagesView: View {
     @ObservedObject var transmitter: APRSISTransmitController
     @ObservedObject var inbox: APRSMessageInbox
     var initialRecipient = ""
-    @State private var compose: APRSISMessageComposeRequest?
-    @State private var showResetOutbox = false
-    @State private var resetIssue: String?
+    var localCallsign: String? = nil
+    var library: APRSMessageLibrary? = nil
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Button("New Message", systemImage: "square.and.pencil") {
-                compose = .init(recipient: initialRecipient)
-            }.buttonStyle(.borderedProminent).controlSize(.large).labelStyle(.titleAndIcon)
-                .disabled(!transmitter.ready || transmitter.historyNeedsReset)
-            if let problem = transmitter.transmitProblem { Text(problem).font(.caption).foregroundStyle(.secondary) }
-            Toggle("Acknowledge messages addressed to this station", isOn: $transmitter.automaticAcknowledgements)
-                .disabled(!transmitter.ready)
-            Text("Automatic acknowledgements apply to numbered messages for this connected Internet station. They reset when this connection ends.")
-                .font(.caption).foregroundStyle(.secondary)
-            if let status = transmitter.status { Text(status).font(.caption).foregroundStyle(.secondary) }
-            if let status = transmitter.acknowledgementStatus { Text(status).font(.caption).foregroundStyle(.secondary) }
-            if let issue = transmitter.storageError { Text(issue).font(.caption).foregroundStyle(.orange) }
-            if transmitter.historyNeedsReset {
-                Button("Reset Saved Outbox", systemImage: "trash", role: .destructive) { showResetOutbox = true }
-                    .buttonStyle(.bordered).controlSize(.large).labelStyle(.titleAndIcon)
-            }
-            if let resetIssue { Text(resetIssue).font(.caption).foregroundStyle(.orange) }
-            outgoing
-            Divider()
-            received
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .sheet(item: $compose) { request in
-            APRSISMessageComposerView(transmitter: transmitter, recipient: request.recipient)
-        }
-        .confirmationDialog("Reset saved APRS-IS outbox?", isPresented: $showResetOutbox, titleVisibility: .visible) {
-            Button("Reset Outgoing History", role: .destructive) {
-                do { try transmitter.resetOutgoingHistory(); resetIssue = nil }
-                catch { resetIssue = error.localizedDescription }
-            }
-        } message: {
-            Text("This replaces unreadable outgoing message history on this device. Received messages, radio history and station settings are kept.")
-        }
-    }
-    private var outgoing: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Outgoing messages").font(.headline)
-            Text("Submitted means the packet was handed to APRS-IS. Acknowledged by recipient means a matching APRS acknowledgement arrived. Cancelling stops further attempts; a submitted packet cannot be recalled.")
-                .font(.caption).foregroundStyle(.secondary)
-            if transmitter.records.isEmpty { Text("No outgoing Internet messages.").foregroundStyle(.secondary) }
-            ForEach(transmitter.records.prefix(100)) { record in
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("\(record.from) → \(record.to)").font(.subheadline.weight(.semibold))
-                    Text(record.text).textSelection(.enabled)
-                    Text(record.delivery.label).font(.subheadline.weight(.semibold))
-                        .foregroundStyle(record.delivery == .acknowledged ? Color.green : .secondary)
-                    Text("Send via APRS-IS · \(record.from) · \(record.attempts) \(record.attempts == 1 ? "attempt" : "attempts")")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Text(record.createdAt, style: .time).font(.caption).foregroundStyle(.secondary)
-                    if let detail = record.detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
-                    if record.delivery.isPending {
-                        Button("Cancel Further Attempts", role: .destructive) { transmitter.cancelMessage(id: record.id) }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
-                Divider()
-            }
-        }
-    }
-    private var received: some View {
-        let records = inbox.records.filter { $0.direction == .received }
-        return VStack(alignment: .leading, spacing: 10) {
-            Text("Received messages · latest 100").font(.headline)
-            Text("This feed can include messages for other stations, bulletins and acknowledgements.")
-                .font(.caption).foregroundStyle(.secondary)
-            if records.isEmpty { Text("No received messages retained from this feed.").foregroundStyle(.secondary) }
-            ForEach(records.prefix(100)) { record in
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("\(record.source) → \(record.addressee)").font(.subheadline.weight(.semibold))
-                    Text(record.text).textSelection(.enabled)
-                    Text(record.lastHeard, style: .time).font(.caption).foregroundStyle(.secondary)
-                    APRSMessageOriginView(record: record)
-                    Text(record.kind.rawValue.capitalized).font(.caption).foregroundStyle(.secondary)
-                    if record.copies > 1 { Text("\(record.copies) matching copies").font(.caption).foregroundStyle(.secondary) }
-                    if record.kind == .text {
-                        Button("Reply via APRS-IS", systemImage: "arrowshape.turn.up.left") {
-                            compose = .init(recipient: record.source)
-                        }.labelStyle(.titleAndIcon).disabled(!transmitter.ready)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
-                Divider()
-            }
-        }
+        APRSISConversationContent(transmitter: transmitter, inbox: inbox, readStatus: transmitter.conversations,
+            localCallsign: localCallsign ?? transmitter.conversationCallsign, initialRecipient: initialRecipient, library: library)
     }
 }
 
-private struct APRSISTransmitSymbolSummary: View {
+struct APRSISTransmitSymbolSummary: View {
     let symbol: String
     var body: some View {
         HStack(spacing: 10) {
@@ -465,7 +423,7 @@ private struct APRSISTransmitSymbolSummary: View {
     }
 }
 
-private struct APRSISTransmitSymbolButton: View {
+struct APRSISTransmitSymbolButton: View {
     @Binding var symbol: String
     @State private var showing = false
     var body: some View {

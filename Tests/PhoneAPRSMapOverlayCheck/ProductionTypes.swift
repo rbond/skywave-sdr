@@ -24,3 +24,5 @@ typealias APRSMapFilter = SkywaveSDR.APRSMapFilter
 typealias APRSMapOverlay = SkywaveSDR.APRSMapOverlay
 typealias APRSISTransmitController = SkywaveSDR.APRSISTransmitController
 typealias APRSSubmittedBeacon = SkywaveSDR.APRSSubmittedBeacon
+
+typealias APRSDevicePosition = SkywaveSDR.APRSDevicePosition

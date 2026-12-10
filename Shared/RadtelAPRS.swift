@@ -18,6 +18,9 @@ import Foundation
     let inbox: APRSMessageInbox
     let hub: FerriteRadioHub
     let navigation: APRSBeaconNavigation
+    let sentBeaconHistory: APRSSentBeaconHistoryStore
+    private var sentHistoryObservation: AnyCancellable?
+    private var beaconHistoryAttempt: (writeID: UUID, historyID: UUID)?
     private var navigationObservation: AnyCancellable?
     private var positionObservation: AnyCancellable?
     @Published private(set) var phase = Phase.stopped
@@ -166,6 +169,7 @@ import Foundation
         self.messageWriteLifetime = messageWriteLifetime
         self.packetWriteInterval = packetWriteInterval
         let namespace = "radtel.\(radioID.uuidString)"
+        sentBeaconHistory = APRSSentBeaconHistoryStore(preferences: preferences, namespace: namespace, now: now)
         beaconRecoveryKey = namespace + ".beaconWriteRecovery.v1"
         beaconRecoveryRequired = preferences.bool(forKey: beaconRecoveryKey)
         beaconDraft = .init(callsign: preferences.string(forKey: namespace + ".callsign") ?? preferences.string(forKey: "aprsStationCallsign") ?? "",
@@ -182,6 +186,7 @@ import Foundation
             watchlist: watchlist, storageNamespace: namespace)
         tools.localCallsign = { [weak self] in self?.beaconDraft.callsign ?? "" }
         navigationObservation = navigation.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        sentHistoryObservation = sentBeaconHistory.objectWillChange.sink { [weak self] in self?.objectWillChange.send(); self?.onChange?() }
         positionObservation = navigation.$fix.sink { [weak self] fix in
             guard let self, let fix, self.navigation.source != .manual else { return }
             self.beaconDraft.latitude = fix.latitudeText; self.beaconDraft.longitude = fix.longitudeText
@@ -287,12 +292,14 @@ import Foundation
                 while !Task.isCancelled {
                     if let write = self?.nextPacketWrite(token) {
                         if write.begin(at: self?.currentTime() ?? .distantFuture) {
+                            var writerInvoked = false
                             do {
                                 try Task.checkCancellation()
+                                writerInvoked = true
                                 try await connection.write(write.frame)
                                 self?.completedPacket(write, failed: false)
                             } catch {
-                                self?.completedPacket(write, failed: true)
+                                self?.completedPacket(write, failed: true, writerInvoked: writerInvoked)
                                 registry.release(write.controlLease); throw error
                             }
                         } else { self?.cancelledPacket(write) }
@@ -498,7 +505,15 @@ import Foundation
             preferences.set(false, forKey: beaconRecoveryKey); hub.registry.release(control)
             throw APRSOperationError.invalid("Could not save beacon recovery state. Nothing was submitted; review again when storage is available.")
         }
-        packetWrite = RadtelPacketWrite(review: review, controlLease: control)
+        let write = RadtelPacketWrite(review: review, controlLease: control)
+        do {
+            let historyID = try sentBeaconHistory.begin(packet: review.packet, origin: .manual, positionSource: review.position?.source,
+                routeLabel: "Radtel \(transportLabel)", route: review.route ?? transmitRoute)
+            beaconHistoryAttempt = (write.id, historyID)
+        } catch {
+            preferences.set(false, forKey: beaconRecoveryKey); hub.registry.release(control); throw error
+        }
+        packetWrite = write
         beaconSending = true; lastBeaconAttempt = now(); channel?.wake()
         beaconResult = "Submitting one reviewed beacon to \(transportLabel)…"
         return packetWrite!
@@ -555,6 +570,13 @@ import Foundation
                 preferences.set(false, forKey: beaconRecoveryKey); hub.registry.release(control)
                 throw APRSOperationError.invalid("Could not persist packet recovery state.")
             }
+            do {
+                let historyID = try sentBeaconHistory.begin(packet: packet, origin: .movement, positionSource: fix.source,
+                    routeLabel: "Radtel \(transportLabel)", route: transmitRoute)
+                beaconHistoryAttempt = (write.id, historyID)
+            } catch {
+                preferences.set(false, forKey: beaconRecoveryKey); hub.registry.release(control); throw error
+            }
             try await withCheckedThrowingContinuation { (completion: CheckedContinuation<Void,Error>) in
                 packetCompletion = completion; packetWrite = write; beaconSending = true
                 lastBeaconAttempt = now(); channel?.wake()
@@ -586,8 +608,13 @@ import Foundation
         finishPacket(write, error: CancellationError())
         if write.kind == .beacon { beaconResult = "The queued beacon was cancelled or expired before \(transportLabel) submission. Review again." }
     }
-    private func completedPacket(_ write: RadtelPacketWrite, failed: Bool) {
+    private func completedPacket(_ write: RadtelPacketWrite, failed: Bool, writerInvoked: Bool = true) {
         guard packetWrite?.id == write.id else { return }
+        if failed && !writerInvoked {
+            finishPacket(write, error: CancellationError(), historyStatus: .cancelled)
+            if write.kind == .beacon { beaconResult = "Beacon cancelled before \(transportLabel) submission." }
+            return
+        }
         if failed {
             navigation.disarm("Packet submission was uncertain; movement session stopped with no retry.")
             beaconTransmitEnabled = false; messageTransmitEnabled = false; automaticAcknowledgements = false
@@ -619,8 +646,14 @@ import Foundation
         finishPacket(write, error: CancellationError())
         if write.kind == .beacon { beaconResult = "Queued beacon cancelled before \(transportLabel) submission." }
     }
-    private func finishPacket(_ write: RadtelPacketWrite, error: Error?, uncertain: Bool = false) {
+    private func finishPacket(_ write: RadtelPacketWrite, error: Error?, uncertain: Bool = false,
+                              historyStatus: APRSSentBeaconRecord.Status? = nil) {
         guard packetWrite?.id == write.id else { return }
+        if let attempt = beaconHistoryAttempt, attempt.writeID == write.id {
+            let status: APRSSentBeaconRecord.Status = historyStatus ?? (uncertain ? .uncertain : error == nil ? .submitted : write.writingStarted ? .uncertain : .cancelled)
+            sentBeaconHistory.finish(attempt.historyID, status: status, detail: error?.localizedDescription)
+            beaconHistoryAttempt = nil
+        }
         let completion = packetCompletion; packetCompletion = nil
         hub.registry.release(write.controlLease); packetWrite = nil; beaconSending = false; messageSending = false
         if !uncertain { preferences.set(false, forKey: beaconRecoveryKey) }

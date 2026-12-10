@@ -152,6 +152,7 @@ struct ReceiverDeskHostView: View {
     }
 
     private func bandLabel(_ activity: KenwoodDeskActivity?) -> String {
+        if let activity, activity.isGPS { return "\(activity.usesBluetooth ? "Bluetooth" : "USB") GPS · GNSS Lab" }
         if let packet = activity?.packetActivity {
             if let connection = packet.packetConnection {
                 return "\(connection.band.label) · \(connection.mode == .kiss ? "KISS" : "APRS") · Verified at Start"
@@ -340,11 +341,17 @@ struct KenwoodDeskView: View {
         if rows.count > 100 { rows.removeLast() }
     }
 
-    private var connectionPicker: some View {
+    @ViewBuilder private var connectionPicker: some View {
+        if let activity = externalActivity, activity.isGPS {
+            Label("\(activity.usesBluetooth ? "Bluetooth" : "USB") GPS",
+                  systemImage: activity.usesBluetooth ? "antenna.radiowaves.left.and.right" : "cable.connector")
+                .foregroundStyle(.secondary)
+        } else {
         Picker("Connection", selection: Binding(get: { usesBluetooth ? .bluetooth : .usb }, set: { deskConnection = $0 })) {
             ForEach(KenwoodDeskConnection.allCases) { Text($0.rawValue).tag($0) }
         }.frame(width: 220)
             .disabled(model.busy || externalActivity != nil || session.kenwoodBluetoothAPRS.active)
+        }
     }
 
     private var tuningControls: some View {
@@ -462,7 +469,7 @@ struct KenwoodDeskView: View {
                 Text("Receiver").font(.headline)
                 KenwoodBandStatusView(portID: externalActivity?.portID ?? portID)
                 if let activity = externalActivity {
-                    LabeledContent("USB radio", value: ports.first(where: { $0.id == activity.portID })?.name ?? "Kenwood TH-D74")
+                    LabeledContent(activity.usesBluetooth ? "Bluetooth radio" : "USB radio", value: ports.first(where: { $0.id == activity.portID })?.name ?? "Kenwood TH-D74")
                     LabeledContent("Activity", value: activity.title)
                     LabeledContent("Status", value: activity.phase)
                     if let packets = activity.packetActivity { LabeledContent("Packets", value: "\(packets.packetCount)") }
