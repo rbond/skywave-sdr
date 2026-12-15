@@ -14,6 +14,8 @@ struct NearbyBluetoothDevice: Identifiable {
     var name: String?
     var connectable: Bool?
     var services: [String] = []
+    var manufacturerData: Data?
+    var serviceData: [String: Data] = [:]
     var lastSeen: Date
     var signal: Int?
     var history: [BluetoothReading] = []
@@ -21,6 +23,37 @@ struct NearbyBluetoothDevice: Identifiable {
     var label: String { name ?? "Unnamed device" }
     var signalOrder: Int { signal ?? Int.min }
     var connectableLabel: String { connectable.map { $0 ? "Connectable" : "Broadcast only" } ?? "Unknown" }
+    var advertisesHeartRate: Bool { services.contains("180D") }
+    var serviceLabels: String {
+        services.map { id in
+            BluetoothValueDecoder.serviceName(id).map { "\($0) (\(id))" } ?? id
+        }.joined(separator: ", ")
+    }
+
+    /// macOS may report the advertisement and scan response separately. Keep
+    /// the last payload for each field, even when RSSI sampling is throttled.
+    mutating func update(advertisement: [String: Any], name fallback: String?, rssi: Int, at time: Date) {
+        let local = advertisement[CBAdvertisementDataLocalNameKey] as? String
+        if let label = local ?? name ?? fallback, !label.isEmpty { name = label }
+        if let flag = advertisement[CBAdvertisementDataIsConnectable] as? NSNumber {
+            connectable = flag.boolValue
+        }
+        if let bytes = advertisement[CBAdvertisementDataManufacturerDataKey] as? Data {
+            manufacturerData = bytes
+        }
+        if let payloads = advertisement[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data] {
+            for (id, bytes) in payloads { serviceData[id.uuidString] = bytes }
+        }
+        let offered = advertisement[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] ?? []
+        services = Set(services + offered.map(\.uuidString)).union(serviceData.keys).sorted()
+        lastSeen = time
+        // Core Bluetooth can report 127 when RSSI is unavailable.
+        guard (-127...20).contains(rssi),
+              time.timeIntervalSince(history.last?.time ?? .distantPast) >= 0.8 else { return }
+        signal = rssi
+        history.removeAll { time.timeIntervalSince($0.time) > 60 }
+        history.append(BluetoothReading(time: time, signal: rssi))
+    }
 }
 
 struct PairedBluetoothDevice: Identifiable, Equatable {
@@ -40,6 +73,7 @@ final class BluetoothMonitor: NSObject, ObservableObject, @preconcurrency CBCent
 
     private var central: CBCentralManager?
     private var stopAt: Date?
+    private var pending: [UUID: NearbyBluetoothDevice] = [:]
 
     func start() {
         guard !scanning, !preparing else { return }
@@ -55,12 +89,20 @@ final class BluetoothMonitor: NSObject, ObservableObject, @preconcurrency CBCent
     func stop() {
         if scanning {
             central?.stopScan()
+            publishPending()
             now = Date()
         }
         if scanning || preparing { status = "Scan paused." }
         scanning = false
         preparing = false
         stopAt = nil
+    }
+
+    func close() {
+        stop()
+        devices = [:]
+        paired = []
+        status = "Choose Scan Nearby to start Bluetooth discovery."
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
@@ -97,30 +139,19 @@ final class BluetoothMonitor: NSObject, ObservableObject, @preconcurrency CBCent
         guard scanning else { return }
         let time = Date()
         let id = peripheral.identifier
-        // Nearby devices can advertise many times a second. Sample each at a readable cadence.
-        if let previous = devices[id], time.timeIntervalSince(previous.lastSeen) < 0.8 { return }
-        var device = devices[id] ?? NearbyBluetoothDevice(id: id, lastSeen: time)
-        let name = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name
-        if let name, !name.isEmpty { device.name = name }
-        if let connectable = advertisementData[CBAdvertisementDataIsConnectable] as? NSNumber {
-            device.connectable = connectable.boolValue
-        }
-        if let services = advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] {
-            device.services = Array(Set(device.services + services.map(\.uuidString))).sorted()
-        }
-        let signal = RSSI.intValue
-        device.lastSeen = time
-        // Core Bluetooth can report 127 when RSSI is unavailable.
-        if (-127...20).contains(signal) {
-            device.signal = signal
-            device.history.removeAll { time.timeIntervalSince($0.time) > 60 }
-            device.history.append(BluetoothReading(time: time, signal: signal))
-        }
-        devices[id] = device
+        var device = pending[id] ?? devices[id] ?? NearbyBluetoothDevice(id: id, lastSeen: time)
+        device.update(advertisement: advertisementData, name: peripheral.name, rssi: RSSI.intValue, at: time)
+        pending[id] = device
+    }
+
+    private func publishPending() {
+        guard !pending.isEmpty else { return }
+        devices.merge(pending) { _, latest in latest }
+        pending.removeAll(keepingCapacity: true)
     }
 
     func tick() {
-        if scanning { now = Date() }
+        if scanning { publishPending(); now = Date() }
         if let stopAt, now >= stopAt {
             stop()
             status = "Scan complete. Scan Nearby to refresh."

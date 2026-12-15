@@ -21,6 +21,8 @@ struct ReceiverSidebar: View, Equatable {
                     shortcut("Receiver Setup", icon: "cable.connector", window: "receiver-setup")
                     shortcut("iPhone Remote", icon: "iphone", window: "iphone-remote")
                     shortcut("Local Listening Guide", icon: "map", window: "listening-guide")
+                    shortcut("Signal Discovery", icon: "scope", window: "signal-discovery")
+                    shortcut("Signal ID", icon: "waveform", window: "signal-id")
                     shortcut("Transmission Inbox", icon: "tray", window: "transmission-inbox")
                     shortcut("Activity Calendar", icon: "calendar", window: "activity-calendar")
                 }

@@ -172,6 +172,25 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
     private var audioTapForEpoch: (epoch: Int, receive: @Sendable ([Float], Date) -> Void)?
     private var remoteAudioTap: (@Sendable ([Float], Int) -> Void)?
     private var songAudioTap: (@Sendable (SongAudioFrame) -> Void)?
+    private var huntTap: (id: UUID, generation: Int, buffer: TransmissionCapture)?
+
+    func observeHunt(_ id: UUID, generation: Int, buffer: TransmissionCapture) {
+        lock.withLock { huntTap = (id, generation, buffer) }
+    }
+    func stopHunt(_ id: UUID) {
+        lock.withLock { if huntTap?.id == id { huntTap = nil } }
+    }
+
+    private var signalIDTap: (generation: Int, receive: @Sendable ([UInt8], [Float]) -> Void)?
+
+    // Observe the existing Desk stream only. Every retune, replay or restart
+    // invalidates the same generation used for song identification.
+    func observeSignalID(_ generation: Int, receive: (@Sendable ([UInt8], [Float]) -> Void)?) {
+        lock.withLock {
+            if let receive { signalIDTap = (generation, receive) }
+            else if signalIDTap?.generation == generation { signalIDTap = nil }
+        }
+    }
     private var songGeneration = 0
     private var songReplayActive = false
     private var captureTransmissions = false
@@ -545,6 +564,10 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                         let program = requestedHDProgram
                         let audioTap = audioTapForEpoch.flatMap { $0.epoch == epoch ? $0.receive : nil }
                         let remoteTap = scanMuted || measuringRF ? nil : remoteAudioTap
+                        let canObserve = !scanMuted && !measure
+                            && !songReplayActive && !state.replaying && !deskControlsSuspended && audioTap == nil
+                        let signalObserver = canObserve && signalIDTap?.generation == songGeneration ? signalIDTap?.receive : nil
+                        let huntBuffer = canObserve && huntTap?.generation == songGeneration ? huntTap?.buffer : nil
                         let gain = requestedGain
                         let bandwidth = deskControlsSuspended ? nil : deskBandwidths[currentMode.rawValue]
                         let filters = requestedFilters()
@@ -617,12 +640,15 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                         let processingStart = ProcessInfo.processInfo.systemUptime
                         var activitySpectrum: [Float] = []
                         if let hd {
+                            signalObserver?(bytes, [])
                             hd.select(program)
                             do { try hd.process(bytes) }
                             catch { streamError = error; return false }
                         } else {
                             decoder.forceMono = mono
                             var audio=decoder.process(bytes,count:length)
+                            signalObserver?(bytes, audio)
+                            huntBuffer?.append(audio)
                             if let audioTap, let receivedAt, !audio.isEmpty { audioTap(audio, receivedAt) }
                             transmission?.append(audio)
                             if currentMode == .cbAM || currentMode.isPersonalFM {
@@ -643,7 +669,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                             if activitySpectrum.isEmpty, currentMode.isAM || currentMode == .weather || currentMode.sideband != nil {
                                 activitySpectrum = Self.spectrum(bytes, fftSize: 8192, binCount: 8192)
                             }
-                            let amMargin = currentMode == .broadcastAM || currentMode == .amateurAM
+                            let amMargin = currentMode == .broadcastAM || currentMode == .shortwaveAM || currentMode == .amateurAM
                                 ? AMScanSignal.margin(activitySpectrum) : carrierMargin
                             let replayGeneration = lock.withLock { songGeneration }
                             let audioStats = playback?.stats() ?? AudioBufferStats()

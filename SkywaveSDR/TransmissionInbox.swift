@@ -88,7 +88,7 @@ actor TransmissionArchive {
         folder.appendingPathComponent(id.uuidString, isDirectory: true)
     }
 
-    private static func wav(_ audio: TransmissionAudio) -> Data {
+    static func wav(_ audio: TransmissionAudio) -> Data {
         let audioBytes = UInt32(audio.samples.count * MemoryLayout<Int16>.size)
         let rate = UInt32(audio.sampleRate)
         var data = Data(capacity: 44 + Int(audioBytes))

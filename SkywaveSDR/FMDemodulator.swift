@@ -18,7 +18,8 @@ struct FMDemodulator {
         self.mode = mode
         narrow = NFMDemodulator(isAM: mode.isAM, narrow: mode.narrowVoice(at: frequency),
                                  personal: mode.isPersonalFM, sideband: mode.sideband,
-                                 channelBandwidth: mode == .amateurAM ? mode.defaultDeskBandwidth(at: frequency) : nil)
+                                 channelBandwidth: mode == .amateurAM || mode == .shortwaveAM
+                                    ? mode.defaultDeskBandwidth(at: frequency) : nil)
     }
     private var blanker = ImpulseNoiseBlanker()
     mutating func setListeningFilters(_ settings: ListeningFilterSettings) {

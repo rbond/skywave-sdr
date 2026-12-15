@@ -1,0 +1,254 @@
+import SwiftUI
+
+@MainActor final class SignalJournal: ObservableObject {
+    @Published var entries = [SignalDiscovery]()
+    @Published var warning = ""
+    let store: SignalJournalStore
+    init(store: SignalJournalStore = .shared) { self.store = store }
+
+    func refresh() async {
+        do {
+            let result = try await store.list()
+            entries = result.records
+            warning = result.unreadable > 0 ? "\(result.unreadable) journal entries could not be read." : ""
+        } catch { warning = error.localizedDescription }
+    }
+}
+
+struct SignalJournalDraft: Identifiable {
+    var entry: SignalDiscovery
+    let media: SignalDiscoveryMedia?
+    var id: UUID { entry.id }
+}
+
+struct SignalDiscoveryEditor: View {
+    @ObservedObject var journal: SignalJournal
+    @State var draft: SignalJournalDraft
+    @State private var saving = false
+    @State private var error = ""
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label(draft.media == nil ? "Edit Discovery" : "Save Discovery", systemImage: "book.closed")
+                .font(.title2.bold())
+            Text(SignalDiscovery.utc(draft.entry.observation.scheduleTime ?? draft.entry.date))
+                .foregroundStyle(.secondary)
+            TextField("Station or signal name", text: $draft.entry.title).textFieldStyle(.roundedBorder)
+            Picker("Identification", selection: $draft.entry.status) {
+                ForEach(SignalDiscovery.Status.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented)
+            Text("Notes").font(.headline)
+            TextEditor(text: $draft.entry.notes).font(.body).frame(height: 112)
+                .border(.secondary.opacity(0.3))
+            if let media = draft.media {
+                Text(["Measurements", media.rows.isEmpty ? nil : "waterfall", media.clip == nil ? nil : "audio excerpt"]
+                    .compactMap { $0 }.joined(separator: " · ") + " · Stored on this Mac")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if !error.isEmpty { Text(error).foregroundStyle(.orange) }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save") {
+                    saving = true
+                    Task {
+                        do {
+                            try await journal.store.save(draft.entry, media: draft.media)
+                            await journal.refresh()
+                            dismiss()
+                        } catch { self.error = error.localizedDescription; saving = false }
+                    }
+                }.keyboardShortcut(.defaultAction)
+                    .disabled(draft.entry.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }.padding(20).frame(width: 475).disabled(saving).interactiveDismissDisabled(saving)
+    }
+}
+
+struct SignalJournalView: View {
+    @ObservedObject var journal: SignalJournal
+    @ObservedObject var desk: SignalIDDesk
+    @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
+    @State var selected: UUID?
+    @State private var draft: SignalJournalDraft?
+    @State private var deleting: SignalDiscovery?
+    @State private var error = ""
+    @State private var busy = false
+
+    private var filtered: [SignalDiscovery] {
+        journal.entries.filter { entry in
+            let terms = [entry.title, entry.status.rawValue, entry.notes, entry.observation.sourceLabel,
+                         entry.observation.frequencyLabel, String(entry.frequency / 1e6)] + entry.suggestions
+            return search.isEmpty || terms.contains { $0.localizedStandardContains(search) }
+        }
+    }
+
+    var body: some View {
+        let records = filtered
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Discovery Journal", systemImage: "book.closed").font(.title2.bold())
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            TextField("Find a signal, frequency, status or note", text: $search).textFieldStyle(.roundedBorder)
+            HStack(spacing: 16) {
+                List(records, selection: $selected) { entry in row(entry).tag(entry.id) }.frame(width: 285)
+                if let entry = records.first(where: { $0.id == selected }) ?? records.first {
+                    detail(entry)
+                } else {
+                    ContentUnavailableView("No discoveries", systemImage: "book",
+                        description: Text("Save a live observation or recording in Signal ID, or try another search."))
+                }
+            }
+            if !journal.warning.isEmpty { Text(journal.warning).foregroundStyle(.orange) }
+            if !error.isEmpty { Text(error).foregroundStyle(.orange) }
+        }
+        .frame(width: 770, height: 460).padding(20)
+        .disabled(busy).interactiveDismissDisabled(busy)
+        .sheet(item: $draft) { SignalDiscoveryEditor(journal: journal, draft: $0) }
+        .alert("Delete this discovery and its saved media?", isPresented: Binding(
+            get: { deleting != nil }, set: { if !$0 { deleting = nil } }
+        ), presenting: deleting) { entry in
+            Button("Delete", role: .destructive) {
+                busy = true
+                Task {
+                    defer { busy = false }
+                    do {
+                        try await journal.store.remove(entry.id)
+                        if desk.observation?.savedID == entry.id { desk.clear() }
+                        await journal.refresh()
+                        selected = nil
+                    } catch { self.error = error.localizedDescription }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { entry in Text(entry.title) }
+    }
+
+    private func row(_ entry: SignalDiscovery) -> some View {
+        let target = entry.observation
+        let label = "\(entry.status.rawValue) · \(target.frequencyLabel)"
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(entry.title).bold().lineLimit(2)
+            Text(label)
+            Text(SignalDiscovery.utc(target.scheduleTime ?? entry.date)).foregroundStyle(.secondary)
+        }.font(.callout).padding(.vertical, 4)
+    }
+
+    private func detail(_ entry: SignalDiscovery) -> some View {
+        let target = entry.observation
+        return VStack(alignment: .leading, spacing: 10) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 9) {
+                    Text(entry.title).font(.title2.bold())
+                    Text(entry.status.rawValue).foregroundStyle(.tint)
+                    Text([target.frequencyLabel, entry.mode?.rawValue ?? target.mode, target.sourceLabel]
+                        .filter { !$0.isEmpty }.joined(separator: " · "))
+                    if let time = target.scheduleTime { Text(SignalDiscovery.utc(time)) }
+                    else { Text("Imported " + SignalDiscovery.utc(entry.date)) }
+                    if let filter = entry.filter { Text("Channel filter · " + SignalReference.hz(Double(filter))) }
+                    if let width = entry.measurements.width {
+                        let label = entry.measurements.waterfallBinHz != nil ? "Estimated RF width" :
+                            (entry.recording == nil ? "Occupied RF" : "Audio width")
+                        Text(label + String(format: " · %.1f Hz", width))
+                    }
+                    if !entry.notes.isEmpty { Divider(); Text(entry.notes) }
+                    if !entry.suggestions.isEmpty {
+                        Divider()
+                        Text("Suggestions when saved").font(.headline)
+                        Text(entry.suggestions.joined(separator: "\n")).foregroundStyle(.secondary)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+            }
+            HStack {
+                Button("Delete…", role: .destructive) { deleting = entry }
+                Button("Edit…") { draft = SignalJournalDraft(entry: entry, media: nil) }
+                Button("Export…") {
+                    let panel = NSOpenPanel()
+                    panel.canChooseDirectories = true
+                    panel.canChooseFiles = false
+                    panel.canCreateDirectories = true
+                    panel.prompt = "Export"
+                    panel.message = "Save a new folder with notes, measurements and available audio and waterfall files."
+                    guard panel.runModal() == .OK, let parent = panel.url else { return }
+                    busy = true
+                    error = ""
+                    Task {
+                        defer { busy = false }
+                        do {
+                            let folder = try await journal.store.export(entry, into: parent)
+                            NSWorkspace.shared.activateFileViewerSelecting([folder])
+                        } catch { self.error = error.localizedDescription }
+                    }
+                }
+                Spacer()
+                Button("Open & Compare") {
+                    busy = true
+                    Task {
+                        defer { busy = false }
+                        do {
+                            let media = try await journal.store.media(entry.id)
+                            desk.reopen(entry, media: media)
+                            dismiss()
+                        } catch { self.error = error.localizedDescription }
+                    }
+                }.buttonStyle(.borderedProminent)
+            }
+        }.frame(maxWidth: .infinity)
+    }
+}
+
+struct SignalRecordingRequest: Identifiable {
+    let id = UUID()
+    let url: URL
+    let reference: SignalReference?
+}
+
+struct SignalRecordingView: View {
+    let request: SignalRecordingRequest
+    @ObservedObject var desk: SignalIDDesk
+    @Environment(\.dismiss) private var dismiss
+    @State private var mhz = ""
+    @State private var mode = ""
+    @State private var knownTime = false
+    @State private var time = Date()
+    private var frequency: Double? {
+        if mhz.isEmpty { return 0 }
+        guard let value = Double(mhz), (0.001...2000).contains(value) else { return nil }
+        return (value * 1e6).rounded()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Load Recording", systemImage: "waveform").font(.title2.bold())
+            Text(request.reference?.name ?? request.url.lastPathComponent).bold().lineLimit(2)
+            Text("Analyze up to 45 seconds and keep a 10-second audio preview. Add the original tuning if known.").foregroundStyle(.secondary)
+            TextField("Original frequency in MHz (optional)", text: $mhz).textFieldStyle(.roundedBorder)
+            if frequency == nil { Text("Enter 0.001 to 2000 MHz or leave blank.").foregroundStyle(.orange) }
+            Picker("Mode", selection: $mode) {
+                Text("Unknown").tag("")
+                ForEach(["AM", "USB", "LSB", "NFM", "WFM"], id: \.self) { Text($0).tag($0) }
+            }
+            Toggle("I know the recording time", isOn: $knownTime)
+            if knownTime {
+                DatePicker("Recorded in UTC", selection: $time, displayedComponents: [.date, .hourAndMinute])
+                    .environment(\.timeZone, TimeZone(secondsFromGMT: 0)!)
+            }
+            Text("Shortwave schedule matching needs both frequency and UTC time.").font(.caption)
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Analyze") {
+                    guard let frequency else { return }
+                    let info = SignalRecordingInfo(name: request.reference?.name ?? request.url.lastPathComponent,
+                        mode: mode, recordedAt: knownTime ? time : nil, referenceID: request.reference?.id)
+                    dismiss()
+                    Task { await desk.load(request.url, info: info, frequency: frequency) }
+                }.keyboardShortcut(.defaultAction).disabled(frequency == nil)
+            }
+        }.padding(20).frame(width: 450)
+    }
+}

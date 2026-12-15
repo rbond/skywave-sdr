@@ -46,6 +46,7 @@ struct WaterfallViewport {
         switch mode {
         case .broadcastFM, .hdRadio: [88_000_000...108_000_000]
         case .broadcastAM: [535_000...1_705_000]
+        case .shortwaveAM: [Double(ReceiverMode.shortwaveRange.lowerBound)...Double(ReceiverMode.shortwaveRange.upperBound)]
         case .cbAM: [26_961_000...27_409_000]
         case .frsFM: [462_543_750...462_731_250, 467_556_250...467_718_750]
         case .gmrsFM: [462_540_000...462_735_000, 467_540_000...467_735_000]

@@ -143,6 +143,7 @@ struct ShortwaveGuideView: View {
                         if let mode = row.mode {
                             Button("Tune") { session.listen(row.frequency, mode: mode) }
                                 .disabled(session.listeningBusy || session.availableReceivers.isEmpty)
+                                .help("Tune Receiver Desk in \(mode.rawValue) mode")
                         } else {
                             Text("Digital").font(.caption).foregroundStyle(.secondary)
                                 .help("This broadcast requires a digital shortwave decoder.")

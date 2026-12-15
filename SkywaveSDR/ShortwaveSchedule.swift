@@ -22,7 +22,7 @@ struct ShortwaveBroadcast: Codable, Identifiable, Sendable {
 
     var mode: ReceiverMode? {
         switch modulation {
-        case "D": .broadcastAM
+        case "D": ReceiverMode.shortwaveRange.contains(frequency) ? .shortwaveAM : .broadcastAM
         case "T": .amateurUSB
         default: nil
         }

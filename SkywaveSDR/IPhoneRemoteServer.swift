@@ -590,7 +590,7 @@ final class IPhoneRemoteServer: ObservableObject {
             case .broadcastFM, .hdRadio: span = Double(snapshot.inputRate)
             case .broadcastAM: span = 300_000
             case .amateurUSB, .amateurLSB, .aviationHF: span = 48_000
-            case .cbAM, .amateurAM: span = 100_000
+            case .shortwaveAM, .cbAM, .amateurAM: span = 100_000
             default: span = 250_000
             }
             let frame = available ? RemoteSpectrumFrame.make(bins: bins, frequency: snapshot.tunedFrequency,

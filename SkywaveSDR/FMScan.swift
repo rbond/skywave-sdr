@@ -126,7 +126,7 @@ struct PinnedStation: Codable, Identifiable {
     }
 
     var frequencyLabel: String {
-        if mode == .broadcastAM && frequency.isMultiple(of: 1_000) { return "\(frequency / 1_000) kHz" }
+        if (mode == .broadcastAM || mode == .shortwaveAM) && frequency.isMultiple(of: 1_000) { return "\(frequency / 1_000) kHz" }
         return "\(frequencyMHz) MHz"
     }
 }
@@ -304,6 +304,7 @@ final class RadioSession: ObservableObject {
             throw RadioError.message("Enter a frequency from 0.001 to 2000 MHz.")
         }
         let station = PinnedStation(frequency: UInt32((mhz * 1_000_000).rounded()), mode: mode, name: name)
+        if let issue = mode.dialIssue(at: station.frequency) { throw RadioError.message(issue) }
         guard let index = pinnedStations.firstIndex(where: { $0.id == id }) else {
             throw RadioError.message("This station is no longer pinned.")
         }
@@ -470,12 +471,12 @@ final class RadioSession: ObservableObject {
     }
 
     func deskStep(for mode: ReceiverMode) -> Int {
-        if let step = deskSettings.stepByMode[mode.rawValue], ReceiverDeskSettings.steps.contains(step) { return step }
+        if let step = deskSettings.stepByMode[mode.rawValue], mode.deskSteps.contains(step) { return step }
         return mode.defaultDeskStep
     }
 
     func setDeskStep(_ step: Int, for mode: ReceiverMode) {
-        guard ReceiverDeskSettings.steps.contains(step) else { return }
+        guard mode.deskSteps.contains(step) else { return }
         deskSettings.stepByMode[mode.rawValue] = step
         saveDeskSettings()
     }
@@ -525,12 +526,16 @@ final class RadioSession: ObservableObject {
 
     func receptionIssue(_ frequency: UInt32, mode: ReceiverMode, receiver: RadioDevice? = nil,
                         antenna: ReceiverAntenna? = nil) -> String? {
+        if let issue = mode.dialIssue(at: frequency) { return issue }
         guard let device = receiver ?? listeningReceiver else { return nil }
         guard device.family.frequencyRange.contains(frequency),
               device.family.frequencyRange.contains(frequency + mode.tunerOffset) else {
             return "\(device.name) cannot tune this frequency in \(mode.rawValue) mode."
         }
         if device.family == .sdrplay, (antenna ?? selectedAntenna) == .highZ, frequency + mode.tunerOffset > 30_000_000 {
+            if mode == .shortwaveAM {
+                return "Shortwave AM tunes up to 29.872 MHz on High-Z. Choose Antenna A or B to tune higher."
+            }
             return "Choose Antenna A or B for frequencies above 30 MHz."
         }
         return nil

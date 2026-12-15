@@ -15,6 +15,7 @@ enum ReceiverSideband: Equatable, Sendable {
 enum ReceiverMode: String, CaseIterable, Identifiable, Sendable, Codable {
     case broadcastFM = "Broadcast FM"
     case broadcastAM = "Broadcast AM"
+    case shortwaveAM = "Shortwave AM"
     case hdRadio = "HD Radio / IBOC"
     case publicSafetyWideFM = "Public Safety FM (wide)"
     case publicSafetyFM = "Public Safety FM"
@@ -33,9 +34,10 @@ enum ReceiverMode: String, CaseIterable, Identifiable, Sendable, Codable {
     case weather = "NOAA Weather (NFM)"
     case adsb = "Aircraft ADS-B"
     case ais = "Marine AIS"
+    static let shortwaveRange: ClosedRange<UInt32> = 1_700_000...30_000_000
     var id: String { rawValue }
     var tunerOffset: UInt32 {
-        (self == .broadcastAM || self == .cbAM || self == .amateurAM || sideband != nil || isPersonalFM) ? 128_000 : 0
+        ((isAM && self != .aviationAM) || sideband != nil || isPersonalFM) ? 128_000 : 0
     }
     var sideband: ReceiverSideband? {
         switch self {
@@ -55,7 +57,14 @@ enum ReceiverMode: String, CaseIterable, Identifiable, Sendable, Codable {
         if self == .mursFM { return frequency < 154_000_000 }
         return self == .gmrsFM && frequency >= 467_562_500 && frequency <= 467_712_500 && (frequency-467_562_500)%25_000 == 0
     }
-    var isAM: Bool { self == .aviationAM || self == .broadcastAM || self == .cbAM || self == .amateurAM }
+    var isAM: Bool { self == .aviationAM || self == .broadcastAM || self == .shortwaveAM || self == .cbAM || self == .amateurAM }
+
+    func dialIssue(at frequency: UInt32) -> String? {
+        if self == .shortwaveAM && !Self.shortwaveRange.contains(frequency) {
+            return "Enter a frequency from 1.7 to 30 MHz for Shortwave AM."
+        }
+        return nil
+    }
     var radioRate: UInt32 {
         switch self {
         case .hdRadio: 1_488_375
@@ -68,6 +77,7 @@ enum ReceiverMode: String, CaseIterable, Identifiable, Sendable, Codable {
 
     var deskFilterRange: ClosedRange<Int>? {
         if self == .broadcastFM { return 120_000...240_000 }
+        if self == .shortwaveAM { return 4_000...12_000 }
         if sideband != nil { return 900...2_800 }
         if isAM || isPersonalFM || self == .weather { return 4_000...22_000 }
         return nil
@@ -77,6 +87,7 @@ enum ReceiverMode: String, CaseIterable, Identifiable, Sendable, Codable {
         if self == .broadcastFM { return 200_000 }
         if sideband != nil { return 2_700 }
         if self == .amateurAM { return 6_000 }
+        if self == .shortwaveAM { return 8_000 }
         if isPersonalFM { return narrowVoice(at: frequency) ? 10_000 : 20_000 }
         if isAM || self == .weather { return 16_000 }
         return nil
@@ -86,6 +97,7 @@ enum ReceiverMode: String, CaseIterable, Identifiable, Sendable, Codable {
         switch self {
         case .broadcastFM, .hdRadio: 200_000
         case .broadcastAM, .cbAM: 10_000
+        case .shortwaveAM: 5_000
         case .amateurUSB, .amateurLSB, .aviationHF: 100
         case .amateurAM: 1_000
         case .railroadFM, .aviationAM, .weather: 25_000

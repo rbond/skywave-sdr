@@ -418,7 +418,7 @@
 				);
 				INFOPLIST_FILE = SkywaveDebugInfo.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Skywave SDR";
-				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Skywave uses Bluetooth to read identity and live state and apply reviewed tuning on Radtel radios running Ferrite, connect directly to Kenwood radios for APRS and GPS, and scan nearby advertising devices.";
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Skywave uses Bluetooth to find nearby devices and read live data such as heart rate from devices you select. It also connects to Kenwood radios for APRS and GPS and to Radtel radios running Ferrite for identification, live status and reviewed tuning.";
 				INFOPLIST_KEY_NSLocationUsageDescription = "Skywave uses location for centering APRS maps, nearby radio information, explicitly reviewed APRS-IS Internet beacon positions, and radio APRS beacon positions or movement-aware beaconing after you start position updates.";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Skywave uses location for centering APRS maps, nearby radio information, explicitly reviewed APRS-IS Internet beacon positions, and radio APRS beacon positions or movement-aware beaconing after you start position updates.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Skywave captures the selected Kenwood USB receiver audio for listening and audio spectrum displays.";
@@ -461,7 +461,7 @@
 				INFOPLIST_FILE = SkywaveReleaseInfo.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Skywave SDR";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
-				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Skywave uses Bluetooth to read identity and live state and apply reviewed tuning on Radtel radios running Ferrite, connect directly to Kenwood radios for APRS and GPS, and scan nearby advertising devices.";
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Skywave uses Bluetooth to find nearby devices and read live data such as heart rate from devices you select. It also connects to Kenwood radios for APRS and GPS and to Radtel radios running Ferrite for identification, live status and reviewed tuning.";
 				INFOPLIST_KEY_NSLocationUsageDescription = "Skywave uses location for centering APRS maps, nearby radio information, explicitly reviewed APRS-IS Internet beacon positions, and radio APRS beacon positions or movement-aware beaconing after you start position updates.";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Skywave uses location for centering APRS maps, nearby radio information, explicitly reviewed APRS-IS Internet beacon positions, and radio APRS beacon positions or movement-aware beaconing after you start position updates.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Skywave captures the selected Kenwood USB receiver audio for listening and audio spectrum displays.";

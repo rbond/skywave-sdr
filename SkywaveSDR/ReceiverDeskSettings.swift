@@ -29,6 +29,7 @@ struct ReceiverDeskSettings: Codable, Sendable {
 
 
 extension ReceiverMode {
+    var deskSteps: [Int] { self == .shortwaveAM ? [1_000, 5_000] : ReceiverDeskSettings.steps }
     var supportsListeningFilters: Bool { self != .hdRadio && self != .adsb && self != .ais }
     var supportsVoiceCleanup: Bool { isAM || isPersonalFM || sideband != nil || self == .weather }
     func hardwareBandwidths(sdrplay: Bool, channelWidth: Int? = nil) -> [Int] {

@@ -52,6 +52,7 @@ final class SkywaveAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        SignalHunt.shared.endOvernight(reason: "Skywave closed")
         if let sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver) }
         FerriteRadioHub.shared.stopAll()
         RadtelAudioManager.shared.stopAll()
@@ -105,6 +106,12 @@ struct SkywaveApp: App {
             }
         Settings { SkywaveSettingsView() }
             .defaultSize(width: 590, height: 480)
+        Window("Signal Discovery", id: "signal-discovery") { SignalHuntView(session: session, hunt: .shared) }
+            .defaultSize(width: 960, height: 650)
+            .windowResizability(.contentMinSize)
+        Window("Signal ID", id: "signal-id") { SignalIDView(session: session) }
+            .defaultSize(width: 1110, height: 755)
+            .windowResizability(.contentMinSize)
         Window("Song Identification", id: "song-identification") { SongIdentificationView() }
             .defaultSize(width: 390, height: 640)
             .windowResizability(.contentMinSize)
@@ -329,6 +336,9 @@ struct ReceiverView: View {
     @State private var displayedTuning: ReceiverTuneReadout?
     @State private var rows: [[Float]] = []
     @State private var frozenWaterfall: FrozenWaterfall?
+    @ObservedObject private var hunt = SignalHunt.shared
+    @State private var detectionSensitivity = WaterfallDetector.Sensitivity.normal
+    @State private var detector = WaterfallDetector()
     @State private var waterfallPin: PinnedStation?
     @State private var waterfallZoom = 1.0
     @State private var spectrumDisplay = SpectrumDisplay.live
@@ -348,8 +358,11 @@ struct ReceiverView: View {
     }
 
     private struct FrozenWaterfall {
+        let capturedAt = Date()
         let snapshot: RadioSnapshot
         let rows: [[Float]]
+        let detections: WaterfallDetector
+        let hints: [UUID: HuntHint]
     }
 
     private struct ReceiverBarActivity {
@@ -594,11 +607,24 @@ struct ReceiverView: View {
                 }
             }.id(aprsMessageRoute.event)
         }
+        .onDisappear {
+            hunt.endOvernight(reason: "Receiver Desk closed")
+            hunt.pause()
+        }
+        .onChange(of: hunt.enabled) { _, enabled in
+            if !enabled { detector.interrupt(); hunt.pause() }
+            else { Task { await hunt.prepare() } }
+        }
         .onChange(of: usesKenwood) { _, _ in
+            hunt.pause()
+            detector = WaterfallDetector()
+            frozenWaterfall = nil
             rows.removeAll()
             spectrumTrace = ReceiverSpectrumTrace()
         }
         .onChange(of: session.selectedDevice) { _, _ in
+            hunt.pause()
+            detector = WaterfallDetector()
             state = radio.snapshot(); rows.removeAll(); spectrumTrace = ReceiverSpectrumTrace()
             frozenWaterfall = nil; frequencyFocused = false; refreshTuningReadout()
         }
@@ -625,12 +651,17 @@ struct ReceiverView: View {
                 rows.removeAll()
                 spectrumTrace = ReceiverSpectrumTrace()
             }
+            let canDetect = hunt.enabled && !usesKenwood && !session.listeningBusy && !inspectingSDR
+                && readOnlyRadioPanel == nil && next.receiving && !next.replaying
+            if hunt.enabled && !canDetect { detector.interrupt() }
             if !usesKenwood, next.running, next.frame != state.frame, !next.spectrum.isEmpty {
                 spectrumTrace.update(next.spectrum, smoothing: spectrumSmoothing)
                 let waterfallBins = next.activitySpectrum.isEmpty ? next.spectrum : next.activitySpectrum
                 rows.insert(waterfallBins, at: 0)
                 if rows.count > 100 { rows.removeLast() }
-            }
+                if canDetect { detector.receive(next, rows: rows, sensitivity: detectionSensitivity, hunting: hunt.hunting) }
+            } else if canDetect { detector.expire(at: .now) }
+            if hunt.enabled { hunt.update(detector, session: session) }
             state = next
             cpuMeter.update()
         }
@@ -1000,10 +1031,23 @@ struct ReceiverView: View {
 
             HStack(spacing: 10) {
                 Picker("Mode", selection: Binding(get: { mode }, set: { value in
+                    if value == .shortwaveAM {
+                        // Change dial and decoder together when switching from another band.
+                        let dial = hz.flatMap { ReceiverMode.shortwaveRange.contains($0) ? $0 : nil } ?? 10_000_000
+                        if let issue = session.receptionIssue(dial, mode: value) {
+                            inputError = issue
+                            return
+                        }
+                        frequency = frequencyText(dial)
+                        radio.tune(dial, mode: value)
+                        inputError = nil
+                        session.clearReceiverRequestError()
+                    } else {
+                        radio.setMode(value)
+                    }
                     mode = value
                     hdProgram = 0
                     radio.selectHDProgram(0)
-                    radio.setMode(value)
                 })) {
                     ForEach(ReceiverMode.allCases.filter { $0 != .adsb && $0 != .ais }) { option in
                         Text(option.rawValue).tag(option)
@@ -1044,7 +1088,7 @@ struct ReceiverView: View {
                     Picker("Tuning step", selection: Binding(get: { session.deskStep(for: mode) }, set: {
                         session.setDeskStep($0, for: mode)
                     })) {
-                        ForEach(ReceiverDeskSettings.steps, id: \.self) { step in
+                        ForEach(mode.deskSteps, id: \.self) { step in
                             Text(step < 1_000 ? "\(step) Hz" : ReceiverDeskControlsView.kilohertz(step)).tag(step)
                         }
                     }
@@ -1397,7 +1441,17 @@ struct ReceiverView: View {
                     }
                 }
                 .frame(width: 250)
-                Spacer()
+                if spectrumDisplay == .live {
+                    WaterfallDetectionControls(enabled: $hunt.enabled, sensitivity: $detectionSensitivity,
+                                               detector: $detector) { signal in
+                        inspectDetection(signal, detector: detector, live: true)
+                    }
+                }
+                Spacer(minLength: 0)
+                if mode == .shortwaveAM && spectrumDisplay == .live {
+                    Button("Shortwave Guide", systemImage: "radio") { openWindow(id: "shortwave-guide") }
+                        .help("Choose Tuned Frequency in the guide to see broadcasts on this dial.")
+                }
                 if spectrumDisplay == .fullFM {
                     Button("Refresh Full Band", action: session.refreshFullFMSpectrum)
                         .buttonStyle(.borderedProminent)
@@ -1549,9 +1603,16 @@ struct ReceiverView: View {
                         .help("Fit the available service range")
                         .disabled(viewport.span >= viewport.maximumSpan - 0.01)
                 }
+                Button {
+                    identifySignal(waterfallReference, rows: displayed, frequency: Double(waterfallReference.tunedFrequency))
+                } label: {
+                    Label("Identify Signal", systemImage: "waveform").labelStyle(.iconOnly)
+                }
+                .help("Identify Signal at the dial frequency. Right-click a trace to inspect it without tuning.")
+                .disabled(displayed.isEmpty || session.listeningBusy)
                 Button(frozenWaterfall == nil ? "Freeze" : "Resume") {
                     if frozenWaterfall != nil { frozenWaterfall = nil }
-                    else { frozenWaterfall = FrozenWaterfall(snapshot: state, rows: rows) }
+                    else { frozenWaterfall = FrozenWaterfall(snapshot: state, rows: rows, detections: detector, hints: hunt.hints) }
                 }
                 .disabled(frozenWaterfall == nil && (rows.isEmpty || session.listeningBusy))
                 .controlSize(.small)
@@ -1560,10 +1621,22 @@ struct ReceiverView: View {
             if let viewport { waterfallScale(viewport: viewport) }
             GeometryReader { geometry in
                 if let viewport {
+                    let displayDetector = frozenWaterfall?.detections ?? detector
+                    let marks = hunt.enabled ? WaterfallMark.layout(displayDetector, viewport: viewport, size: geometry.size, hints: frozenWaterfall?.hints ?? hunt.hints) : []
                     WaterfallView(rows: displayed, horizontalRange: viewport.normalized)
+                        .overlay { if !marks.isEmpty { WaterfallMarkers(marks: marks) } }
+                        .overlay {
+                            SignalInspectionMenu { x in
+                                identifySignal(waterfallReference, rows: displayed, frequency: viewport.frequency(at: x))
+                            }
+                        }
                         .contentShape(Rectangle())
                         .gesture(SpatialTapGesture().onEnded { tap in
                             guard geometry.size.width > 0, geometry.size.height > 0 else { return }
+                            if let signal = WaterfallMark.hit(tap.location, in: marks) {
+                                inspectDetection(signal, detector: displayDetector, live: frozenWaterfall == nil)
+                                return
+                            }
                             tuneWaterfall(x: tap.location.x / geometry.size.width, y: tap.location.y / geometry.size.height,
                                           viewport: viewport)
                         })
@@ -1576,8 +1649,16 @@ struct ReceiverView: View {
                 }
             }
             .frame(minHeight: compact ? 0 : 145, maxHeight: .infinity)
+            .overlay(alignment: .bottomLeading) {
+                if hunt.enabled && frozenWaterfall == nil, let event = hunt.banner {
+                    Button { openWindow(id: "signal-discovery") } label: {
+                        Label(event.message, systemImage: "bell.fill").font(.callout).lineLimit(1)
+                    }.buttonStyle(.borderedProminent).padding(6)
+                }
+            }
             .accessibilityLabel("Signal history, newest at the top")
-            .help("Click a signal to tune. Freeze holds the waterfall for inspection.")
+            .help(hunt.enabled ? "Click a mint live box or orange past box to inspect. Click elsewhere to tune." :
+                  "Click a signal to tune. Freeze holds the waterfall for inspection.")
         }
     }
 
@@ -1647,6 +1728,18 @@ struct ReceiverView: View {
         .accessibilityLabel("Waterfall frequency scale")
     }
 
+    private func inspectDetection(_ signal: WaterfallSignal, detector: WaterfallDetector, live: Bool) {
+        SignalIDDesk.shared.inspectDetection(session, signal: signal, measurements: detector.measurement(for: signal), live: live)
+        openWindow(id: "signal-id")
+    }
+
+    private func identifySignal(_ snapshot: RadioSnapshot, rows: [[Float]], frequency: Double) {
+        SignalIDDesk.shared.inspect(session, snapshot: snapshot, rows: rows,
+                                    frequency: frequency, frozen: frozenWaterfall != nil,
+                                    capturedAt: frozenWaterfall?.capturedAt ?? .now)
+        openWindow(id: "signal-id")
+    }
+
     private func tuneWaterfall(x: CGFloat, y: CGFloat, viewport: WaterfallViewport) {
         guard !session.listeningBusy, (0..<1).contains(x), (0..<1).contains(y) else { return }
         let reference = frozenWaterfall?.snapshot ?? state
@@ -1678,7 +1771,7 @@ struct ReceiverView: View {
         case .marineFM: bandPlan = PersonalRadioChannel.marine.map(\.frequency)
         case .amateurFM, .amateurUSB:
             bandPlan = AmateurPreset.allCases.filter { $0.mode == reference.mode }.map(\.frequency)
-        case .amateurLSB, .amateurAM: bandPlan = []
+        case .shortwaveAM, .amateurLSB, .amateurAM: bandPlan = []
         case .weather: bandPlan = WeatherChannel.all.map(\.frequency)
         default: bandPlan = [reference.tunedFrequency]
         }
@@ -1689,12 +1782,14 @@ struct ReceiverView: View {
         if let closest, abs(Double(closest) - estimated) <= halfBin + 1_000 {
             rounded = Double(closest)
         } else {
-            let step = reference.mode == .amateurLSB || reference.mode == .amateurAM
+            let step = reference.mode == .shortwaveAM || reference.mode == .amateurLSB || reference.mode == .amateurAM
                 ? Double(session.deskStep(for: reference.mode)) : 1_000
             let stepped = (estimated / step).rounded() * step
             rounded = min(floor(viewport.available.upperBound), max(ceil(viewport.available.lowerBound), stepped))
         }
         guard let frequency = UInt32(exactly: rounded), tuningRange.contains(frequency) else { return }
+        if let issue = session.receptionIssue(frequency, mode: reference.mode) { inputError = issue; return }
+        inputError = nil
         let station = PinnedStation(frequency: frequency, mode: reference.mode, name: "Waterfall signal")
         waterfallPin = station
         session.listen(frequency, mode: station.mode)

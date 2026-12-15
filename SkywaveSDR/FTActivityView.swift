@@ -21,6 +21,8 @@ struct FTActivityView: View {
     @StateObject private var kenwoodInput = KenwoodDigitalInput()
     @State private var antenna = ReceiverAntenna.a
     @State private var mode = FTDigitalMode.ft8
+    @ObservedObject private var signalRoute = SignalDecoderRoute.shared
+    @State private var suggestedDial: UInt32?
     @State private var preset = FTDigitalMode.ft8.defaultFrequency
     @State private var customFrequency = ""
     @State private var period = FTDigitalMode.ft8.defaultPeriod
@@ -119,13 +121,23 @@ struct FTActivityView: View {
             updateWSPRExecutable()
             syncDigitalSession()
         }
+        .onChange(of: signalRoute.request?.id, initial: true) { _, _ in
+            guard let request = signalRoute.request else { return }
+            signalRoute.request = nil
+            guard !listening, !decoding, !digital.running, !usesKenwood else { return }
+            let dial = request.mode.presets.contains { $0.frequency == request.frequency } ? request.frequency : 0
+            customFrequency = String(format: "%.6f", Double(request.frequency) / 1_000_000)
+            if mode == request.mode { preset = dial }
+            else { suggestedDial = dial; mode = request.mode }
+        }
         .onChange(of: wsprDecoderPath) { _, _ in updateWSPRExecutable() }
         .onChange(of: monitorAudio) { _, _ in updateAudioMonitor() }
         .onChange(of: monitorVolume) { _, value in audioMonitor?.setVolume(Float(value)) }
         .onChange(of: mode) { oldMode, mode in
             if !usesKenwood && digital.running { return }
             let oldBand = oldMode.presets.first { $0.frequency == preset }?.band
-            preset = mode.presets.first { $0.band == oldBand }?.frequency ?? mode.defaultFrequency
+            preset = suggestedDial ?? mode.presets.first { $0.band == oldBand }?.frequency ?? mode.defaultFrequency
+            suggestedDial = nil
             period = mode.defaultPeriod
             submode = "A"
             audioCenter = 1_500
