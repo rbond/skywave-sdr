@@ -65,6 +65,25 @@ Still-open plans retain their original scope: [packet/file-transfer milestones](
 
 New planned work: [I/Q recording and retunable playback](#iq-recording-and-retunable-playback-roadmap--december-10-2026), added December 10. This is a Mac-first recording and virtual-receiver feature for RTL-SDR and SDRplay; implementation has not started.
 
+Added December 15 — [Wi-Fi Fox Hunt](#wi-fi-fox-hunt-roadmap--december-15-2026) starts with the Mac’s built-in Wi-Fi. Directional hardware and Skywave Remote feedback are follow-ups.
+
+## Wi-Fi Fox Hunt roadmap — December 15, 2026
+
+**Planned · No release date.** Help users find a 5 GHz access point they manage by showing how its signal changes as they move. The Mac’s built-in Wi-Fi supplies signal strength (RSSI) in dBm. A single reading cannot establish direction or distance, and indoor reflections can move the apparent peak away from the access point.
+
+### Phase 1 — Mac signal meter
+
+- [ ] In **Wi-Fi → Nearby Networks**, choose a network name (SSID) and pin its **Access Point ID (BSSID)** across scans. Keep tracking the same radio even when several mesh nodes share a name. Explain how to enable Location Services if macOS hides the ID.
+- [ ] Reuse [WiFiMonitor](SkywaveSDR/WiFiMonitor.swift) for live readings while connected to the chosen access point. For other targets, repeat scans one at a time without joining the network. Show the age of the last reading and pause feedback when readings go stale or the target disappears.
+- [ ] Show channel, current and smoothed RSSI, peak hold, recent history and a warmer/colder trend. Offer optional beeps that speed up as the signal strengthens.
+- [ ] Test with two access points sharing an SSID. Verify that roaming, missed scans, permission changes and stopping the hunt never switch targets or leave stale guidance playing.
+
+### Phase 2 — Directional measurements and mapping
+
+- [ ] Evaluate a separate 5 GHz Wi-Fi receiver with a directional antenna. The [MikroTik SXTsq 5 ax](https://mikrotik.com/product/sxtsq_5ax) is a candidate. Verify access to per-BSSID readings from the Mac, refresh timing and repeatability on real hardware before claiming support.
+- [ ] Let users mark measurement locations and antenna headings, then plot signal strength on a local heatmap. Compare readings from several positions against a known access point indoors and outdoors. Label any estimated bearing as approximate.
+- [ ] Explore a paired **Skywave Remote** display with audio and haptic cues. The Mac owns the measurements. Negotiate support with older clients and stop cues on disconnect or stale data.
+
 ## I/Q recording and retunable playback roadmap — December 10, 2026
 
 **Planned work, not implemented.** Record the SDR's raw I/Q signal, then replay it as a virtual receiver: revisit the same moment, tune different frequencies within the captured band and apply different supported demodulations and listening filters. The first release is **Mac-first, RTL-SDR and SDRplay RSP2/RSP2pro, one virtual tuner, AM/NFM/broadcast FM/USB/LSB and normal-speed playback**. This bookmark assigns no delivery date and does not start implementation, recording or hardware operations.
