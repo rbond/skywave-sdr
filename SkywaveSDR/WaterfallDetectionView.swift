@@ -82,6 +82,7 @@ struct WaterfallDetectionControls: View {
     @Binding var enabled: Bool
     @Binding var sensitivity: WaterfallDetector.Sensitivity
     @Binding var detector: WaterfallDetector
+    var locked = false
     var inspect: (WaterfallSignal) -> Void
     @State private var showingList = false
     @Environment(\.openWindow) private var openWindow
@@ -105,12 +106,12 @@ struct WaterfallDetectionControls: View {
                 .accessibilityLabel("Detections, \(detector.active.count) active")
                 .popover(isPresented: $showingList) {
                     VStack(spacing: 0) {
-                        WaterfallDetectionList(enabled: enabled, sensitivity: $sensitivity, detector: $detector) { signal in
+                        WaterfallDetectionList(enabled: enabled, sensitivity: $sensitivity, detector: $detector, locked: locked) { signal in
                             showingList = false
                             inspect(signal)
                         }
                         Divider()
-                        Button("Signal Discovery & Shortwave Hunting…", systemImage: "scope") {
+                        Button("Signal Discovery & Spectrum Explorer…", systemImage: "scope") {
                             showingList = false
                             openWindow(id: "signal-discovery")
                         }.padding(10)
@@ -125,6 +126,7 @@ struct WaterfallDetectionList: View {
     let enabled: Bool
     @Binding var sensitivity: WaterfallDetector.Sensitivity
     @Binding var detector: WaterfallDetector
+    var locked = false
     var inspect: (WaterfallSignal) -> Void
 
     var body: some View {
@@ -140,7 +142,7 @@ struct WaterfallDetectionList: View {
                 ForEach(WaterfallDetector.Sensitivity.allCases, id: \.self) { value in
                     Text(value.rawValue).tag(value)
                 }
-            }.pickerStyle(.segmented)
+            }.pickerStyle(.segmented).disabled(locked)
             Text("Peaks at least \(Int(sensitivity.threshold)) dB above noise. Select an estimate to inspect it in Signal ID without tuning.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider()

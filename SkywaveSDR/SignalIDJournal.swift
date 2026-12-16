@@ -9,6 +9,9 @@ struct SignalDiscovery: Codable, Identifiable, Sendable {
     var title: String
     var status = Status.unknown
     var notes = ""
+    var setup: DiscoverySetup?
+    var bookmark: DiscoveryBookmark?
+    var dx: DXReport?
     let date: Date
     let recording: SignalRecordingInfo?
     let receiver, antenna: String
@@ -89,8 +92,10 @@ struct SignalDiscoveryMedia: Codable, Sendable {
 actor SignalJournalStore {
     static let shared = SignalJournalStore()
     let folder: URL
+    nonisolated let training: TrainingStore
     init(folder: URL = URL.applicationSupportDirectory.appending(path: "Skywave SDR/Signal ID/Discoveries")) {
         self.folder = folder
+        training = TrainingStore(root: folder.appendingPathComponent("Training"))
     }
 
     private func directory(_ id: UUID) -> URL { folder.appendingPathComponent(id.uuidString) }
@@ -155,7 +160,7 @@ actor SignalJournalStore {
         let date = target.scheduleTime.map(SignalDiscovery.utc) ?? "Imported " + SignalDiscovery.utc(record.date)
         let summary = [record.title, record.status.rawValue, date, target.frequencyLabel,
                        record.mode?.rawValue ?? target.mode, target.sourceLabel,
-                       record.notes, record.suggestions.joined(separator: "\n")]
+                       record.setup?.label ?? "", record.confirmedDX?.label ?? "", record.notes, record.suggestions.joined(separator: "\n")]
             .filter { !$0.isEmpty }.joined(separator: "\n\n")
         try Data(summary.utf8).write(to: staging.appendingPathComponent("Discovery.txt"))
         try capture.clip?.write(to: staging.appendingPathComponent("Audio.wav"))

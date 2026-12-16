@@ -1,0 +1,326 @@
+import Foundation
+
+struct DiscoverySetup: Codable, Hashable, Sendable {
+    var site = "Unspecified location"
+    var antenna = "Default antenna"
+    var label: String { "\(site) · \(antenna)" }
+    var locationKey: String { site.lowercased() }
+}
+
+struct DiscoveryExclusion: Codable, Identifiable, Equatable, Sendable {
+    var id = UUID()
+    let lower: UInt32
+    let upper: UInt32
+    var label: String {
+        let first = SignalReference.hz(Double(lower))
+        return lower == upper ? first : first + " – " + SignalReference.hz(Double(upper))
+    }
+    init?(_ low: String, _ high: String) {
+        guard let a = SignalDial.parseMHz(low, within: 1_000...2e9),
+              let b = SignalDial.parseMHz(high.isEmpty ? low : high, within: 1_000...2e9), b >= a else { return nil }
+        lower = a
+        upper = b
+    }
+    func includes(_ signal: WaterfallSignal) -> Bool {
+        // A single requested frequency may fall between two FFT bins.
+        let pad = lower == upper ? signal.step / 2 : 0
+        return signal.observedHz >= Double(lower) - pad && signal.observedHz <= Double(upper) + pad
+    }
+}
+
+struct DiscoveryRules: Codable {
+    var exclusions = [DiscoveryExclusion]()
+    var suppressLearned = false
+    var allowed = Set<UInt32>()
+    var alertNew = false
+
+    func blocks(_ signal: WaterfallSignal) -> Bool { exclusions.contains { $0.includes(signal) } }
+}
+
+struct DiscoveryPreferences: Codable {
+    var setup = DiscoverySetup()
+    var saved = [DiscoverySetup()]
+    var coordinates = [String: SpectrumLocation]()
+    var patrolBands: [PatrolBand]?
+    var arrivalStations: Set<String>?
+    var onlySelectedArrivals: Bool?
+    var rulesBySite = [String: DiscoveryRules]()
+    var rules: DiscoveryRules {
+        get { rulesBySite[setup.locationKey] ?? DiscoveryRules() }
+        set { rulesBySite[setup.locationKey] = newValue }
+    }
+    var location: SpectrumLocation? { coordinates[setup.locationKey] }
+}
+
+struct DiscoverySource: Codable, Hashable, Sendable {
+    let key: String
+    let receiver: String
+    let setup: DiscoverySetup
+    var label: String { setup.label + " · " + receiver }
+}
+
+struct DiscoveryBand: Codable, Equatable, Sendable {
+    let source: DiscoverySource
+    let mode: ReceiverMode
+    let lower: UInt32
+    let upper: UInt32
+    let settings: String
+    let session: UUID?
+    var exclusions: [DiscoveryExclusion]? = nil
+
+    var span: ClosedRange<UInt32> { lower...upper }
+}
+
+struct FrequencySample: Codable, Sendable {
+    var count = 0
+    var sum = 0.0
+    var squares = 0.0
+    var peak = 0.0
+    var narrow = true
+    var visible = 0
+    var visibleSum = 0.0
+    var visiblePeak: Double?
+    var station: String?
+    var first: Date
+    var mean: Double { sum / Double(max(1, count)) }
+    var deviation: Double { sqrt(max(0, squares / Double(max(1, count)) - mean * mean)) }
+
+    mutating func add(_ margin: Double, narrow: Bool, visible: Bool) {
+        count += 1
+        sum += margin
+        squares += margin * margin
+        peak = max(peak, margin)
+        self.narrow = self.narrow && narrow
+        if visible {
+            self.visible += 1
+            visibleSum += margin
+            visiblePeak = max(visiblePeak ?? margin, margin)
+        }
+    }
+}
+
+struct DiscoveryWindow: Codable, Sendable, Identifiable {
+    var id = UUID()
+    let start: Date
+    let band: DiscoveryBand
+    var samples = 0
+    var signals = [UInt32: FrequencySample]()
+    var slot: Int { Int(start.timeIntervalSince1970 / 1800) }
+    var day: Int { slot / 48 }
+
+    mutating func observe(_ readings: [UInt32: DiscoveryReading], at date: Date) {
+        samples += 1
+        for (hz, reading) in readings where reading.margin.isFinite {
+            signals[hz, default: FrequencySample(first: date)].add(reading.margin, narrow: reading.narrow,
+                                                                    visible: reading.visible)
+            if let station = reading.station, reading.visible { signals[hz]?.station = station }
+        }
+    }
+}
+
+struct DiscoveryReading {
+    let margin: Double
+    let narrow: Bool
+    let visible: Bool
+    var station: String? = nil
+}
+
+struct DiscoveryPrediction: Identifiable, Sendable {
+    let frequency: UInt32
+    let days: Int
+    let next: Date
+    var id: UInt32 { frequency }
+}
+
+struct NoiseFingerprint: Sendable {
+    var levels = [Int: Double]()
+    var mean: Double { levels.values.reduce(0, +) / Double(max(1, levels.count)) }
+    func matches(_ signal: WaterfallSignal) -> Bool {
+        signal.high - signal.low <= 1_000 && abs(Double(signal.margin) - mean) <= 6
+    }
+}
+
+enum DiscoveryPatterns {
+    // Count distinct UTC dates. Simultaneous receivers cannot manufacture a repeat.
+    static func predictions(_ windows: [DiscoveryWindow], site: String, now: Date) -> [DiscoveryPrediction] {
+        var days = [UInt32: [Int: Set<Int>]]()
+        for window in windows where window.band.source.setup.locationKey == site {
+            for (hz, signal) in window.signals where signal.visible >= 3 {
+                days[hz, default: [:]][window.slot % 48, default: []].insert(window.day)
+            }
+        }
+        let today = ShortwaveSchedule.utc.startOfDay(for: now)
+        return days.compactMap { hz, slots -> DiscoveryPrediction? in
+            slots.compactMap { slot, dates -> DiscoveryPrediction? in
+                guard dates.count >= 2 else { return nil }
+                let time = today.addingTimeInterval(Double(slot * 1800))
+                return DiscoveryPrediction(frequency: hz, days: dates.count,
+                    next: time < now ? time.addingTimeInterval(86400) : time)
+            }.sorted { $0.days == $1.days ? $0.next < $1.next : $0.days > $1.days }.first
+        }.sorted { $0.next == $1.next ? $0.frequency < $1.frequency : $0.next < $1.next }
+    }
+
+    // A steady carrier may be a legitimate transmission. Never infer identity
+    // from stability alone. Require repeated evidence and explicit opt-in.
+    static func interference(_ windows: [DiscoveryWindow], source: DiscoverySource) -> [UInt32: NoiseFingerprint] {
+        var slots = [UInt32: NoiseFingerprint]()
+        for window in windows where window.band.source == source && window.samples >= 120 {
+            for (hz, s) in window.signals where s.narrow && s.count * 10 >= window.samples * 9 && s.deviation <= 1.5 {
+                slots[hz, default: NoiseFingerprint()].levels[window.slot] = s.mean
+            }
+        }
+        return slots.filter { $0.value.levels.count >= 2 }
+    }
+}
+
+/// One bounded, atomic file per monitored half hour or change of setup.
+/// A serial writer keeps older checkpoints from replacing newer ones.
+private final class DiscoveryWindowStore: Sendable {
+    let folder: URL
+    let queue = DispatchQueue(label: "skywave.discovery.history", qos: .utility)
+    init(root: URL) { folder = root.appendingPathComponent("ReceptionHistory") }
+    func file(_ id: UUID) -> URL { folder.appendingPathComponent(id.uuidString + ".plist") }
+
+    func read() async throws -> [DiscoveryWindow] {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async { [self] in
+                continuation.resume(with: Result {
+                    let fm = FileManager.default
+                    guard fm.fileExists(atPath: folder.path) else { return [] }
+                    let files = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil,
+                                                            options: .skipsHiddenFiles)
+                    let decoder = PropertyListDecoder()
+                    var result = [DiscoveryWindow]()
+                    for file in files where file.pathExtension == "plist" {
+                        guard let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent),
+                              let data = try? Data(contentsOf: file),
+                              let value = try? decoder.decode(DiscoveryWindow.self, from: data), value.id == id else { continue }
+                        result.append(value)
+                    }
+                    return result.sorted { $0.start < $1.start }
+                })
+            }
+        }
+    }
+
+    func write(_ block: DiscoveryWindow, failure: @escaping @MainActor @Sendable (String) -> Void) {
+        queue.async { [self] in
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let encoder = PropertyListEncoder()
+                encoder.outputFormat = .binary
+                try encoder.encode(block).write(to: file(block.id), options: .atomic)
+            } catch {
+                let detail = error.localizedDescription
+                Task { @MainActor in failure(detail) }
+            }
+        }
+    }
+
+    func discard(_ ids: [UUID]) {
+        queue.async { [self] in
+            for id in ids { try? FileManager.default.removeItem(at: file(id)) }
+        }
+    }
+}
+
+@MainActor final class DiscoveryNotebook {
+    let reports: DiscoveryReports
+    private let store: DiscoveryWindowStore
+    private var loading: Task<[DiscoveryWindow], Error>?
+    private var ready = false
+    private var completed = [DiscoveryWindow]()
+    private var current = [String: DiscoveryWindow]()
+    private var seen = [String: Set<UInt32>]()
+    private var recent = [String: [UInt32: Date]]()
+    private var alerted = [String: Set<UInt32>]()
+    private var candidates = [DiscoverySource: [UInt32: NoiseFingerprint]]()
+    private(set) var issue = ""
+    init(root: URL) {
+        reports = DiscoveryReports(root: root)
+        store = DiscoveryWindowStore(root: root)
+    }
+
+    func load() async {
+        guard !ready else { return }
+        if loading == nil { loading = Task { [store] in try await store.read() } }
+        do {
+            guard let values = try await loading?.value, !ready else { return }
+            completed = values
+            candidates.removeAll()
+            prune(at: .now)
+            for window in completed {
+                seen[window.band.source.setup.locationKey, default: []].formUnion(window.signals.keys)
+            }
+            issue = ""
+            ready = true
+        } catch { issue = error.localizedDescription }
+        loading = nil
+    }
+
+    var windows: [DiscoveryWindow] { completed + Array(current.values) }
+
+    private func prune(at date: Date) {
+        let cutoff = date.addingTimeInterval(-35 * 86400)
+        let expired = completed.prefix { $0.start < cutoff }.count
+        let count = max(expired, completed.count - 4096)
+        guard count > 0 else { return }
+        store.discard(completed.prefix(count).map(\.id))
+        completed.removeFirst(count)
+        candidates.removeAll()
+        seen.removeAll()
+        for w in windows { seen[w.band.source.setup.locationKey, default: []].formUnion(w.signals.keys) }
+    }
+
+    func learned(for source: DiscoverySource) -> [UInt32: NoiseFingerprint] {
+        if let list = candidates[source] { return list }
+        let list = DiscoveryPatterns.interference(completed, source: source)
+        candidates[source] = list
+        return list
+    }
+
+    func isNew(_ hz: UInt32, at site: String, now: Date) -> Bool {
+        guard let date = recent[site]?[hz] else { return false }
+        return now.timeIntervalSince(date) < 300
+    }
+
+    func claimAlert(_ hz: UInt32, site: String, now: Date) -> Bool {
+        isNew(hz, at: site, now: now) && alerted[site, default: []].insert(hz).inserted
+    }
+
+    func sample(_ readings: [UInt32: DiscoveryReading], band: DiscoveryBand, at now: Date) {
+        guard ready else { return }
+        let key = band.source.key
+        let site = band.source.setup.locationKey
+        if let block = current[key], block.band != band || block.slot != Int(now.timeIntervalSince1970 / 1800) {
+            finish(key)
+        }
+        if current[key] == nil {
+            current[key] = DiscoveryWindow(start: now, band: band)
+            prune(at: now)
+            recent[site] = recent[site]?.filter { now.timeIntervalSince($0.value) < 300 }
+            alerted[site] = alerted[site]?.intersection(Set(recent[site]?.keys.map { $0 } ?? []))
+        }
+        for (hz, reading) in readings where reading.visible {
+            if seen[site, default: []].insert(hz).inserted {
+                recent[site, default: [:]][hz] = now
+            }
+        }
+        current[key]?.observe(readings, at: now)
+        if let block = current[key], block.samples == 1 || block.samples.isMultiple(of: 60) { checkpoint(block) }
+    }
+
+    private func checkpoint(_ block: DiscoveryWindow) {
+        store.write(block) { [weak self] message in self?.issue = message }
+    }
+
+    func finish(_ key: String) {
+        guard let value = current.removeValue(forKey: key) else { return }
+        checkpoint(value)
+        completed.append(value)
+        if completed.count > 1 && completed[completed.count - 2].start > value.start { completed.sort { $0.start < $1.start } }
+        candidates[value.band.source] = nil
+    }
+
+    func waitForWrites() { store.queue.sync {} }
+}

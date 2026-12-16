@@ -105,14 +105,21 @@ struct SignalObservation: Sendable {
         if frozen { notice = "Frozen history • Identify uses frequency only. Choose Use Current Dial for live analysis." }
     }
 
-    func inspectDetection(_ session: RadioSession, signal: WaterfallSignal, measurements: SignalMeasurements, live: Bool) {
+    func inspectDetection(_ session: RadioSession, signal: WaterfallSignal, measurements: SignalMeasurements, live: Bool, receiver: RadioDevice? = nil) {
         guard !analyzing, !loading, !finishing else { return }
         let current = session.radio.snapshot()
         let canAnalyze = live && !signal.ended && current.receiving && !current.replaying && !session.listeningBusy
             && current.tunedFrequency == signal.source.tunedFrequency && current.tuneEpoch == signal.source.tuneEpoch
             && current.inputRate == signal.source.inputRate && current.mode == signal.source.mode
-        inspect(session, snapshot: signal.source, rows: [], frequency: signal.observedHz, frozen: !canAnalyze,
-                capturedAt: signal.last)
+        if let receiver, !canAnalyze {
+            clear()
+            observation = SignalObservation(snapshot: signal.source, rows: [], frequency: signal.observedHz, frozen: true,
+                device: receiver.id, generation: nil, capturedAt: signal.last, receiverName: receiver.discoveryLabel,
+                antenna: signal.source.receiverAntenna?.label ?? "")
+        } else {
+            inspect(session, snapshot: signal.source, rows: [], frequency: signal.observedHz, frozen: !canAnalyze,
+                    capturedAt: signal.last)
+        }
         if !canAnalyze { observation?.filter = nil }
         self.measurements = signal.centered(measurements)
         notice = "\(signal.kind) · Waterfall estimate · \(SignalReference.hz(signal.step)) per bin · " +

@@ -16,13 +16,13 @@ struct WaterfallViewport {
 
     func frequency(at position: Double) -> Double { visible.lowerBound + position * span }
 
-    init?(frequency: UInt32, offset: UInt32, rate: UInt32, mode: ReceiverMode, bins: Int, zoom: Double) {
+    init?(frequency: UInt32, offset: UInt32, rate: UInt32, mode: ReceiverMode, bins: Int, zoom: Double, customRange: SpectrumRange? = nil) {
         guard frequency > 0, rate > 0, bins > 0 else { return nil }
         let tuned = Double(frequency)
         let center = tuned + Double(offset)
         let half = Double(rate) / 2
         capture = (center - half)...(center + half)
-        guard let service = Self.serviceRanges(mode: mode, tuned: tuned).first(where: { $0.contains(tuned) }) else {
+        guard let service = customRange?.hz ?? Self.serviceRanges(mode: mode, tuned: tuned).first(where: { $0.contains(tuned) }) else {
             return nil
         }
         let low = max(capture.lowerBound, service.lowerBound)
@@ -32,7 +32,8 @@ struct WaterfallViewport {
         let maximum = high - low
         minimumSpan = min(maximum, 4 * Double(rate) / Double(bins))
         let width = max(minimumSpan, maximum / max(1, zoom))
-        let start = max(low, min(high - width, tuned - width / 2))
+        let focus = customRange == nil ? tuned : (low + high) / 2
+        let start = max(low, min(high - width, focus - width / 2))
         visible = start...min(high, start + width)
     }
 

@@ -325,7 +325,7 @@ struct SatelliteOfflineMap: View {
         let scale = max(1, min(8, min(360 / (max(30, east - west) * 1.5), 180 / (max(20, north - south) * 1.5))))
         return ((south + north) / 2, longitude, scale)
     }
-    private static let outlines: [[[Double]]] = {
+    static let outlines: [[[Double]]] = {
         guard let url = Bundle.main.url(forResource: "SatelliteOfflineLand", withExtension: "geojson"),
               let data = try? Data(contentsOf: url), let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let features = json["features"] as? [[String: Any]] else { return [] }

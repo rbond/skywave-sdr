@@ -19,6 +19,39 @@ import Foundation
         firstDay: start, lastDay: end, weekdays: "1234567", broadcaster: "Example Radio", site: "",
         languages: [], target: "", zones: [], modulation: "D")
     let hints = [a.id: HuntHint(stations: [station])]
+    let utc = ShortwaveSchedule.utc
+    let midnight = utc.startOfDay(for: start)
+    let evening = PatrolBand(low: "9", high: "10", minutes: 2, scheduled: true, from: "22:00", until: "01:00")
+    let morningBand = PatrolBand(low: "6", high: "7", minutes: 1, scheduled: true, from: "04:00", until: "07:00")
+    precondition(evening.active(at: midnight.addingTimeInterval(-60), calendar: utc))
+    precondition(evening.active(at: midnight, calendar: utc) && !evening.active(at: midnight.addingTimeInterval(3600), calendar: utc))
+    precondition(!PatrolBand(low: "6", high: "7", scheduled: true, from: "24:15").validTime)
+    var clock = PatrolClock([PatrolStop(band: evening, range: evening.range!, dial: 9_500_000),
+                             PatrolStop(band: morningBand, range: morningBand.range!, dial: 6_500_000)])
+    precondition(clock.advance(at: midnight, calendar: utc) && clock.index == 0)
+    precondition(!clock.advance(at: midnight.addingTimeInterval(120), calendar: utc))
+    precondition(clock.advance(at: midnight.addingTimeInterval(3600), calendar: utc) && clock.waiting)
+    precondition(clock.advance(at: start, calendar: utc) && clock.index == 1 && !clock.waiting)
+    var patrol = run
+    patrol.patrol = [PatrolCoverage(id: evening.id, range: evening.range!, dial: run.dial)]
+    patrol.patrolIndex = 0
+    patrol.sample(until: start.addingTimeInterval(1), health: .waiting, noise: nil, detections: [], hints: [:])
+    for second in 2...7 {
+        patrol.sample(until: start.addingTimeInterval(Double(second)), health: .active, noise: -80, detections: [a,b], hints: hints)
+    }
+    precondition(patrol.coverage == 100 && patrol.patrol?.first?.seconds == 6 && patrol.waitingSeconds == 1)
+    let src = DiscoverySource(key: "A", receiver: "Test", setup: DiscoverySetup())
+    let band = DiscoveryBand(source: src, mode: run.mode, lower: 9_000_000, upper: 10_000_000, settings: "", session: nil)
+    var windows = [DiscoveryWindow]()
+    for day in 1...3 {
+        var w = DiscoveryWindow(start: start.addingTimeInterval(-86400 * Double(day)), band: band)
+        for _ in 0..<12 { w.observe(day == 1 ? [run.dial: DiscoveryReading(margin: 10, narrow: false, visible: true)] : [:], at: w.start) }
+        windows.append(w)
+    }
+    patrol.highlights = DiscoveryHighlight.select(run: patrol, windows: windows, source: src)
+    let loaded = try JSONDecoder().decode(OvernightSession.self, from: JSONEncoder().encode(patrol))
+    precondition(loaded.summary.contains("Rare") && loaded.summary.contains("New on this setup") && loaded.summary.contains("above prior peak"))
+    print("PASS: scheduled windows over midnight, planned pauses, range coverage and persisted new, rare and strong highlights")
     var simulated = run
     for n in 1...32400 {
         let active = n <= 1800 || (n > 3600 && n <= 3660)
@@ -33,6 +66,29 @@ import Foundation
     precondition(simulated.ranked.count == 2 && simulated.ranked.first?.duration == 1860)
     precondition(simulated.ranked.last?.appearances == 2 && simulated.ranked.last?.peak == 42)
     precondition(simulated.summary.contains("Example Radio") && simulated.summary.contains("1 recurring unknowns"))
+    let legacyData = try JSONEncoder().encode(simulated)
+    precondition(!String(decoding: legacyData, as: UTF8.self).contains("receiverKey"))
+    let legacy = try JSONDecoder().decode(OvernightSession.self, from: legacyData)
+    let archived = DiscoverySummary.archived([legacy])
+    precondition(archived[legacy.id]?.completion == "Interrupted · Last checkpoint" && legacy.completion == nil)
+    var other = OvernightSession(start: start, deadline: end, device: 2, receiver: "Second SDR",
+                                 dial: run.dial, mode: run.mode, keepAwake: false)
+    other.receiverKey = "second"
+    other.signals[run.dial] = simulated.signals[run.dial]
+    let summary = DiscoverySummary([legacy, other], morning: legacy.morning)
+    precondition(summary.frequencies == 2 && summary.ranked.count == 3 && summary.receivers == 2)
+    precondition(Set(summary.ranked.map(\.id)).count == 3)
+    var local = Calendar(identifier: .gregorian)
+    local.timeZone = .current
+    func morning(_ day: Int, _ hour: Int) -> String {
+        let date = local.date(from: DateComponents(year: 2026, month: 12, day: day, hour: hour))!
+        return OvernightSession(start: date, deadline: date.addingTimeInterval(60), device: 1,
+                                receiver: "Test SDR", dial: run.dial, mode: run.mode, keepAwake: false).morning
+    }
+    precondition(morning(14, 23) == "2026-12-15" && morning(15, 1) == morning(14, 23))
+    precondition(morning(15, 11) == morning(15, 1) && morning(15, 12) == "2026-12-16")
+    print("PASS: Shared frequencies retain both receivers, local noon boundary, legacy and interrupted reports")
+
     let destination = folder.appendingPathComponent("nights")
     var space: Int64? = 12_000_000_000
     let monitor = OvernightMonitor(folder: destination, available: { space })

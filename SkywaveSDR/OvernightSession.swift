@@ -8,6 +8,8 @@ enum OvernightHealth: String, Codable, Sendable {
     case stalled = "No fresh waterfall frames"
     case unavailable = "Receiver unavailable or replaying"
     case changed = "Receiver or dial changed"
+    case waiting = "Outside patrol schedule"
+    case settling = "Patrol tuning"
     case interrupted = "Monitoring interrupted"
 
     var covered: Bool { self == .active || self == .quiet }
@@ -33,7 +35,15 @@ struct OvernightSignal: Codable, Identifiable, Sendable {
     var lastCovered = 0.0
     var suggestion: String?
     var station: String?
-    var unknown: Bool { station == nil && suggestion == nil }
+    var context: String?
+    var candidates: [String]?
+    var unknown: Bool { station == nil && suggestion == nil && context == nil }
+    var confidence: String {
+        // Strength of evidence for activity, never a probability of station identity.
+        if duration >= 30 && peak >= 15 && duration / Double(max(1, appearances)) >= 3 { return "High" }
+        if duration >= 5 && (peak >= 12 || appearances >= 2) { return "Medium" }
+        return "Low"
+    }
 }
 
 struct OvernightGap: Codable, Identifiable, Sendable {
@@ -61,6 +71,18 @@ struct OvernightSession: Codable, Identifiable, Sendable {
     var clips = 0
     var traces = 0
     var storagePauses = 0
+    var receiverKey: String?
+    var setup: DiscoverySetup?
+    var discoveryIDs: [UUID]?
+    var explorerSettings: String?
+    var monitoredRange: SpectrumRange?
+    var patrol: [PatrolCoverage]?
+    var patrolIndex: Int?
+    var waitingSeconds: Double?
+    var highlights: [DiscoveryHighlight]?
+    var trainingCount: Int?
+    var expectedSeconds: Double { max(0, elapsed - (waitingSeconds ?? 0)) }
+    var dialLabel: String { patrol == nil ? SignalReference.hz(Double(dial)) : "Band patrol" }
 
     init(start: Date, deadline: Date, device: UInt32, receiver: String, dial: UInt32, mode: ReceiverMode, keepAwake: Bool) {
         self.start = start
@@ -76,7 +98,7 @@ struct OvernightSession: Codable, Identifiable, Sendable {
     var elapsed: Double { through.timeIntervalSince(start) }
     var covered: Double { buckets.reduce(0) { $0 + $1.covered } }
     var busy: Double { buckets.reduce(0) { $0 + $1.busy } }
-    var coverage: Double { elapsed > 0 ? min(100, covered * 100 / elapsed) : 0 }
+    var coverage: Double { expectedSeconds > 0 ? min(100, covered * 100 / expectedSeconds) : 0 }
     var ranked: [OvernightSignal] {
         signals.values.sorted {
             if $0.duration != $1.duration { return $0.duration > $1.duration }
@@ -101,7 +123,9 @@ struct OvernightSession: Codable, Identifiable, Sendable {
         var state = health
         if state.covered && noise?.isFinite != true { state = .stalled }
         if delta > 2.5 { state = .interrupted }
-        if !state.covered {
+        if state == .waiting {
+            waitingSeconds = (waitingSeconds ?? 0) + delta
+        } else if !state.covered {
             if let last = gaps.last, last.end == through && last.reason == state {
                 gaps[gaps.count - 1].end = end
             } else {
@@ -112,11 +136,17 @@ struct OvernightSession: Codable, Identifiable, Sendable {
         } else {
             // Count a frequency only once per observation, even with multiple
             // peaks on that channel. A ten-second absence separates appearances.
+            if let index = patrolIndex, patrol?.indices.contains(index) == true {
+                patrol?[index].seconds += delta
+                if !detections.isEmpty { patrol?[index].busy += delta }
+            }
             let monitored = covered
             var seen = Set<UInt32>()
             for signal in detections.sorted(by: { $0.margin > $1.margin }) {
                 let hint = hints[signal.id]
-                let hz = hint?.stations.first?.frequency ?? UInt32((signal.observedHz / 1000).rounded()) * 1000
+                let key = (hint ?? HuntHint()).group(for: signal)
+                let span = patrolIndex.flatMap { patrol?[$0].range } ?? monitoredRange
+                let hz = span?.hz.contains(Double(key)) == false ? UInt32(signal.observedHz.rounded()) : key
                 guard seen.insert(hz).inserted else { continue }
                 var item = signals[hz] ?? OvernightSignal(frequency: hz)
                 if item.appearances == 0 || monitored - item.lastCovered >= 10 { item.appearances += 1 }
@@ -124,7 +154,17 @@ struct OvernightSession: Codable, Identifiable, Sendable {
                 item.duration += delta
                 item.peak = max(item.peak, signal.margin)
                 if let ref = hint?.reference { item.suggestion = ref }
-                if let station = hint?.stations.first { item.station = station.broadcaster }
+                if let context = hint?.context { item.context = context }
+                if let hint, let station = hint.stations.first {
+                    var candidates = item.candidates ?? []
+                    for (i, candidate) in hint.stations.enumerated() where candidate.frequency == station.frequency {
+                        let path = hint.pathDetails.indices.contains(i) ? hint.pathDetails[i] : candidate.site
+                        let name = [candidate.broadcaster, path, candidate.timeLabel].filter { !$0.isEmpty }.joined(separator: " · ")
+                        if !candidates.contains(name), candidates.count < 12 { candidates.append(name) }
+                    }
+                    item.candidates = candidates
+                    if item.station == nil { item.station = station.broadcaster }
+                }
                 signals[hz] = item
             }
         }
@@ -139,7 +179,7 @@ struct OvernightSession: Codable, Identifiable, Sendable {
                 buckets[index].covered += seconds
                 buckets[index].noiseTotal += seconds * Double(noise)
                 if !detections.isEmpty { buckets[index].busy += seconds }
-            } else { buckets[index].missing += seconds }
+            } else if state != .waiting { buckets[index].missing += seconds }
             through = boundary
         }
     }
@@ -155,23 +195,33 @@ struct OvernightSession: Codable, Identifiable, Sendable {
         let recurring = rows.filter { $0.unknown && $0.appearances > 1 }
         var lines = ["Skywave SDR · Overnight report · " + (completion ?? "In progress"),
             SignalDiscovery.utc(start) + " – " + SignalDiscovery.utc(through),
-            "\(receiver) · \(mode.rawValue) · \(SignalReference.hz(Double(dial)))",
+            "\(receiver) · \(mode.rawValue) · \(dialLabel)",
             String(format: "%.1f%% monitored", coverage) + " · " + Self.duration(covered) + " received · " +
-            Self.duration(covered - busy) + " quiet · " + Self.duration(elapsed - covered) + " missing",
+            Self.duration(covered - busy) + " quiet · " + Self.duration(expectedSeconds - covered) + " missing",
             "\(rows.count) frequencies · \(scheduled.count) with a schedule match · \(recurring.count) recurring unknowns",
             "\(clips) recordings · \(traces) waterfall saves · \(storagePauses) storage pauses"]
+        if let setup { lines.append(setup.label) }
+        if let patrol {
+            lines.append("Band patrol · \(Self.duration(waitingSeconds ?? 0)) outside scheduled windows")
+            lines += patrol.map(\.label)
+        }
+        if let trainingCount { lines.append("Training samples saved · \(trainingCount)") }
+        for highlight in highlights ?? [] { lines.append(highlight.label) }
+        if let explorerSettings { lines.append(explorerSettings) }
+        if let monitoredRange { lines.append("Monitored range · " + monitoredRange.label) }
         if let bucket = busiest {
             lines.append("Most active interval began " + SignalDiscovery.utc(bucket.start) + " · " + Self.duration(bucket.busy) + " active")
         }
         if let bucket = quietest, let noise = bucket.noise {
             lines.append("Lowest average noise began " + SignalDiscovery.utc(bucket.start) + String(format: " · %.1f dBFS", noise))
         }
-        lines += ["", "Ranked by observed time · 1 kHz groups · Suggested identities are unconfirmed",
+        lines += ["", "Ranked by observed time · Activity confidence measures signal evidence only · Identities are unconfirmed",
                   "Appearances are separated by at least 10 monitored seconds of absence.",
-                  "Frequency\tObserved\tAppearances\tPeak above noise\tSuggestion"]
+                  "Frequency\tObserved\tAppearances\tPeak above noise\tActivity confidence\tSuggestion\tSchedule candidates"]
         for row in rows {
             lines.append([SignalReference.hz(Double(row.frequency)), Self.duration(row.duration), String(row.appearances),
-                String(format: "%.1f dB", row.peak), row.station ?? row.suggestion ?? "Unknown"].joined(separator: "\t"))
+                String(format: "%.1f dB", row.peak), row.confidence, row.station ?? row.context ?? row.suggestion ?? "Unknown",
+                (row.candidates ?? []).joined(separator: " / ")].joined(separator: "\t"))
         }
         lines += ["", "Monitoring gaps · \(gapCount) total · latest \(gaps.count) shown"]
         for gap in gaps {

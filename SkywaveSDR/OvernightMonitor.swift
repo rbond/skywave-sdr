@@ -71,6 +71,14 @@ final class OvernightArchive: Sendable {
     @Published var keepAwake = true
     @Published var issue = ""
     let archive: OvernightArchive
+    var didFinish: ((OvernightSession) -> Void)?
+    @Published var patrolEnabled = false
+    private(set) var patrol: DiscoveryPatrol?
+    private weak var owner: SignalHunt?
+    private weak var desk: RadioSession?
+    @Published var until = true
+    @Published var minutes = 480
+    @Published var endTime = Calendar.current.nextDate(after: .now, matching: DateComponents(hour: 7, minute: 0), matchingPolicy: .nextTime) ?? Date().addingTimeInterval(28800)
     private var activity: NSObjectProtocol?
     private var timer: Task<Void, Never>?
     private var lastRow: Int?
@@ -124,8 +132,16 @@ final class OvernightArchive: Sendable {
         if clip { usedClips += 1 } else { usedTraces += 1 }
     }
 
-    func saved(_ id: UUID?, clip: Bool) {
+    func savedTraining(_ run: UUID?) {
+        guard let run, var current = report, run == current.id else { return }
+        current.trainingCount = (current.trainingCount ?? 0) + 1
+        report = current
+        persist()
+    }
+
+    func saved(_ id: UUID?, clip: Bool, discovery: UUID? = nil) {
         guard let id, id == report?.id else { return }
+        if let discovery { report?.discoveryIDs?.append(discovery) }
         if clip { report?.clips += 1 } else { report?.traces += 1 }
         persist()
     }
@@ -151,22 +167,45 @@ final class OvernightArchive: Sendable {
     }
 
     func start(session: RadioSession, hunt: SignalHunt, deadline: Date) {
-        let snapshot = session.radio.snapshot()
+        let snapshot = hunt.snapshot(session)
         let now = Date()
-        guard snapshot.receiving, !snapshot.replaying, !session.listeningBusy, snapshot.mode != .adsb, snapshot.mode != .ais,
-              let receiver = session.listeningReceiver, !session.phoneOwns(receiver) else {
-            issue = "Start live SDR listening in Receiver Desk before starting an overnight session."
-            return
-        }
+        guard !running else { return }
+        if let message = hunt.startIssue(in: session) { issue = message; return }
+        guard let receiver = hunt.device ?? session.listeningReceiver else { return }
         guard deadline > now, deadline.timeIntervalSince(now) <= 86400 else {
             issue = "Choose an end time within the next 24 hours."
             return
         }
-        let run = OvernightSession(start: now, deadline: deadline, device: session.selectedDevice, receiver: receiver.name,
+        var run = OvernightSession(start: now, deadline: deadline, device: receiver.id, receiver: hunt.device?.discoveryLabel ?? receiver.name,
             dial: snapshot.tunedFrequency, mode: snapshot.mode, keepAwake: keepAwake)
+        run.receiverKey = hunt.device?.discoveryKey
+        run.setup = hunt.options.setup
+        run.discoveryIDs = []
+        run.monitoredRange = hunt.range
+        let useHunting = patrolEnabled && snapshot.mode == .shortwaveAM
+        let profile = useHunting ? SpectrumProfile.shortwave : hunt.profile.resolved(snapshot.mode, hunting: hunt.hunting)
+        run.explorerSettings = "\(profile.rawValue) · \(hunt.sensitivity.rawValue) sensitivity · \(hunt.minimumSeconds) s minimum" +
+            (hunt.suppressNoise ? " · Local noise" : "") + (hunt.groupRelated ? " · Grouped" : "")
+        var plan: DiscoveryPatrol?
+        if patrolEnabled {
+            do {
+                plan = try DiscoveryPatrol(bands: hunt.options.patrolBands ?? PatrolBand.shortwave,
+                                           hunt: hunt, session: session, at: now, deadline: deadline)
+                run.monitoredRange = nil
+                run.patrol = plan?.coverage
+            } catch { issue = error.localizedDescription; return }
+        }
         guard begin(run) else { return }
+        owner = hunt
+        desk = session
+        patrol = plan
+        if useHunting {
+            hunt.profile = .automatic
+            hunt.hunting = true
+        }
         hunt.enabled = true
         Task { await hunt.prepare() }
+        guard advancePatrol(at: now, hunt: hunt, session: session) else { return }
         timer = Task { [weak self, weak session, weak hunt] in
             while !Task.isCancelled {
                 guard let deadline = self?.report?.deadline else { return }
@@ -178,19 +217,41 @@ final class OvernightArchive: Sendable {
                 guard !Task.isCancelled, let self, self.running else { return }
                 guard let session, let hunt else { self.end(at: .now, reason: "Receiver closed"); return }
                 let now = Date()
-                self.tick(at: now, snapshot: session.radio.snapshot(), device: session.selectedDevice,
-                          busy: session.listeningBusy, detector: hunt.detector, signals: hunt.signals, hints: hunt.hints)
+                self.tick(at: now, snapshot: hunt.snapshot(session), device: hunt.device?.id ?? session.selectedDevice,
+                          busy: hunt.source(in: session) == nil, detector: hunt.detector, signals: hunt.signals, hints: hunt.hints)
                 if now >= deadline {
                     hunt.endOvernight(reason: "Timer finished", at: now)
                     return
                 }
+                guard self.advancePatrol(at: now, hunt: hunt, session: session) else { return }
             }
+        }
+    }
+
+    @discardableResult func advancePatrol(at now: Date, hunt: SignalHunt, session: RadioSession) -> Bool {
+        guard let patrol else { return true }
+        do {
+            if try patrol.advance(hunt: hunt, session: session, now: now) {
+                lastRow = nil
+                report?.patrolIndex = patrol.clock.index
+                if let i = patrol.clock.index { report?.patrol?[i].visits += 1 }
+                persist()
+            }
+            return true
+        } catch {
+            issue = "Patrol stopped · " + error.localizedDescription
+            // Relinquish the dial before ending. Never undo a manual or remote change.
+            hunt.range = patrol.savedRange
+            self.patrol = nil
+            hunt.endOvernight(reason: issue, at: now)
+            return false
         }
     }
 
     func matches(_ snapshot: RadioSnapshot, device: UInt32) -> Bool {
         guard let run = report else { return false }
-        return device == run.device && snapshot.tunedFrequency == run.dial && snapshot.mode == run.mode
+        return device == run.device && patrol?.clock.waiting != true &&
+            snapshot.tunedFrequency == (patrol?.expected ?? run.dial) && snapshot.mode == run.mode
     }
 
     func tick(at now: Date, snapshot: RadioSnapshot, device: UInt32, busy: Bool, detector: WaterfallDetector,
@@ -198,6 +259,8 @@ final class OvernightArchive: Sendable {
         guard running, let run = report else { return }
         let state: OvernightHealth
         if now.timeIntervalSince(run.through) > 2.5 { state = .interrupted }
+        else if patrol?.clock.waiting == true { state = .waiting }
+        else if patrol?.tuningSince != nil && (!snapshot.receiving || snapshot.tunedFrequency != patrol?.expected) { state = .settling }
         else if snapshot.streamFailure != nil || (!snapshot.running && !snapshot.devices.contains { $0.id == run.device }) {
             state = .disconnected
         } else if !snapshot.running { state = .stopped }
@@ -221,6 +284,14 @@ final class OvernightArchive: Sendable {
             // For manual stops end at the last sample, unless the clock stalled.
             report?.sample(until: now, health: .interrupted, noise: nil, detections: [], hints: [:])
         }
+        if let owner {
+            if let patrol { patrol.finish(hunt: owner, session: desk) }
+            report?.highlights = DiscoveryHighlight.select(run: run, windows: owner.notebook.windows, source: owner.discoverySource)
+        }
+        if patrol != nil || report?.patrol != nil { patrolEnabled = false }
+        patrol = nil
+        owner = nil
+        desk = nil
         report?.completion = reason
         persist()
     }
@@ -231,7 +302,10 @@ final class OvernightArchive: Sendable {
         if running {
             archive.checkpoint(report) { [weak self] message in self?.issue = "Checkpoint failed. " + message }
         } else {
-            do { try archive.save(report) }
+            do {
+                try archive.save(report)
+                didFinish?(report)
+            }
             catch { issue = "Couldn’t save the report. " + error.localizedDescription }
         }
     }

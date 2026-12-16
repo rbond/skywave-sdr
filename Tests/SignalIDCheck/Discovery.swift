@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 @testable import SkywaveSDR
 
 private final class TestReceiver: ScanRadio, @unchecked Sendable {
@@ -31,7 +32,10 @@ private final class TestReceiver: ScanRadio, @unchecked Sendable {
     session.updateReceiverSelection([receiver.device])
     try checkWaterfallDetection(session)
     try checkOvernight(folder)
+    try await checkExplorer(session, folder: folder, preferences: preferences)
     try await checkHunting(session, folder: folder, preferences: preferences)
+    await checkSignalPersistence(session, folder: folder, preferences: preferences)
+    try await checkInsights(session, folder: folder, preferences: preferences)
     let dial: UInt32 = 9_580_000
     let start = try Date.ISO8601FormatStyle().parse("2026-12-13T00:00:00Z")
     let time = start.addingTimeInterval(86_400 + 600)
@@ -90,7 +94,15 @@ private final class TestReceiver: ScanRadio, @unchecked Sendable {
     var record = SignalDiscovery(target: observation, measurements: m, filter: nil, suggestions: ["Station"])
     let media = SignalDiscoveryMedia(target: observation, measurements: m, clip: clip)
     try await store.save(record, media: media)
+    let suggested = record.dxDraft(using: [broadcast])
+    precondition(suggested.title == record.title && suggested.dx?.site == "South" && suggested.confirmedDX == nil)
+    precondition(record.dxDraft(using: [broadcast, broadcast]).dx?.site == "")
+    var automatic = record
+    automatic.title = "Dial recording · Test"
+    precondition(automatic.dxDraft(using: [broadcast]).title == "Station")
     record.notes = "Recheck this one"
+    record.dx = DXReport(country: "Canada", site: "Test", quality: 4)
+    precondition(record.confirmedDX == nil)
     record.status = .confirmed
     try await store.save(record, media: nil)
     let entries = try await store.list()
@@ -108,6 +120,7 @@ private final class TestReceiver: ScanRadio, @unchecked Sendable {
     decoder.dateDecodingStrategy = .iso8601
     let json = try Data(contentsOf: output.appendingPathComponent("Discovery.json"))
     let copy = try decoder.decode(SignalDiscovery.self, from: json)
+    precondition(copy.confirmedDX?.quality == 4 && notes.contains("Canada") && notes.contains("Readability 4/5"))
     precondition(exported == clip && notes.contains(record.notes) && copy.id == saved.id)
     try await checkFingerprints(folder, output: output, media: media, target: observation, wav: wav)
     try await store.remove(saved.id)
@@ -133,4 +146,142 @@ private final class TestReceiver: ScanRadio, @unchecked Sendable {
         print("Decoded local reference audio", sample.measurements.seconds, "seconds, spacing", sample.measurements.toneSpacing ?? 0)
     }
     print("PASS: HFCC overnight matches, receiver suggestions, filter isolation, WAV import, malformed audio, journal round trip, frozen slice and SSB dial")
+    if ProcessInfo.processInfo.environment["SIGNAL_ID_LIVE_LAYOUT"] == "1" {
+        try await checkLiveLayout(session, folder: folder, preferences: preferences)
+    }
+}
+
+// Exercise the actual split view without showing a window or opening hardware.
+@MainActor private func checkLiveLayout(_ session: RadioSession, folder: URL, preferences: UserDefaults) async throws {
+    _ = NSApplication.shared
+    NSApp.setActivationPolicy(.prohibited)
+    NSApp.finishLaunching()
+    session.listen(6_050_000, mode: .shortwaveAM)
+    let fleet = DiscoveryFleet(root: folder.appendingPathComponent("layout"), preferences: preferences)
+    let hunt = fleet.hunt(for: session.listeningReceiver)
+    await hunt.prepare(using: HuntIndex())
+    hunt.hunting = true
+    hunt.minimumSeconds = 0
+    hunt.persistence = .off
+    hunt.scheduleAlerts = false
+    let host = NSHostingView(rootView: DiscoveryWorkspace(session: session, fleet: fleet))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+                          styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    defer { window.close() }
+
+    func find<T: NSView>(_ type: T.Type, in view: NSView) -> T? {
+        if let result = view as? T { return result }
+        for child in view.subviews {
+            if let result = find(type, in: child) { return result }
+        }
+        return nil
+    }
+    var now = Date()
+    for size in [NSSize(width: 900, height: 600), NSSize(width: 1050, height: 780), NSSize(width: 1350, height: 940)] {
+        window.setContentSize(size)
+        var baseline: [NSRect]?
+        for count in [20, 2, 1, 0, 1, 0, 16] {
+            var bins = [Float](repeating: -82, count: 8192)
+            for i in 0..<count { bins[2048 + i * 151] = -32 }
+            var detector = WaterfallDetector()
+            let snapshot = RadioSnapshot(running: true, spectrum: bins, tunedFrequency: 6_050_000,
+                                         mode: .shortwaveAM, tunerOffset: 128_000)
+            now = now.addingTimeInterval(2)
+            detector.receive(snapshot, rows: [bins], sensitivity: .normal, now: now)
+            hunt.update(detector, session: session, now: now)
+            precondition(hunt.signals.count == count)
+            try await Task.sleep(for: .milliseconds(150))
+            host.layoutSubtreeIfNeeded()
+            guard let split = find(NSSplitView.self, in: host), split.arrangedSubviews.count == 2 else { fatalError("Missing Live panes") }
+            let frames = split.arrangedSubviews.map { $0.convert($0.bounds, to: host) }
+            if let baseline { precondition(frames == baseline, "Live panes moved at \(count) signals in \(size)") }
+            else { baseline = frames }
+        }
+    }
+    guard let table = find(NSTableView.self, in: host) else { fatalError("Missing Live list") }
+    hunt.persistence = .thirty
+    let selected = hunt.liveHistory.rows[2]
+    table.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+    try await Task.sleep(for: .milliseconds(100))
+    for present in [false, true] {
+        var detector = WaterfallDetector()
+        var bins = [Float](repeating: -82, count: 8192)
+        if present { bins[selected.signal.peak] = -32 }
+        let snapshot = RadioSnapshot(running: true, spectrum: bins, tunedFrequency: 6_050_000,
+                                     mode: .shortwaveAM, tunerOffset: 128_000)
+        now = now.addingTimeInterval(8)
+        detector.receive(snapshot, rows: [bins], sensitivity: .normal, now: now)
+        hunt.update(detector, session: session, now: now)
+        try await Task.sleep(for: .milliseconds(150))
+        host.layoutSubtreeIfNeeded()
+        precondition(table.selectedRow == 2 && hunt.liveHistory.rows[2].id == selected.id)
+        precondition(hunt.liveHistory.rows[2].isLive == present)
+    }
+    print("PASS: Live panes stay fixed at three window sizes and a selected frequency survives loss and return")
+
+    // Compare the rendered tab strip with itself, excluding the timestamp
+    // and refresh indicator. No external screenshots or hardware are needed.
+    typealias Section = DiscoveryInsightsView.Section
+    let insights = NSHostingView(rootView: DiscoveryInsightsView(session: session, hunt: hunt, section: .constant(.compare)))
+    window.contentView = insights
+    var expected = [Section: Data]()
+    for width in [900, 1050, 1350] {
+        window.setContentSize(NSSize(width: width, height: 600))
+        for section in Section.allCases {
+            insights.rootView = DiscoveryInsightsView(session: session, hunt: hunt, section: .constant(section))
+            try await Task.sleep(for: .milliseconds(150))
+            for present in [true, false, true] {
+                var detector = WaterfallDetector()
+                var bins = [Float](repeating: -82, count: 8192)
+                if present { bins[3584] = -32 }
+                let snapshot = RadioSnapshot(running: true, spectrum: bins, tunedFrequency: 6_050_000, mode: .shortwaveAM)
+                now = now.addingTimeInterval(2)
+                detector.receive(snapshot, rows: [bins], sensitivity: .normal, now: now)
+                hunt.update(detector, session: session, now: now)
+                try await Task.sleep(for: .milliseconds(65))
+                insights.layoutSubtreeIfNeeded()
+                let strip = NSRect(x: 0, y: insights.isFlipped ? 0 : insights.bounds.height - 46, width: 505, height: 46)
+                let bitmap = insights.bitmapImageRepForCachingDisplay(in: strip)!
+                insights.cacheDisplay(in: strip, to: bitmap)
+                let pixels = Data(bytes: bitmap.bitmapData!, count: bitmap.bytesPerRow * bitmap.pixelsHigh)
+                if let baseline = expected[section] { precondition(pixels == baseline, "Insights tabs shifted on \(section)") }
+                else { expected[section] = pixels }
+            }
+        }
+    }
+    precondition(Set(expected.values).count == Section.allCases.count, "Each section must show a distinct selection")
+    print("PASS: Insights tabs stay fixed during live changes at three window widths")
+
+    // Live only, search and schedule updates share the same empty results view.
+    // Reproduce the transition with a deterministic schedule and no live radio.
+    hunt.pause()
+    let day = ShortwaveSchedule.utc.startOfDay(for: .now)
+    let station = ShortwaveBroadcast(id: 0, frequency: 6_050_000, startMinute: 0, endMinute: 1440,
+        firstDay: day, lastDay: day.addingTimeInterval(86400), weekdays: "1234567", broadcaster: "Test",
+        site: "Test", languages: [], target: "", zones: [], modulation: "D",
+        transmitter: SpectrumLocation(latitude: 40, longitude: -80))
+    let guide = ShortwaveSchedule(season: ShortwaveSchedule.season(at: day), downloaded: day, broadcasts: [station])
+    for section in [ShortwaveIntelligenceView.Section.bets, .map] {
+        let shortwave = NSHostingView(rootView: ShortwaveIntelligenceView(session: session, hunt: hunt,
+            section: .constant(section)).frame(maxWidth: .infinity, maxHeight: .infinity))
+        window.contentView = shortwave
+        for size in [NSSize(width: 900, height: 400), NSSize(width: 1350, height: 740)] {
+            window.setContentSize(size)
+            var baseline: NSRect?
+            for populated in [true, false, true] {
+                await hunt.prepare(using: HuntIndex(schedule: populated ? guide : nil))
+                try await Task.sleep(for: .milliseconds(150))
+                shortwave.layoutSubtreeIfNeeded()
+                guard let field = find(NSTextField.self, in: shortwave) else { fatalError("Missing Shortwave filters") }
+                let frame = field.convert(field.bounds, to: shortwave)
+                precondition((find(NSScrollView.self, in: shortwave) != nil) == populated, "Unexpected Shortwave results")
+                if let baseline {
+                    precondition(frame == baseline, "Shortwave filters moved on \(section) from \(baseline) to \(frame)")
+                } else { baseline = frame }
+            }
+        }
+    }
+    print("PASS: Best bets and World map filters stay fixed when results disappear and return")
 }

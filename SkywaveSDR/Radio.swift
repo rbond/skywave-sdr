@@ -172,6 +172,13 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
     private var audioTapForEpoch: (epoch: Int, receive: @Sendable ([Float], Date) -> Void)?
     private var remoteAudioTap: (@Sendable ([Float], Int) -> Void)?
     private var songAudioTap: (@Sendable (SongAudioFrame) -> Void)?
+    private var trainingTap: (generation: Int, tap: TrainingTap)?
+    func observeTraining(_ tap: TrainingTap, generation: Int) {
+        lock.withLock { trainingTap = (generation, tap) }
+    }
+    func stopTraining(_ tap: TrainingTap) {
+        lock.withLock { if trainingTap?.tap === tap { trainingTap = nil } }
+    }
     private var huntTap: (id: UUID, generation: Int, buffer: TransmissionCapture)?
 
     func observeHunt(_ id: UUID, generation: Int, buffer: TransmissionCapture) {
@@ -567,6 +574,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                         let canObserve = !scanMuted && !measure
                             && !songReplayActive && !state.replaying && !deskControlsSuspended && audioTap == nil
                         let signalObserver = canObserve && signalIDTap?.generation == songGeneration ? signalIDTap?.receive : nil
+                        let training = canObserve && trainingTap?.generation == songGeneration ? trainingTap?.tap : nil
                         let huntBuffer = canObserve && huntTap?.generation == songGeneration ? huntTap?.buffer : nil
                         let gain = requestedGain
                         let bandwidth = deskControlsSuspended ? nil : deskBandwidths[currentMode.rawValue]
@@ -649,6 +657,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                             var audio=decoder.process(bytes,count:length)
                             signalObserver?(bytes, audio)
                             huntBuffer?.append(audio)
+                            training?.append(bytes, audio)
                             if let audioTap, let receivedAt, !audio.isEmpty { audioTap(audio, receivedAt) }
                             transmission?.append(audio)
                             if currentMode == .cbAM || currentMode.isPersonalFM {

@@ -30,7 +30,7 @@ struct SignalDiscoveryEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label(draft.media == nil ? "Edit Discovery" : "Save Discovery", systemImage: "book.closed")
+            Label(draft.media == nil ? "Edit Discovery" : draft.entry.bookmark != nil ? "Save Bookmark" : "Save Discovery", systemImage: "book.closed")
                 .font(.title2.bold())
             Text(SignalDiscovery.utc(draft.entry.observation.scheduleTime ?? draft.entry.date))
                 .foregroundStyle(.secondary)
@@ -38,6 +38,22 @@ struct SignalDiscoveryEditor: View {
             Picker("Identification", selection: $draft.entry.status) {
                 ForEach(SignalDiscovery.Status.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }.pickerStyle(.segmented)
+            if draft.entry.dxEligible {
+                Toggle("Include in DX logbook", isOn: Binding(
+                    get: { draft.entry.dx != nil },
+                    set: { draft.entry.dx = $0 ? DXReport() : nil }))
+                if let report = Binding($draft.entry.dx) {
+                    HStack {
+                        TextField("Transmitter country", text: report.country)
+                        TextField("Site (optional)", text: report.site)
+                    }.textFieldStyle(.roundedBorder)
+                    Picker("Readability", selection: report.quality) {
+                        ForEach(1...5, id: \.self) { Text("\($0)").tag($0) }
+                    }.pickerStyle(.segmented)
+                    Text("1 = unintelligible, 5 = perfectly clear. Verify the station and choose Confirmed to log it.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             Text("Notes").font(.headline)
             TextEditor(text: $draft.entry.notes).font(.body).frame(height: 112)
                 .border(.secondary.opacity(0.3))
@@ -60,7 +76,8 @@ struct SignalDiscoveryEditor: View {
                         } catch { self.error = error.localizedDescription; saving = false }
                     }
                 }.keyboardShortcut(.defaultAction)
-                    .disabled(draft.entry.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(draft.entry.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                        (draft.entry.dx != nil && draft.entry.status != .confirmed))
             }
         }.padding(20).frame(width: 475).disabled(saving).interactiveDismissDisabled(saving)
     }
@@ -71,7 +88,9 @@ struct SignalJournalView: View {
     @ObservedObject var desk: SignalIDDesk
     @Environment(\.dismiss) private var dismiss
     @State private var search = ""
+    var bookmarksOnly = false
     @State var selected: UUID?
+    var onOpen: (() -> Void)? = nil
     @State private var draft: SignalJournalDraft?
     @State private var deleting: SignalDiscovery?
     @State private var error = ""
@@ -79,7 +98,8 @@ struct SignalJournalView: View {
 
     private var filtered: [SignalDiscovery] {
         journal.entries.filter { entry in
-            let terms = [entry.title, entry.status.rawValue, entry.notes, entry.observation.sourceLabel,
+            if bookmarksOnly && entry.bookmark == nil { return false }
+            let terms = [entry.setup?.label ?? "", entry.title, entry.confirmedDX?.label ?? "", entry.status.rawValue, entry.notes, entry.observation.sourceLabel,
                          entry.observation.frequencyLabel, String(entry.frequency / 1e6)] + entry.suggestions
             return search.isEmpty || terms.contains { $0.localizedStandardContains(search) }
         }
@@ -89,7 +109,7 @@ struct SignalJournalView: View {
         let records = filtered
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("Discovery Journal", systemImage: "book.closed").font(.title2.bold())
+                Label(bookmarksOnly ? "Signal Bookmarks" : "Discovery Journal", systemImage: "book.closed").font(.title2.bold())
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
@@ -145,8 +165,20 @@ struct SignalJournalView: View {
                 VStack(alignment: .leading, spacing: 9) {
                     Text(entry.title).font(.title2.bold())
                     Text(entry.status.rawValue).foregroundStyle(.tint)
+                    if let report = entry.confirmedDX { Text("DX · " + report.label).bold() }
                     Text([target.frequencyLabel, entry.mode?.rawValue ?? target.mode, target.sourceLabel]
                         .filter { !$0.isEmpty }.joined(separator: " · "))
+                    if let setup = entry.setup { Text(setup.label).foregroundStyle(.secondary) }
+                    if let bookmark = entry.bookmark {
+                        HStack {
+                            SignalTrailView(trail: bookmark.trail).frame(width: 110, height: 60)
+                            VStack(alignment: .leading) {
+                                Text("Reception · \(bookmark.trail.quality)/100").bold()
+                                Text("\(bookmark.strengths.count) strength samples · Peak " +
+                                    String(format: "%+.1f dB", bookmark.strengths.max() ?? 0)).font(.caption)
+                            }
+                        }
+                    }
                     if let time = target.scheduleTime { Text(SignalDiscovery.utc(time)) }
                     else { Text("Imported " + SignalDiscovery.utc(entry.date)) }
                     if let filter = entry.filter { Text("Channel filter · " + SignalReference.hz(Double(filter))) }
@@ -193,6 +225,7 @@ struct SignalJournalView: View {
                             let media = try await journal.store.media(entry.id)
                             desk.reopen(entry, media: media)
                             dismiss()
+                            onOpen?()
                         } catch { self.error = error.localizedDescription }
                     }
                 }.buttonStyle(.borderedProminent)

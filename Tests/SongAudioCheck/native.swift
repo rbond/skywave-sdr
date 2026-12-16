@@ -374,6 +374,65 @@ private func checkShortwave() async throws {
         try check(hunt.overnight.report?.completion == "Timer finished", "Finish the morning report")
         print("PASS: Overnight timer, sleep assertion, auto capture and independent listening")
         print("PASS: Auto-recorded watched channel alongside Signal ID and remote audio")
+
+        let sampler = SignalHunt(preferences: prefs, store: HuntReportStore(url: folder.appendingPathComponent("sampler.json")), journal: journal)
+        await sampler.prepare(using: HuntIndex())
+        sampler.watches = []
+        let emptyTraining = try await journal.training.list()
+        try check(emptyTraining.samples.isEmpty && !sampler.training.enabled, "Default collection is off")
+        sampler.training.enabled = true
+        sampler.training.audio = true
+        sampler.training.iq = true
+        sampler.sampleInteresting = true
+        sampler.enabled = true
+        var generated = WaterfallDetector()
+        let original = radio.snapshot()
+        let initial = probe.snapshot().remoteCount
+        for i in 0...6 {
+            let time = stamp.addingTimeInterval(Double(i))
+            generated.receive(snapshot, rows: [snapshot.activitySpectrum], sensitivity: .normal, now: time)
+            sampler.update(generated, session: session, now: time)
+            if i < 5 { try check(sampler.recording == nil, "Wait for five seconds of signal") }
+        }
+        try check(sampler.recording != nil, "Strong tuned audio can be sampled without a watch")
+        try await waitFor("Remote audio continues while sampling") { probe.snapshot().remoteCount > initial + 3 }
+        sampler.finishRecording()
+        try await waitFor("Sampled dial saved") { sampler.report.events.first?.discovery != nil }
+        let sample = try await journal.media(sampler.report.events.first!.discovery!)
+        try check(sample.clip != nil && radio.snapshot().tuneEpoch == original.tuneEpoch, "Sample without retuning")
+        sampler.update(generated, session: session, now: stamp.addingTimeInterval(8))
+        try check(sampler.recording == nil, "Do not sample the same signal twice")
+        print("PASS: Optional strong-signal sample, delay, deduplication and uninterrupted receiver and remote audio")
+        try await waitFor("Local training sample") { sampler.training.saved == 1 || !sampler.training.issue.isEmpty }
+        let inventory = try await journal.training.list()
+        guard let item = inventory.samples.first else { throw CheckFailure.failed("Training capture " + sampler.training.issue) }
+        let sampleMedia = try await journal.training.media(item.id)
+        try check(item.iqBytes == TrainingTap.iqLimit && item.centerHz == dial + mode.tunerOffset &&
+            item.rate == mode.radioRate && item.verdict == .pending && item.entry.frequency == Double(dial), "IQ provenance and pending label")
+        try check(item.audioBytes > 44 && item.audioBytes <= 44 + 3 * 48000 * 4 && sampleMedia.audio != nil &&
+                  !sampleMedia.rows.isEmpty && item.spectrum != nil, "Bounded audio, waterfall and audio print")
+        try check(inventory.samples.count == 1 && probe.snapshot().remoteCount > initial + 3, "Sample throttle and receiver continuity")
+        var reviewed = item
+        reviewed.verdict = .rejected
+        reviewed.label = "Noise"
+        try await journal.training.review(reviewed)
+        let after = try await journal.training.list()
+        try check(after.samples.first?.verdict == .rejected, "Human review persists independently")
+        reviewed.verdict = .accepted
+        reviewed.label = "AM"
+        try await journal.training.review(reviewed)
+        let approved = try await journal.training.list()
+        try check(approved.samples.first?.label == "AM" && approved.samples.first?.verdict == .accepted, "Human-confirmed classification")
+        let tiny = TrainingStore(root: folder.appendingPathComponent("tiny"), limit: 10)
+        let capture = try await journal.media(sampler.report.events.first!.discovery!)
+        do {
+            try await tiny.save(item.entry, media: capture, tap: nil, run: nil, center: dial, rate: mode.radioRate, reserveGB: 1)
+            throw CheckFailure.failed("Quota should block writes")
+        } catch is RadioError {}
+        try await journal.training.remove(item.id)
+        let remaining = try await journal.training.list()
+        try check(remaining.samples.isEmpty && remaining.bytes == 0, "Training deletion")
+        print("PASS: opt-in dial audio, bounded raw IQ, fingerprints, metadata, reviews, quota and deletion")
         let id = desk.observation?.id
         desk.inspectDetection(session, signal: station, measurements: detector.measurement(for: station), live: false)
         try check(desk.analyzing && desk.observation?.id == id, "A second click must preserve active analysis")
@@ -402,6 +461,204 @@ private func checkShortwave() async throws {
     print("PASS: Shortwave AM limits, steps, filter settings, guide, waterfall, Signal ID, 1.2 kHz audio and remote mode")
 }
 
+private struct PairBackend: IQReceiverBackend {
+    let devices: [RadioDevice]
+    let connections: [UInt32: ToneConnection]
+    func discover() throws -> [RadioDevice] { devices }
+    func open(device: UInt32, antenna: ReceiverAntenna) throws -> any IQReceiverConnection {
+        guard let connection = connections[device] else { throw CheckFailure.failed("Missing receiver") }
+        connection.markOpened()
+        return connection
+    }
+}
+
+@MainActor private func checkSimultaneousDiscovery() async throws {
+    let suite = "SignalPair-" + UUID().uuidString
+    let prefs = UserDefaults(suiteName: suite)!
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+    let a = RadioDevice(id: 0, name: "Demo RTL", identity: "first")
+    let b = RadioDevice(id: SDRplayReceiver.firstDeviceID, name: "Demo RSP", family: .sdrplay, identity: "second")
+    let ia = ToneConnection(signal: .am), ib = ToneConnection(signal: .am)
+    let backend = PairBackend(devices: [a, b], connections: [a.id: ia, b.id: ib])
+    let first = ReceiverRadio(backend: backend, monitorAudio: false)
+    let second = ReceiverRadio(backend: backend, monitorAudio: false)
+    let session = RadioSession(radio: first, preferences: prefs, pinDatabaseURL: root.appendingPathComponent("pins"),
+        transmissionFolder: root, independentRadioFactory: { _ in second })
+    let journal = SignalJournalStore(folder: root.appendingPathComponent("journal"))
+    let fleet = DiscoveryFleet(root: root, preferences: prefs, journal: journal)
+    defer {
+        first.stop(); second.stop()
+        fleet.stopAll("Done")
+        fleet.reports.waitForWrites()
+        fleet.notebook.waitForWrites()
+        prefs.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: root)
+    }
+    first.discover()
+    try await waitFor("Pair inventory") { first.snapshot().devices.count == 2 }
+    session.updateReceiverSelection(backend.devices)
+    session.listen(5_850_000, mode: .shortwaveAM)
+    try await waitFor("RTL signal") { first.snapshot().receiving }
+    let left = fleet.hunt(for: a)
+    try check(session.selectDeskReceiver(b.id), "Select RSP while RTL runs")
+    second.setMonitoringAudio(false)
+    session.listen(9_580_000, mode: .shortwaveAM)
+    try await waitFor("RSP signal") { second.snapshot().receiving }
+    let right = fleet.hunt(for: b)
+    await left.prepare(using: HuntIndex())
+    await right.prepare(using: HuntIndex())
+    let loop = DiscoverySetup(site: "Test site", antenna: "Loop")
+    let wire = DiscoverySetup(site: "Test site", antenna: "Wire")
+    left.options.saved.append(loop)
+    right.options.saved.append(wire)
+    left.use(loop)
+    right.use(wire)
+    left.profile = .shortwave
+    left.range = SpectrumRange("5.8", "5.9")
+    right.range = SpectrumRange("9.5", "9.6")
+    left.watch(5_850_000, name: "Left")
+    right.watch(9_580_000, name: "Right")
+    // Exercise production tune requests on the background RTL while the RSP remains selected.
+    let patrolRoot = root.appendingPathComponent("patrol-test")
+    let scout = SignalHunt(preferences: prefs, store: HuntReportStore(url: patrolRoot.appendingPathComponent("test.json")),
+                           journal: journal, device: a)
+    await scout.prepare(using: HuntIndex())
+    scout.hunting = true
+    scout.range = SpectrumRange("5.8","5.9")
+    scout.overnight.keepAwake = false
+    scout.overnight.patrolEnabled = true
+    let defaultPlan = try DiscoveryPatrol(bands: PatrolBand.shortwave, hunt: scout, session: session,
+                                           at: Date(), deadline: Date().addingTimeInterval(300))
+    try check(defaultPlan.coverage.map(\.dial) == [9_395_000, 7_490_000, 6_090_000, 5_085_000, 3_950_000],
+              "Preflight all default dials before tuning")
+    for bad in [PatrolBand(low: "4", high: "10"), PatrolBand(low: "9", high: "9.5", listen: "4"),
+                PatrolBand(low: "7", high: "7.5", scheduled: true, from: "22:15", until: "22:15")] {
+        do {
+            _ = try DiscoveryPatrol(bands: [PatrolBand.shortwave[0], bad], hunt: scout, session: session,
+                                    at: Date(), deadline: Date().addingTimeInterval(300))
+            throw CheckFailure.failed("An invalid patrol row must block the whole plan")
+        } catch is RadioError {}
+    }
+    try check(first.settings().frequency == 5_850_000, "Preflight must not move either dial")
+    scout.options.patrolBands = [PatrolBand(low: "9.3", high: "9.49", minutes: 1), PatrolBand(low: "5.9", high: "6.2", minutes: 1)]
+    if ProcessInfo.processInfo.environment["SKYWAVE_LONG_PATROL"] == "1" {
+        scout.training.enabled = true
+        scout.training.audio = true
+        scout.training.iq = true
+        scout.overnight.start(session: session, hunt: scout, deadline: Date().addingTimeInterval(120))
+        let timeout = Date().addingTimeInterval(125)
+        while scout.overnight.running && Date() < timeout {
+            scout.stream.pump(scout, session: session, now: Date())
+            try await Task.sleep(for: .milliseconds(65))
+        }
+        guard let report = scout.overnight.report, let bands = report.patrol else { throw CheckFailure.failed("Missing patrol report") }
+        try check(report.completion == "Timer finished" && report.coverage > 90 && bands.count == 2 &&
+                  bands.allSatisfy { $0.visits == 1 && $0.seconds >= 50 && $0.busy >= 30 }, "Timed coverage " + report.summary.prefix(850))
+        let data = try await journal.training.list()
+        try check(data.samples.count == 2 && report.trainingCount == 2 && !scout.training.enabled, "Training data associated with the run")
+        try check(Set(data.samples.map(\.centerHz)) == [9_523_000, 6_178_000] && data.samples.allSatisfy {
+            $0.runID == report.id && $0.iqBytes > 0 && $0.audioBytes > 0
+        }, "Separate clips for each dial")
+        try await waitFor("Return after timer") { first.snapshot().tunedFrequency == 5_850_000 && first.snapshot().receiving }
+        try check(ib.counts().configurations == 1 && second.snapshot().receiving, "Fixed receiver stayed live")
+        print("PASS: two real minutes of generated RF, coverage \(report.coverage)%, both ranges, two training captures and automatic return")
+        scout.hunting = true
+        scout.overnight.patrolEnabled = true
+    }
+    scout.overnight.start(session: session, hunt: scout, deadline: Date().addingTimeInterval(240))
+    try check(scout.overnight.running, "Start patrol " + scout.overnight.issue)
+    try await waitFor("Background RTL patrol") { first.snapshot().tunedFrequency == 9_395_000 && first.snapshot().receiving }
+    let start = scout.overnight.report!.start
+    scout.overnight.advancePatrol(at: start.addingTimeInterval(1), hunt: scout, session: session)
+    scout.stream.pump(scout, session: session, now: Date())
+    scout.overnight.advancePatrol(at: start.addingTimeInterval(61), hunt: scout, session: session)
+    try await waitFor("Patrol hop") { first.snapshot().tunedFrequency == 6_050_000 && first.snapshot().receiving }
+    try check(scout.overnight.report?.patrol?.map(\.visits) == [1,1] && scout.signals.isEmpty &&
+              second.snapshot().tunedFrequency == 9_580_000 && session.listeningReceiver == b, "Independent tuning and cleared old rows")
+    scout.endOvernight(reason: "Timer finished")
+    try await waitFor("Restore original dial") { first.snapshot().tunedFrequency == 5_850_000 && first.snapshot().receiving }
+    try check(scout.range == SpectrumRange("5.8", "5.9") && !scout.overnight.patrolEnabled, "Restore Explorer setup and disarm")
+    scout.overnight.patrolEnabled = true
+    scout.overnight.start(session: session, hunt: scout, deadline: Date().addingTimeInterval(180))
+    try await waitFor("Restart patrol") { first.snapshot().tunedFrequency == 9_395_000 }
+    first.tune(7_250_000, mode: .shortwaveAM)
+    scout.overnight.advancePatrol(at: Date(), hunt: scout, session: session)
+    try check(!scout.overnight.running && first.settings().frequency == 7_250_000, "Manual takeover stops patrol")
+    first.tune(5_850_000, mode: .shortwaveAM)
+    try await waitFor("RTL playback") { first.snapshot().tunedFrequency == 5_850_000 && first.snapshot().receiving }
+    scout.notebook.waitForWrites()
+    print("PASS: background patrol hops, isolated RSP, restored dial, stop on manual control")
+    left.autoRecord = true
+    right.autoRecord = true
+    right.overnight.keepAwake = false
+    let until = Date().addingTimeInterval(6.5)
+    try check(fleet.startAll(backend.devices, in: session, deadline: until) == 2, "Start two sessions")
+    try check(fleet.startAll(backend.devices, in: session, deadline: until) == 0, "Do not restart existing timers")
+    try check(left.overnight.holdingAwake && !right.overnight.holdingAwake, "Separate sleep settings")
+    left.use(wire)
+    try check(left.options.setup == loop, "Setup cannot change during monitoring")
+    try check(left.tuneIssue(SignalDial(frequency: 7_000_000, mode: .shortwaveAM), session) != nil, "Block cross-receiver tune")
+    func drive(_ interval: TimeInterval) async throws {
+        let end = Date().addingTimeInterval(interval)
+        while Date() < end {
+            fleet.pump(session)
+            try await Task.sleep(for: .milliseconds(48))
+        }
+    }
+    try await drive(1.9)
+    try check(left.recording != nil && right.recording != nil, "Simultaneous real capture taps")
+    try check(session.selectDeskReceiver(a.id), "Switch while both recording")
+    try await drive(0.45)
+    try check(left.recording != nil && right.recording != nil, "Desk change cannot end either recording")
+    left.finishRecording(); right.finishRecording()
+    try await waitFor("Per-radio clip association") { left.overnight.report?.clips == 1 && right.overnight.report?.clips == 1 }
+    try check(left.signals.allSatisfy { $0.source.tunedFrequency == 5_850_000 } &&
+        right.signals.allSatisfy { $0.source.tunedFrequency == 9_580_000 }, "No crossed detections")
+    try check(!left.signals.isEmpty && !right.signals.isEmpty && left.report.events.first?.discovery != right.report.events.first?.discovery,
+              "Distinct detections and saves")
+    let before = right.stream.detector.row
+    session.stopDeskReceiver(a)
+    try await drive(1.6)
+    try check(right.stream.detector.row > before && right.overnight.report?.gapCount == 0 &&
+        left.overnight.report?.gapCount == 1, "Only the stopped SDR has a gap")
+    left.stopDiscovery("Test stop")
+    try check(!left.overnight.holdingAwake && right.overnight.running, "Stop independently")
+    try await drive(3.1)
+    try check(!right.overnight.running && second.snapshot().receiving && right.overnight.report?.completion == "Timer finished",
+              "Second timer expires without stopping reception")
+    let history = try await fleet.reports.history()
+    try check(history.count == 2 && history.allSatisfy { $0.completion != nil }, "Both reports persisted")
+    let summary = DiscoverySummary(history, morning: history[0].morning)
+    let captures = try await journal.list().records
+    try check(captures.count == 2 && summary.clips == 2 && summary.receivers == 2, "Combined capture totals")
+    for run in history {
+        let entries = run.discoveries(in: captures)
+        try check(entries.count == 1 && entries[0].dial == run.dial && entries[0].receiver == run.receiver, "Correct receiver provenance")
+        let expected = run.receiverKey == a.discoveryKey ? loop : wire
+        try check(run.setup == expected && entries[0].setup == expected, "Correct antenna in report and clip")
+        try check(fleet.notebook.windows.contains { $0.band.source.setup == expected && $0.band.session == run.id },
+                  "Samples associated with the correct session and setup")
+        let file = try await journal.media(entries[0].id)
+        try check(file.clip?.starts(with: Data("RIFF".utf8)) == true && !file.rows.isEmpty, "Per-radio WAV and trace")
+    }
+    let copy = DiscoveryFleet(root: root, preferences: prefs, journal: journal)
+    let reopened = copy.hunt(for: b)
+    reopened.overnight.load()
+    try check(reopened.watches.map(\.name) == ["Right"] && copy.hunt(for: a).watches.map(\.name) == ["Left"] &&
+              reopened.overnight.report?.id == right.overnight.report?.id, "Scoped history and watches survive reverse-order reopening")
+    let filtered = DiscoverySummary(history, morning: history[0].morning, receiver: b.discoveryKey)
+    try check(filtered.receivers == 1 && filtered.clips == 1 && filtered.coverage > 99.9 && summary.coverage < 99,
+              "Combined coverage and per-radio filtering")
+    let text = try String(contentsOf: fleet.reports.folder.appendingPathComponent(history[0].morning + ".txt"), encoding: .utf8)
+    try check(text.contains(loop.label) && text.contains(wire.label), "Antenna labels in combined report")
+    try check(text.contains("Demo RTL") && text.contains("Demo RSP") && !text.contains("In progress"), "Saved combined morning report")
+    try check(ia.counts().opens == 1 && ib.counts().opens == 1 && ib.counts().configurations == 1, "No duplicate USB opens or retunes")
+    second.stop()
+    await first.waitUntilStopped()
+    await second.waitUntilStopped()
+    print("PASS: simultaneous RTL and RSP streams, independent watches, two WAVs, Desk switching, isolated gap, deadlines, combined report and reload")
+}
+
 @_cdecl("song_audio_native_main")
 func songAudioNativeMain() -> Int32 {
     MainActor.assumeIsolated {
@@ -412,6 +669,7 @@ func songAudioNativeMain() -> Int32 {
             do {
                 try checkShortwaveFilter()
                 try await checkShortwave()
+                try await checkSimultaneousDiscovery()
                 for mode in [ReceiverMode.broadcastFM, .broadcastAM] {
                     let plain = try await runTone(mode: mode, notch: false, lifecycle: mode == .broadcastAM)
                     let filtered = try await runTone(mode: mode, notch: true, lifecycle: false)

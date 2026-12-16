@@ -52,7 +52,9 @@ final class SkywaveAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        SignalHunt.shared.endOvernight(reason: "Skywave closed")
+        DiscoveryFleet.shared.stopAll("Skywave closed")
+        DiscoveryFleet.shared.reports.waitForWrites()
+        DiscoveryFleet.shared.notebook.waitForWrites()
         if let sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver) }
         FerriteRadioHub.shared.stopAll()
         RadtelAudioManager.shared.stopAll()
@@ -106,7 +108,7 @@ struct SkywaveApp: App {
             }
         Settings { SkywaveSettingsView() }
             .defaultSize(width: 590, height: 480)
-        Window("Signal Discovery", id: "signal-discovery") { SignalHuntView(session: session, hunt: .shared) }
+        Window("Signal Discovery", id: "signal-discovery") { DiscoveryWorkspace(session: session, fleet: .shared) }
             .defaultSize(width: 960, height: 650)
             .windowResizability(.contentMinSize)
         Window("Signal ID", id: "signal-id") { SignalIDView(session: session) }
@@ -324,6 +326,7 @@ struct ReceiverView: View {
         self.radtelAPRS = radtelAPRS
         self.ferrite = ferrite ?? .shared
         self._externalTelemetry = ObservedObject(wrappedValue: session.externalReceiverTelemetry)
+        self._hunt = ObservedObject(wrappedValue: DiscoveryFleet.shared.hunt(for: session.listeningReceiver))
     }
     @Environment(\.openWindow) private var openWindow
     private var radio: any ScanRadio { session.radio }
@@ -336,8 +339,7 @@ struct ReceiverView: View {
     @State private var displayedTuning: ReceiverTuneReadout?
     @State private var rows: [[Float]] = []
     @State private var frozenWaterfall: FrozenWaterfall?
-    @ObservedObject private var hunt = SignalHunt.shared
-    @State private var detectionSensitivity = WaterfallDetector.Sensitivity.normal
+    @ObservedObject private var hunt: SignalHunt
     @State private var detector = WaterfallDetector()
     @State private var waterfallPin: PinnedStation?
     @State private var waterfallZoom = 1.0
@@ -363,6 +365,7 @@ struct ReceiverView: View {
         let rows: [[Float]]
         let detections: WaterfallDetector
         let hints: [UUID: HuntHint]
+        let range: SpectrumRange?
     }
 
     private struct ReceiverBarActivity {
@@ -607,23 +610,15 @@ struct ReceiverView: View {
                 }
             }.id(aprsMessageRoute.event)
         }
-        .onDisappear {
-            hunt.endOvernight(reason: "Receiver Desk closed")
-            hunt.pause()
-        }
-        .onChange(of: hunt.enabled) { _, enabled in
-            if !enabled { detector.interrupt(); hunt.pause() }
-            else { Task { await hunt.prepare() } }
-        }
+        .onDisappear { DiscoveryFleet.shared.stopAll("Receiver Desk closed") }
+        .onChange(of: hunt.range) { _, _ in waterfallZoom = 1 }
         .onChange(of: usesKenwood) { _, _ in
-            hunt.pause()
             detector = WaterfallDetector()
             frozenWaterfall = nil
             rows.removeAll()
             spectrumTrace = ReceiverSpectrumTrace()
         }
         .onChange(of: session.selectedDevice) { _, _ in
-            hunt.pause()
             detector = WaterfallDetector()
             state = radio.snapshot(); rows.removeAll(); spectrumTrace = ReceiverSpectrumTrace()
             frozenWaterfall = nil; frequencyFocused = false; refreshTuningReadout()
@@ -651,17 +646,14 @@ struct ReceiverView: View {
                 rows.removeAll()
                 spectrumTrace = ReceiverSpectrumTrace()
             }
-            let canDetect = hunt.enabled && !usesKenwood && !session.listeningBusy && !inspectingSDR
-                && readOnlyRadioPanel == nil && next.receiving && !next.replaying
-            if hunt.enabled && !canDetect { detector.interrupt() }
+            DiscoveryFleet.shared.pump(session)
+            detector = hunt.stream.detector
             if !usesKenwood, next.running, next.frame != state.frame, !next.spectrum.isEmpty {
                 spectrumTrace.update(next.spectrum, smoothing: spectrumSmoothing)
                 let waterfallBins = next.activitySpectrum.isEmpty ? next.spectrum : next.activitySpectrum
                 rows.insert(waterfallBins, at: 0)
                 if rows.count > 100 { rows.removeLast() }
-                if canDetect { detector.receive(next, rows: rows, sensitivity: detectionSensitivity, hunting: hunt.hunting) }
-            } else if canDetect { detector.expire(at: .now) }
-            if hunt.enabled { hunt.update(detector, session: session) }
+            }
             state = next
             cpuMeter.update()
         }
@@ -1442,8 +1434,11 @@ struct ReceiverView: View {
                 }
                 .frame(width: 250)
                 if spectrumDisplay == .live {
-                    WaterfallDetectionControls(enabled: $hunt.enabled, sensitivity: $detectionSensitivity,
-                                               detector: $detector) { signal in
+                    WaterfallDetectionControls(enabled: $hunt.enabled, sensitivity: $hunt.sensitivity,
+                                               detector: Binding(get: { detector }, set: { value in
+                                                   detector = value
+                                                   hunt.stream.detector = value
+                                               }), locked: hunt.overnight.running) { signal in
                         inspectDetection(signal, detector: detector, live: true)
                     }
                 }
@@ -1570,10 +1565,14 @@ struct ReceiverView: View {
             }
             .font(.caption).foregroundStyle(.secondary)
             let waterfallReference = frozenWaterfall?.snapshot ?? state
-            let displayed = frozenWaterfall?.rows ?? rows
+            let discoveryRows = hunt.enabled && !hunt.stream.rows.isEmpty ? hunt.stream.rows : rows
+            let displayed = frozenWaterfall?.rows ?? discoveryRows
             let viewport = WaterfallViewport(frequency: waterfallReference.tunedFrequency,
                                              offset: waterfallReference.tunerOffset, rate: waterfallReference.inputRate,
-                                             mode: waterfallReference.mode, bins: displayed.first?.count ?? 0, zoom: waterfallZoom)
+                                             mode: waterfallReference.mode, bins: displayed.first?.count ?? 0, zoom: waterfallZoom,
+                                             customRange: frozenWaterfall == nil
+                                                ? (hunt.enabled && hunt.range?.fits(waterfallReference) == true ? hunt.range : nil)
+                                                : frozenWaterfall?.range)
             HStack {
                 Text("Waterfall").font(.headline)
                 if frozenWaterfall != nil { Text("Frozen").font(.caption).foregroundStyle(.orange) }
@@ -1612,7 +1611,8 @@ struct ReceiverView: View {
                 .disabled(displayed.isEmpty || session.listeningBusy)
                 Button(frozenWaterfall == nil ? "Freeze" : "Resume") {
                     if frozenWaterfall != nil { frozenWaterfall = nil }
-                    else { frozenWaterfall = FrozenWaterfall(snapshot: state, rows: rows, detections: detector, hints: hunt.hints) }
+                    else { frozenWaterfall = FrozenWaterfall(snapshot: state, rows: displayed, detections: detector, hints: hunt.hints,
+                        range: hunt.enabled && hunt.range?.fits(state) == true ? hunt.range : nil) }
                 }
                 .disabled(frozenWaterfall == nil && (rows.isEmpty || session.listeningBusy))
                 .controlSize(.small)
@@ -1743,7 +1743,7 @@ struct ReceiverView: View {
     private func tuneWaterfall(x: CGFloat, y: CGFloat, viewport: WaterfallViewport) {
         guard !session.listeningBusy, (0..<1).contains(x), (0..<1).contains(y) else { return }
         let reference = frozenWaterfall?.snapshot ?? state
-        let history = frozenWaterfall?.rows ?? rows
+        let history = frozenWaterfall?.rows ?? (hunt.enabled && !hunt.stream.rows.isEmpty ? hunt.stream.rows : rows)
         let rowIndex = Int(y * 100)
         guard history.indices.contains(rowIndex) else { return }
         let bins = history[rowIndex]

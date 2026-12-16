@@ -81,6 +81,8 @@ struct WaterfallDetector {
         var index: Int
         var level: Float
     }
+    private var range: SpectrumRange?
+    private var robust = false
     private var persistence = [Float]()
     private var samples = 0
     private var tracks = [WaterfallSignal]()
@@ -97,6 +99,17 @@ struct WaterfallDetector {
     }
 
     mutating func clearHistory() { history.removeAll() }
+
+    var observationSource: RadioSnapshot? { source }
+
+    func trailSlice(_ signal: WaterfallSignal) -> [UInt8] {
+        guard let row = previous.first, let floor else { return [] }
+        return (-16...16).map { offset in
+            let index = signal.peak + offset
+            guard row.indices.contains(index), row[index].isFinite else { return 0 }
+            return UInt8(min(255, max(0, (row[index] - floor + 2) * 9)))
+        }
+    }
 
     private mutating func archive(_ signal: WaterfallSignal, faded: Bool = false) {
         guard signal.confirmed else { return }
@@ -123,13 +136,18 @@ struct WaterfallDetector {
         if source != nil && now.timeIntervalSince(updated) > 1.5 { interrupt() }
     }
 
-    mutating func receive(_ snapshot: RadioSnapshot, rows: [[Float]], sensitivity: Sensitivity, hunting: Bool = false, now: Date = .now) {
+    mutating func receive(_ snapshot: RadioSnapshot, rows: [[Float]], sensitivity: Sensitivity, hunting: Bool = false, range: SpectrumRange? = nil, suppressNoise: Bool = true, now: Date = .now) {
         guard snapshot.receiving, !snapshot.replaying, snapshot.mode != .adsb, snapshot.mode != .ais,
-              let bins = rows.first, bins.count >= 8,
+              let bins = rows.first, bins.count >= 8, range?.fits(snapshot) != false,
               let view = WaterfallViewport(frequency: snapshot.tunedFrequency, offset: snapshot.tunerOffset,
-                rate: snapshot.inputRate, mode: snapshot.mode, bins: bins.count, zoom: 1)
+                rate: snapshot.inputRate, mode: snapshot.mode, bins: bins.count, zoom: 1, customRange: range)
         else { interrupt(); return }
         expire(at: now)
+        if self.range != range || robust != suppressNoise {
+            interrupt()
+            self.range = range
+            robust = suppressNoise
+        }
         if let old = source, old.tuneEpoch != snapshot.tuneEpoch || old.mode != snapshot.mode ||
             old.tunedFrequency != snapshot.tunedFrequency || old.inputRate != snapshot.inputRate ||
             old.tunerOffset != snapshot.tunerOffset || previous.first?.count != bins.count { interrupt() }
@@ -143,29 +161,55 @@ struct WaterfallDetector {
         previous = rows
         row += 1
         let step = Double(snapshot.inputRate) / Double(bins.count)
-        let noise = Self.noise(bins)
+        let origin = view.capture.lowerBound
+        let lower = max(0, Int(ceil((view.available.lowerBound - origin) / step)))
+        let upper = min(bins.count, Int(((view.available.upperBound - origin) / step).rounded(.down)) + 1)
+        guard lower < upper else { interrupt(); return }
+        let noise = Self.noise(range != nil && upper - lower >= 128 ? bins[lower..<upper] : bins[...])
         floor = noise
-        var peaks = Self.peaks(bins, noise: noise, threshold: sensitivity.threshold, step: step)
-            .filter { view.available.contains(view.capture.lowerBound + (Double($0.index) + 0.5) * step) }
-            .sorted { $0.level > $1.level }.prefix(24)
+
+        // Estimate the local floor in blocks on the high-resolution FFT. A tilted
+        // noise floor otherwise supplies dozens of short-lived peaks every frame.
+        // Limit the correction so strong wide signals cannot erase themselves.
+        let block = 256
+        var offsets = [Float]()
+        if suppressNoise && bins.count >= 4096 && step <= 500 {
+            for start in stride(from: 0, to: bins.count, by: block) {
+                let local = Self.noise(bins[start..<min(start + block, bins.count)])
+                offsets.append(min(9, max(0, local - noise)))
+            }
+        }
+        func correction(_ i: Int) -> Float { offsets.isEmpty ? 0 : offsets[i / block] }
+        var adjusted = bins
+        for i in bins.indices {
+            if i < lower || i >= upper { adjusted[i] = -200 }
+            else if !offsets.isEmpty { adjusted[i] -= correction(i) }
+        }
+        func included(_ p: Peak) -> Bool {
+            let hz = origin + (snapshot.mode == .shortwaveAM ? Double(p.index) :
+                Double(p.bins.lowerBound + p.bins.upperBound) / 2) * step
+            return view.available.contains(hz)
+        }
+        var peaks = Self.peaks(adjusted, noise: noise, threshold: sensitivity.threshold, step: step)
+            .filter(included).sorted { $0.level > $1.level }.prefix(24)
         if hunting && snapshot.mode == .shortwaveAM {
             // Integrate excess level per RF bin. A sustained weak carrier can surface
             // without admitting a single noisy frame or displacing a normal peak.
             if samples == 0 { persistence = [Float](repeating: 0, count: bins.count) }
             samples = min(20, samples + 1)
             for i in bins.indices {
-                let extra = bins[i].isFinite ? min(12, max(-12, bins[i] - noise)) : 0
+                let extra = adjusted[i].isFinite ? min(12, max(-12, adjusted[i] - noise)) : 0
                 persistence[i] += (extra - persistence[i]) / Float(samples)
             }
             if samples >= 16 && peaks.count < 24 {
                 let limit = min(7, sensitivity.threshold - 1)
                 let weak = Self.peaks(persistence, noise: 0, threshold: limit, step: step)
-                    .filter { view.available.contains(view.capture.lowerBound + (Double($0.index) + 0.5) * step) }
+                    .filter(included)
                     .sorted { $0.level > $1.level }
                 for peak in weak where peaks.count < 24 {
-                    guard bins[peak.index].isFinite, bins[peak.index] >= noise + 3,
+                    guard adjusted[peak.index].isFinite, adjusted[peak.index] >= noise + 3,
                           !peaks.contains(where: { $0.bins.overlaps(peak.bins) }) else { continue }
-                    peaks.append(Peak(bins: peak.bins, index: peak.index, level: bins[peak.index]))
+                    peaks.append(Peak(bins: peak.bins, index: peak.index, level: adjusted[peak.index]))
                 }
             }
         } else if samples != 0 { samples = 0; persistence.removeAll() }
@@ -183,12 +227,12 @@ struct WaterfallDetector {
                 signal.confirmed = true
                 signal.bins = peak.bins
                 signal.peak = peak.index
-                signal.level = peak.level
+                signal.level = bins[peak.index]
                 signal.margin = peak.level - noise
                 next.append(signal)
             } else {
                 var signal = WaterfallSignal(source: source, binCount: bins.count, first: now, last: now,
-                    startRow: row, endRow: row, bins: peak.bins, peak: peak.index, level: peak.level, margin: peak.level - noise)
+                    startRow: row, endRow: row, bins: peak.bins, peak: peak.index, level: bins[peak.index], margin: peak.level - noise)
                 // Strong one-frame bursts are worth keeping. Weaker peaks require a second sighting.
                 if signal.margin >= sensitivity.threshold + 8 { signal.confirmed = true }
                 next.append(signal)
@@ -203,7 +247,7 @@ struct WaterfallDetector {
 
     // Histogram percentile resists strong carriers. Smooth across three bins for
     // grouping, then use the unsmoothed peak for level and threshold checks.
-    private static func noise(_ bins: [Float]) -> Float {
+    private static func noise(_ bins: ArraySlice<Float>) -> Float {
         var histogram = [Int](repeating: 0, count: 161)
         for value in bins where value.isFinite {
             histogram[Int(max(-140, min(20, value)).rounded()) + 140] += 1

@@ -1,0 +1,380 @@
+import SwiftUI
+import Combine
+
+struct ShortwaveIntelligenceView: View {
+    enum Section: String, CaseIterable {
+        case bets = "Best bets", carriers = "Carriers", upcoming = "Next hour", map = "World map", history = "History", log = "DX logbook"
+    }
+    @ObservedObject var session: RadioSession
+    @ObservedObject var hunt: SignalHunt
+    @Binding var section: Section
+    @StateObject private var journal: SignalJournal
+    @State private var history: ShortwaveHistory?
+    @State private var starts = [ShortwaveStart]()
+    @State private var picks = [ShortwavePick]()
+    @State private var selection: Int?
+    @State private var search = ""
+    @State private var liveOnly = false
+    @State private var showAlerts = false
+    @State private var draft: SignalJournalDraft?
+    @State private var review: SignalDiscovery?
+    @State private var refreshed = Date.distantPast
+    @State private var version = 0
+    @Environment(\.openWindow) private var openWindow
+
+    init(session: RadioSession, hunt: SignalHunt, section: Binding<Section>) {
+        self.session = session
+        self.hunt = hunt
+        _section = section
+        _journal = StateObject(wrappedValue: SignalJournal(store: hunt.journalStore))
+    }
+
+    private struct Request: Equatable {
+        let minute: Int
+        let guide: UUID
+        let source: DiscoverySource
+        let location: SpectrumLocation?
+        let version: Int
+    }
+
+    var body: some View {
+        TimelineView(.everyMinute) { tick in
+            let request = Request(minute: Int(tick.date.timeIntervalSince1970 / 60), guide: hunt.index.scheduleID,
+                                  source: hunt.discoverySource, location: hunt.directory.location, version: version)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    SignalHuntTabs(selection: $section, accessibilityName: "Shortwave", itemWidth: 86)
+                    Spacer()
+                    Text(String(SignalDiscovery.utc(tick.date).dropFirst(11).prefix(5)) + " UTC").monospacedDigit().font(.caption)
+                    Text(hunt.index.season.map { "HFCC " + $0 } ?? "No schedule")
+                    Button(hunt.updating ? "Updating…" : "Update HFCC") {
+                        Task { await hunt.refreshGuide() }
+                    }.disabled(hunt.updating)
+                    Button("Refresh", systemImage: "arrow.clockwise") { version += 1 }
+                        .labelStyle(.iconOnly).help("Recalculate rankings and reload the journal")
+                }.frame(height: 26)
+                switch section {
+                case .bets, .map: shortlist
+                case .upcoming: ShortwaveOutlook(hunt: hunt, session: session, upcoming: starts)
+                case .carriers: ShortwaveCarriers(hunt: hunt, session: session, picks: picks, draft: $draft)
+                case .history: propagation
+                case .log: logbook
+                }
+            }
+            .padding(14)
+            .task(id: request) {
+                let broadcasts = hunt.index.broadcasts
+                let now = Date()
+                await hunt.notebook.load()
+                let windows = hunt.notebook.windows
+                let result = await Task.detached(priority: .utility) {
+                    let summary = ShortwaveHistory(windows, source: request.source, at: now)
+                    let ranked = ShortwavePick.rank(broadcasts, at: now, listener: request.location, history: summary)
+                    return (summary, ranked, ShortwaveStart.nextHour(broadcasts, at: now))
+                }.value
+                guard !Task.isCancelled else { return }
+                history = result.0
+                picks = result.1
+                starts = result.2
+                refreshed = now
+            }
+        }
+        .task(id: section) {
+            if section == .history || section == .log { await journal.refresh() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .huntSaved)) { _ in
+            if section == .log { Task { await journal.refresh() } }
+        }
+        .onChange(of: hunt.index.scheduleID) { selection = nil; picks = [] }
+        .sheet(item: $draft) { SignalDiscoveryEditor(journal: journal, draft: $0) }
+        .sheet(item: $review) { entry in
+            SignalJournalView(journal: journal, desk: .shared, selected: entry.id, onOpen: { openWindow(id: "signal-id") })
+        }
+    }
+
+    private var guidance: String {
+        if hunt.index.season != ShortwaveSchedule.season(at: .now) { return "Update HFCC to load this season’s broadcasts." }
+        if !hunt.index.broadcasts.contains(where: { $0.country != nil && $0.transmitter != nil }) {
+            return "Update HFCC to add transmitter locations and countries to the cached schedule."
+        }
+        if !hunt.enabled || !hunt.shortwaveEnabled(.shortwaveAM) {
+            return "Enable Detect Signals and Shortwave Hunting Mode for carrier matches and alerts."
+        }
+        if let patrol = hunt.overnight.patrol {
+            if patrol.clock.waiting { return "Band patrol will resume at the next scheduled window." }
+            if patrol.tuningSince != nil { return "Band patrol is tuning this receiver…" }
+        }
+        if hunt.detector.floor == nil || hunt.snapshot(session).mode != .shortwaveAM {
+            return "Start live Shortwave AM in Receiver Desk for carrier matches and alerts."
+        }
+        if hunt.directory.location == nil { return "Apply a listening location in Explorer for distances and paths. Save it in Insights → Profiles." }
+        return "Live matches are within 1 kHz in this capture. A carrier alone cannot confirm the station."
+    }
+
+    private var shortlist: some View {
+        let evidence = ShortwavePick.evidence(hunt.liveHistory.rows, guide: hunt.index.scheduleID)
+        let live = section == .map ? evidence.filter { $0.value.isLive } : evidence
+        let matches = picks.filter { pick in
+            let s = pick.station
+            return search.isEmpty || ([s.broadcaster, s.country ?? "", s.site, pick.khz] + s.languages)
+                .contains { $0.localizedStandardContains(search) }
+        }
+        let rows = ShortwavePick.ordered(matches, live: live, liveOnly: liveOnly)
+        let mapped = section == .map ? rows.filter { $0.station.transmitter != nil } : rows
+        let chosen = mapped.first { $0.id == selection } ?? mapped.first
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                TextField("Station, country, site, language or kHz", text: $search).textFieldStyle(.roundedBorder)
+                Toggle("Live only", isOn: $liveOnly)
+                    .help("Best bets includes recently lost matches for the persistence interval set in Live. World map shows current matches only.")
+                Text("\(mapped.count) listings").monospacedDigit().frame(width: 92)
+                Button("Arrivals", systemImage: hunt.scheduleAlerts ? "bell.fill" : "bell.slash") { showAlerts = true }
+                    .popover(isPresented: $showAlerts) { arrivals }
+                Button("Guide") { openWindow(id: "shortwave-guide") }
+            }
+            Text(guidance).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+            if let chosen {
+                HStack(alignment: .top, spacing: 12) {
+                    if section == .map {
+                        ShortwaveWorldMap(picks: mapped, selected: chosen, live: Set(live.keys),
+                                          listener: hunt.directory.location, now: refreshed, selection: $selection).equatable()
+                    } else {
+                        ScrollViewReader { proxy in
+                            ScrollView {
+                                LazyVStack(spacing: 2) {
+                                    ForEach(rows) { pick in
+                                        Button {
+                                            selection = pick.id
+                                        } label: {
+                                            ShortwaveListing(pick: pick, row: live[pick.id])
+                                                .padding(.horizontal, 10).padding(.vertical, 3)
+                                                .background(chosen.id == pick.id ? Color.accentColor.opacity(0.2) : .clear,
+                                                            in: RoundedRectangle(cornerRadius: 6))
+                                                .contentShape(Rectangle())
+                                        }.buttonStyle(.plain).id(pick.id)
+                                            .accessibilityAddTraits(chosen.id == pick.id ? .isSelected : [])
+                                    }
+                                }
+                            }.onAppear { if let selection { proxy.scrollTo(selection, anchor: .center) } }
+                        }
+                    }
+                    Divider()
+                    ScrollView {
+                        details(chosen, row: live[chosen.id])
+                    }.frame(width: 285)
+                }
+            } else {
+                ContentUnavailableView(refreshed == .distantPast ? "Checking schedule…" :
+                    liveOnly ? "No matching live carriers" : section == .map ? "No matching transmitter locations" : "No matching broadcasts",
+                    systemImage: "radio", description: Text(liveOnly ? "See Carriers for nearby and unmatched signals, or turn off Live only." : "Check the schedule or clear the search."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+
+    private var arrivals: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Station arrivals").font(.headline)
+            Toggle("Alert when a scheduled carrier appears", isOn: $hunt.scheduleAlerts)
+            Toggle("Selected broadcasters only", isOn: Binding(get: { hunt.options.onlySelectedArrivals == true },
+                set: { hunt.options.onlySelectedArrivals = $0 }))
+            Toggle("Play a sound for alerts", isOn: $hunt.sound)
+            Text("Alerts & saves shows matches in the current capture after one second. A minute of absence resets the alert. Watches work independently.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Divider()
+            let stations = (hunt.options.arrivalStations ?? []).sorted()
+            if stations.isEmpty {
+                Text("Add a broadcaster from Best bets. An empty list silences station alerts when Selected broadcasters only is enabled.")
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                ScrollView {
+                    ForEach(stations, id: \.self) { name in
+                        HStack {
+                            Text(name)
+                            Spacer()
+                            Button("Remove") { hunt.options.arrivalStations?.remove(name) }
+                        }
+                    }
+                }.frame(maxHeight: 135)
+            }
+        }.padding().frame(width: 325)
+    }
+
+    private func details(_ pick: ShortwavePick, row: LiveSignalRow?) -> some View {
+        let s = pick.station
+        let selected = hunt.options.arrivalStations?.contains(s.broadcaster) == true
+        let dial = SignalDial(frequency: s.frequency, mode: s.mode ?? .shortwaveAM)
+        let issue = hunt.tuneIssue(dial, session)
+        return VStack(alignment: .leading, spacing: 9) {
+            Text(pick.khz).font(.title2.bold()).monospacedDigit()
+            Text(s.broadcaster).font(.headline)
+            Text(s.timeLabel + " · " + s.languages.joined(separator: ", "))
+            if let country = s.country { Label(country, systemImage: "mappin.and.ellipse") }
+            Text(pick.path).foregroundStyle(.secondary)
+            if pick.twilight { Label("Both ends near the gray line", systemImage: "sun.horizon").foregroundStyle(.orange) }
+            if pick.days > 0 { Text("Activity here on \(pick.days) prior days this UTC hour.") }
+            if pick.alternatives > 0 { Text("\(pick.alternatives) other listings share this frequency.").foregroundStyle(.orange) }
+            Divider()
+            if let row {
+                if row.isLive {
+                    Label(String(format: "Carrier  %+.1f dB above floor", row.signal.margin), systemImage: "waveform").foregroundStyle(.mint)
+                    Text("Reception confidence · " + pick.reception(row)).font(.callout.bold())
+                        .help("Based on strength, continuity, duration, path and prior activity. Station identity remains unconfirmed.")
+                } else {
+                    Label(pick.reception(row), systemImage: "clock").foregroundStyle(.orange)
+                }
+                HStack {
+                    Button("Log DX…") {
+                        var item = hunt.bookmark(row, session: session)
+                        item.entry.title = s.broadcaster
+                        item.entry.status = .possible
+                        item.entry.dx = DXReport(country: s.country ?? "", site: s.site)
+                        draft = item
+                    }
+                    Button("Record 10 s") {
+                        if !hunt.record(row.signal, session: session) { hunt.issue = "Tune to this carrier to record live audio." }
+                    }.disabled(!hunt.canRecord(row.signal, session: session)).help("Record on the dial, then confirm the saved capture in DX logbook")
+                }
+            } else {
+                Text("Scheduled · No live match").foregroundStyle(.secondary)
+            }
+            HStack {
+                Button("Tune") { hunt.tune(dial, session) }
+                    .disabled(issue != nil || hunt.recording != nil || SignalIDDesk.shared.analyzing || SignalIDDesk.shared.finishing || SignalIDDesk.shared.loading)
+                    .help(issue ?? "Tune this receiver")
+                Button(section == .map ? "Best bets" : "Show on map") {
+                    selection = pick.id
+                    section = section == .map ? .bets : .map
+                }.disabled(section != .map && s.transmitter == nil)
+            }
+            if let issue { Text(issue).font(.caption).foregroundStyle(.secondary) }
+            if s.mode == nil { Text("AM listening only. This transmission may require a different decoder.").font(.caption) }
+            Button(selected ? "Remove from arrival list" : "Add broadcaster to arrival list") {
+                var names = hunt.options.arrivalStations ?? []
+                if selected { names.remove(s.broadcaster) } else { names.insert(s.broadcaster) }
+                hunt.options.arrivalStations = names
+            }
+            Text("Live carriers rank first, then estimated path, power and earlier activity on this setup. Station IDs are suggestions.")
+                .font(.caption).foregroundStyle(.secondary)
+        }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+    }
+
+
+    private var propagation: some View {
+        let reports = journal.entries.compactMap(\.confirmedDX).filter { !$0.country.isEmpty }
+        let countries = Dictionary(grouping: reports) { $0.country.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("Shortwave AM · \(hunt.discoverySource.label) · Up to 35 days").bold()
+            Text("Ranked by average margin above the noise floor. Counts are channel samples from tracks seen at least three times in a half-hour window.")
+                .font(.callout).foregroundStyle(.secondary)
+            if !hunt.notebook.issue.isEmpty { Text(hunt.notebook.issue).foregroundStyle(.orange) }
+            if !journal.warning.isEmpty { Text(journal.warning).foregroundStyle(.orange) }
+            HStack(alignment: .top, spacing: 14) {
+                bins("Frequency bands", history?.bands ?? [])
+                bins("Hours", history?.hours ?? [])
+                VStack(alignment: .leading) {
+                    Text("Confirmed countries").font(.headline)
+                    Text("DX log · All setups and dates").font(.caption).foregroundStyle(.secondary)
+                    if countries.isEmpty { Text("Add a transmitter country when confirming a DX entry.").foregroundStyle(.secondary) }
+                    List(countries.keys.sorted { (countries[$0]?.count ?? 0) > (countries[$1]?.count ?? 0) }, id: \.self) { key in
+                        if let group = countries[key], let first = group.first {
+                            VStack(alignment: .leading) {
+                                Text(first.country).bold()
+                                let quality = Double(group.map(\.quality).reduce(0, +)) / Double(group.count)
+                                Text(String(format: "%d logged · %.1f/5 readability", group.count, quality)).font(.caption)
+                            }
+                        }
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private func bins(_ title: String, _ rows: [ShortwaveHistory.Bin]) -> some View {
+        VStack(alignment: .leading) {
+            Text(title).font(.headline)
+            if rows.isEmpty { Text("Collect live Shortwave AM detections to see results.").foregroundStyle(.secondary) }
+            List(rows) { bin in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(bin.id).bold()
+                        Spacer()
+                        Text(String(format: "%+.1f dB", bin.mean)).monospacedDigit()
+                    }
+                    ProgressView(value: max(0, bin.mean), total: max(1, rows.first?.mean ?? 1)).tint(.cyan)
+                    Text("\(bin.samples) samples · \(bin.days.count) UTC days").font(.caption).foregroundStyle(.secondary)
+                }.padding(.vertical, 3)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @State private var pendingOnly = false
+    @State private var logSearch = ""
+    private var logbook: some View {
+        let entries = journal.entries.filter { entry in
+            guard pendingOnly ? entry.dxEligible && entry.confirmedDX == nil : entry.confirmedDX != nil else { return false }
+            return logSearch.isEmpty || [entry.title, entry.confirmedDX?.label ?? "", entry.notes, entry.observation.frequencyLabel,
+                entry.setup?.label ?? "", entry.receiver].contains { $0.localizedStandardContains(logSearch) }
+        }
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Picker("Show", selection: $pendingOnly) {
+                    Text("Confirmed DX").tag(false)
+                    Text("From journal").tag(true)
+                }.pickerStyle(.segmented).labelsHidden().frame(width: 250)
+                TextField("Search station, country, frequency or notes", text: $logSearch).textFieldStyle(.roundedBorder)
+            }
+            Text("All receivers · Log a live match from Best bets or confirm a saved shortwave recording or bookmark here. Review opens the original journal entry.")
+                .font(.callout).foregroundStyle(.secondary)
+            if !journal.warning.isEmpty { Text(journal.warning).foregroundStyle(.orange) }
+            List(entries) { entry in
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(entry.title + " · " + entry.observation.frequencyLabel).bold()
+                        if let dx = entry.confirmedDX { Text(dx.label) }
+                        Text([SignalDiscovery.utc(entry.date), entry.setup?.label ?? "", entry.receiver].joined(separator: " · "))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if pendingOnly {
+                        Button("Log DX…") {
+                            draft = SignalJournalDraft(entry: entry.dxDraft(using: hunt.index.broadcasts), media: nil)
+                        }
+                    }
+                    Button("Review") { review = entry }
+                }.padding(.vertical, 4)
+            }.overlay {
+                if entries.isEmpty {
+                    ContentUnavailableView(pendingOnly ? "No matching journal entries" : "No matching DX entries",
+                        systemImage: "book.closed", description: Text("Save a shortwave bookmark or dial recording, then choose From journal."))
+                }
+            }
+        }
+    }
+}
+
+private struct ShortwaveListing: View {
+    let pick: ShortwavePick
+    let row: LiveSignalRow?
+    var body: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(pick.khz).bold().monospacedDigit()
+                if let row, row.isLive {
+                    Text(String(format: "Live  %+.1f dB", row.signal.margin)).foregroundStyle(.mint)
+                } else if let row {
+                    Text(row.lastSeen).foregroundStyle(.orange)
+                } else {
+                    Text("Scheduled").foregroundStyle(.secondary)
+                }
+            }.frame(width: 103, alignment: .leading)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(pick.station.broadcaster).font(.headline)
+                Text([pick.station.country ?? pick.station.site, pick.station.timeLabel, pick.station.languages.first ?? ""]
+                    .filter { !$0.isEmpty }.joined(separator: " · ")).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if pick.twilight { Image(systemName: "sun.horizon").foregroundStyle(.orange) }
+        }.lineLimit(1).font(.callout).padding(.vertical, 4)
+    }
+}

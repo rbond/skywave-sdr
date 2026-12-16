@@ -14,6 +14,9 @@ struct ShortwaveBroadcast: Codable, Identifiable, Sendable {
     let target: String
     let zones: [Int]
     let modulation: String
+    var powerKW: Int? = nil
+    var transmitter: SpectrumLocation? = nil
+    var country: String? = nil
 
     var timeLabel: String {
         func clock(_ minute: Int) -> String { String(format: "%02d:%02d", minute / 60, minute % 60) }
@@ -117,6 +120,19 @@ struct ShortwaveSchedule: Codable, Sendable {
         let names = try reference("broadcas.txt", in: archive)
         let languages = try reference("language.txt", in: archive)
         let sites = try reference("site.txt", in: archive, nameEnd: 34)
+        let administrations = (try? reference("admin.txt", in: archive, nameEnd: 54)) ?? [:]
+        var countries = [String: String]()
+        var positions = [String: SpectrumLocation]()
+        try archive.lines("site.txt") { bytes in
+            guard bytes.count >= 38, bytes.first != 59 else { return }
+            let site = String(decoding: bytes.prefix(3), as: UTF8.self)
+            let code = String(decoding: bytes[35..<38], as: UTF8.self).trimmingCharacters(in: .whitespaces)
+            if !code.isEmpty { countries[site] = administrations[code] ?? code }
+            guard bytes.count >= 51,
+                  let lat = coordinate(String(decoding: bytes[39..<44], as: UTF8.self), latitude: true),
+                  let lon = coordinate(String(decoding: bytes[45..<51], as: UTF8.self), latitude: false) else { return }
+            positions[site] = SpectrumLocation(latitude: lat, longitude: lon)
+        }
         var rows: [ShortwaveBroadcast] = []
         try archive.lines("\(season)all00.txt") { bytes in
             guard bytes.count >= 124, bytes.first != 59 else { return }
@@ -142,10 +158,21 @@ struct ShortwaveSchedule: Codable, Sendable {
                                            endMinute: end, firstDay: first, lastDay: last, weekdays: days,
                                            broadcaster: names[code] ?? (code.isEmpty ? field(121..<124) : code),
                                            site: sites[site] ?? site, languages: languageNames, target: target,
-                                           zones: zoneNumbers(target), modulation: field(94..<95)))
+                                           zones: zoneNumbers(target), modulation: field(94..<95),
+                                           powerKW: Int(field(51..<55)), transmitter: positions[site], country: countries[site]))
         }
         guard !rows.isEmpty else { throw RadioError.message("The HFCC schedule contained no readable broadcasts.") }
         return Self(season: season, downloaded: downloaded, broadcasts: rows)
+    }
+
+    static func coordinate(_ text: String, latitude: Bool) -> Double? {
+        guard text.count == (latitude ? 5 : 6), let degrees = Int(text.dropLast(3)),
+              let minutes = Int(text.suffix(2)), (0..<60).contains(minutes),
+              let direction = text.dropLast(2).last, (latitude ? "NS" : "EW").contains(direction)
+        else { return nil }
+        let value = Double(degrees) + Double(minutes) / 60
+        guard value >= 0, value <= (latitude ? 90 : 180) else { return nil }
+        return "SW".contains(direction) ? -value : value
     }
 
     private static func reference(_ member: String, in archive: FCCArchive, nameEnd: Int? = nil) throws -> [String: String] {

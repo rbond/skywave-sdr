@@ -4,10 +4,8 @@ struct OvernightView: View {
     @ObservedObject var session: RadioSession
     @ObservedObject var hunt: SignalHunt
     @ObservedObject var monitor: OvernightMonitor
-    @State private var until = true
-    @State private var minutes = 480
-    @State private var endTime = Calendar.current.nextDate(after: .now, matching: DateComponents(hour: 7, minute: 0), matchingPolicy: .nextTime) ?? Date().addingTimeInterval(28800)
     @State private var copied = false
+    @State private var editPatrol = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -27,31 +25,48 @@ struct OvernightView: View {
                     }
                     Label(monitor.health.rawValue, systemImage: monitor.health.covered ? "waveform" : "exclamationmark.triangle")
                         .foregroundStyle(monitor.health.covered ? Color.mint : .orange)
+                    if let patrol = monitor.patrol {
+                        if let stop = patrol.active, let change = patrol.clock.changeAt {
+                            Text("Patrol · " + stop.range.label).font(.caption.monospacedDigit())
+                            Text("Dial " + SignalReference.hz(Double(stop.dial)) + " · Next check " +
+                                 change.formatted(date: .omitted, time: .standard)).font(.caption)
+                        } else { Text("Patrol waiting for the next local window").font(.caption) }
+                    }
                     Button("End session & save report") { hunt.endOvernight(reason: "Ended manually") }
                         .buttonStyle(.borderedProminent)
                 } else {
                     Label("Overnight monitoring", systemImage: "moon.stars").font(.headline)
-                    Picker("End", selection: $until) {
+                    if !monitor.patrolEnabled, let range = hunt.range { Text(range.label).font(.caption.monospacedDigit()).foregroundStyle(.mint) }
+                    Picker("End", selection: $monitor.until) {
                         Text("Duration").tag(false)
                         Text("End time").tag(true)
                     }.pickerStyle(.segmented).labelsHidden()
-                    if until {
-                        DatePicker("Local time", selection: $endTime, displayedComponents: [.date, .hourAndMinute])
+                    if monitor.until {
+                        DatePicker("Local time", selection: $monitor.endTime, displayedComponents: [.date, .hourAndMinute])
                             .datePickerStyle(.field)
                     } else {
                         HStack {
-                            TextField("Minutes", value: $minutes, format: .number.grouping(.never)).frame(width: 65)
-                            Stepper("minutes", value: $minutes, in: 1...1440)
+                            TextField("Minutes", value: $monitor.minutes, format: .number.grouping(.never)).frame(width: 65)
+                            Stepper("minutes", value: $monitor.minutes, in: 1...1440)
                             Spacer()
-                            Text("\(minutes / 60) h \(minutes % 60) m").foregroundStyle(.secondary)
+                            Text("\(monitor.minutes / 60) h \(monitor.minutes % 60) m").foregroundStyle(.secondary)
                         }
                     }
                     Toggle("Keep Mac awake, let display sleep", isOn: $monitor.keepAwake)
-                    Button("Start overnight session") {
+                    HStack {
+                        Toggle("Band patrol", isOn: $monitor.patrolEnabled)
+                        Spacer()
+                        Button("Edit plan…") { editPatrol = true }
+                    }
+                    if monitor.patrolEnabled {
+                        Text("\((hunt.options.patrolBands ?? PatrolBand.shortwave).count) ranges · Retunes only this SDR")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
+                    Button(monitor.patrolEnabled ? "Start patrol & retune" : "Start overnight session") {
                         copied = false
-                        let deadline = until ? endTime : Date().addingTimeInterval(Double(minutes) * 60)
+                        let deadline = monitor.until ? monitor.endTime : Date().addingTimeInterval(Double(monitor.minutes) * 60)
                         monitor.start(session: session, hunt: hunt, deadline: deadline)
-                    }.buttonStyle(.borderedProminent).disabled(!until && !(1...1440).contains(minutes))
+                    }.buttonStyle(.borderedProminent).disabled(!monitor.until && !(1...1440).contains(monitor.minutes))
                 }
                 if !monitor.issue.isEmpty {
                     Text(monitor.issue).font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
@@ -65,7 +80,10 @@ struct OvernightView: View {
                             Text(monitor.freeBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) + " free" } ?? "Space unknown")
                                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         }
+                        TrainingControls(collector: hunt.training, store: hunt.journalStore.training, receiver: hunt.discoverySource.label)
                         Toggle("Record watched signals on the dial", isOn: $hunt.autoRecord)
+                        Toggle("Sample strong signals on the dial", isOn: $hunt.sampleInteresting)
+                            .help("Save up to 10 s of audio from a tuned signal at +12 dB or more for at least 5 seconds.")
                         Toggle("Journal unknowns after 5 seconds", isOn: $hunt.journalUnknown)
                         Group {
                             Stepper("Up to \(monitor.limits.clips) audio clips", value: $monitor.limits.clips, in: 0...500)
@@ -76,7 +94,7 @@ struct OvernightView: View {
                             Text("Automatic saves paused. Free space is below the reserve or unavailable.")
                                 .font(.callout).foregroundStyle(.orange)
                         }
-                        Text("Keep Receiver Desk open, the lid open and the Mac plugged in. Other frequencies or receivers count as gaps. The timer stops detection and auto saves, leaving the receiver tuned.")
+                        Text("Keep Receiver Desk open, the lid open and the Mac plugged in. A manual tune ends patrol or causes a gap on a fixed dial. The timer stops detection and auto saves.")
                             .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(.trailing, 6)
                 }
@@ -95,7 +113,7 @@ struct OvernightView: View {
                         Button("Reports", systemImage: "folder") { NSWorkspace.shared.open(monitor.archive.folder) }
                     }.padding(14)
                     ScrollView {
-                        OvernightDetails(run: run).padding(.horizontal, 16).padding(.bottom, 16)
+                        OvernightDetails(run: run, session: session, hunt: hunt).id(run.id).padding(.horizontal, 16).padding(.bottom, 16)
                     }
                 }
             } else {
@@ -106,6 +124,9 @@ struct OvernightView: View {
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .sheet(isPresented: $editPatrol) {
+            DiscoveryPatrolEditor(hunt: hunt, bands: hunt.options.patrolBands ?? PatrolBand.shortwave)
+        }
         .onAppear { monitor.load() }
         .onChange(of: monitor.limits.reserveGB) { _, _ in monitor.refreshSpace(at: .now) }
     }
@@ -113,12 +134,23 @@ struct OvernightView: View {
 
 private struct OvernightDetails: View {
     let run: OvernightSession
+    @ObservedObject var session: RadioSession
+    @ObservedObject var hunt: SignalHunt
+    @State private var selected: OvernightSignal?
+    @State private var search = ""
+    @State private var records = [SignalDiscovery]()
+    @State private var journalError = ""
     @State private var sort = Sort.duration
     @State private var recurringOnly = false
     enum Sort: String, CaseIterable { case duration = "Duration", returns = "Appearances", peak = "Strength" }
 
     private var rows: [OvernightSignal] {
-        let filtered = run.ranked.filter { !recurringOnly || ($0.unknown && $0.appearances > 1) }
+        let filtered = run.ranked.filter { row in
+            guard !recurringOnly || (row.unknown && row.appearances > 1) else { return false }
+            return search.isEmpty || String(row.frequency).contains(search) ||
+                SignalReference.hz(Double(row.frequency)).contains(search) ||
+                [row.station, row.context, row.suggestion].compactMap { $0 }.contains { $0.localizedStandardContains(search) }
+        }
         switch sort {
         case .duration: return filtered
         case .returns: return filtered.sorted { $0.appearances > $1.appearances }
@@ -134,7 +166,7 @@ private struct OvernightDetails: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text([run.receiver, SignalReference.hz(Double(run.dial)), run.mode.rawValue].joined(separator: " · ")).bold()
+            Text([run.receiver, run.dialLabel, run.mode.rawValue].joined(separator: " · ")).bold()
             Text(run.start.formatted(date: .abbreviated, time: .shortened) + " – " +
                  run.through.formatted(date: .abbreviated, time: .shortened) + " · " + (run.completion ?? "In progress"))
                 .font(.caption).foregroundStyle(.secondary)
@@ -142,8 +174,12 @@ private struct OvernightDetails: View {
                 stat("Coverage", String(format: "%.1f%%", run.coverage))
                 stat("Active", OvernightSession.duration(run.busy))
                 stat("Quiet", OvernightSession.duration(run.covered - run.busy))
-                stat("Missing", OvernightSession.duration(run.elapsed - run.covered))
+                stat("Missing", OvernightSession.duration(run.expectedSeconds - run.covered))
             }.padding(10).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+            if let setup = run.setup { Text(setup.label).font(.callout) }
+            if let settings = run.explorerSettings { Text(settings).font(.caption).foregroundStyle(.secondary) }
+            if let range = run.monitoredRange { Text(range.label).font(.callout.monospacedDigit()) }
+            PatrolReportView(run: run) { selected = $0 }
             if !run.buckets.isEmpty { OvernightPlot(run: run) }
             if let bucket = run.quietest, let noise = bucket.noise {
                 Text("Lowest average floor " + String(format: "%.1f dBFS", noise) + " at " + bucket.start.formatted(date: .omitted, time: .standard))
@@ -166,28 +202,54 @@ private struct OvernightDetails: View {
             let scheduled = run.signals.values.filter { $0.station != nil }.count
             let recurring = run.signals.values.filter { $0.unknown && $0.appearances > 1 }.count
             Text("\(run.signals.count) frequencies · \(scheduled) scheduled · \(recurring) recurring unknowns").font(.headline)
-            Text("\(run.clips) audio clips · \(run.traces) waterfall saves · See Alerts & saves").foregroundStyle(.secondary)
+            Text("\(run.clips) audio clips · \(run.traces) waterfall saves").foregroundStyle(.secondary)
+            if !journalError.isEmpty { Text(journalError).foregroundStyle(.orange) }
+            if !records.isEmpty {
+                ReportWaterfall(records: records, journal: hunt.journalStore)
+                if run.discoveryIDs == nil {
+                    Text("Older report · captures matched by time, receiver and dial.").font(.caption).foregroundStyle(.secondary)
+                }
+            }
             Picker("Rank by", selection: $sort) {
                 ForEach(Sort.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }.pickerStyle(.segmented)
-            Toggle("Recurring unknowns only", isOn: $recurringOnly)
+            HStack {
+                TextField("MHz, kHz or name", text: $search).textFieldStyle(.roundedBorder)
+                Toggle("Recurring unknowns only", isOn: $recurringOnly)
+            }
+            Text("Select a frequency to review. Confidence refers to signal activity, not station identity.")
+                .font(.caption).foregroundStyle(.secondary)
             LazyVStack(alignment: .leading, spacing: 8) {
                 ForEach(rows) { row in
                     HStack {
                         VStack(alignment: .leading) {
-                            Text(SignalReference.hz(Double(row.frequency))).bold()
-                            Text(row.station ?? row.suggestion ?? "Unknown").foregroundStyle(.secondary).lineLimit(1)
+                            Button(SignalReference.hz(Double(row.frequency))) { selected = row }
+                                .buttonStyle(.link).fontWeight(.semibold)
+                            Text(row.station ?? row.context ?? row.suggestion ?? "Unknown").foregroundStyle(.secondary).lineLimit(1)
                         }
                         Spacer()
+                        Text(row.confidence).foregroundStyle(row.confidence == "High" ? Color.mint : .secondary)
+                            .font(.caption).frame(width: 50)
                         Text(OvernightSession.duration(row.duration))
                         Text("×\(row.appearances)").frame(minWidth: 40)
                         Text(String(format: "+%.0f dB", row.peak)).foregroundStyle(.mint).frame(minWidth: 60)
                     }.monospacedDigit()
                 }
             }
-            Text("Estimated from 1-second samples in 1 kHz groups. An absence of at least 10 monitored seconds separates appearances. Suggested identities are unconfirmed.")
+            Text("Estimated from 1-second samples per frequency group. An absence of at least 10 monitored seconds separates appearances. Suggested identities are unconfirmed.")
                 .font(.caption).foregroundStyle(.secondary)
         }.frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: run.clips + run.traces) {
+            do {
+                let entries = try await hunt.journalStore.list().records
+                guard !Task.isCancelled else { return }
+                records = run.discoveries(in: entries)
+                journalError = records.count < run.clips + run.traces ? "Some saved entries are unavailable." : ""
+            } catch { journalError = error.localizedDescription }
+        }
+        .sheet(item: $selected) { row in
+            ReportFrequency(run: run, row: row, records: records, session: session, hunt: hunt)
+        }
     }
 }
 
@@ -236,6 +298,144 @@ private struct OvernightPlot: View {
                 Spacer()
                 Text(run.through, style: .time)
             }.font(.caption)
+        }
+    }
+}
+
+extension OvernightSession {
+    func discoveries(in entries: [SignalDiscovery]) -> [SignalDiscovery] {
+        if let discoveryIDs {
+            let ids = Set(discoveryIDs)
+            return entries.filter { ids.contains($0.id) }
+        }
+        // Older sessions did not record journal UUIDs.
+        return entries.filter {
+            $0.date >= start && $0.date <= through && $0.receiver == receiver &&
+            $0.dial == dial && $0.mode == mode && $0.recording == nil
+        }
+    }
+}
+
+struct ReportFrequency: View {
+    let run: OvernightSession
+    let row: OvernightSignal
+    let records: [SignalDiscovery]
+    @ObservedObject var session: RadioSession
+    @ObservedObject var hunt: SignalHunt
+    @Environment(\.dismiss) private var dismiss
+
+    var reviewOnly = false
+
+    private var nearby: [SignalDiscovery] {
+        records.filter {
+            let delta = Double(row.frequency) - $0.frequency
+            return abs(delta) <= 500 || (delta >= $0.measurements.lower && delta <= $0.measurements.upper)
+        }.sorted { abs($0.frequency - Double(row.frequency)) < abs($1.frequency - Double(row.frequency)) }
+    }
+
+    var body: some View {
+        let dial = SignalDial(frequency: row.frequency, mode: run.mode)
+        let title = row.station ?? row.context ?? row.suggestion ?? "Unknown"
+        let watched = hunt.watches.contains { $0.frequency == row.frequency }
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(SignalReference.hz(Double(row.frequency))).font(.title.bold()).monospacedDigit()
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(title).font(.headline)
+                    Text("\(row.confidence) activity confidence · \(OvernightSession.duration(row.duration)) observed · \(row.appearances) appearances")
+                    Text(String(format: "Peak %+.1f dB · Confidence uses observed time, strength and recurrence. Identity remains unconfirmed.", row.peak))
+                        .foregroundStyle(.secondary)
+                    if let candidates = row.candidates, !candidates.isEmpty {
+                        Divider()
+                        Text("Schedule matches during reception").font(.headline)
+                        ForEach(candidates, id: \.self) { Text($0) }
+                    } else if run.mode == .shortwaveAM {
+                        let options = hunt.index.alternatives(for: row.frequency, during: run, listener: hunt.directory.location)
+                        if !options.isEmpty {
+                            Divider()
+                            Text("HFCC · scheduled during this session").font(.headline)
+                            Text("Rechecked with the local schedule. Exact detection times were not saved.").foregroundStyle(.secondary)
+                            ForEach(Array(options.enumerated()), id: \.offset) { Text($0.element) }
+                        }
+                    }
+                    Divider()
+                    if nearby.isEmpty {
+                        Text("No saved waterfall overlaps this frequency.").foregroundStyle(.secondary)
+                    } else {
+                        Text("Captures covering this frequency").font(.headline)
+                        ReportWaterfall(records: nearby, journal: hunt.journalStore)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if reviewOnly { Text("Select the original receiver to tune or watch.").foregroundStyle(.secondary) }
+            else if run.completion == nil { Text("Tuning is available after the session ends.").foregroundStyle(.secondary) }
+            else if let issue = hunt.tuneIssue(dial, session) { Text(issue).foregroundStyle(.secondary) }
+            HStack {
+                Button(watched ? "Watching" : "Watch", systemImage: "star") {
+                    hunt.watch(row.frequency, name: title == "Unknown" ? SignalReference.hz(Double(row.frequency)) : title)
+                }.disabled(watched || reviewOnly)
+                Spacer()
+                Button("Tune · " + run.mode.rawValue) {
+                    guard !hunt.overnight.running else { return }
+                    hunt.tune(dial, session)
+                    dismiss()
+                }.disabled(reviewOnly || run.completion == nil || hunt.overnight.running || hunt.tuneIssue(dial, session) != nil)
+            }
+        }.padding(20).frame(width: 560, height: 480)
+    }
+}
+
+private struct ReportWaterfall: View {
+    let records: [SignalDiscovery]
+    let journal: SignalJournalStore
+    @State private var selection: UUID?
+    @State private var loaded: UUID?
+    @State private var media: SignalDiscoveryMedia?
+    @State private var error = ""
+    @ObservedObject private var desk = SignalIDDesk.shared
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        if let record = records.first(where: { $0.id == selection }) ?? records.first {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    Picker("Saved trace", selection: Binding(get: { record.id }, set: { selection = $0 })) {
+                        ForEach(records) { item in
+                            Text(item.date.formatted(date: .omitted, time: .standard) + " · " +
+                                SignalReference.hz(item.frequency)).tag(item.id)
+                        }
+                    }.labelsHidden()
+                    if let media, loaded == record.id {
+                        Button(media.clip == nil ? "Open in Signal ID" : "Review audio") {
+                            desk.reopen(record, media: media)
+                            openWindow(id: "signal-id")
+                        }.disabled(desk.loading || desk.analyzing || desk.finishing)
+                    }
+                }
+                if let media, loaded == record.id, !media.rows.isEmpty {
+                    WaterfallView(rows: media.rows, historyDepth: media.rows.count)
+                        .id(record.id).frame(height: 92)
+                    HStack {
+                        Text(SignalReference.hz(record.frequency + record.measurements.lower))
+                        Spacer()
+                        Text(SignalReference.hz(record.frequency + record.measurements.upper))
+                    }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                } else if !error.isEmpty { Text(error).foregroundStyle(.orange) }
+            }
+            .task(id: record.id) {
+                error = ""
+                media = nil
+                do {
+                    let result = try await journal.media(record.id)
+                    guard !Task.isCancelled else { return }
+                    loaded = record.id
+                    media = result
+                } catch { if !Task.isCancelled { self.error = "This journal capture is unavailable." } }
+            }
         }
     }
 }

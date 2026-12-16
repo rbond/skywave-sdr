@@ -5,21 +5,26 @@ struct SignalHuntView: View {
     @ObservedObject var hunt: SignalHunt
     @ObservedObject private var desk = SignalIDDesk.shared
     @Environment(\.openWindow) private var openWindow
-    enum Page: String, CaseIterable { case live = "Live", watch = "Watchlist", report = "24 hours", events = "Alerts & saves", overnight = "Overnight" }
-    @State private var page = Page.live
+    enum Page: String, CaseIterable { case live = "Live", explorer = "Explorer", watch = "Watchlist", report = "24 hours", events = "Alerts & saves", overnight = "Overnight", insights = "Insights", shortwave = "Shortwave" }
+    @Binding var page: Page
     @State private var selection: UUID?
     @State private var name = ""
     @State private var frequency = ""
     @State private var scheduledOnly = false
     @State private var search = ""
     @State private var opening = false
+    @State private var shortwaveSection = ShortwaveIntelligenceView.Section.bets
+    @State private var section = DiscoveryInsightsView.Section.profiles
+    @State private var draft: SignalJournalDraft?
+    @State private var ignore: DiscoveryExclusion?
 
+    private var shortwave: Bool { hunt.hunting && hunt.profile == .automatic || hunt.profile == .shortwave }
     private var busy: Bool { desk.loading || desk.analyzing || desk.finishing || opening }
-    private var live: [WaterfallSignal] {
-        hunt.signals.filter { signal in
-            let hint = hunt.hints[signal.id]
-            if hunt.hunting && scheduledOnly && hint?.stations.isEmpty != false { return false }
-            return search.isEmpty || [SignalReference.hz(signal.observedHz), signal.kind, hint?.title ?? ""]
+    private var live: [LiveSignalRow] {
+        hunt.liveHistory.rows.filter { row in
+            let signal = row.signal
+            if shortwave && signal.shortwave && scheduledOnly && row.hint.stations.isEmpty { return false }
+            return search.isEmpty || [SignalReference.hz(signal.observedHz), signal.kind, row.hint.title ?? ""]
                 .contains { $0.localizedStandardContains(search) }
         }
     }
@@ -29,28 +34,41 @@ struct SignalHuntView: View {
             HStack(spacing: 14) {
                 Label("Signal Discovery", systemImage: "scope").font(.title2.bold())
                 Spacer()
+                Button {
+                    section = .profiles
+                    page = .insights
+                } label: {
+                    Label(hunt.options.setup.label, systemImage: "antenna.radiowaves.left.and.right")
+                        .lineLimit(1).truncationMode(.middle).frame(maxWidth: 255, alignment: .trailing)
+                }.buttonStyle(.link).help("Antenna and location profiles · " + hunt.options.setup.label)
                 Toggle("Detect Signals", isOn: $hunt.enabled)
-                Toggle("Shortwave Hunting Mode", isOn: $hunt.hunting)
+                Toggle("Shortwave Hunting Mode", isOn: Binding(get: { shortwave }, set: { enabled in
+                    hunt.profile = .automatic
+                    hunt.hunting = enabled
+                })).disabled(hunt.overnight.running)
                     .help("Track persistent carriers and check the HFCC schedule on Shortwave AM. This does not retune.")
             }.toggleStyle(.switch).controlSize(.small).padding(16)
             HStack {
                 SignalHuntTabs(selection: $page)
                 Spacer(minLength: 12)
                 if let recording = hunt.recording {
-                    Label(recording, systemImage: "record.circle.fill").foregroundStyle(.red)
+                    Label(recording, systemImage: "record.circle.fill").foregroundStyle(.red).lineLimit(1).minimumScaleFactor(0.75)
                     Button("Stop & Save") { hunt.finishRecording() }
                 } else {
                     Button("Signal ID", systemImage: "waveform") { openWindow(id: "signal-id") }
                 }
             }.frame(height: 26).padding(.horizontal, 16).padding(.bottom, 12)
             Divider()
-            if hunt.hunting {
+            if shortwave && page != .shortwave {
                 HStack {
                     Image(systemName: "radio").foregroundStyle(.cyan)
                     Text(hunt.index.season.map { "HFCC " + $0 } ?? "No HFCC schedule").bold()
                     if hunt.index.season != ShortwaveSchedule.season(at: .now) {
                         Text("Update for this season").foregroundStyle(.orange)
-                    } else if hunt.detector.floor == nil || (hunt.signals.first?.source.mode ?? session.radio.snapshot().mode) != .shortwaveAM {
+                    } else if let patrol = hunt.overnight.patrol {
+                        Text(patrol.clock.waiting ? "Patrol waiting for a scheduled window" :
+                            "Patrol dial · " + SignalReference.hz(Double(patrol.expected))).foregroundStyle(.secondary)
+                    } else if hunt.detector.floor == nil || (hunt.signals.first?.source.mode ?? hunt.snapshot(session).mode) != .shortwaveAM {
                         Text("Start Shortwave AM in Receiver Desk").foregroundStyle(.secondary)
                     } else { Text("Scheduled broadcasts within 1 kHz · Reception unconfirmed").foregroundStyle(.secondary) }
                     Spacer()
@@ -63,6 +81,9 @@ struct SignalHuntView: View {
             Group {
                 switch page {
                 case .live: liveView
+                case .shortwave: ShortwaveIntelligenceView(session: session, hunt: hunt, section: $shortwaveSection)
+                case .insights: DiscoveryInsightsView(session: session, hunt: hunt, section: $section)
+                case .explorer: SpectrumExplorerView(session: session, hunt: hunt, monitor: hunt.overnight) { page = .overnight }
                 case .watch: watchlist
                 case .report: HuntHeatmap(report: hunt.report)
                 case .events: events
@@ -73,6 +94,12 @@ struct SignalHuntView: View {
             HStack {
                 Circle().fill(hunt.enabled && hunt.detector.floor != nil ? Color.mint : .secondary).frame(width: 8, height: 8)
                 Text(!hunt.enabled ? "Detection off" : hunt.detector.floor == nil ? "Waiting for live SDR" : "\(hunt.signals.count) live")
+                if page == .live, hunt.liveHistory.rows.count > hunt.signals.count {
+                    Text("· \(hunt.liveHistory.rows.count - hunt.signals.count) recent").foregroundStyle(.secondary)
+                }
+                if hunt.enabled, hunt.overnight.patrol == nil, let range = hunt.range, range.issue(hunt.snapshot(session)) != nil {
+                    Button("Check Explorer range") { page = .explorer }.buttonStyle(.link)
+                }
                 if !hunt.issue.isEmpty {
                     Text(hunt.issue).foregroundStyle(.orange).lineLimit(2)
                     Button("Dismiss") { hunt.issue = "" }
@@ -86,102 +113,154 @@ struct SignalHuntView: View {
             }.font(.callout).padding(12)
         }
         .frame(minWidth: 850, minHeight: 550)
-        .task { await hunt.prepare() }
+        .sheet(item: $draft) { draft in
+            SignalDiscoveryEditor(journal: SignalJournal(store: hunt.journalStore), draft: draft)
+        }
+        .alert("Ignore this frequency?", isPresented: Binding(get: { ignore != nil }, set: { if !$0 { ignore = nil } }),
+               presenting: ignore) { item in
+            Button("Ignore", role: .destructive) {
+                var rules = hunt.options.rules
+                rules.exclusions.append(item)
+                hunt.applyRules(rules)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { item in
+            Text(item.label + " will be excluded from discovery on this receiver at this location. Undo in Insights → Filters.")
+        }
+        .task {
+            await hunt.prepare()
+            await hunt.loadDirectory(hunt.directory.location)
+        }
     }
 
     private var liveView: some View {
-        HSplitView {
+        let signals = live
+        let current = selection == nil ? (signals.first(where: \.isLive) ?? signals.first) : signals.first { $0.id == selection }
+        return HSplitView {
             VStack(alignment: .leading, spacing: 6) {
+                if let range = hunt.range {
+                    Button(range.label) { page = .explorer }.buttonStyle(.link).padding(.horizontal, 12)
+                }
                 TextField("Frequency or signal", text: $search).textFieldStyle(.roundedBorder).padding(10)
-                if hunt.hunting { Toggle("Scheduled only", isOn: $scheduledOnly).padding(.horizontal, 12) }
-                List(live, selection: $selection) { signal in
-                    let hint = hunt.hints[signal.id]
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            if hint?.watched == true { Image(systemName: "star.fill").foregroundStyle(.yellow) }
-                            Text(SignalReference.hz(signal.observedHz.rounded())).bold()
-                            Spacer()
-                            Text(String(format: "%+.0f dB", signal.margin)).foregroundStyle(.mint)
-                        }.monospacedDigit()
-                        Text(hint?.title ?? signal.kind).lineLimit(1)
-                            .foregroundStyle(hint?.stations.isEmpty == false ? Color.cyan : .secondary)
-                    }.padding(.vertical, 4)
+                if shortwave && hunt.snapshot(session).mode == .shortwaveAM { Toggle("Scheduled only", isOn: $scheduledOnly).padding(.horizontal, 12) }
+                Picker("Persistence", selection: $hunt.persistence) {
+                    ForEach(SignalPersistence.allCases, id: \.self) { Text($0.label).tag($0) }
+                }.padding(.horizontal, 12)
+                    .help("How long to keep missing signals on this receiver’s Live list. Only detections count toward reports and alerts.")
+                HStack(spacing: 8) {
+                    Text("Frequency").frame(maxWidth: .infinity, alignment: .leading)
+                    Text("Peak").frame(width: 54, alignment: .trailing)
+                    Text("Last seen").frame(width: 86, alignment: .trailing)
+                }.font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    .padding(.horizontal, 16).padding(.top, 5)
+                List(signals, selection: $selection) { row in
+                    LiveFrequencyRow(row: row, watched: hunt.watch(for: row.signal) != nil)
                 }.listStyle(.inset)
-            }.frame(minWidth: 255, idealWidth: 310, maxWidth: 415)
-            if let signal = live.first(where: { $0.id == selection }) ?? (selection == nil ? live.first : nil) {
-                ScrollView { detail(signal, hint: hunt.hints[signal.id] ?? HuntHint()).padding(18) }
-                    .frame(minWidth: 500, maxWidth: .infinity)
-            } else {
-                VStack(spacing: 12) {
-                    ContentUnavailableView(selection == nil ? "No matching signals" : "Trace no longer visible",
-                        systemImage: "waveform.path.ecg", description: Text("Enable Detect Signals and start an SDR in Receiver Desk. Use the waterfall list for recent traces."))
-                    if selection != nil { Button("Follow live signals") { selection = nil } }
-                }.frame(minWidth: 500, maxWidth: .infinity)
+            }.frame(minWidth: 305, idealWidth: 340, maxWidth: 415, maxHeight: .infinity, alignment: .topLeading)
+            // Keep the same full-height pane when the last signal drops out.
+            ScrollView {
+                if let current {
+                    detail(current).padding(18)
+                }
+            }
+            .frame(minWidth: 500, maxWidth: .infinity, maxHeight: .infinity)
+            .overlay {
+                if current == nil {
+                    VStack(spacing: 12) {
+                        ContentUnavailableView(selection == nil ? "No matching signals" : "Trace no longer visible",
+                            systemImage: "waveform.path.ecg", description: Text("Enable Detect Signals and start an SDR in Receiver Desk. Use the waterfall list for recent traces."))
+                        if selection != nil { Button("Follow live signals") { selection = nil } }
+                    }
+                }
             }
         }
     }
 
-    private func detail(_ signal: WaterfallSignal, hint: HuntHint) -> some View {
-        let hz = hint.stations.first?.frequency ?? UInt32(signal.observedHz.rounded())
+    private func detail(_ row: LiveSignalRow) -> some View {
+        let signal = row.signal
+        let hint = row.hint
+        let watched = hunt.watch(for: signal) != nil
+        let hz = hint.stations.first?.frequency ?? hint.channel ?? UInt32(signal.observedHz.rounded())
         let mode = hint.stations.first?.mode ?? signal.source.mode
         let dial = SignalDial(frequency: hz, mode: mode)
         let suggestion = SignalRecommendation(frequency: hz, mode: mode,
             widths: signal.shortwave && signal.margin < 14 ? [5_000] : [])
-        let unavailable = dial.issue(session)
-        let values = hunt.strengths[signal.id] ?? []
+        let unavailable = hunt.tuneIssue(dial, session)
+        let values = row.strengths
         let observed = SignalReference.hz(signal.observedHz.rounded())
+        let width = signal.bins.count > 2 ? SignalReference.hz(signal.high - signal.low) + " wide" : "Width unresolved"
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text(observed).font(.title.bold()).monospacedDigit()
+                Text(row.status.rawValue).foregroundStyle(row.status.color).font(.callout.weight(.medium))
                 Spacer()
-                Button(hint.watched ? "Watching" : "Watch", systemImage: hint.watched ? "star.fill" : "star") {
+                Button(watched ? "Watching" : "Watch", systemImage: watched ? "star.fill" : "star") {
                     if let watch = hunt.watch(for: signal) { hunt.watches.removeAll { $0.id == watch.id } }
                     else { hunt.watch(hz, name: hint.stations.first?.broadcaster ?? hint.reference ?? observed) }
                 }
             }
             Text([hint.reference.map { "Possible " + $0 } ?? signal.kind, hint.persistent ? "Weak persistent carrier" : "",
-                  String(format: "%.1f s observed", signal.duration)].filter { !$0.isEmpty }.joined(separator: " · "))
+                  width, String(format: "%.1f s observed", signal.duration)].filter { !$0.isEmpty }.joined(separator: " · "))
                 .foregroundStyle(.secondary)
+            if let context = hint.context { Label(context, systemImage: "antenna.radiowaves.left.and.right").foregroundStyle(.cyan) }
             if let similarity = hint.similarity {
                 Text("Waterfall similarity \(similarity)% · Local reference").font(.callout).foregroundStyle(.mint)
             }
-            ForEach(hint.stations.prefix(2)) { station in
+            ForEach(hint.stations) { station in
                 Divider()
                 Label(station.broadcaster, systemImage: "radio").font(.headline).foregroundStyle(.cyan)
-                Text(([SignalReference.hz(Double(station.frequency)), station.timeLabel, station.site] + station.languages)
+                Text(([SignalReference.hz(Double(station.frequency)), station.timeLabel, station.pathRank(hunt.directory.location, at: signal.last).detail] + station.languages)
                     .filter { !$0.isEmpty }.joined(separator: " · ")).foregroundStyle(.secondary)
                 if station.mode == nil { Text("Unsupported modulation · Tune uses the current mode.").font(.caption) }
             }
-            if hint.stations.count > 2 {
-                Text("Identify to review all \(hint.stations.count) scheduled broadcasts.").font(.callout)
+            if hint.stations.count > 1 {
+                Text("Multiple schedule matches · reception unconfirmed").font(.callout)
+            }
+            HStack(spacing: 12) {
+                SignalTrailView(trail: row.trail).frame(width: 108, height: 62)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Reception · \(row.trail.quality)/100").bold()
+                    Text("Relative strength, stability and time detected").font(.caption).foregroundStyle(.secondary)
+                    if hint.newHere { Text("New at this location").foregroundStyle(.mint).font(.caption) }
+                    if hint.possibleNoise { Text("Steady carrier · possible interference").foregroundStyle(.orange).font(.caption) }
+                }
+                Spacer()
+                Button("Bookmark", systemImage: "bookmark") { draft = hunt.bookmark(row, session: session) }
             }
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("Peak above noise").bold()
+                    Text(row.isLive ? "Peak above noise" : "Last peak above noise").bold()
                     Spacer()
                     Text(String(format: "%+.1f dB", signal.margin)).foregroundStyle(.mint).monospacedDigit()
                 }
                 HuntStrength(values: values).frame(height: 68)
-                Text(String(format: "Last %d samples · %.0f to %.0f dB above noise · %.0f dBFS now",
-                            values.count, values.min() ?? signal.margin, values.max() ?? signal.margin, signal.level))
+                Text(String(format: "Last %d samples · %.0f to %.0f dB above noise · %.0f dBFS",
+                            values.count, values.min() ?? signal.margin, values.max() ?? signal.margin, signal.level)
+                     + (row.isLive ? " now" : " at last detection"))
                     .font(.caption).foregroundStyle(.secondary)
             }.padding(12).background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
             HStack {
-                Button("Tune") { dial.tune(session) }.disabled(busy || unavailable != nil)
+                Button("Tune") { hunt.tune(dial, session) }.disabled(hunt.overnight.running || busy || unavailable != nil)
                 Button("Identify") {
-                    desk.inspectDetection(session, signal: signal, measurements: hunt.detector.measurement(for: signal), live: true)
+                    desk.inspectDetection(session, signal: signal, measurements: hunt.detector.measurement(for: signal), live: hunt.isSelected(session), receiver: hunt.device)
                     openWindow(id: "signal-id")
                 }.disabled(busy)
                 Button("Record 10 s", systemImage: "record.circle") {
                     if !hunt.record(signal, session: session) { hunt.issue = "Check the live dial and receiver." }
                 }.disabled(!hunt.canRecord(signal, session: session))
+                Button("Ignore…") {
+                    ignore = DiscoveryExclusion(String(signal.observedHz / 1e6), "")
+                }.disabled(hunt.overnight.running)
             }
-            if unavailable == nil {
+            if !row.isLive {
+                Text("Last seen \(signal.last.formatted(date: .omitted, time: .standard)) · Identify uses the saved trace. Recording requires a live signal.")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else if unavailable == nil {
                 Text(signal.onDial ? "Record saves the tuned audio and trace in the Signal ID journal." :
                     "Tune to this signal before recording. Identify leaves the dial alone.")
                     .font(.callout).foregroundStyle(.secondary)
             }
-            if let suggestion, hint.stations.isEmpty || hint.stations.first?.mode != nil {
+            if hunt.isSelected(session), !hunt.overnight.running, let suggestion, hint.stations.isEmpty || hint.stations.first?.mode != nil {
                 SignalApplyView(session: session, suggestion: suggestion, busy: busy)
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
@@ -224,8 +303,9 @@ struct SignalHuntView: View {
                     Divider()
                     Text("Automatic saves").font(.headline)
                     Toggle("Record watched signals on the dial", isOn: $hunt.autoRecord)
+                    Toggle("Sample strong signals on the dial", isOn: $hunt.sampleInteresting)
                     Toggle("Journal unknown signals lasting 5 s", isOn: $hunt.journalUnknown)
-                    Text("The journal saves up to 10 seconds of tuned audio for watched signals. Unknowns save a waterfall only. A frequency can be saved automatically every 30 minutes, up to 30 clips and 100 traces per launch outside a timed session. Overnight has separate limits.")
+                    Text("The journal saves up to 10 seconds of tuned audio for watches or strong signals (+12 dB for 5 s). Unknown journaling saves a waterfall. A frequency can be saved automatically every 30 minutes, up to 30 clips and 100 traces per launch outside a timed session. Overnight has separate limits.")
                         .font(.callout).foregroundStyle(.secondary)
                     Text("Monitoring never retunes. Auto saves start off each time Skywave opens.").font(.callout).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading)
@@ -266,9 +346,11 @@ struct SignalHuntView: View {
 }
 
 /// Keep the same hit targets while the live receiver updates the rest of the window.
-struct SignalHuntTabs: View {
-    typealias Page = SignalHuntView.Page
+struct SignalHuntTabs<Page: CaseIterable & Hashable & RawRepresentable>: View
+where Page.RawValue == String, Page.AllCases == [Page] {
     @Binding var selection: Page
+    var accessibilityName = "View"
+    var itemWidth: CGFloat? = nil
     @FocusState private var focused: Page?
 
     var body: some View {
@@ -279,7 +361,7 @@ struct SignalHuntTabs: View {
                 } label: {
                     Text(page.rawValue)
                         .lineLimit(1)
-                        .frame(width: 110, height: 26)
+                        .frame(width: itemWidth ?? (Page.allCases.count > 7 && page.rawValue.count < 10 ? 83 : 96), height: 26)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -297,7 +379,7 @@ struct SignalHuntTabs: View {
         .fixedSize()
         .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("View")
+        .accessibilityLabel(accessibilityName)
         .onMoveCommand { direction in
             guard direction == .left || direction == .right,
                   let index = Page.allCases.firstIndex(of: focused ?? selection) else { return }
@@ -307,6 +389,45 @@ struct SignalHuntTabs: View {
             focused = selection
         }
         .transaction { $0.animation = nil }
+    }
+}
+
+private extension LiveSignalRow.Status {
+    var color: Color {
+        switch self {
+        case .live: .mint
+        case .fading: .yellow
+        case .intermittent: .orange
+        case .lost: .secondary
+        }
+    }
+}
+
+private struct LiveFrequencyRow: View {
+    let row: LiveSignalRow
+    let watched: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                if watched { Image(systemName: "star.fill").foregroundStyle(.yellow).font(.caption) }
+                Text(SignalReference.hz(row.signal.observedHz.rounded())).bold()
+                    .minimumScaleFactor(0.8).frame(maxWidth: .infinity, alignment: .leading)
+                Text(String(format: "%+.0f dB", row.signal.margin))
+                    .foregroundStyle(row.isLive ? Color.mint : .secondary).frame(width: 54, alignment: .trailing)
+                Text(row.lastSeen).font(.callout).frame(width: 86, alignment: .trailing)
+                    .help(row.signal.last.formatted(date: .abbreviated, time: .standard))
+            }.monospacedDigit()
+            HStack(spacing: 8) {
+                SignalTrailView(trail: row.trail).frame(width: 42, height: 17)
+                if row.hint.newHere { Text("NEW").font(.caption2.bold()).foregroundStyle(.mint) }
+                Text(row.hint.title ?? row.signal.kind)
+                    .foregroundStyle(row.isLive && !row.hint.stations.isEmpty ? Color.cyan : .secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(row.status.rawValue).font(.caption.weight(.medium))
+                    .foregroundStyle(row.status.color).frame(width: 86, alignment: .trailing)
+            }
+        }.lineLimit(1).padding(.vertical, 4)
     }
 }
 
@@ -334,12 +455,34 @@ private struct HuntStrength: View {
 struct HuntHeatmap: View {
     let report: HuntReport
     var body: some View {
-        let now = HuntReport.hour(.now)
+        let start = Date(timeIntervalSince1970: Double(HuntReport.hour(.now) * 3600))
+        TimelineView(.periodic(from: start, by: 3600)) { clock in
+            grid(at: clock.date)
+        }
+    }
+
+    private func cell(_ row: HuntActivity, hour: Int, current: Bool) -> some View {
+        let hits = row.hours[hour] ?? 0
+        let opacity = hits == 0 ? 0.12 : min(1.0, 0.18 + log10(Double(hits)) / 4.0)
+        let fill = hits == 0 ? Color.secondary : Color.mint
+        let shape = RoundedRectangle(cornerRadius: 3)
+        return shape.fill(fill.opacity(opacity)).frame(height: 22)
+            .overlay(shape.stroke(Color.mint.opacity(current ? 0.7 : 0)))
+            .help("\(row.title) · \(hour % 24) UTC · \(hits) samples")
+    }
+
+    private func grid(at time: Date) -> some View {
+        let now = HuntReport.hour(time)
         let rows = report.activity.values.filter { HuntReport.hour($0.last) > now - 24 }.sorted { $0.total > $1.total }
         let saves = report.events.filter { $0.discovery != nil }.count
-        VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("Activity by UTC hour").font(.headline)
+                TimelineView(.periodic(from: .now, by: 1)) { clock in
+                    Label(String(SignalDiscovery.utc(clock.date).suffix(12)), systemImage: "clock")
+                        .font(.callout.monospacedDigit()).foregroundStyle(.mint)
+                        .padding(.horizontal, 8).padding(.vertical, 3).background(Color.mint.opacity(0.09), in: Capsule())
+                }
                 Spacer()
                 Button("Copy report", systemImage: "doc.on.doc") {
                     let pasteboard = NSPasteboard.general
@@ -353,6 +496,9 @@ struct HuntHeatmap: View {
                 Text("Frequency").frame(width: 112, alignment: .leading)
                 ForEach((now-23)...now, id: \.self) { hour in
                     Text(String(format: "%02d", hour % 24)).frame(maxWidth: .infinity)
+                        .foregroundStyle(hour == now ? Color.mint : .primary)
+                        .fontWeight(hour == now ? .bold : .regular)
+                        .help(SignalDiscovery.utc(Date(timeIntervalSince1970: Double(hour * 3600))))
                 }
                 Text("Peak").frame(width: 56)
             }.font(.caption.monospacedDigit())
@@ -362,10 +508,7 @@ struct HuntHeatmap: View {
                         HStack(spacing: 3) {
                             Text(SignalReference.hz(Double(row.frequency))).frame(width: 112, alignment: .leading)
                             ForEach((now-23)...now, id: \.self) { hour in
-                                let hits = row.hours[hour] ?? 0
-                                RoundedRectangle(cornerRadius: 3).fill(hits == 0 ? Color.secondary.opacity(0.12) :
-                                    Color.mint.opacity(min(1, 0.18 + log10(Double(hits)) / 4)))
-                                    .frame(height: 22).help("\(row.title) · \(hour % 24) UTC · \(hits) samples")
+                                cell(row, hour: hour, current: hour == now)
                             }
                             Text(String(format: "+%.0f dB", row.peak)).frame(width: 56)
                         }.font(.callout.monospacedDigit())
