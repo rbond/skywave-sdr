@@ -4,13 +4,40 @@ struct DiscoveryPatrolEditor: View {
     @ObservedObject var hunt: SignalHunt
     @State var bands: [PatrolBand]
     @State private var testDuration: Bool?
+    @State private var shortwave: Bool
     @Environment(\.dismiss) private var dismiss
+
+    init(hunt: SignalHunt, bands: [PatrolBand]) {
+        self.hunt = hunt
+        _bands = State(initialValue: bands)
+        _shortwave = State(initialValue: hunt.options.usesShortwavePatrol)
+    }
+
+    private var planIssue: String? {
+        if hunt.overnight.running { return "Finish the current monitoring session before changing the plan." }
+        if bands.isEmpty { return "Choose a preset or add at least one range." }
+        for (index, band) in bands.enumerated() {
+            let row = "Row \(index + 1) · "
+            if band.range == nil { return row + "Enter increasing From and To frequencies in MHz." }
+            if !band.validTime { return row + "Enter different start and end times using local 24-hour time." }
+            if !(1...1440).contains(band.minutes) { return row + "Use 1 to 1,440 minutes per visit." }
+        }
+        return nil
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Label("Band patrol", systemImage: "repeat").font(.title2.bold())
+            HStack {
+                Label("Band patrol", systemImage: "repeat").font(.title2.bold())
+                Spacer()
+                SkywaveHelpButton(.patrol, status: planIssue ?? (shortwave
+                    ? "This plan switches to Shortwave AM with hunting when started. Turn off the switch for a custom plan in the current mode."
+                    : "This plan keeps the current mode while retuning the dial. The receiver checks each range when you start."))
+            }
             Text(hunt.discoverySource.label).foregroundStyle(.secondary)
-            Text("Cycle through ranges in the current mode. Shortwave AM enables hunting. Each range must fit one capture. Leave Dial blank for automatic centering. Windows use local 24-hour time and can cross midnight.").fixedSize(horizontal: false, vertical: true)
+            Toggle("Switch to Shortwave AM and enable hunting when patrol starts", isOn: $shortwave)
+                .help("Turn off to keep the current receiver mode for a custom plan.")
+            Text("Each range must fit one capture. Leave Dial blank for automatic centering. Windows use local 24-hour time and can cross midnight.").fixedSize(horizontal: false, vertical: true)
             HStack {
                 Text("From MHz").frame(width: 88)
                 Text("To MHz").frame(width: 88)
@@ -44,14 +71,14 @@ struct DiscoveryPatrolEditor: View {
             }.frame(height: 205)
             HStack {
                 Button("Add range") { bands.append(PatrolBand(low: "", high: "")) }.disabled(bands.count >= 24)
-                Button("Five shortwave bands") { bands = PatrolBand.shortwave; testDuration = false }
+                Button("Five shortwave bands") { bands = PatrolBand.shortwave; testDuration = false; shortwave = true }
                 Button("Two-minute test") {
                     testDuration = true
-                    bands = [PatrolBand(low: "9.3", high: "9.49", minutes: 1),
-                             PatrolBand(low: "5.90", high: "6.20", minutes: 1)]
+                    bands = PatrolBand.test
+                    shortwave = true
                 }
             }
-            Text("Discovery pauses outside scheduled windows. Manual tuning or a receiver handoff ends the patrol. A normal finish restores the original dial and Explorer range.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text("Discovery pauses outside scheduled windows. A normal finish restores the original mode, dial and Explorer range. Manual tuning or a receiver handoff ends patrol and leaves the new settings in place.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -61,10 +88,11 @@ struct DiscoveryPatrolEditor: View {
                         if testDuration { hunt.overnight.minutes = 2 }
                     }
                     hunt.options.patrolBands = bands
+                    hunt.options.patrolShortwave = shortwave
                     hunt.overnight.patrolEnabled = true
                     dismiss()
                 }.keyboardShortcut(.defaultAction)
-                    .disabled(hunt.overnight.running || bands.isEmpty || bands.contains { $0.range == nil || !$0.validTime || !(1...1440).contains($0.minutes) })
+                    .disabled(planIssue != nil)
             }
         }.frame(width: 684).padding(20)
     }
@@ -72,8 +100,13 @@ struct DiscoveryPatrolEditor: View {
 
 struct PatrolReportView: View {
     let run: OvernightSession
+    let notebook: DiscoveryNotebook
+    let training: TrainingStore
     let select: (OvernightSignal) -> Void
     var body: some View {
+        if run.completion != nil, run.patrol != nil || !run.signals.isEmpty {
+            ReceptionReviewButton(run: run, notebook: notebook, training: training)
+        }
         if let bands = run.patrol {
             DisclosureGroup("Band patrol · \(bands.count) ranges · \(OvernightSession.duration(run.waitingSeconds ?? 0)) outside schedule") {
                 VStack(alignment: .leading, spacing: 4) {

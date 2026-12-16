@@ -22,6 +22,18 @@ struct CombinedMorningView: View {
         loading = false
     }
 
+    private func helpStatus(_ summary: DiscoverySummary, filtered: Bool) -> String {
+        if summary.runs.isEmpty {
+            return loading ? "Reading local overnight reports…" :
+                "No timed sessions found. Try Refresh or start a timer in All receivers or Overnight."
+        }
+        if !search.isEmpty {
+            return "Search narrows the frequency rows. Clear the search to see them all. Totals and Copy report use the full morning and receiver selection."
+        }
+        if filtered { return "One receiver is selected. Choose All receivers to compare sessions for this morning." }
+        return "Select a frequency to inspect that session’s captures, even with the receiver unplugged."
+    }
+
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
             let live = fleet.hunts.values.compactMap { $0.overnight.report }
@@ -36,6 +48,7 @@ struct CombinedMorningView: View {
                 HStack {
                     Label("Combined morning report", systemImage: "sunrise.fill").font(.title2.bold())
                     Spacer()
+                    SkywaveHelpButton(.combined, status: helpStatus(summary, filtered: filter != nil))
                     Button("Refresh", systemImage: "arrow.clockwise") { reload += 1 }
                     Button("Copy report", systemImage: "doc.on.doc") {
                         NSPasteboard.general.clearContents()
@@ -100,7 +113,9 @@ struct CombinedMorningView: View {
                             Spacer()
                             Text(run.completion ?? "Monitoring").foregroundStyle(run.completion == nil ? Color.mint : .secondary)
                         }
-                        PatrolReportView(run: run) { selected = DiscoverySummary.Entry(run: run, signal: $0) }
+                        PatrolReportView(run: run, notebook: fleet.notebook, training: fleet.journal.training) {
+                            selected = DiscoverySummary.Entry(run: run, signal: $0)
+                        }
                         if let setup = run.setup { Text(setup.label).font(.caption).foregroundStyle(.secondary) }
                         Text(run.start.formatted(date: .abbreviated, time: .shortened) + " – " + run.through.formatted(date: .omitted, time: .shortened) +
                              String(format: "   ·   %.1f%% covered", run.coverage) + "   ·   \(run.gapCount) gaps   ·   \(run.clips) clips   ·   \(run.traces) traces")

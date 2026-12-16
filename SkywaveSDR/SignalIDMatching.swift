@@ -194,9 +194,22 @@ struct SignalIndexView: View {
     @ObservedObject var matcher: SignalMatcher
     @ObservedObject var library: SignalIDBrowser
 
+    private var indexHelp: String? {
+        if matcher.indexing { return "Skywave is indexing local files. You can pause and reuse completed work later." }
+        if library.updatingOffline { return "Wait for the library download to finish or pause it before rebuilding fingerprints." }
+        if library.inventory.files.isEmpty { return "No reference files are saved yet. Load an image or sample while online." }
+        if matcher.paused { return "Indexing is paused. Choose Resume indexing to include remaining files." }
+        if matcher.index.skipped > 0 { return "Some saved files could not be indexed. You can still compare them manually if they open." }
+        return nil
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("Local fingerprints", systemImage: "waveform").font(.headline)
+            HStack {
+                Label("Local fingerprints", systemImage: "waveform").font(.headline)
+                Spacer()
+                SkywaveHelpButton(.idFingerprints, status: indexHelp)
+            }
             Text("\(matcher.index.audio.count) recordings · \(matcher.index.images.count) waterfalls")
                 .monospacedDigit()
             Text("Skywave compares the first 10 seconds of capture audio with up to 45 seconds per downloaded reference. Waterfall matching uses trace shape and timing. Similarity is a clue, not an identification.")

@@ -1,5 +1,17 @@
 # Signal ID checks
 
+## Skywave Help
+
+The suite also reruns all 51 AM depths and seven held-out samples in the classifier help experiment through the built Core ML model. It compares the top two scores and the decision against `ClassifierExamples.json`. When updating the model, refresh the recorded examples and review the version, thresholds and benchmark figures in the article together.
+
+Use `zsh Tools/Help/export.sh .build/Hunt-Mac/Build/Products/Debug/SkywaveSDR.app/Contents/Resources "Skywave Help - Offline.html"` to export the built guide. Open the file offline and search for **Core ML**. Try 0%, 48% and 50% AM depth. Expect Carrier, Unknown and AM respectively. Choose Other and check that the result stays Unknown even with a high score.
+
+The browser suite checks the actual Debug app bundle for readable, current help files, validates every topic and related link, and exercises searches such as “Why is Live only empty?” and “Where is Watch?”. To add a topic, register its ID and sidebar group in `SkywaveHelpCatalog.swift`, add a section to the corresponding `Help*.md` file in the Mac target and place a `SkywaveHelpButton` on the screen. Pass a read-only status expression when an action can be blocked. Skywave evaluates it when the button is clicked.
+
+For an offline check, disconnect the SDR and open **Help → Skywave Help**. Press **⌘F**, search for “Load Recording” and press Return. Expand the topic, follow a related link and go back. Check a popover inside a sheet and open the full guide without losing the draft. During a live session, open Help on a frozen observation and a busy receiver. Confirm that the picture, selection, tuning and timer stay intact.
+
+## Offline library and native checks
+
 Run `zsh Tests/SignalIDCheck/run.sh` for offline tests including unidentified records, media title normalization, missing links, cancellation, resume and atomic replacement. Include `--live-wiki` to fetch both public categories and verify that FT8 image and audio files can be cached and reopened in a temporary directory. Adding `--check-sizes` queries the complete media inventory in batches and downloads one small unidentified recording and one picture. These checks do not require a receiver.
 
 Run `zsh Tests/SignalIDCheck/browser.sh` with the Mac Debug build in `.build/SignalID-Mac` or set `SKYWAVE_SIGNAL_BUILD` to its DerivedData path. A local test server substitute provides overlapping categories, shared images and a missing file. This exercises the real download controls, pause and resume, storage inventory and reopening the library offline without accessing the network. The native suite also checks overnight HFCC matches, receiver settings, generated WAV import, preview limits, malformed audio, saved media, notes, status, deletion and frozen snapshots. Set `SIGNAL_ID_SAMPLE` to a local MP3 or WAV path to exercise an additional recording.
@@ -84,4 +96,24 @@ SKYWAVE_LONG_PATROL=1 SKYWAVE_SONG_BUILD=.build/Hunt-Mac zsh Tests/SongAudioChec
 
 The optional test keeps one simulated RSP fixed and polls a simulated RTL for 120 real seconds. It checks two visits, per-range reception, audio and I/Q associations, deadline cleanup and the original dial. No physical SDR or audio output is required.
 
-For a field check use Shortwave AM, Overnight → Edit plan… → Two-minute test → Use 2-minute test. Confirm that Start patrol & retune visits 9.395 and 6.050 MHz, then returns to the initial dial. Verify both rows in the saved report. Select Five shortwave bands before the overnight run and re-enable optional training collection after the test ends. Review the per-band coverage and highlights the next morning. Check manual override separately by changing the dial in Desk. The session should finish without undoing that change.
+For a field check start in Broadcast AM at 9.395 MHz. Select Overnight → Edit plan… → Two-minute test → Use 2-minute test. Confirm that Start patrol & retune switches to Shortwave AM with hunting on 9.395 MHz, visits 6.050 MHz, then returns to Broadcast AM on 9.395 MHz. Verify both rows in the saved report. Select Five shortwave bands before the overnight run and re-enable optional training collection after the test ends. Review the per-band coverage and highlights the next morning. Check manual override separately by changing the dial in Desk. The session should finish without undoing that change.
+
+Open a completed Broadcast AM session in the individual and combined morning reports. Choose **Reception history & station matches…** and compare the activity bars with the saved range totals. Inspect a frequency across visits, change the training sample and check the UTC match detail. Select a quiet band and verify the empty state. Recheck HFCC and confirm the original report remains unchanged. The offline fixtures check detection minutes on either side of an airtime boundary, hidden peaks, an adjacent frequency, a different receiver and session, and missing history or schedules.
+
+### Phase 14.2 · Synthetic signals and Core ML
+
+Run `zsh Tools/SignalModel/train.sh --check .build/Hunt-Mac/Build/Products/Debug/SkywaveSDR.app` with the appropriate built app path. This replays the synthetic tests against the deployed model, verifies both confusion matrices and checks the example crops. The native Signal ID suite exercises abstentions, coarse resolution, label matching and unreviewed counts. SongAudioCheck tests signed off-dial and on-dial FFT placement, cancellation, incomplete windows, default opt-out and raw storage separation.
+
+Open **Training samples → Model check → Synthetic tests**. Select AM and inspect the family breakdown. Change the session and check **Your captures**. Unreviewed data alone must show zero comparisons. On the Samples tab opt in to **Fine spectrum** with **Raw I/Q** off, then check a new sample for a narrow plot after collection. The Files button should show no Capture.cu8. Verify the dial stays fixed. Use a separately reviewed session to assess on-air performance.
+
+### Phase 14.1 · Dataset quality
+
+The native check uses a temporary local dataset to exercise resolution, gain normalization, invalid crops, missing media, label conflicts, queue selection, duplicate inputs and fresh exports after review or deletion. The SongAudioCheck suite also simulates a two-range UHF patrol using GMRS FM with the shortwave switch off, including restoration of the prior dial and range.
+
+Open **Signal Discovery → Overnight → Training samples… → Dataset quality** with collection off. Select a completed patrol and check that even ranges with no samples are shown. Choose **Review samples** to inspect a representative trace and its resolution. Switch back to **All samples** to see every retained example. In a test library, confirm one known signal, export the dataset, then change that review to Rejected. Verify it disappears from Exportable and that rejected or unreviewed labels never appear in a new export.
+
+### Phase 13.5 · Receiver Desk Explore
+
+The native SwiftUI check includes synthetic spectrum tests for five listening modes, ambiguous carriers, adjacent signals, retunes, stale and overloaded frames, replay and viewport limits. It checks exact-frequency pin hints and the expiry and isolation of recent stereo and RDS evidence. SongAudioCheck drives the production FFT with noisy AM, NFM, WFM and suppressed-carrier USB and LSB samples, including a 105.300 MHz FM broadcast with 23 kHz peak deviation while listening in AM. It also verifies that high-resolution WFM detail runs only during Explore and preserves the audio generation and discovery data.
+
+On a live SDR, tune a strong local FM station and choose **Mode → Explore**. Select **AM** under **Listen as** and leave the frequency alone. Look for **Suggested · WFM** and choose **Apply**. Confirm that WFM audio returns on the same frequency. If only **Pinned · WFM** appears, the saved preset is available but the live estimate was inconclusive. Try a quiet unpinned dial and verify that no old suggestion persists. Check that selecting a normal service restores the usual waterfall limits. Verify phone-owned receivers remain under phone control.

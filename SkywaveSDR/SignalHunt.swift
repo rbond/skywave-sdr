@@ -618,7 +618,7 @@ actor HuntReportStore {
         if !hidden.isEmpty { liveHistory.exclude(hidden) }
         if sample, let state = current.observationSource,
            let band = observationBand(state, gain: snapshot.receiverGain, source: source) {
-            notebook.sample(readings, band: band, at: now)
+            notebook.sample(readings, band: band, at: now, patrolVisit: overnight.patrol?.visitStart)
             var discoveries = [String]()
             for signal in active {
                 guard let hint = next[signal.id] else { continue }

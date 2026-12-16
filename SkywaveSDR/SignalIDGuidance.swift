@@ -82,6 +82,16 @@ struct SignalStationView: View {
     @State private var showAll = false
     @Environment(\.openWindow) private var openWindow
 
+    private func scheduleHelp(hasStations: Bool) -> String? {
+        if refreshing { return "Skywave is fetching the current schedule. Your observation time stays the same." }
+        if !error.isEmpty { return error }
+        guard let schedule else { return "No local schedule is available. Choose Update HFCC while online to download the current season." }
+        if !hasStations && !query.isEmpty { return "Clear the station filter to see every scheduled broadcast near this frequency at the observed time." }
+        if schedule.season != ShortwaveSchedule.season(at: time) { return "The saved schedule covers a different season. An update only fetches the current season." }
+        if !hasStations { return "The schedule has no match at this time within 1 kHz. Check the frequency and UTC time, especially for recordings." }
+        return nil
+    }
+
     var body: some View {
         let stations = schedule?.matches(hz: frequency, time: time, query: query) ?? []
         VStack(alignment: .leading, spacing: 8) {
@@ -97,6 +107,7 @@ struct SignalStationView: View {
                         catch { self.error = error.localizedDescription }
                     }
                 }.disabled(refreshing)
+                SkywaveHelpButton(.idSchedule, status: scheduleHelp(hasStations: !stations.isEmpty), compact: true)
             }
             Text("\(SignalDiscovery.utc(time)) · ±1 kHz · \(schedule?.season ?? "No schedule")")
                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)

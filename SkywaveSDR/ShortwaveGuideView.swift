@@ -33,6 +33,8 @@ struct ShortwaveGuideView: View {
                     Task { await refresh() }
                 }
                 .disabled(refreshing)
+                .help("Download the current HFCC schedule for browsing on this Mac. Requires internet access.")
+                SkywaveHelpButton(.shortwaveGuide, status: helpStatus)
             }
             HStack {
                 Picker("Show", selection: $scope) {
@@ -86,6 +88,21 @@ struct ShortwaveGuideView: View {
     }
 
     private var zones: [Int] { Set(schedule?.broadcasts.flatMap(\.zones) ?? []).sorted() }
+
+    private var helpStatus: String? {
+        if schedule == nil {
+            return refreshing ? "Downloading the public HFCC schedule…"
+                : "There is no cached schedule on this Mac. Choose Refresh Schedule while online to make it available offline."
+        }
+        if error != nil { return "The update failed. You can browse the saved schedule and try Refresh Schedule again when online." }
+        if scope == .tuned && !session.radio.snapshot().running { return emptyMessage(tuned: nil) }
+        if !search.isEmpty || language != nil || zone != nil {
+            return "All selected filters apply together. Clear the search and select All and All zones to broaden the results."
+        }
+        if session.availableReceivers.isEmpty { return "You can browse the schedule offline. Connect an SDR to use Tune." }
+        if session.listeningBusy { return "Receiver Desk is busy. Try Tune when it’s available again." }
+        return nil
+    }
 
     private func listings(at date: Date) -> some View {
         let snapshot = session.radio.snapshot()

@@ -98,7 +98,12 @@ struct SkywaveApp: App {
                     }
                     .keyboardShortcut("i", modifiers: [.command, .option])
                 }
-                CommandGroup(after: .help) {
+                CommandGroup(replacing: .help) {
+                    Button("Skywave Help") {
+                        SkywaveHelpGuide.home()
+                        openWindow(id: SkywaveHelpGuide.windowID)
+                    }.keyboardShortcut("?", modifiers: .command)
+                    Divider()
                     Button("Diagnostics & Support…") {
                         MacDiagnosticsContext.shared.selectTarget(nil)
                         openWindow(id: "radio-diagnostics")
@@ -106,6 +111,9 @@ struct SkywaveApp: App {
                     Button("Open Logs Folder", action: openLogsFolder)
                 }
             }
+        Window("Skywave Help", id: SkywaveHelpGuide.windowID) { SkywaveHelpGuide() }
+            .defaultSize(width: 886, height: 654)
+            .windowResizability(.contentMinSize)
         Settings { SkywaveSettingsView() }
             .defaultSize(width: 590, height: 480)
         Window("Signal Discovery", id: "signal-discovery") { DiscoveryWorkspace(session: session, fleet: .shared) }
@@ -386,6 +394,7 @@ struct ReceiverView: View {
     @State private var forceMono = false
     @State private var hdProgram: UInt32 = 0
     @State private var mode = ReceiverMode.broadcastFM
+    @State private var explorer: DeskExplorer?
     @AppStorage("PinnedStationsExpanded") private var pinsExpanded = true
     @AppStorage("ReceiverDeskSignalControlsExpanded") private var signalControlsExpanded = false
     @AppStorage("KenwoodDeskConnection") private var deskConnection = KenwoodDeskConnection.usb
@@ -610,7 +619,7 @@ struct ReceiverView: View {
                 }
             }.id(aprsMessageRoute.event)
         }
-        .onDisappear { DiscoveryFleet.shared.stopAll("Receiver Desk closed") }
+        .onDisappear { endExploring(); DiscoveryFleet.shared.stopAll("Receiver Desk closed") }
         .onChange(of: hunt.range) { _, _ in waterfallZoom = 1 }
         .onChange(of: usesKenwood) { _, _ in
             detector = WaterfallDetector()
@@ -631,6 +640,7 @@ struct ReceiverView: View {
         }
         .onChange(of: session.tuneRequest) { _, request in
             guard let request else { return }
+            if explorer?.requestID != request.id { endExploring() }
             mode = request.mode
             frequency = frequencyText(request.frequency)
             hdProgram = radio.settings().program
@@ -641,6 +651,15 @@ struct ReceiverView: View {
             session.updateReceiverSelection(next.devices)
             refreshInspectedState()
             refreshTuningReadout()
+            if let explorer {
+                if explorer.device != session.selectedDevice || explorer.engine != ObjectIdentifier(radio as AnyObject) ||
+                    usesKenwood || inspectingSDR || readOnlyRadioPanel != nil || session.listeningBusy ||
+                    hunt.overnight.running || session.listeningReceiver.map(session.phoneOwns) == true {
+                    endExploring()
+                } else {
+                    explorer.update(next)
+                }
+            }
             if next.tuneEpoch != state.tuneEpoch || next.tunedFrequency != state.tunedFrequency
                 || next.mode != state.mode || (state.running && !next.running) {
                 rows.removeAll()
@@ -650,7 +669,9 @@ struct ReceiverView: View {
             detector = hunt.stream.detector
             if !usesKenwood, next.running, next.frame != state.frame, !next.spectrum.isEmpty {
                 spectrumTrace.update(next.spectrum, smoothing: spectrumSmoothing)
-                let waterfallBins = next.activitySpectrum.isEmpty ? next.spectrum : next.activitySpectrum
+                let waterfallBins = explorer != nil && !next.exploreSpectrum.isEmpty
+                    ? next.exploreSpectrum : (next.activitySpectrum.isEmpty ? next.spectrum : next.activitySpectrum)
+                if let old = rows.first, old.count != waterfallBins.count { rows.removeAll() }
                 rows.insert(waterfallBins, at: 0)
                 if rows.count > 100 { rows.removeLast() }
             }
@@ -852,6 +873,7 @@ struct ReceiverView: View {
 
     private var tuningPin: PinnedStation? {
         guard let hz else { return nil }
+        let mode = listeningMode(at: hz)
         var stationName = ""
         if state.running && state.tunedFrequency == hz && state.mode == mode {
             switch mode {
@@ -1005,6 +1027,7 @@ struct ReceiverView: View {
                         else { radio.stop() }
                     }
                     else if let hz {
+                        let mode = listeningMode(at: hz)
                         if let issue = session.receptionIssue(hz, mode: mode) {
                             inputError = issue
                             return
@@ -1013,6 +1036,7 @@ struct ReceiverView: View {
                         session.clearReceiverRequestError()
                         rows.removeAll()
                         session.listen(hz, mode: mode)
+                        explorer?.requestID = session.tuneRequest?.id
                     } else { showFrequencyError() }
                 }
                 .buttonStyle(.borderedProminent)
@@ -1022,7 +1046,9 @@ struct ReceiverView: View {
             .disabled(session.listeningBusy)
 
             HStack(spacing: 10) {
-                Picker("Mode", selection: Binding(get: { mode }, set: { value in
+                Picker("Mode", selection: Binding<ReceiverMode?>(get: { explorer == nil ? mode : nil }, set: { choice in
+                    guard let value = choice else { beginExploring(); return }
+                    endExploring()
                     if value == .shortwaveAM {
                         // Change dial and decoder together when switching from another band.
                         let dial = hz.flatMap { ReceiverMode.shortwaveRange.contains($0) ? $0 : nil } ?? 10_000_000
@@ -1041,8 +1067,11 @@ struct ReceiverView: View {
                     hdProgram = 0
                     radio.selectHDProgram(0)
                 })) {
+                    Text("Explore").tag(nil as ReceiverMode?)
+                        .disabled(hunt.overnight.running || state.replaying)
+                    Divider()
                     ForEach(ReceiverMode.allCases.filter { $0 != .adsb && $0 != .ais }) { option in
-                        Text(option.rawValue).tag(option)
+                        Text(option.rawValue).tag(Optional(option))
                     }
                 }
                 .frame(width: 248)
@@ -1121,7 +1150,12 @@ struct ReceiverView: View {
     }
 
     @ViewBuilder private var stationDetails: some View {
-        if mode == .hdRadio {
+        if let explorer {
+            ExploreListeningControls(current: ExploreAudio(mode),
+                                     advice: explorer.analyzer.suggestion(pins: session.pinnedStations),
+                                     choose: chooseExploreAudio)
+                .disabled(state.replaying || hunt.overnight.running)
+        } else if mode == .hdRadio {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text(state.hd.station.isEmpty ? "HD Radio" : state.hd.station).font(.headline)
@@ -1565,14 +1599,15 @@ struct ReceiverView: View {
             }
             .font(.caption).foregroundStyle(.secondary)
             let waterfallReference = frozenWaterfall?.snapshot ?? state
-            let discoveryRows = hunt.enabled && !hunt.stream.rows.isEmpty ? hunt.stream.rows : rows
+            let discoveryRows = explorer == nil && hunt.enabled && !hunt.stream.rows.isEmpty ? hunt.stream.rows : rows
             let displayed = frozenWaterfall?.rows ?? discoveryRows
             let viewport = WaterfallViewport(frequency: waterfallReference.tunedFrequency,
                                              offset: waterfallReference.tunerOffset, rate: waterfallReference.inputRate,
                                              mode: waterfallReference.mode, bins: displayed.first?.count ?? 0, zoom: waterfallZoom,
                                              customRange: frozenWaterfall == nil
                                                 ? (hunt.enabled && hunt.range?.fits(waterfallReference) == true ? hunt.range : nil)
-                                                : frozenWaterfall?.range)
+                                                : frozenWaterfall?.range,
+                                             exploreRange: explorer == nil ? nil : tuningRange)
             HStack {
                 Text("Waterfall").font(.headline)
                 if frozenWaterfall != nil { Text("Frozen").font(.caption).foregroundStyle(.orange) }
@@ -1616,6 +1651,10 @@ struct ReceiverView: View {
                 }
                 .disabled(frozenWaterfall == nil && (rows.isEmpty || session.listeningBusy))
                 .controlSize(.small)
+                SkywaveHelpButton(.waterfall, status: frozenWaterfall != nil
+                    ? "The picture is frozen. Right-click a trace to inspect its frequency or choose Resume to follow live signals."
+                    : rows.isEmpty ? "Freeze and Identify need a waterfall frame. Start live listening in Receiver Desk."
+                    : "Right-click a trace to inspect it in place. An ordinary click outside a detection can move the dial.", compact: true)
             }
             .padding(.top, 3)
             if let viewport { waterfallScale(viewport: viewport) }
@@ -1743,7 +1782,7 @@ struct ReceiverView: View {
     private func tuneWaterfall(x: CGFloat, y: CGFloat, viewport: WaterfallViewport) {
         guard !session.listeningBusy, (0..<1).contains(x), (0..<1).contains(y) else { return }
         let reference = frozenWaterfall?.snapshot ?? state
-        let history = frozenWaterfall?.rows ?? (hunt.enabled && !hunt.stream.rows.isEmpty ? hunt.stream.rows : rows)
+        let history = frozenWaterfall?.rows ?? (explorer == nil && hunt.enabled && !hunt.stream.rows.isEmpty ? hunt.stream.rows : rows)
         let rowIndex = Int(y * 100)
         guard history.indices.contains(rowIndex) else { return }
         let bins = history[rowIndex]
@@ -1759,6 +1798,19 @@ struct ReceiverView: View {
         let peak = sourceBins.filter { viewport.visible.contains(center(of: $0)) }
             .max { bins[$0] < bins[$1] }
         let estimated = peak.map { center(of: $0) } ?? atClick
+        if let explorer {
+            // A raw FFT bin is centered at its index. Do not snap to service presets.
+            guard !hunt.overnight.running, !state.replaying else { return }
+            let target = peak.map { viewport.capture.lowerBound + Double($0) * binWidth } ?? atClick
+            guard let value = UInt32(exactly: target.rounded()), tuningRange.contains(value) else { return }
+            let decoder = listeningMode(at: value)
+            if let issue = session.receptionIssue(value, mode: decoder) { inputError = issue; return }
+            inputError = nil
+            waterfallPin = PinnedStation(frequency: value, mode: decoder, name: "Waterfall signal")
+            session.listen(value, mode: decoder)
+            explorer.requestID = session.tuneRequest?.id
+            return
+        }
         let bandPlan: [UInt32]
         switch reference.mode {
         case .broadcastFM, .hdRadio: bandPlan = FMScanSignal.frequencies
@@ -2026,9 +2078,51 @@ struct ReceiverView: View {
         .font(.caption).padding(.horizontal, 14).padding(.vertical, 8).background(.regularMaterial)
     }
 
+    private func beginExploring() {
+        guard explorer == nil, !session.listeningBusy, !hunt.overnight.running, !state.replaying,
+              !inspectingSDR, session.listeningReceiver.map(session.phoneOwns) != true else { return }
+        explorer = DeskExplorer(radio, device: session.selectedDevice)
+        spectrumDisplay = .live
+        liveBandExpanded = true
+        waterfallZoom = 1
+        frozenWaterfall = nil
+        waterfallPin = nil
+        rows.removeAll()
+        if mode == .hdRadio { chooseExploreAudio(.wideFM) }
+    }
+
+    private func endExploring() {
+        guard let explorer else { return }
+        explorer.stop()
+        self.explorer = nil
+        frozenWaterfall = nil
+        waterfallZoom = 1
+        rows.removeAll()
+    }
+
+    private func listeningMode(at value: UInt32) -> ReceiverMode {
+        explorer == nil ? mode : ExploreAudio(mode).decoder(at: value)
+    }
+
+    private func chooseExploreAudio(_ choice: ExploreAudio) {
+        guard let explorer, !session.listeningBusy, !state.replaying, !hunt.overnight.running,
+              explorer.engine == ObjectIdentifier(radio as AnyObject), explorer.device == session.selectedDevice,
+              session.listeningReceiver.map(session.phoneOwns) != true else { return }
+        let dial = radio.settings().frequency
+        let decoder = choice.decoder(at: dial)
+        if let issue = session.receptionIssue(dial, mode: decoder) { inputError = issue; return }
+        mode = decoder
+        radio.setMode(decoder)
+        hdProgram = 0
+        radio.selectHDProgram(0)
+        session.clearReceiverRequestError()
+        inputError = nil
+    }
+
     private func tune() {
         guard !inspectingSDR, !session.listeningBusy else { return }
         guard let hz else { showFrequencyError(); return }
+        let mode = listeningMode(at: hz)
         if let issue = session.receptionIssue(hz, mode: mode) { inputError = issue; return }
         inputError = nil
         session.clearReceiverRequestError()
@@ -2041,7 +2135,7 @@ struct ReceiverView: View {
         guard let hz else { showFrequencyError(); return }
         let stepped = Int(hz) + direction * session.deskStep(for: mode)
         guard let next = UInt32(exactly: stepped), tuningRange.contains(next) else { showFrequencyError(); return }
-        if let issue = session.receptionIssue(next, mode: mode) { inputError = issue; return }
+        if let issue = session.receptionIssue(next, mode: listeningMode(at: next)) { inputError = issue; return }
         frequency = frequencyText(next)
         tune()
     }

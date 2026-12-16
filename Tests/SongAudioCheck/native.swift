@@ -161,6 +161,20 @@ private func runTone(mode: ReceiverMode, notch: Bool, lifecycle: Bool) async thr
               "Song capture must preserve requested listening hardware filters")
     let measuredEnergy = energy(captured.frames)
 
+    if mode == .broadcastFM {
+        try check(radio.snapshot().exploreSpectrum.isEmpty, "Explore spectrum starts off")
+        let original = radio.settings()
+        radio.setExploring(true)
+        try await waitFor("Explore WFM detail") { radio.snapshot().exploreSpectrum.count == 8192 }
+        try check(radio.snapshot().activitySpectrum.isEmpty && radio.settings().frequency == original.frequency &&
+                  radio.settings().mode == original.mode && radio.songAudioState()?.generation == generation,
+                  "Suggestion data does not change discovery bins, audio generation, mode or dial")
+        radio.setExploring(false)
+        let frame = radio.snapshot().frame
+        try await waitFor("Stop WFM detail") { radio.snapshot().frame > frame + 1 && radio.snapshot().exploreSpectrum.isEmpty }
+        print("PASS: high-resolution Explore spectrum is opt-in and leaves WFM and Discovery unchanged")
+    }
+
     if lifecycle {
         let suite = "SignalID-" + UUID().uuidString
         let prefs = UserDefaults(suiteName: suite)!
@@ -284,6 +298,50 @@ private func checkShortwaveFilter() throws {
     print("PASS: Narrowing from 8 to 4 kHz reduced adjacent audio by \(Int(20 * log10(normal.adjacent / narrow.adjacent))) dB and preserved the wanted tone")
 }
 
+private func checkTrainingPeak(_ sample: TrainingSample, hz: Double) throws {
+    guard let detail = sample.detail, let peak = detail.levels.indices.max(by: { detail.levels[$0] < detail.levels[$1] }) else {
+        throw CheckFailure.failed("Missing fine RF detail")
+    }
+    try check(detail.binHz == 7.8125 && detail.levels.count == 513 && detail.levels.allSatisfy(\.isFinite),
+              "Bounded, finite spectrum at the actual capture rate")
+    try check(detail.lowerHz + Double(peak) * detail.binHz == hz && detail.levels[peak] > -12,
+              "Map the signed RF offset to the correct absolute frequency")
+}
+
+private func checkOffDialDetail(_ folder: URL) async throws {
+    let store = TrainingStore(root: folder.appendingPathComponent("detail"))
+    let state = RadioSnapshot(tunedFrequency: 9_580_000, mode: .shortwaveAM, tunerOffset: 128_000)
+    let center = state.tunedFrequency + state.tunerOffset
+    // Complex tone at +Fs/4. Put the observation a few bins away from the
+    // peak, as it would be with a coarse initial waterfall measurement.
+    let hz = Double(center) + Double(state.inputRate) / 4
+    let target = SignalObservation(snapshot: state, rows: [], frequency: hz - 75, frozen: true, device: 0, generation: nil)
+    let cycle: [UInt8] = [255, 128, 128, 255, 0, 128, 128, 0]
+    let block = Array(repeating: cycle, count: 8192).flatMap { $0 }
+    var measurements = SignalMeasurements()
+    measurements.rows = [[-83, -35, -85]]
+    let media = SignalDiscoveryMedia(target: target, measurements: measurements, clip: nil)
+    for (blocks, cancel) in [(9, false), (9, true), (7, false)] {
+        let entry = SignalDiscovery(target: target, measurements: measurements, filter: nil, suggestions: [])
+        let tap = TrainingTap(audioRate: 0, includeIQ: false, fineDetail: true)
+        for _ in 0..<blocks { tap.append(block, [0.1, -0.1]) }
+        if cancel { tap.cancelDetail() }
+        try await store.save(entry, media: media, tap: tap, run: nil, center: center, rate: state.inputRate, reserveGB: 0)
+        guard let item = try await store.list().samples.first(where: { $0.id == entry.id }) else {
+            throw CheckFailure.failed("Missing off-dial sample")
+        }
+        let files = try FileManager.default.contentsOfDirectory(atPath: store.folder(item.id).path)
+        try check(item.audioBytes == 0 && item.iqBytes == 0 && files.sorted() == ["Sample.json", "Waterfall.json"],
+                  "Fine detail alone must never persist audio or raw I/Q")
+        if cancel || blocks < 8 {
+            try check(item.detail == nil, "Keep ordinary samples without a cancelled or incomplete spectrum")
+        } else {
+            try checkTrainingPeak(item, hz: hz)
+        }
+    }
+    print("PASS: Off-dial RF spectrum, bounded transient I/Q, cancellation and incomplete capture")
+}
+
 @MainActor
 private func checkShortwave() async throws {
     let suite = "Shortwave-" + UUID().uuidString
@@ -379,10 +437,11 @@ private func checkShortwave() async throws {
         await sampler.prepare(using: HuntIndex())
         sampler.watches = []
         let emptyTraining = try await journal.training.list()
-        try check(emptyTraining.samples.isEmpty && !sampler.training.enabled, "Default collection is off")
+        try check(emptyTraining.samples.isEmpty && !sampler.training.enabled && !sampler.training.fineDetail, "Default collection is off")
         sampler.training.enabled = true
         sampler.training.audio = true
         sampler.training.iq = true
+        sampler.training.fineDetail = true
         sampler.sampleInteresting = true
         sampler.enabled = true
         var generated = WaterfallDetector()
@@ -409,6 +468,8 @@ private func checkShortwave() async throws {
         let sampleMedia = try await journal.training.media(item.id)
         try check(item.iqBytes == TrainingTap.iqLimit && item.centerHz == dial + mode.tunerOffset &&
             item.rate == mode.radioRate && item.verdict == .pending && item.entry.frequency == Double(dial), "IQ provenance and pending label")
+        try checkTrainingPeak(item, hz: Double(dial))
+        try await checkOffDialDetail(folder)
         try check(item.audioBytes > 44 && item.audioBytes <= 44 + 3 * 48000 * 4 && sampleMedia.audio != nil &&
                   !sampleMedia.rows.isEmpty && item.spectrum != nil, "Bounded audio, waterfall and audio print")
         try check(inventory.samples.count == 1 && probe.snapshot().remoteCount > initial + 3, "Sample throttle and receiver continuity")
@@ -470,6 +531,41 @@ private struct PairBackend: IQReceiverBackend {
         connection.markOpened()
         return connection
     }
+}
+
+@MainActor private func checkGMRSPatrol(_ scout: SignalHunt, radio: ReceiverRadio, session: RadioSession) async throws {
+    func receiving(_ hz: UInt32) -> Bool {
+        let state = radio.snapshot()
+        return state.receiving && state.mode == .gmrsFM && state.tunedFrequency == hz
+    }
+    radio.tune(462_675_000, mode: .gmrsFM)
+    try await waitFor("GMRS channel 20") { receiving(462_675_000) }
+    scout.hunting = false
+    scout.profile = .automatic
+    scout.range = SpectrumRange("462.65", "462.70")
+    scout.options.patrolShortwave = false
+    scout.options.patrolBands = [
+        PatrolBand(low: "462.540", high: "462.735", minutes: 1),
+        PatrolBand(low: "467.540", high: "467.735", minutes: 1)
+    ]
+    scout.overnight.patrolEnabled = true
+    scout.overnight.start(session: session, hunt: scout, deadline: Date().addingTimeInterval(120))
+    guard scout.overnight.running, let run = scout.overnight.report else {
+        throw CheckFailure.failed("Start GMRS patrol " + scout.overnight.issue)
+    }
+    try check(run.mode == .gmrsFM && !scout.hunting && run.patrol?.map(\.dial) == [462_637_500, 467_637_500],
+              "Auto-center both GMRS ranges without switching to Shortwave AM")
+    try await waitFor("462 MHz GMRS patrol") { receiving(462_637_500) }
+    try check(scout.range == SpectrumRange("462.540", "462.735"), "Monitor the 462 MHz group")
+    scout.overnight.advancePatrol(at: run.start.addingTimeInterval(61), hunt: scout, session: session)
+    try await waitFor("467 MHz GMRS patrol") { receiving(467_637_500) }
+    try check(scout.range == SpectrumRange("467.540", "467.735") && scout.overnight.report?.patrol?.map(\.visits) == [1, 1],
+              "Visit both GMRS groups once")
+    scout.endOvernight(reason: "Timer finished")
+    try await waitFor("Restore GMRS channel 20") { receiving(462_675_000) }
+    try check(scout.range == SpectrumRange("462.65", "462.70") && !scout.overnight.patrolEnabled,
+              "Restore the original GMRS range and disarm patrol")
+    print("PASS: GMRS FM patrol, automatic centering, group visits and restoration")
 }
 
 @MainActor private func checkSimultaneousDiscovery() async throws {
@@ -540,7 +636,29 @@ private struct PairBackend: IQReceiverBackend {
         } catch is RadioError {}
     }
     try check(first.settings().frequency == 5_850_000, "Preflight must not move either dial")
-    scout.options.patrolBands = [PatrolBand(low: "9.3", high: "9.49", minutes: 1), PatrolBand(low: "5.9", high: "6.2", minutes: 1)]
+    first.tune(9_395_000, mode: .broadcastAM)
+    try await waitFor("Original Broadcast AM") { first.snapshot().mode == .broadcastAM && first.snapshot().receiving }
+    scout.hunting = false
+    scout.profile = .general
+    scout.options.patrolBands = PatrolBand.shortwave
+    scout.overnight.start(session: session, hunt: scout, deadline: Date().addingTimeInterval(300))
+    try check(scout.overnight.report?.mode == .shortwaveAM && scout.hunting && scout.shortwaveEnabled(.shortwaveAM),
+              "Five bands select Shortwave AM and hunting")
+    try await waitFor("Mode-only hop") { first.snapshot().mode == .shortwaveAM && first.snapshot().receiving }
+    scout.endOvernight(reason: "Ended manually")
+    try await waitFor("Restore mode even on same dial") { first.snapshot().mode == .broadcastAM && first.snapshot().receiving }
+    try check(first.settings().frequency == 9_395_000 && scout.profile == .general, "Restore prior profile and dial")
+    scout.options.patrolBands = PatrolBand.test
+    scout.options.patrolShortwave = false
+    scout.overnight.patrolEnabled = true
+    scout.overnight.start(session: session, hunt: scout, deadline: Date().addingTimeInterval(120))
+    try check(scout.overnight.running && scout.overnight.report?.mode == .broadcastAM && !scout.hunting, "Custom mode preserved")
+    scout.endOvernight(reason: "Ended manually")
+    scout.options.patrolShortwave = true
+    scout.overnight.patrolEnabled = true
+    first.tune(5_850_000, mode: .broadcastAM)
+    try await waitFor("Start test on Broadcast AM") { first.snapshot().tunedFrequency == 5_850_000 && first.snapshot().receiving }
+    print("PASS: five-band mode-only hop, hunting, mode and profile restoration, custom opt-out")
     if ProcessInfo.processInfo.environment["SKYWAVE_LONG_PATROL"] == "1" {
         scout.training.enabled = true
         scout.training.audio = true
@@ -559,7 +677,7 @@ private struct PairBackend: IQReceiverBackend {
         try check(Set(data.samples.map(\.centerHz)) == [9_523_000, 6_178_000] && data.samples.allSatisfy {
             $0.runID == report.id && $0.iqBytes > 0 && $0.audioBytes > 0
         }, "Separate clips for each dial")
-        try await waitFor("Return after timer") { first.snapshot().tunedFrequency == 5_850_000 && first.snapshot().receiving }
+        try await waitFor("Return after timer") { first.snapshot().tunedFrequency == 5_850_000 && first.snapshot().mode == .broadcastAM && first.snapshot().receiving }
         try check(ib.counts().configurations == 1 && second.snapshot().receiving, "Fixed receiver stayed live")
         print("PASS: two real minutes of generated RF, coverage \(report.coverage)%, both ranges, two training captures and automatic return")
         scout.hunting = true
@@ -576,7 +694,7 @@ private struct PairBackend: IQReceiverBackend {
     try check(scout.overnight.report?.patrol?.map(\.visits) == [1,1] && scout.signals.isEmpty &&
               second.snapshot().tunedFrequency == 9_580_000 && session.listeningReceiver == b, "Independent tuning and cleared old rows")
     scout.endOvernight(reason: "Timer finished")
-    try await waitFor("Restore original dial") { first.snapshot().tunedFrequency == 5_850_000 && first.snapshot().receiving }
+    try await waitFor("Restore original dial") { first.snapshot().tunedFrequency == 5_850_000 && first.snapshot().mode == .broadcastAM && first.snapshot().receiving }
     try check(scout.range == SpectrumRange("5.8", "5.9") && !scout.overnight.patrolEnabled, "Restore Explorer setup and disarm")
     scout.overnight.patrolEnabled = true
     scout.overnight.start(session: session, hunt: scout, deadline: Date().addingTimeInterval(180))
@@ -584,6 +702,7 @@ private struct PairBackend: IQReceiverBackend {
     first.tune(7_250_000, mode: .shortwaveAM)
     scout.overnight.advancePatrol(at: Date(), hunt: scout, session: session)
     try check(!scout.overnight.running && first.settings().frequency == 7_250_000, "Manual takeover stops patrol")
+    try await checkGMRSPatrol(scout, radio: first, session: session)
     first.tune(5_850_000, mode: .shortwaveAM)
     try await waitFor("RTL playback") { first.snapshot().tunedFrequency == 5_850_000 && first.snapshot().receiving }
     scout.notebook.waitForWrites()
@@ -659,6 +778,55 @@ private struct PairBackend: IQReceiverBackend {
     print("PASS: simultaneous RTL and RSP streams, independent watches, two WAVs, Desk switching, isolated gap, deadlines, combined report and reload")
 }
 
+/// Exercise the production FFT with a small amount of deterministic receiver noise.
+/// Use both positive and negative audio offsets around a suppressed carrier for SSB.
+private func checkExploreIQ() throws {
+    let tau = 2 * Double.pi
+    func verify(_ audio: ExploreAudio, dial: UInt32 = 9_650_000, mode: ReceiverMode = .shortwaveAM,
+                wideDeviation: Double = 67_000) throws {
+        var analyzer = ExploreAnalyzer()
+        var seed: UInt64 = 0x123abc
+        func noise() -> Double {
+            seed = seed &* 6364136223846793005 &+ 1
+            return (Double(seed >> 32) / 4294967296.0 - 0.5) * 12
+        }
+        var state = RadioSnapshot(running: true, tunedFrequency: dial, mode: mode, tunerOffset: mode.tunerOffset)
+        let deviation = audio == .wideFM ? wideDeviation : audio == .narrowFM ? 4_200.0 : 0
+        let carrier = -Double(mode.tunerOffset)
+        for block in 1...16 {
+            var iq = [UInt8]()
+            var phase = 0.0
+            for j in 0..<8192 {
+                let t = Double((block - 1) * 8192 + j) / 2_048_000
+                let tone = 0.65 * sin(tau * 1030 * t) + 0.35 * sin(tau * 1900 * t)
+                phase += tau * (carrier + deviation * tone) / 2_048_000
+                let amplitude = audio == .am ? 0.45 * (1 + tone * 0.6) : 0.45
+                var x = amplitude * cos(phase), y = amplitude * sin(phase)
+                if audio == .usb || audio == .lsb {
+                    x = 0
+                    y = 0
+                    for hz in [680.0, 1030, 1550, 2010, 2350] {
+                        let side = phase + (audio == .usb ? 1 : -1) * tau * hz * t
+                        x += 0.11 * cos(side)
+                        y += 0.11 * sin(side)
+                    }
+                }
+                iq.append(UInt8(128 + x * 128 + noise()))
+                iq.append(UInt8(128 + y * 128 + noise()))
+            }
+            state.frame += 1
+            state.spectrum = ReceiverRadio.spectrum(iq)
+            state.activitySpectrum = ReceiverRadio.spectrum(iq, fftSize: 8192, binCount: 8192)
+            analyzer.update(state, now: Date())
+        }
+        try check(analyzer.advice.audio == audio, "Expected \(audio) at \(dial) Hz in \(mode.rawValue), got \(analyzer.advice)")
+    }
+    for audio in ExploreAudio.allCases { try verify(audio) }
+    // A quieter FM broadcast must be recognizable before switching decoders or receiving RDS.
+    try verify(.wideFM, dial: 105_300_000, mode: .amateurAM, wideDeviation: 23_000)
+    print("PASS: AM, NFM, WFM, USB and LSB from noisy I/Q, including moderate WFM at 105.3 MHz in Amateur AM")
+}
+
 @_cdecl("song_audio_native_main")
 func songAudioNativeMain() -> Int32 {
     MainActor.assumeIsolated {
@@ -667,6 +835,7 @@ func songAudioNativeMain() -> Int32 {
         Task { @MainActor in
             defer { finished = true }
             do {
+                try checkExploreIQ()
                 try checkShortwaveFilter()
                 try await checkShortwave()
                 try await checkSimultaneousDiscovery()

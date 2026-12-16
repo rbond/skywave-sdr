@@ -33,6 +33,7 @@ struct OvernightSignal: Codable, Identifiable, Sendable {
     var appearances = 0
     var peak: Float = 0
     var lastCovered = 0.0
+    var lastDetection: Date?
     var suggestion: String?
     var station: String?
     var context: String?
@@ -151,6 +152,7 @@ struct OvernightSession: Codable, Identifiable, Sendable {
                 var item = signals[hz] ?? OvernightSignal(frequency: hz)
                 if item.appearances == 0 || monitored - item.lastCovered >= 10 { item.appearances += 1 }
                 item.lastCovered = monitored + delta
+                item.lastDetection = end
                 item.duration += delta
                 item.peak = max(item.peak, signal.margin)
                 if let ref = hint?.reference { item.suggestion = ref }

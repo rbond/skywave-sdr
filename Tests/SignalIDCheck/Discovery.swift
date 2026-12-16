@@ -23,6 +23,8 @@ private final class TestReceiver: ScanRadio, @unchecked Sendable {
 }
 
 @MainActor func checkDiscoveries(_ folder: URL) async throws {
+    try await checkDataset(folder)
+    checkModel()
     let suite = UUID().uuidString
     let preferences = UserDefaults(suiteName: suite)!
     defer { preferences.removePersistentDomain(forName: suite) }

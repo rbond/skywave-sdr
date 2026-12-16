@@ -28,10 +28,24 @@ struct SignalDiscoveryEditor: View {
     @State private var error = ""
     @Environment(\.dismiss) private var dismiss
 
+    private var saveIssue: String? {
+        if draft.entry.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "Enter a station or signal name to save this observation."
+        }
+        if draft.entry.dx != nil && draft.entry.status != .confirmed {
+            return "Only confirmed discoveries can go in the DX logbook. If you’re unsure, turn off Include in DX logbook and save the observation for later."
+        }
+        return nil
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label(draft.media == nil ? "Edit Discovery" : draft.entry.bookmark != nil ? "Save Bookmark" : "Save Discovery", systemImage: "book.closed")
-                .font(.title2.bold())
+            HStack {
+                Label(draft.media == nil ? "Edit Discovery" : draft.entry.bookmark != nil ? "Save Bookmark" : "Save Discovery", systemImage: "book.closed")
+                    .font(.title2.bold())
+                Spacer()
+                SkywaveHelpButton(.idSave, status: saveIssue)
+            }
             Text(SignalDiscovery.utc(draft.entry.observation.scheduleTime ?? draft.entry.date))
                 .foregroundStyle(.secondary)
             TextField("Station or signal name", text: $draft.entry.title).textFieldStyle(.roundedBorder)
@@ -76,8 +90,7 @@ struct SignalDiscoveryEditor: View {
                         } catch { self.error = error.localizedDescription; saving = false }
                     }
                 }.keyboardShortcut(.defaultAction)
-                    .disabled(draft.entry.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                        (draft.entry.dx != nil && draft.entry.status != .confirmed))
+                    .disabled(saveIssue != nil)
             }
         }.padding(20).frame(width: 475).disabled(saving).interactiveDismissDisabled(saving)
     }
@@ -105,12 +118,22 @@ struct SignalJournalView: View {
         }
     }
 
+    private func journalHelp(hasResults: Bool) -> String? {
+        if !error.isEmpty { return error }
+        if !journal.warning.isEmpty { return journal.warning }
+        if !hasResults && !search.isEmpty { return "No saved entries match. Clear the search to see the whole list." }
+        if bookmarksOnly { return "This list includes bookmarks only. Open Journal in Signal ID to see all saved discoveries." }
+        if !hasResults { return "Choose Save Discovery in Signal ID or Bookmark in Signal Discovery to add your first entry." }
+        return nil
+    }
+
     var body: some View {
         let records = filtered
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Label(bookmarksOnly ? "Signal Bookmarks" : "Discovery Journal", systemImage: "book.closed").font(.title2.bold())
                 Spacer()
+                SkywaveHelpButton(.idJournal, status: journalHelp(hasResults: !records.isEmpty))
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             TextField("Find a signal, frequency, status or note", text: $search).textFieldStyle(.roundedBorder)
@@ -254,9 +277,21 @@ struct SignalRecordingView: View {
         return (value * 1e6).rounded()
     }
 
+    private var recordingHelp: String? {
+        guard let frequency else { return "Enter the original dial in MHz from 0.001 to 2000 or leave it blank. For 9580 kHz, enter 9.580." }
+        if request.reference != nil { return "This is a library example. A match with the same sample provides no independent evidence." }
+        if frequency == 0 { return "Leave the dial blank if you don’t know it. You can still compare audio and timing." }
+        if !knownTime && (1.7e6...30e6).contains(frequency) { return "For shortwave schedule suggestions, add the original recording date and time in UTC." }
+        return nil
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label("Load Recording", systemImage: "waveform").font(.title2.bold())
+            HStack {
+                Label("Load Recording", systemImage: "waveform").font(.title2.bold())
+                Spacer()
+                SkywaveHelpButton(.idRecording, status: recordingHelp)
+            }
             Text(request.reference?.name ?? request.url.lastPathComponent).bold().lineLimit(2)
             Text("Analyze up to 45 seconds and keep a 10-second audio preview. Add the original tuning if known.").foregroundStyle(.secondary)
             TextField("Original frequency in MHz (optional)", text: $mhz).textFieldStyle(.roundedBorder)

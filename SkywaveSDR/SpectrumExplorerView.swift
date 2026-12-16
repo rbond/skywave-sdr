@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 struct SpectrumExplorerView: View {
     @ObservedObject var session: RadioSession
@@ -39,6 +40,18 @@ struct SpectrumExplorerView: View {
         }
         return proposed.issue(snapshot)
     }
+    private var helpStatus: String {
+        if monitor.running { return "A timed session is using this SDR. Choose View session to check progress. Range and detection settings unlock when it ends." }
+        if let device = hunt.device, session.phoneOwns(device) { return "Skywave Remote is using this SDR. Choose a Mac-controlled receiver to monitor it here." }
+        if let issue {
+            if !snapshot.receiving && !snapshot.running {
+                return "Start listening in Receiver Desk to use the current capture. You can also enter both range limits in MHz and choose Tune to start a supported receiver."
+            }
+            return issue + (snapshot.receiving ? " Use capture fills in the available span without changing your dial." : "")
+        }
+        if let dial, let reason = hunt.tuneIssue(dial, session) { return "Apply can monitor this range in place. " + reason }
+        return "Apply range & detect keeps your dial in place. Your current monitoring range is " + (hunt.range?.label ?? "set by the receiver service") + "."
+    }
     private func fill(_ span: ClosedRange<Double>) {
         low = String(format: "%.6f", span.lowerBound / 1e6)
         high = String(format: "%.6f", span.upperBound / 1e6)
@@ -59,6 +72,7 @@ struct SpectrumExplorerView: View {
                     Spacer()
                     Button(monitor.running ? "View session" : "Duration & overnight settings", systemImage: "timer",
                            action: showOvernight)
+                    SkywaveHelpButton(.explorer, status: helpStatus)
                 }
                 Text(monitor.running ? "Monitoring is running. End the session to change its range or detection settings." :
                     "Changes apply to Live, watches and the next timed session. Only Tune moves the dial.")
@@ -154,34 +168,45 @@ struct SpectrumExplorerView: View {
     private var detection: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Detection").font(.headline)
-                Picker("Profile", selection: $hunt.profile) {
-                    ForEach(SpectrumProfile.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                HStack {
+                    Text("Detection").font(.headline)
+                    Spacer()
+                    SkywaveHelpButton(.detection, status: monitor.running
+                        ? "Detection settings are locked for this timed session. Choose View session to check its progress."
+                        : "\(hunt.sensitivity.rawValue) sensitivity starts at +\(Int(hunt.sensitivity.threshold)) dB above the noise floor. " +
+                            (hunt.minimumSeconds > 0 ? "Bursts shorter than \(hunt.minimumSeconds) s can appear on the waterfall without reaching Live." : "Short bursts are included."), compact: true)
                 }
-                let resolved = hunt.profile.resolved(snapshot.receiving ? snapshot.mode : mode, hunting: hunt.hunting)
-                Text((hunt.profile == .automatic ? resolved.rawValue + " · " : "") + resolved.detail)
-                    .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
-                if resolved == .shortwave && (snapshot.receiving ? snapshot.mode : mode) != .shortwaveAM {
-                    Text("Choose Shortwave AM for weak carriers and schedules.").foregroundStyle(.orange)
-                }
-                Picker("Sensitivity", selection: $hunt.sensitivity) {
-                    ForEach(WaterfallDetector.Sensitivity.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented)
-                Text("Threshold +\(Int(hunt.sensitivity.threshold)) dB above noise").font(.caption).foregroundStyle(.secondary)
-                Stepper(value: $hunt.minimumSeconds, in: 0...60, step: 0.5) {
-                    Text(hunt.minimumSeconds == 0 ? "Include short bursts" :
-                        String(format: "Minimum signal   %.1f s", hunt.minimumSeconds)).monospacedDigit()
-                }
-                Toggle("Suppress local noise peaks", isOn: $hunt.suppressNoise)
-                Toggle("Group weaker neighboring peaks", isOn: $hunt.groupRelated)
-                Text("Minimum duration and grouping affect discoveries, alerts and reports. The waterfall still shows raw detections.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                detectionSettings.disabled(monitor.running)
             }.frame(maxWidth: .infinity, alignment: .leading).padding(8)
-        }.disabled(monitor.running)
+        }
         .onChange(of: hunt.profile) { _, value in
             if value == .shortwave { hunt.hunting = true }
             else if value != .automatic { hunt.hunting = false }
         }
+    }
+
+    @ViewBuilder private var detectionSettings: some View {
+        Picker("Profile", selection: $hunt.profile) {
+            ForEach(SpectrumProfile.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }
+        let resolved = hunt.profile.resolved(snapshot.receiving ? snapshot.mode : mode, hunting: hunt.hunting)
+        Text((hunt.profile == .automatic ? resolved.rawValue + " · " : "") + resolved.detail)
+            .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
+        if resolved == .shortwave && (snapshot.receiving ? snapshot.mode : mode) != .shortwaveAM {
+            Text("Choose Shortwave AM for weak carriers and schedules.").foregroundStyle(.orange)
+        }
+        Picker("Sensitivity", selection: $hunt.sensitivity) {
+            ForEach(WaterfallDetector.Sensitivity.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }.pickerStyle(.segmented)
+        Text("Threshold +\(Int(hunt.sensitivity.threshold)) dB above noise").font(.caption).foregroundStyle(.secondary)
+        Stepper(value: $hunt.minimumSeconds, in: 0...60, step: 0.5) {
+            Text(hunt.minimumSeconds == 0 ? "Include short bursts" :
+                String(format: "Minimum signal   %.1f s", hunt.minimumSeconds)).monospacedDigit()
+        }
+        Toggle("Suppress local noise peaks", isOn: $hunt.suppressNoise)
+        Toggle("Group weaker neighboring peaks", isOn: $hunt.groupRelated)
+        Text("Minimum duration and grouping affect discoveries, alerts and reports. The waterfall still shows raw detections.")
+            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
     private var locationControls: some View {
@@ -221,7 +246,11 @@ struct SpectrumExplorerView: View {
     private var audio: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Automatic saves").font(.headline)
+                HStack {
+                    Text("Automatic saves").font(.headline)
+                    Spacer()
+                    SkywaveHelpButton(.watchlist, status: hunt.autoRecord ? "Watch recording is on. Only signals on the dial can supply audio." : "Automatic watch recording is off. Enable Record watched signals on the dial to save future clips.", compact: true)
+                }
                 Toggle("Sample strong signals on the dial", isOn: $hunt.sampleInteresting)
                 Toggle("Record watched signals on the dial", isOn: $hunt.autoRecord)
                 Toggle("Journal unknowns after 5 seconds", isOn: $hunt.journalUnknown)

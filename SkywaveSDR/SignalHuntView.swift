@@ -29,6 +29,63 @@ struct SignalHuntView: View {
         }
     }
 
+    private var detectionHelp: String? {
+        if !hunt.enabled { return "Detection is off. Start listening in Receiver Desk and turn on Detect Signals for this SDR." }
+        if let device = hunt.device, session.phoneOwns(device) { return "Skywave Remote is using this SDR. Choose a Mac-controlled receiver for discovery." }
+        if hunt.overnight.patrol?.clock.waiting == true { return "Patrol is waiting for the next scheduled window. Check Overnight for the plan." }
+        let snapshot = hunt.snapshot(session)
+        if !snapshot.receiving || snapshot.replaying { return "Start live listening on this SDR in Receiver Desk. Replay cannot supply live detections." }
+        if hunt.overnight.patrol == nil, let issue = hunt.range?.issue(snapshot) { return issue + " Check the range in Explorer." }
+        if hunt.detector.floor == nil { return "Waiting for a live spectrum. Check the listening mode and range in Explorer." }
+        return nil
+    }
+
+    private func emptyLiveHelp(filtered: Bool) -> String {
+        if let issue = detectionHelp { return issue }
+        if filtered && !hunt.liveHistory.rows.isEmpty {
+            return "No rows match your filters. Clear the frequency search or turn off Scheduled only to see other detections."
+        }
+        if selection != nil { return "This trace left the list. Choose Follow live signals or increase Persistence to keep future traces longer." }
+        return "The detector is listening. Try High sensitivity or a shorter minimum in Explorer, then check Insights → Filters."
+    }
+
+    private var liveHelp: String {
+        let rows = live
+        let current = selection == nil ? (rows.first(where: \.isLive) ?? rows.first) : rows.first { $0.id == selection }
+        guard let current else { return emptyLiveHelp(filtered: rows.isEmpty) }
+        let signal = current.signal
+        if !current.isLive { return "This signal faded. Identify uses its saved trace. Recording needs a live signal on the dial." }
+        if busy { return "Signal ID is busy. Finish the current analysis or import before identifying another signal." }
+        if hunt.recording != nil { return "Recording is in progress. Stop & Save finishes the current clip." }
+        if hunt.overnight.running { return "A timed session is running. Tune and Ignore unlock when it ends. Identify leaves the dial in place." }
+        if !hunt.isSelected(session) { return "Select in Desk makes this receiver available for tuning. Identify can still inspect the trace here." }
+        if !signal.onDial { return "This signal is off the dial. Identify inspects it in place. Tune moves the receiver so you can listen and record." }
+        if !hunt.canRecord(signal, session: session) { return "Recording needs a current on-dial detection with supported live audio. Recheck the mode and selected SDR." }
+        return "This signal is on the dial. Record 10 s saves a clip and waterfall in the Signal ID journal."
+    }
+
+    @ViewBuilder private var pageHelp: some View {
+        switch page {
+        case .live: SkywaveHelpButton(.live, status: liveHelp)
+        case .watch:
+            SkywaveHelpButton(.watchlist, status: (!frequency.isEmpty && SignalDial.parseMHz(frequency, within: 1_000...2e9) == nil)
+                ? "Add needs a valid frequency in MHz. Enter 4.840 for 4840 kHz."
+                : detectionHelp ?? (hunt.watches.isEmpty ? "Add a frequency in MHz here or select Watch in Live." :
+                    "\(hunt.watches.count) watched. On-dial watch recording is \(hunt.autoRecord ? "on" : "off")."))
+        case .report:
+            SkywaveHelpButton(.activity, status: hunt.report.activity.isEmpty ?
+                detectionHelp ?? "No sampled activity yet. Leave Detect Signals on while listening." :
+                "The rightmost column is the current UTC hour. Hover over a cell for its detection count.")
+        case .events:
+            SkywaveHelpButton(.alerts, status: busy ? "Finish the current Signal ID operation before reopening a saved item." :
+                hunt.report.events.isEmpty ? detectionHelp ?? "No alerts or saves yet. Check watches and automatic saves in Watchlist." :
+                "Only entries with saved journal data offer Open in Signal ID.")
+        case .overnight: SkywaveHelpButton(.overnight, status: OvernightView.helpStatus(hunt: hunt, session: session))
+        // These views own their range inputs, subtab selection and help snapshot.
+        case .explorer, .insights, .shortwave: Color.clear.frame(height: 1)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 14) {
@@ -47,6 +104,7 @@ struct SignalHuntView: View {
                     hunt.hunting = enabled
                 })).disabled(hunt.overnight.running)
                     .help("Track persistent carriers and check the HFCC schedule on Shortwave AM. This does not retune.")
+                pageHelp.frame(width: 56, alignment: .trailing)
             }.toggleStyle(.switch).controlSize(.small).padding(16)
             HStack {
                 SignalHuntTabs(selection: $page)
@@ -168,7 +226,7 @@ struct SignalHuntView: View {
                 if current == nil {
                     VStack(spacing: 12) {
                         ContentUnavailableView(selection == nil ? "No matching signals" : "Trace no longer visible",
-                            systemImage: "waveform.path.ecg", description: Text("Enable Detect Signals and start an SDR in Receiver Desk. Use the waterfall list for recent traces."))
+                            systemImage: "waveform.path.ecg", description: Text(emptyLiveHelp(filtered: signals.isEmpty)))
                         if selection != nil { Button("Follow live signals") { selection = nil } }
                     }
                 }
@@ -241,13 +299,16 @@ struct SignalHuntView: View {
             }.padding(12).background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
             HStack {
                 Button("Tune") { hunt.tune(dial, session) }.disabled(hunt.overnight.running || busy || unavailable != nil)
+                    .help(unavailable ?? (busy ? "Finish the current Signal ID operation first." : "Retune Receiver Desk to this signal."))
                 Button("Identify") {
                     desk.inspectDetection(session, signal: signal, measurements: hunt.detector.measurement(for: signal), live: hunt.isSelected(session), receiver: hunt.device)
                     openWindow(id: "signal-id")
                 }.disabled(busy)
+                    .help(busy ? "Finish the current Signal ID operation first." : "Inspect this signal without retuning.")
                 Button("Record 10 s", systemImage: "record.circle") {
                     if !hunt.record(signal, session: session) { hunt.issue = "Check the live dial and receiver." }
                 }.disabled(!hunt.canRecord(signal, session: session))
+                    .help("Save tuned audio and a trace. Requires a live signal on the dial and an idle recorder.")
                 Button("Ignore…") {
                     ignore = DiscoveryExclusion(String(signal.observedHz / 1e6), "")
                 }.disabled(hunt.overnight.running)
@@ -255,7 +316,9 @@ struct SignalHuntView: View {
             if !row.isLive {
                 Text("Last seen \(signal.last.formatted(date: .omitted, time: .standard)) · Identify uses the saved trace. Recording requires a live signal.")
                     .font(.callout).foregroundStyle(.secondary)
-            } else if unavailable == nil {
+            } else if let unavailable {
+                Text(unavailable).font(.callout).foregroundStyle(.secondary)
+            } else {
                 Text(signal.onDial ? "Record saves the tuned audio and trace in the Signal ID journal." :
                     "Tune to this signal before recording. Identify leaves the dial alone.")
                     .font(.callout).foregroundStyle(.secondary)

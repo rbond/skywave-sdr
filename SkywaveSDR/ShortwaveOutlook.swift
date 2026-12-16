@@ -72,6 +72,7 @@ struct ShortwaveOutlook: View {
             List(rows) { item in
                 let s = item.station
                 let dial = SignalDial(frequency: s.frequency, mode: s.mode ?? .shortwaveAM)
+                let issue = hunt.recording != nil ? "Finish recording before tuning." : hunt.tuneIssue(dial, session)
                 let selected = hunt.options.arrivalStations?.contains(s.broadcaster) == true
                 HStack(spacing: 12) {
                     VStack(alignment: .leading) {
@@ -90,10 +91,16 @@ struct ShortwaveOutlook: View {
                         hunt.options.arrivalStations = names
                     }.disabled(selected)
                     Button("Tune now") { hunt.tune(dial, session) }
-                        .disabled(hunt.tuneIssue(dial, session) != nil || hunt.recording != nil)
+                        .disabled(issue != nil)
+                        .help(issue ?? "Tune immediately, even before the scheduled start")
                 }.padding(.vertical, 3)
             }.overlay {
-                if rows.isEmpty { ContentUnavailableView("No upcoming matches", systemImage: "clock") }
+                if rows.isEmpty {
+                    ContentUnavailableView("No upcoming matches", systemImage: "clock",
+                        description: Text(!query.isEmpty ? "Clear the search to see all upcoming starts."
+                            : hunt.index.broadcasts.isEmpty ? "Choose Update HFCC while online to download the schedule."
+                            : "Check Best bets for broadcasts already on air."))
+                }
             }
         }
     }
@@ -137,6 +144,7 @@ struct ShortwaveCarriers: View {
                 let signal = row.signal
                 let hz = UInt32(signal.observedHz.rounded())
                 let dial = SignalDial(frequency: hz, mode: .shortwaveAM)
+                let issue = hunt.recording != nil ? "Finish recording before tuning." : hunt.tuneIssue(dial, session)
                 HStack(spacing: 12) {
                     SignalTrailView(trail: row.trail).frame(width: 92, height: 49)
                     VStack(alignment: .leading) {
@@ -157,12 +165,14 @@ struct ShortwaveCarriers: View {
                     Spacer()
                     Button("Bookmark") { draft = hunt.bookmark(row, session: session) }
                     Button("Tune") { hunt.tune(dial, session) }
-                        .disabled(hunt.tuneIssue(dial, session) != nil || hunt.recording != nil)
+                        .disabled(issue != nil)
+                        .help(issue ?? "Tune the measured carrier frequency in Shortwave AM")
                 }.padding(.vertical, 3)
             }.overlay {
                 if rows.isEmpty {
                     ContentUnavailableView("No carriers in this category", systemImage: "waveform",
-                        description: Text("Start Shortwave AM and enable detection in the current capture."))
+                        description: Text(filter == .all ? "Start Shortwave AM and enable detection. Check Best bets for matched carriers."
+                            : "Select All to see both near and unmatched carriers."))
                 }
             }
         }

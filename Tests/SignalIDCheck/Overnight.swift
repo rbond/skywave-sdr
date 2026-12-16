@@ -52,6 +52,7 @@ import Foundation
     let loaded = try JSONDecoder().decode(OvernightSession.self, from: JSONEncoder().encode(patrol))
     precondition(loaded.summary.contains("Rare") && loaded.summary.contains("New on this setup") && loaded.summary.contains("above prior peak"))
     print("PASS: scheduled windows over midnight, planned pauses, range coverage and persisted new, rare and strong highlights")
+    try checkReceptionReview(start: start, source: src)
     var simulated = run
     for n in 1...32400 {
         let active = n <= 1800 || (n > 3600 && n <= 3660)
@@ -141,4 +142,56 @@ import Foundation
     let recovered = try monitor.archive.latest()
     precondition(recovered?.completion == "Interrupted · Last checkpoint" && recovered?.elapsed == 32400)
     print("PASS: Nine simulated hours, quiet vs missing RF, gap recovery, peak and noise history, recurrence, space safeguards and reports")
+}
+
+private func checkReceptionReview(start: Date, source: DiscoverySource) throws {
+    let hz: UInt32 = 9_650_000
+    var run = OvernightSession(start: start, deadline: start.addingTimeInterval(3600), device: 1,
+        receiver: source.receiver, dial: 9_500_000, mode: .broadcastAM, keepAwake: false)
+    run.receiverKey = source.key
+    run.through = run.deadline
+    run.completion = "Timer finished"
+    run.patrol = []
+    run.signals[hz] = OvernightSignal(frequency: hz)
+    let day = ShortwaveSchedule.utc.startOfDay(for: start)
+    func station(_ id: Int, _ from: Int, _ until: Int, _ frequency: UInt32) -> ShortwaveBroadcast {
+        ShortwaveBroadcast(id: id, frequency: frequency, startMinute: from, endMinute: until,
+            firstDay: day, lastDay: day, weekdays: "1234567", broadcaster: "Radio \(id)",
+            site: "Test", languages: ["English"], target: "", zones: [], modulation: "D")
+    }
+    let guide = ShortwaveSchedule(season: "B26", downloaded: start, broadcasts: [
+        station(1, 240, 245, hz), station(2, 245, 250, hz), station(3, 250, 260, hz),
+        station(4, 240, 300, hz+1000), station(5, 299, 300, hz)
+    ])
+    func block(_ session: UUID, _ key: String) -> DiscoveryWindow {
+        DiscoveryWindow(start: start, band: DiscoveryBand(
+            source: DiscoverySource(key: key, receiver: source.receiver, setup: source.setup),
+            mode: .broadcastAM, lower: 9_300_000, upper: 9_990_000, settings: "", session: session))
+    }
+    let reading = DiscoveryReading(margin: 19, narrow: false, visible: true)
+    var first = block(run.id, source.key)
+    first.observe([hz: reading], at: start.addingTimeInterval(10))
+    first.observe([hz: reading], at: start.addingTimeInterval(300))
+    first.observe([hz: DiscoveryReading(margin: 12, narrow: true, visible: false)], at: start.addingTimeInterval(650))
+    var otherRun = block(UUID(), source.key)
+    var otherSDR = block(run.id, "other")
+    otherRun.observe([hz: reading], at: start.addingTimeInterval(650))
+    otherSDR.observe([hz: reading], at: start.addingTimeInterval(650))
+    var second = DiscoveryWindow(start: start.addingTimeInterval(1800), band: first.band)
+    second.patrolVisit = second.start
+    second.observe([:], at: second.start)
+    let blocks = try PropertyListDecoder().decode([DiscoveryWindow].self,
+        from: PropertyListEncoder().encode([first, otherRun, otherSDR, second]))
+    let result = ReceptionReview(run: run, windows: blocks, training: [], guide: guide)
+    precondition(result.visits.count == 2 && result.visits[0].visible[hz] == 2 && result.visits[0].samples == 3)
+    precondition(result.candidates[hz]?.map(\.name) == ["Radio 1", "Radio 2"])
+    first.signals[hz]?.visibleMinutes = nil
+    first.signals[hz]?.count = 2
+    let legacy = ReceptionReview(run: run, windows: [first], training: [], guide: guide)
+    precondition(legacy.legacyTimes && legacy.candidates[hz]?.map(\.name) == ["Radio 1"])
+    precondition(ReceptionReview(run: run, windows: [], training: [], guide: guide).candidates.isEmpty)
+    run.signals[hz]?.lastDetection = run.through.addingTimeInterval(-5)
+    precondition(ReceptionReview(run: run, windows: [], training: [], guide: guide).candidates[hz]?.first?.name == "Radio 5")
+    precondition(ReceptionReview(run: run, windows: blocks, training: [], guide: nil).visits.count == 2)
+    print("PASS: historical Broadcast AM matches, visible minutes, visit isolation, old reports and unavailable schedule")
 }

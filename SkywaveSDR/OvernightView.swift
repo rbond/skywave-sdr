@@ -7,6 +7,48 @@ struct OvernightView: View {
     @State private var copied = false
     @State private var editPatrol = false
 
+    static func helpStatus(hunt: SignalHunt, session: RadioSession) -> String? {
+        let monitor = hunt.overnight
+        if monitor.running {
+            if monitor.storagePaused {
+                return "Automatic saves are paused. Check free disk space against the reserve. The timer continues."
+            }
+            switch monitor.health {
+            case .waiting: return "All local patrol windows are closed. Discovery resumes at the next scheduled stop."
+            case .quiet: return "Fresh waterfall frames are arriving. Quiet time counts toward coverage."
+            case .active: return "Monitoring is active. You can inspect the report without moving the dial."
+            case .settling: return "The radio is settling on a patrol stop. Wait for fresh waterfall frames."
+            case .changed: return "Return to the original receiver, mode and dial to resume fixed coverage."
+            default: return monitor.health.rawValue + ". Check the live waterfall in Receiver Desk. This interval counts as missing."
+            }
+        }
+        if let reason = hunt.startIssue(in: session) { return reason }
+        if monitor.until {
+            let remaining = monitor.endTime.timeIntervalSinceNow
+            if remaining <= 0 || remaining > 86400 { return "Choose an end time within the next 24 hours." }
+        } else if !(1...1440).contains(monitor.minutes) {
+            return "Enter a duration from 1 to 1,440 minutes."
+        }
+        if monitor.patrolEnabled {
+            if hunt.recording != nil { return "Finish the dial recording before starting a patrol." }
+            return "Band patrol will retune this receiver. Check the ranges and local windows in Edit plan before starting."
+        }
+        return "Band patrol is off. The timer will monitor this dial and the current Explorer range."
+    }
+
+    private func reportStatus(_ run: OvernightSession) -> String {
+        if run.gapCount > 0 {
+            return "Expand monitoring gaps below the chart to see what interrupted coverage. Quiet time still counts as monitored."
+        }
+        if run.signals.isEmpty {
+            return "No frequencies recorded here yet. Check Coverage and Quiet to distinguish a quiet band from missing data."
+        }
+        if run.completion == nil {
+            return "This report is still growing. Select a frequency to inspect it now. Tuning and reception history are available after the session ends."
+        }
+        return "Select a frequency to inspect activity and any saved captures. Use Reception history & station matches to compare visits."
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
@@ -59,7 +101,8 @@ struct OvernightView: View {
                         Button("Edit plan…") { editPatrol = true }
                     }
                     if monitor.patrolEnabled {
-                        Text("\((hunt.options.patrolBands ?? PatrolBand.shortwave).count) ranges · Retunes only this SDR")
+                        let target = hunt.options.usesShortwavePatrol ? "Shortwave AM + hunting" : "Keep current mode"
+                        Text("\((hunt.options.patrolBands ?? PatrolBand.shortwave).count) ranges · \(target)")
                             .font(.caption).foregroundStyle(.orange)
                     }
                     Button(monitor.patrolEnabled ? "Start patrol & retune" : "Start overnight session") {
@@ -80,7 +123,8 @@ struct OvernightView: View {
                             Text(monitor.freeBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) + " free" } ?? "Space unknown")
                                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         }
-                        TrainingControls(collector: hunt.training, store: hunt.journalStore.training, receiver: hunt.discoverySource.label)
+                        TrainingControls(collector: hunt.training, store: hunt.journalStore.training,
+                                         receiver: hunt.discoverySource.label, reports: hunt.notebook.reports)
                         Toggle("Record watched signals on the dial", isOn: $hunt.autoRecord)
                         Toggle("Sample strong signals on the dial", isOn: $hunt.sampleInteresting)
                             .help("Save up to 10 s of audio from a tuned signal at +12 dB or more for at least 5 seconds.")
@@ -105,6 +149,7 @@ struct OvernightView: View {
                     HStack {
                         Text(monitor.running ? "Session so far" : "Morning report").font(.title3.bold())
                         Spacer()
+                        SkywaveHelpButton(.report, status: reportStatus(run))
                         Button(copied ? "Copied" : "Copy report", systemImage: "doc.on.doc") {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(run.summary, forType: .string)
@@ -179,7 +224,7 @@ private struct OvernightDetails: View {
             if let setup = run.setup { Text(setup.label).font(.callout) }
             if let settings = run.explorerSettings { Text(settings).font(.caption).foregroundStyle(.secondary) }
             if let range = run.monitoredRange { Text(range.label).font(.callout.monospacedDigit()) }
-            PatrolReportView(run: run) { selected = $0 }
+            PatrolReportView(run: run, notebook: hunt.notebook, training: hunt.journalStore.training) { selected = $0 }
             if !run.buckets.isEmpty { OvernightPlot(run: run) }
             if let bucket = run.quietest, let noise = bucket.noise {
                 Text("Lowest average floor " + String(format: "%.1f dBFS", noise) + " at " + bucket.start.formatted(date: .omitted, time: .standard))
@@ -337,10 +382,19 @@ struct ReportFrequency: View {
         let dial = SignalDial(frequency: row.frequency, mode: run.mode)
         let title = row.station ?? row.context ?? row.suggestion ?? "Unknown"
         let watched = hunt.watches.contains { $0.frequency == row.frequency }
+        let tuneIssue: String? = if reviewOnly {
+            "Select the original receiver to tune or watch."
+        } else if run.completion == nil {
+            "Tuning is available after the session ends."
+        } else {
+            hunt.tuneIssue(dial, session)
+        }
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text(SignalReference.hz(Double(row.frequency))).font(.title.bold()).monospacedDigit()
                 Spacer()
+                SkywaveHelpButton(.reportDetail, status: tuneIssue ??
+                    (watched ? "This frequency is already on the watchlist." : "Watch saves this frequency. Tune changes the receiver dial and mode."))
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             ScrollView {
@@ -353,7 +407,7 @@ struct ReportFrequency: View {
                         Divider()
                         Text("Schedule matches during reception").font(.headline)
                         ForEach(candidates, id: \.self) { Text($0) }
-                    } else if run.mode == .shortwaveAM {
+                    } else if run.mode == .shortwaveAM && run.patrol == nil && row.lastDetection == nil {
                         let options = hunt.index.alternatives(for: row.frequency, during: run, listener: hunt.directory.location)
                         if !options.isEmpty {
                             Divider()
@@ -362,18 +416,20 @@ struct ReportFrequency: View {
                             ForEach(Array(options.enumerated()), id: \.offset) { Text($0.element) }
                         }
                     }
+                    if run.completion != nil {
+                        ReceptionReviewButton(run: run, notebook: hunt.notebook, training: hunt.journalStore.training,
+                                              frequency: row.frequency)
+                    }
                     Divider()
                     if nearby.isEmpty {
-                        Text("No saved waterfall overlaps this frequency.").foregroundStyle(.secondary)
+                        Text("No journal waterfall overlaps this frequency.").foregroundStyle(.secondary)
                     } else {
                         Text("Captures covering this frequency").font(.headline)
                         ReportWaterfall(records: nearby, journal: hunt.journalStore)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
-            if reviewOnly { Text("Select the original receiver to tune or watch.").foregroundStyle(.secondary) }
-            else if run.completion == nil { Text("Tuning is available after the session ends.").foregroundStyle(.secondary) }
-            else if let issue = hunt.tuneIssue(dial, session) { Text(issue).foregroundStyle(.secondary) }
+            if let tuneIssue { Text(tuneIssue).foregroundStyle(.secondary) }
             HStack {
                 Button(watched ? "Watching" : "Watch", systemImage: "star") {
                     hunt.watch(row.frequency, name: title == "Unknown" ? SignalReference.hz(Double(row.frequency)) : title)
@@ -383,7 +439,7 @@ struct ReportFrequency: View {
                     guard !hunt.overnight.running else { return }
                     hunt.tune(dial, session)
                     dismiss()
-                }.disabled(reviewOnly || run.completion == nil || hunt.overnight.running || hunt.tuneIssue(dial, session) != nil)
+                }.disabled(tuneIssue != nil)
             }
         }.padding(20).frame(width: 560, height: 480)
     }

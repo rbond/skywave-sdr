@@ -105,9 +105,28 @@ struct SignalOfflineView: View {
         ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 
+    private var downloadHelp: String? {
+        switch manager.phase {
+        case .idle, .checking: return "Checking online for changes. Stop Checking leaves your current library in place."
+        case .ready:
+            if !manager.plan.files.isEmpty { return "Review the download size and available space, then choose Download Entire Library to save the remaining files." }
+            if manager.changes > 0 { return "Only the catalog needs updating. Choose Update Catalog to save it." }
+        case .running: return "Choose Hide to keep downloading while you browse. Leave the Signal ID window open."
+        case .paused: return "Completed files are available. Choose Resume when online to continue."
+        case .failed: return manager.message
+        case .done: break
+        }
+        if !manager.missing.isEmpty { return "Expand the unavailable files list to check what’s missing. Check for Updates can retry files when online." }
+        return "The local library is up to date. Try playing a downloaded sample before going offline."
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Label("Offline Signal Library", systemImage: "arrow.down.circle").font(.title2.bold())
+            HStack {
+                Label("Offline Signal Library", systemImage: "arrow.down.circle").font(.title2.bold())
+                Spacer()
+                SkywaveHelpButton(.idOffline, status: downloadHelp)
+            }
             Text("Save catalog entries, waterfall images and audio samples for both known and unidentified signals. You can pause and resume without starting over.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 7) {

@@ -1,0 +1,97 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Skywave Help · Offline edition</title>
+<style>
+:root{color-scheme:light dark;--paper:#fff;--text:#172532;--muted:#526576;--rail:#f3f6f9;--edge:#dae3eb;--a:#066190;--fill:#ddedf8;--warn:#97470b;--warm:#ffefda}
+@media(prefers-color-scheme:dark){:root{--paper:#12191f;--text:#edf4fb;--muted:#adc0d0;--rail:#18232c;--edge:#2e4253;--a:#83cef8;--fill:#233d51;--warn:#ffc37e;--warm:#412d24}}
+*{box-sizing:border-box}body{background:var(--paper);color:var(--text);font:16px/1.6 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;margin:0;display:grid;grid-template-columns:290px minmax(0,1fr)}
+aside{height:100vh;overflow:auto;background:var(--rail);position:sticky;top:0;border-right:1px solid var(--edge)}
+header{background:var(--rail);position:sticky;top:0;padding:24px 20px 14px;border-bottom:1px solid var(--edge)}
+.brand{display:flex;gap:10px;align-items:center;font-weight:750;font-size:21px;letter-spacing:-.7px}.brand svg{color:var(--a)}
+small{color:var(--muted);font-size:13px}input[type=search]{width:100%;display:block;border:1px solid var(--edge);background:var(--paper);border-radius:9px;padding:10px 12px;font:inherit;font-size:14px;margin-top:15px;color:var(--text)}
+nav{padding:0 12px 36px}nav h2,.eyebrow,footer b{font-size:11px;line-height:1.4;text-transform:uppercase;font-weight:700;letter-spacing:1.4px;color:var(--muted)}
+nav h2{margin:22px 9px 6px}a{text-decoration:none;color:var(--a)}a:hover{text-decoration:underline}
+nav a[hidden]{display:none}
+nav a{font-size:14px;display:block;color:var(--text);border-radius:7px;padding:6px 10px;line-height:1.45}
+nav a:hover,nav a[aria-current]{background:var(--fill);color:var(--a);text-decoration:none}
+main{overflow-wrap:anywhere;padding:0 clamp(24px,6vw,90px);max-width:915px;width:100%;margin:auto}
+article{padding:54px 0 52px;border-bottom:1px solid var(--edge)}
+h1,h2{line-height:1.24;letter-spacing:-.5px;text-wrap:balance}
+h1{font-size:clamp(28px,4vw,39px);letter-spacing:-1.35px;margin:12px 0 16px}
+h2{font-size:21px;margin:32px 0 9px}p{margin:10px 0}strong{font-weight:640}
+.eyebrow{color:var(--a)}.intro{font-size:18px;color:var(--muted);padding-bottom:20px;border-bottom:1px solid var(--edge)}
+ol,ul{padding-left:24px}li{margin:.55em 0;padding-left:4px}li::marker{color:var(--a);font-weight:650}
+.effect{display:inline-block;font-size:12px;color:var(--a);font-weight:600;padding:3px 9px;border-radius:6px;background:var(--fill)}
+.tune{background:var(--warm);color:var(--warn)}
+footer{margin-top:36px}footer div{display:flex;flex-wrap:wrap;gap:7px;margin:10px 0 18px}
+footer div a{font-size:14px;background:var(--rail);border:1px solid var(--edge);border-radius:8px;padding:6px 11px}.top{font-size:13px}
+@media(max-width:760px){body{display:block}aside{position:relative;height:auto;border-bottom:1px solid var(--edge)}nav{max-height:32vh;overflow:auto}article{padding-top:30px}}
+@media print{body{display:block;color:black;background:white}aside,footer{display:none}main{overflow-wrap:anywhere;padding:0}article{break-before:page;padding:0;border:none}h1,h2{break-after:avoid}}
+
+.learn a{display:flex;justify-content:space-between;gap:12px;align-items:center;padding:12px 16px;background:var(--fill);font-weight:650;border-radius:9px}
+.learn a::after{content:"→";font-size:20px}
+#skywave-rf-lab{container-type:inline-size;background:var(--rail);border:1px solid var(--edge);border-radius:14px;padding:18px;margin-block:18px;font-size:14px;line-height:1.45;font-variant-numeric:tabular-nums;break-inside:avoid}
+#skywave-rf-lab h3{font-size:17px;margin:0}
+#skywave-rf-lab .pair{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+#skywave-rf-lab .two{display:grid;grid-template-columns:1.15fr 1fr;gap:22px;margin-top:18px}
+#skywave-rf-lab select,#skywave-rf-lab input{width:100%;font:inherit;accent-color:var(--a);margin:6px 0 0}
+#skywave-rf-lab select{background:var(--paper);color:var(--text);border:1px solid var(--edge);border-radius:6px;padding:6px}
+#skywave-rf-lab input{height:34px}
+#rf-depth-value,#rf-choice{color:var(--a);font-weight:700}
+#rf-choice{font-size:20px}
+#rf-pixels{display:block;width:100%;height:clamp(162px,32cqi,228px);image-rendering:pixelated;border-radius:6px;margin:7px 0}
+#rf-key{display:inline-block;vertical-align:middle;width:54px;height:9px;border-radius:4px;margin-inline:3px}
+#skywave-rf-lab .score{display:grid;grid-template-columns:4em 1fr 3em;gap:8px;align-items:center;margin-block:7px}
+#skywave-rf-lab .track{height:9px;border-radius:5px;background:var(--edge);overflow:hidden}
+#skywave-rf-lab .track span{height:100%;display:block;background:var(--a)}
+#skywave-rf-lab #rf-bar2{background:var(--muted)}
+#skywave-rf-lab hr{border:0;border-top:1px solid var(--edge);margin-block:15px}
+#skywave-rf-lab .miss{color:var(--warn);font-weight:600}
+#rf-reason{display:block;min-height:3em;margin-top:4px}
+@container (max-width:550px){#skywave-rf-lab .two{grid-template-columns:minmax(0,1fr);gap:14px}}
+@media print{.learn{display:none}}
+</style></head>
+<body id="guide"><aside><header><div class="brand"><svg width="29" height="29" viewBox="0 0 32 32" aria-hidden="true"><rect rx="8" width="32" height="32" fill="currentColor"/><path d="M5 16h3l3-8 4 16 4-18 4 14 2-4h2" fill="none" stroke="#fff" stroke-linejoin="round" stroke-linecap="round" stroke-width="2"/></svg>Skywave Help</div>
+<small>Offline edition &nbsp; · &nbsp; Mac &nbsp; · &nbsp; {{COUNT}} topics</small>
+<input type="search" aria-label="Filter topics" placeholder="Filter topics…" id="filter"><small id="count" aria-live="polite"></small></header>
+<nav aria-label="Topics">{{INDEX}}</nav></aside>
+<main>{{ARTICLES}}</main>
+<script type="application/json" id="rf-precomputed">{{EXAMPLES}}</script>
+<script>
+const query = document.getElementById('filter')
+const topics = [...document.querySelectorAll('nav a')]
+function normalize(text) {
+    return text.toLowerCase().replaceAll('i/q', 'iq').replace(/[^a-z0-9]+/g, ' ').trim()
+}
+const index = topics.map(link => {
+    const item = document.querySelector(link.hash)
+    const content = [...item.querySelectorAll('h1,h2,p,li,.eyebrow')].map(node => node.textContent)
+    return ' ' + normalize(content.join(' ') + ' ' + item.dataset.alias)
+})
+function search() {
+    const words = normalize(query.value).split(' ')
+    const matches = words.filter(w => !['a', 'can', 'do', 'does', 'how', 'i', 'is', 'the', 'where', 'why'].includes(w))
+    const terms = matches.length ? matches : words
+    topics.forEach((link, i) => { link.hidden = !terms.every(word => index[i].includes(' ' + word)) })
+    for (const group of document.querySelectorAll('nav section')) group.hidden = !group.querySelector('a:not([hidden])')
+    const n = topics.filter(link => !link.hidden).length
+    document.getElementById('count').textContent = query.value ?
+        (n ? n + ' matching ' + (n === 1 ? 'topic' : 'topics') : 'No matches. Try fewer words.') : ''
+}
+function mark() {
+    for (const link of topics) {
+        if (link.hash === (location.hash || '#start')) link.setAttribute('aria-current', 'location')
+        else link.removeAttribute('aria-current')
+    }
+}
+query.addEventListener('input', search)
+query.addEventListener('keydown', event => {
+    if (event.key !== 'Enter') return
+    const results = topics.filter(link => !link.hidden)
+    const best = results.find(link => normalize(link.textContent).includes(normalize(query.value))) || results[0]
+    if (best) { best.click(); query.blur() }
+})
+addEventListener('hashchange', mark)
+mark()
+</script>
+</body></html>

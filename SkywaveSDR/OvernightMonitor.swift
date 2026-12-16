@@ -176,25 +176,25 @@ final class OvernightArchive: Sendable {
             issue = "Choose an end time within the next 24 hours."
             return
         }
-        var run = OvernightSession(start: now, deadline: deadline, device: receiver.id, receiver: hunt.device?.discoveryLabel ?? receiver.name,
-            dial: snapshot.tunedFrequency, mode: snapshot.mode, keepAwake: keepAwake)
-        run.receiverKey = hunt.device?.discoveryKey
-        run.setup = hunt.options.setup
-        run.discoveryIDs = []
-        run.monitoredRange = hunt.range
-        let useHunting = patrolEnabled && snapshot.mode == .shortwaveAM
-        let profile = useHunting ? SpectrumProfile.shortwave : hunt.profile.resolved(snapshot.mode, hunting: hunt.hunting)
-        run.explorerSettings = "\(profile.rawValue) · \(hunt.sensitivity.rawValue) sensitivity · \(hunt.minimumSeconds) s minimum" +
-            (hunt.suppressNoise ? " · Local noise" : "") + (hunt.groupRelated ? " · Grouped" : "")
         var plan: DiscoveryPatrol?
         if patrolEnabled {
             do {
                 plan = try DiscoveryPatrol(bands: hunt.options.patrolBands ?? PatrolBand.shortwave,
                                            hunt: hunt, session: session, at: now, deadline: deadline)
-                run.monitoredRange = nil
-                run.patrol = plan?.coverage
             } catch { issue = error.localizedDescription; return }
         }
+        let mode = plan?.mode ?? snapshot.mode
+        var run = OvernightSession(start: now, deadline: deadline, device: receiver.id, receiver: hunt.device?.discoveryLabel ?? receiver.name,
+            dial: snapshot.tunedFrequency, mode: mode, keepAwake: keepAwake)
+        run.receiverKey = hunt.device?.discoveryKey
+        run.setup = hunt.options.setup
+        run.discoveryIDs = []
+        run.monitoredRange = plan == nil ? hunt.range : nil
+        run.patrol = plan?.coverage
+        let useHunting = plan?.mode == .shortwaveAM
+        let profile = useHunting ? SpectrumProfile.shortwave : hunt.profile.resolved(mode, hunting: hunt.hunting)
+        run.explorerSettings = "\(profile.rawValue) · \(hunt.sensitivity.rawValue) sensitivity · \(hunt.minimumSeconds) s minimum" +
+            (hunt.suppressNoise ? " · Local noise" : "") + (hunt.groupRelated ? " · Grouped" : "")
         guard begin(run) else { return }
         owner = hunt
         desk = session
@@ -242,6 +242,7 @@ final class OvernightArchive: Sendable {
             issue = "Patrol stopped · " + error.localizedDescription
             // Relinquish the dial before ending. Never undo a manual or remote change.
             hunt.range = patrol.savedRange
+            hunt.profile = patrol.savedProfile
             self.patrol = nil
             hunt.endOvernight(reason: issue, at: now)
             return false
@@ -260,7 +261,7 @@ final class OvernightArchive: Sendable {
         let state: OvernightHealth
         if now.timeIntervalSince(run.through) > 2.5 { state = .interrupted }
         else if patrol?.clock.waiting == true { state = .waiting }
-        else if patrol?.tuningSince != nil && (!snapshot.receiving || snapshot.tunedFrequency != patrol?.expected) { state = .settling }
+        else if patrol?.tuningSince != nil && (!snapshot.receiving || snapshot.tunedFrequency != patrol?.expected || snapshot.mode != run.mode) { state = .settling }
         else if snapshot.streamFailure != nil || (!snapshot.running && !snapshot.devices.contains { $0.id == run.device }) {
             state = .disconnected
         } else if !snapshot.running { state = .stopped }

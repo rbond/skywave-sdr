@@ -137,6 +137,9 @@ struct WaterfallDetectionList: View {
                 if let floor = detector.floor {
                     Text(String(format: "Noise floor  %.0f dBFS", floor)).monospacedDigit()
                 } else { Text(enabled ? "Waiting for live RF" : "Detection off") }
+                SkywaveHelpButton(.waterfall, status: locked ? "Sensitivity is locked during the timed session." :
+                    enabled ? "\(detector.active.count) active and \(detector.history.count) recent detections. Select a row to inspect it in Signal ID." :
+                    "Detection is off. Turn on Detect Signals to look for new activity.", compact: true)
             }
             Picker("Sensitivity", selection: $sensitivity) {
                 ForEach(WaterfallDetector.Sensitivity.allCases, id: \.self) { value in

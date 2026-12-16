@@ -42,6 +42,15 @@ struct DiscoveryPreferences: Codable {
     var saved = [DiscoverySetup()]
     var coordinates = [String: SpectrumLocation]()
     var patrolBands: [PatrolBand]?
+    var patrolShortwave: Bool?
+    var usesShortwavePatrol: Bool {
+        if let patrolShortwave { return patrolShortwave }
+        // Recognize previously saved presets without changing arbitrary custom plans.
+        guard let patrolBands else { return true }
+        return [PatrolBand.shortwave, PatrolBand.test].contains { preset in
+            preset.map(\.range) == patrolBands.map(\.range)
+        }
+    }
     var arrivalStations: Set<String>?
     var onlySelectedArrivals: Bool?
     var rulesBySite = [String: DiscoveryRules]()
@@ -82,6 +91,8 @@ struct FrequencySample: Codable, Sendable {
     var visiblePeak: Double?
     var station: String?
     var first: Date
+    // One bit per UTC minute within this half-hour window. Filtered peaks never set a bit.
+    var visibleMinutes: UInt32?
     var mean: Double { sum / Double(max(1, count)) }
     var deviation: Double { sqrt(max(0, squares / Double(max(1, count)) - mean * mean)) }
 
@@ -105,6 +116,7 @@ struct DiscoveryWindow: Codable, Sendable, Identifiable {
     let band: DiscoveryBand
     var samples = 0
     var signals = [UInt32: FrequencySample]()
+    var patrolVisit: Date?
     var slot: Int { Int(start.timeIntervalSince1970 / 1800) }
     var day: Int { slot / 48 }
 
@@ -113,6 +125,11 @@ struct DiscoveryWindow: Codable, Sendable, Identifiable {
         for (hz, reading) in readings where reading.margin.isFinite {
             signals[hz, default: FrequencySample(first: date)].add(reading.margin, narrow: reading.narrow,
                                                                     visible: reading.visible)
+            let minute = Int(date.timeIntervalSince1970 / 60) - slot * 30
+            if reading.visible, (0..<30).contains(minute) {
+                let mask = signals[hz]?.visibleMinutes ?? 0
+                signals[hz]?.visibleMinutes = mask | (1 << minute)
+            }
             if let station = reading.station, reading.visible { signals[hz]?.station = station }
         }
     }
@@ -288,15 +305,15 @@ private final class DiscoveryWindowStore: Sendable {
         isNew(hz, at: site, now: now) && alerted[site, default: []].insert(hz).inserted
     }
 
-    func sample(_ readings: [UInt32: DiscoveryReading], band: DiscoveryBand, at now: Date) {
+    func sample(_ readings: [UInt32: DiscoveryReading], band: DiscoveryBand, at now: Date, patrolVisit: Date? = nil) {
         guard ready else { return }
         let key = band.source.key
         let site = band.source.setup.locationKey
-        if let block = current[key], block.band != band || block.slot != Int(now.timeIntervalSince1970 / 1800) {
+        if let block = current[key], block.band != band || block.patrolVisit != patrolVisit || block.slot != Int(now.timeIntervalSince1970 / 1800) {
             finish(key)
         }
         if current[key] == nil {
-            current[key] = DiscoveryWindow(start: now, band: band)
+            current[key] = DiscoveryWindow(start: now, band: band, patrolVisit: patrolVisit)
             prune(at: now)
             recent[site] = recent[site]?.filter { now.timeIntervalSince($0.value) < 300 }
             alerted[site] = alerted[site]?.intersection(Set(recent[site]?.keys.map { $0 } ?? []))

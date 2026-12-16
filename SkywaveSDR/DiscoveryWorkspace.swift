@@ -41,6 +41,10 @@ struct DiscoveryWorkspace: View {
                 } else {
                     ContentUnavailableView("No receiver selected", systemImage: "antenna.radiowaves.left.and.right",
                         description: Text("Choose a connected SDR or open Combined report to review earlier sessions."))
+                        .overlay(alignment: .topTrailing) {
+                            SkywaveHelpButton(.receivers, status: "No receiver is selected. Open Full Guide to browse every screen offline, or use Combined report to review saved sessions.")
+                                .padding(16)
+                        }
                 }
             case .all:
                 DiscoveryReceiverList(session: session, fleet: fleet, devices: devices) { device, destination in
@@ -67,7 +71,11 @@ private struct DiscoveryReceiverList: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Label("All receivers", systemImage: "antenna.radiowaves.left.and.right").font(.title2.bold())
+            HStack {
+                Label("All receivers", systemImage: "antenna.radiowaves.left.and.right").font(.title2.bold())
+                Spacer()
+                SkywaveHelpButton(.receivers, status: helpStatus)
+            }
             Text("Start listening on each SDR in Receiver Desk. Each radio keeps its own profile, watches and automatic saves when you switch receivers.")
                 .foregroundStyle(.secondary)
             HStack {
@@ -97,6 +105,16 @@ private struct DiscoveryReceiverList: View {
         .confirmationDialog("Stop discovery on every SDR and save all active reports?", isPresented: $confirm) {
             Button("Stop all discovery") { fleet.stopAll("Stopped together"); message = "Discovery stopped." }
         }
+    }
+
+    private var helpStatus: String {
+        if devices.isEmpty { return "No SDRs available. You can still open Combined report and browse saved sessions." }
+        if !(0...86400).contains(deadline.timeIntervalSinceNow) { return "Choose an end time in the next 24 hours." }
+        let eligible = devices.filter {
+            let hunt = fleet.hunt(for: $0)
+            return !hunt.overnight.running && hunt.startIssue(in: session) == nil
+        }
+        return "\(eligible.count) of \(devices.count) receivers ready for a new timer. Existing timers keep their deadlines. Check the status under each receiver for restrictions."
     }
 }
 

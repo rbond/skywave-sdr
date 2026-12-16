@@ -1,0 +1,117 @@
+<section id="skywave-rf-lab" aria-labelledby="rf-title">
+  <h3 id="rf-title">From waterfall to prediction</h3>
+  <small>SkywaveModulation v{{VERSION}} · Recorded Core ML results</small>
+  <div class="two">
+    <label>Simulated signal
+      <select id="rf-source">
+        <option value="sweep">AM · adjustable depth</option>
+        <optgroup label="Held-out examples">
+          <option value="AM">AM · amplitude modulation</option>
+          <option value="NFM">NFM · narrow FM</option>
+          <option value="WFM">WFM · wide FM</option>
+          <option value="SSB">SSB · single sideband</option>
+          <option value="FSK">FSK · two tones</option>
+          <option value="Carrier">Carrier · unmodulated</option>
+          <option value="Other">Other · control</option>
+        </optgroup>
+      </select>
+    </label>
+    <div id="rf-slider">
+      <div class="pair">
+        <label for="rf-depth">AM modulation depth</label>
+        <output for="rf-depth" id="rf-depth-value"></output>
+      </div>
+      <input id="rf-depth" type="range" min="0" max="100" step="2" value="48">
+    </div>
+  </div>
+  <div class="two">
+    <div>
+      <div class="pair">
+        <small>Newest at top</small>
+        <small>Weak <span id="rf-key"></span> Strong</small>
+      </div>
+      <canvas id="rf-pixels" role="img" width="32" height="32"></canvas>
+      <div class="pair"><small>Frequency →</small><small id="rf-span"></small></div>
+    </div>
+    <div aria-live="polite" aria-atomic="true">
+      <div class="pair"><strong>Core ML scores</strong><small>Top two of seven</small></div>
+      <div class="score">
+        <span id="rf-first"></span>
+        <span class="track" aria-hidden="true"><span id="rf-bar1"></span></span>
+        <span id="rf-top"></span>
+      </div>
+      <div class="score">
+        <span id="rf-second"></span>
+        <span class="track" aria-hidden="true"><span id="rf-bar2"></span></span>
+        <span id="rf-next"></span>
+      </div>
+      <hr>
+      <div class="pair"><span>Top score ≥ {{SCORE}}</span><span id="rf-score-check"></span></div>
+      <div class="pair"><span>Lead ≥ {{LEAD}}</span><span id="rf-gap-check"></span></div>
+      <hr>
+      <div class="pair"><strong>Skywave result</strong><strong id="rf-choice"></strong></div>
+      <small id="rf-reason"></small>
+    </div>
+  </div>
+  <noscript>Enable JavaScript to explore the recorded examples. The text below explains the results.</noscript>
+</section>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+    const get = id => document.getElementById('rf-' + id)
+    const text = (id, value) => { get(id).textContent = value }
+    const samples = JSON.parse(get('precomputed').textContent)
+    const source = get('source'), depth = get('depth')
+    const canvas = get('pixels'), context = canvas.getContext('2d')
+    const colors = ['#081735', '#145cb3', '#13cbd4', '#ffdb76']
+    get('key').style.background = 'linear-gradient(to right,' + colors.join(',') + ')'
+    const palette = document.createElement('canvas').getContext('2d')
+    const gradient = palette.createLinearGradient(0, 0, 256, 0)
+    colors.forEach((color,i) => gradient.addColorStop(i / (colors.length - 1), color))
+    palette.fillStyle = gradient
+    palette.fillRect(0, 0, 256, 1)
+    const lookup = new Uint32Array(palette.getImageData(0, 0, 256, 1).data.buffer)
+    const image = context.createImageData(32, 32)
+    const pixels = new Uint32Array(image.data.buffer)
+    function check(id, value, threshold) {
+        const low = value < threshold
+        text(id, value.toFixed(3) + (low ? ' · Low' : ' · Pass'))
+        get(id).classList.toggle('miss', low)
+        return low
+    }
+    function draw() {
+        const sweep = source.value === 'sweep'
+        get('slider').hidden = !sweep
+        const percent = depth.valueAsNumber
+        const sample = sweep ? samples.sweep[percent / 2] : samples[source.value]
+        const raw = atob(sample.pixels)
+        for (let i = 0; i < pixels.length; i++) pixels[i] = lookup[raw.charCodeAt(i)]
+        context.putImageData(image, 0, 0)
+        const span = (sample.span / 1000).toLocaleString('en-US', {maximumFractionDigits: 3}) + ' kHz span'
+        const name = sweep ? 'AM at ' + percent + '% modulation depth' : source.value
+        canvas.setAttribute('aria-label', name + ', 32 by 32 relative power waterfall, ' + span +
+            ', increasing frequency to the right, newest at top')
+        text('span', span)
+        text('depth-value', percent + '%')
+        depth.setAttribute('aria-valuetext', percent + ' percent')
+        text('first', sample.first)
+        text('second', sample.second)
+        text('top', sample.top.toFixed(3))
+        text('next', sample.next.toFixed(3))
+        get('bar1').style.width = sample.top * 100 + '%'
+        get('bar2').style.width = sample.next * 100 + '%'
+        const lowScore = check('score-check', sample.top, {{SCORE}})
+        const lowLead = check('gap-check', sample.top - sample.next, {{LEAD}})
+        text('choice', sample.result)
+        text('reason', sample.first === 'Other' ? 'Other maps to Unknown, even with a high score.' :
+            lowScore && lowLead ? 'Both the score and the lead fall below their thresholds.' :
+            lowScore ? 'The score is too low.' :
+            lowLead ? 'The score passes, but the lead is too small.' :
+            sweep && percent > 0 && sample.result === 'Carrier' ? 'The model missed the modulation and chose Carrier.' :
+            source.value === 'WFM' ? 'At this coarse resolution, only WFM can be reported.' :
+            'The prediction matches the simulated signal.')
+    }
+    source.addEventListener('change', draw)
+    depth.addEventListener('input', draw)
+    draw()
+})
+</script>

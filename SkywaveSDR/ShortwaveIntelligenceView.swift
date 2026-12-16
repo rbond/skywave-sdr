@@ -42,16 +42,18 @@ struct ShortwaveIntelligenceView: View {
             let request = Request(minute: Int(tick.date.timeIntervalSince1970 / 60), guide: hunt.index.scheduleID,
                                   source: hunt.discoverySource, location: hunt.directory.location, version: version)
             VStack(alignment: .leading, spacing: 10) {
-                HStack {
+                HStack(spacing: 6) {
                     SignalHuntTabs(selection: $section, accessibilityName: "Shortwave", itemWidth: 86)
-                    Spacer()
+                    Spacer(minLength: 4)
                     Text(String(SignalDiscovery.utc(tick.date).dropFirst(11).prefix(5)) + " UTC").monospacedDigit().font(.caption)
-                    Text(hunt.index.season.map { "HFCC " + $0 } ?? "No schedule")
+                    Text(hunt.index.season.map { "HFCC " + $0 } ?? "No schedule").font(.callout).lineLimit(1)
                     Button(hunt.updating ? "Updating…" : "Update HFCC") {
                         Task { await hunt.refreshGuide() }
-                    }.disabled(hunt.updating)
+                    }.disabled(hunt.updating).controlSize(.small)
+                        .help("Download the current shortwave schedule. Requires internet access.")
                     Button("Refresh", systemImage: "arrow.clockwise") { version += 1 }
-                        .labelStyle(.iconOnly).help("Recalculate rankings and reload the journal")
+                        .controlSize(.small).labelStyle(.iconOnly).help("Recalculate rankings using the loaded schedule and local history")
+                    SkywaveHelpButton(helpTopic, status: helpStatus, compact: true)
                 }.frame(height: 26)
                 switch section {
                 case .bets, .map: shortlist
@@ -92,7 +94,61 @@ struct ShortwaveIntelligenceView: View {
         }
     }
 
-    private var guidance: String {
+    private var helpTopic: SkywaveHelpTopic {
+        switch section {
+        case .bets: .bestBets
+        case .carriers: .carriers
+        case .upcoming: .nextHour
+        case .map: .worldMap
+        case .history: .history
+        case .log: .logbook
+        }
+    }
+
+    private var helpStatus: String? {
+        switch section {
+        case .bets, .map:
+            if refreshed == .distantPast { return "Skywave is checking the loaded schedule." }
+            if hunt.index.broadcasts.isEmpty { return "Choose Update HFCC while online to download the schedule for offline browsing." }
+            let listings = shortlistRows.rows
+            if listings.isEmpty {
+                if !search.isEmpty { return "Clear the search first. Best bets and World map share the search field and Live only setting." }
+                if liveOnly {
+                    let count = hunt.signals.count
+                    let why = section == .map ? "World map requires a current carrier match with a known transmitter location."
+                        : "Best bets requires a current or recently lost carrier matching an active HFCC listing."
+                    let next = liveIssue ?? "Check Carriers or turn off Live only to browse scheduled broadcasts."
+                    let receiver = count == 1 ? "This SDR has one live detection." : "This SDR has \(count) live detections."
+                    return "\(receiver) \(why) \(next)"
+                }
+                return section == .map ? "No active listings have transmitter locations. Check Best bets for broadcasts without map coordinates."
+                    : "Check Next hour for later starts or update the HFCC schedule while online."
+            }
+            if section == .map && hunt.directory.location == nil {
+                return "Apply a listening location in Explorer to draw a path from your receiver to the selected transmitter."
+            }
+            return guidance
+        case .carriers:
+            return liveIssue ?? "Only carriers without a current schedule match appear here. Choose All to see both near and unmatched carriers."
+        case .upcoming:
+            if hunt.index.broadcasts.isEmpty { return "Choose Update HFCC while online to load future starts." }
+            if starts.isEmpty { return "There are no starts in the next 60 minutes in the loaded schedule. Check Best bets for broadcasts already on air." }
+        case .history:
+            if history?.bands.isEmpty == true {
+                return "No qualifying Shortwave AM tracks for \(hunt.options.setup.label) yet. Check Profiles and collect detections in Shortwave AM."
+            }
+        case .log:
+            if !journal.warning.isEmpty { return journal.warning }
+            if !logSearch.isEmpty { return "The search applies to both lists. Clear it when switching between Confirmed DX and From journal to see every entry." }
+            if pendingOnly { return "From journal shows eligible entries awaiting DX confirmation. Choose Log DX… when you can verify the station." }
+            if !journal.entries.contains(where: { $0.confirmedDX != nil }) {
+                return "No confirmed DX reports yet. Choose From journal to review saved shortwave observations."
+            }
+        }
+        return nil
+    }
+
+    private var liveIssue: String? {
         if hunt.index.season != ShortwaveSchedule.season(at: .now) { return "Update HFCC to load this season’s broadcasts." }
         if !hunt.index.broadcasts.contains(where: { $0.country != nil && $0.transmitter != nil }) {
             return "Update HFCC to add transmitter locations and countries to the cached schedule."
@@ -107,11 +163,16 @@ struct ShortwaveIntelligenceView: View {
         if hunt.detector.floor == nil || hunt.snapshot(session).mode != .shortwaveAM {
             return "Start live Shortwave AM in Receiver Desk for carrier matches and alerts."
         }
+        return nil
+    }
+
+    private var guidance: String {
+        if let liveIssue { return liveIssue }
         if hunt.directory.location == nil { return "Apply a listening location in Explorer for distances and paths. Save it in Insights → Profiles." }
         return "Live matches are within 1 kHz in this capture. A carrier alone cannot confirm the station."
     }
 
-    private var shortlist: some View {
+    private var shortlistRows: (live: [Int: LiveSignalRow], rows: [ShortwavePick]) {
         let evidence = ShortwavePick.evidence(hunt.liveHistory.rows, guide: hunt.index.scheduleID)
         let live = section == .map ? evidence.filter { $0.value.isLive } : evidence
         let matches = picks.filter { pick in
@@ -120,7 +181,11 @@ struct ShortwaveIntelligenceView: View {
                 .contains { $0.localizedStandardContains(search) }
         }
         let rows = ShortwavePick.ordered(matches, live: live, liveOnly: liveOnly)
-        let mapped = section == .map ? rows.filter { $0.station.transmitter != nil } : rows
+        return (live, section == .map ? rows.filter { $0.station.transmitter != nil } : rows)
+    }
+
+    private var shortlist: some View {
+        let (live, mapped) = shortlistRows
         let chosen = mapped.first { $0.id == selection } ?? mapped.first
         return VStack(alignment: .leading, spacing: 9) {
             HStack {
@@ -142,7 +207,7 @@ struct ShortwaveIntelligenceView: View {
                         ScrollViewReader { proxy in
                             ScrollView {
                                 LazyVStack(spacing: 2) {
-                                    ForEach(rows) { pick in
+                                    ForEach(mapped) { pick in
                                         Button {
                                             selection = pick.id
                                         } label: {
@@ -174,7 +239,11 @@ struct ShortwaveIntelligenceView: View {
 
     private var arrivals: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Station arrivals").font(.headline)
+            HStack {
+                Text("Station arrivals").font(.headline)
+                Spacer()
+                SkywaveHelpButton(.arrivals, status: arrivalStatus)
+            }
             Toggle("Alert when a scheduled carrier appears", isOn: $hunt.scheduleAlerts)
             Toggle("Selected broadcasters only", isOn: Binding(get: { hunt.options.onlySelectedArrivals == true },
                 set: { hunt.options.onlySelectedArrivals = $0 }))
@@ -200,11 +269,27 @@ struct ShortwaveIntelligenceView: View {
         }.padding().frame(width: 325)
     }
 
+    private var arrivalStatus: String? {
+        if !hunt.scheduleAlerts { return "Station alerts are off. Enable Alert when a scheduled carrier appears to receive them." }
+        if hunt.options.onlySelectedArrivals == true && hunt.options.arrivalStations?.isEmpty != false {
+            return "The selected list is empty. Add a broadcaster in Best bets or turn off Selected broadcasters only."
+        }
+        return liveIssue
+    }
+
+    private func tuneIssue(_ dial: SignalDial) -> String? {
+        if let issue = hunt.tuneIssue(dial, session) { return issue }
+        if hunt.recording != nil { return "Finish recording before tuning." }
+        let desk = SignalIDDesk.shared
+        if desk.analyzing || desk.finishing || desk.loading { return "Wait for Signal ID to finish before tuning." }
+        return nil
+    }
+
     private func details(_ pick: ShortwavePick, row: LiveSignalRow?) -> some View {
         let s = pick.station
         let selected = hunt.options.arrivalStations?.contains(s.broadcaster) == true
         let dial = SignalDial(frequency: s.frequency, mode: s.mode ?? .shortwaveAM)
-        let issue = hunt.tuneIssue(dial, session)
+        let issue = tuneIssue(dial)
         return VStack(alignment: .leading, spacing: 9) {
             Text(pick.khz).font(.title2.bold()).monospacedDigit()
             Text(s.broadcaster).font(.headline)
@@ -233,19 +318,22 @@ struct ShortwaveIntelligenceView: View {
                     }
                     Button("Record 10 s") {
                         if !hunt.record(row.signal, session: session) { hunt.issue = "Tune to this carrier to record live audio." }
-                    }.disabled(!hunt.canRecord(row.signal, session: session)).help("Record on the dial, then confirm the saved capture in DX logbook")
+                    }.disabled(!hunt.canRecord(row.signal, session: session))
+                        .help(row.isLive ? "Record this carrier while tuned to it, then review it in DX logbook."
+                              : "Wait for the carrier to return before recording.")
                 }
             } else {
                 Text("Scheduled · No live match").foregroundStyle(.secondary)
             }
             HStack {
                 Button("Tune") { hunt.tune(dial, session) }
-                    .disabled(issue != nil || hunt.recording != nil || SignalIDDesk.shared.analyzing || SignalIDDesk.shared.finishing || SignalIDDesk.shared.loading)
+                    .disabled(issue != nil)
                     .help(issue ?? "Tune this receiver")
                 Button(section == .map ? "Best bets" : "Show on map") {
                     selection = pick.id
                     section = section == .map ? .bets : .map
                 }.disabled(section != .map && s.transmitter == nil)
+                    .help(section != .map && s.transmitter == nil ? "HFCC has no coordinates for this transmitter." : "Switch views without retuning")
             }
             if let issue { Text(issue).font(.caption).foregroundStyle(.secondary) }
             if s.mode == nil { Text("AM listening only. This transmission may require a different decoder.").font(.caption) }
@@ -346,7 +434,9 @@ struct ShortwaveIntelligenceView: View {
             }.overlay {
                 if entries.isEmpty {
                     ContentUnavailableView(pendingOnly ? "No matching journal entries" : "No matching DX entries",
-                        systemImage: "book.closed", description: Text("Save a shortwave bookmark or dial recording, then choose From journal."))
+                        systemImage: "book.closed", description: Text(!logSearch.isEmpty ? "Clear the search to see all entries in this list."
+                            : pendingOnly ? "Save a shortwave bookmark or dial recording to review here."
+                            : "Choose From journal to review a shortwave bookmark or dial recording."))
                 }
             }
         }

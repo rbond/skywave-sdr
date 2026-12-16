@@ -24,6 +24,7 @@ struct DiscoveryInsightsView: View {
                     Text(String(SignalDiscovery.utc(snapshotTime).suffix(12))).font(.caption.monospacedDigit())
                     Button("Refresh", systemImage: "arrow.clockwise") { refresh += 1 }
                 }
+                SkywaveHelpButton(helpTopic, status: helpStatus)
             }.frame(height: 26)
             if !hunt.notebook.issue.isEmpty { Text(hunt.notebook.issue).foregroundStyle(.orange) }
             if !problem.isEmpty { Text(problem).foregroundStyle(.orange) }
@@ -64,6 +65,49 @@ struct DiscoveryInsightsView: View {
             snapshotTime = date
             loading = false
         }
+    }
+
+    private var helpTopic: SkywaveHelpTopic {
+        switch section {
+        case .profiles: .profiles
+        case .bookmarks: .bookmarks
+        case .patterns: .patterns
+        case .compare: .compare
+        case .filters: .filters
+        }
+    }
+
+    private var helpStatus: String? {
+        switch section {
+        case .profiles:
+            if hunt.setupLocked { return "Finish the timed session or recording before changing setups." }
+            if hunt.directory.location == nil {
+                return "You can save a named setup now. To include coordinates, apply a listening location in Explorer first."
+            }
+            return "Explorer has a listening position. Select Save Explorer position to remember it for this location on this Mac."
+        case .bookmarks:
+            if !hunt.isSelected(session) { return "To tune a bookmark on this SDR, choose Select in Desk first." }
+            if hunt.overnight.running { return "Review saved observations freely. The timed session locks tuning on this receiver." }
+        case .patterns:
+            if !loading && predictions.isEmpty {
+                return "No repeat windows yet for \(hunt.options.setup.site). Monitor the same half hour on another UTC date, then choose Refresh."
+            }
+        case .compare:
+            if !problem.isEmpty { return problem }
+            if !loading && periods.count < 2 {
+                return "You need two periods. Monitor an overlapping range in the same mode with another setup or on another day, then choose Refresh."
+            }
+        case .filters:
+            if hunt.overnight.running { return "Filters are locked until this receiver’s timed session ends." }
+            let rules = hunt.options.rules
+            if !rules.exclusions.isEmpty {
+                return "This location has explicit exclusions. Choose Restore beside a frequency to allow new detections there. Always show only affects learned noise."
+            }
+            if rules.suppressLearned {
+                return "Interference filtering is on. If a carrier disappears, try Always show beside its noise fingerprint."
+            }
+        }
+        return nil
     }
 
     private var patterns: some View {
@@ -170,6 +214,10 @@ private struct ReceptionProfiles: View {
                             site = ""; antenna = ""; remember = false
                         }.buttonStyle(.borderedProminent)
                             .disabled(draft.site.isEmpty || draft.antenna.isEmpty || draft.site.count > 60 || draft.antenna.count > 60)
+                            .help("Enter both names, up to 60 characters each. Switching setups clears the Live list.")
+                        if draft.site.count > 60 || draft.antenna.count > 60 {
+                            Text("Keep each name to 60 characters or fewer.").foregroundStyle(.orange)
+                        }
                     }.textFieldStyle(.roundedBorder).frame(maxWidth: .infinity, alignment: .leading)
                 }.padding(14).background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
                     .disabled(hunt.setupLocked)
@@ -206,6 +254,7 @@ private struct DiscoveryFilters: View {
         let rules = hunt.options.rules
         let learned = hunt.notebook.learned(for: hunt.discoverySource)
         let range = DiscoveryExclusion(low, high)
+        let duplicate = rules.exclusions.contains { $0.lower == range?.lower && $0.upper == range?.upper }
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Label("Frequency blacklist · " + hunt.options.setup.site, systemImage: "line.3.horizontal.decrease.circle").font(.title3.bold())
@@ -218,9 +267,10 @@ private struct DiscoveryFilters: View {
                         guard let range else { return }
                         change { $0.exclusions.append(range) }
                         low = ""; high = ""
-                    }.disabled(range == nil || rules.exclusions.contains { $0.lower == range?.lower && $0.upper == range?.upper })
+                    }.disabled(range == nil || duplicate)
                 }.textFieldStyle(.roundedBorder)
                 if !low.isEmpty && range == nil { Text("Enter 0.001–2000 MHz in ascending order.").foregroundStyle(.orange) }
+                if duplicate { Text("This exclusion is already active. Choose Restore below to remove it.").foregroundStyle(.secondary) }
                 ForEach(rules.exclusions) { item in
                     HStack {
                         Text(item.label).monospacedDigit()
@@ -293,7 +343,8 @@ private struct DiscoveryBookmarks: View {
             }.overlay {
                 if records.isEmpty {
                     ContentUnavailableView("No matching bookmarks", systemImage: "bookmark",
-                        description: Text("Select a Live or recently lost signal and choose Bookmark to save it with notes."))
+                        description: Text(search.isEmpty ? "Select a Live or recently lost signal and choose Bookmark to save it with notes."
+                                                       : "Clear the search to see all bookmarks."))
                 }
             }
             Text("Review opens the journal. Use Open & Compare there to inspect the captured waterfall in Signal ID.")
@@ -315,6 +366,10 @@ private struct ReceptionComparison: View {
     @State private var working = false
     @State private var search = ""
 
+    private func rowTitle(_ row: DiscoveryPeriod.Row) -> String {
+        SignalReference.hz(Double(row.frequency)) + " · " + row.mode.rawValue
+    }
+
     var body: some View {
         if periods.count < 2 {
             ContentUnavailableView("Two observations needed", systemImage: "chart.bar.xaxis",
@@ -322,6 +377,7 @@ private struct ReceptionComparison: View {
         } else {
             let a = periods.first { $0.id == first } ?? periods[0]
             let b = periods.first { $0.id == second && $0.id != a.id } ?? periods.first { $0.id != a.id } ?? periods[1]
+            let visible = search.isEmpty ? rows : rows.filter { rowTitle($0).localizedStandardContains(search) }
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .top) {
                     choice("A", a, selected: $first)
@@ -339,21 +395,19 @@ private struct ReceptionComparison: View {
                 }.font(.callout)
                 ScrollView {
                     LazyVStack(spacing: 9) {
-                        ForEach(rows) { row in
-                            let name = SignalReference.hz(Double(row.frequency)) + " · " + row.mode.rawValue
-                            if search.isEmpty || name.localizedStandardContains(search) {
-                                HStack {
-                                    Text(name).lineLimit(1)
-                                    Spacer()
-                                    Text(row.left.label).frame(width: 165).help("\(row.left.covered) samples monitored")
-                                    Text(row.right.label).frame(width: 165).help("\(row.right.covered) samples monitored")
-                                }.monospacedDigit()
-                            }
+                        ForEach(visible) { row in
+                            HStack {
+                                Text(rowTitle(row)).lineLimit(1)
+                                Spacer()
+                                Text(row.left.label).frame(width: 165).help("\(row.left.covered) samples monitored")
+                                Text(row.right.label).frame(width: 165).help("\(row.right.covered) samples monitored")
+                            }.monospacedDigit()
                         }
                     }
                 }.overlay {
                     if working { ProgressView() }
                     else if rows.isEmpty { Text("No detections with overlapping coverage and mode.").foregroundStyle(.secondary) }
+                    else if visible.isEmpty { Text("Clear the frequency or mode filter to see all comparisons.").foregroundStyle(.secondary) }
                 }
             }
             .task(id: a.id + b.id + String(a.samples) + "-" + String(b.samples)) {

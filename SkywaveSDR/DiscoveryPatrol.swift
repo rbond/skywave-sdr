@@ -15,6 +15,9 @@ struct PatrolBand: Identifiable, Codable, Equatable, Sendable {
          Self(low: "5.90", high: "6.20", listen: "6.090"), Self(low: "4.75", high: "5.10", listen: "5.085"),
          Self(low: "3.90", high: "4.00")]
     }
+    static var test: [Self] {
+        [Self(low: "9.3", high: "9.49", minutes: 1), Self(low: "5.90", high: "6.20", minutes: 1)]
+    }
     var range: SpectrumRange? { SpectrumRange(low, high) }
 
     private func minute(_ value: String) -> Int? {
@@ -87,13 +90,18 @@ struct PatrolCoverage: Identifiable, Codable, Sendable {
 
 @MainActor final class DiscoveryPatrol {
     let original: UInt32
+    let originalMode: ReceiverMode
+    let savedProfile: SpectrumProfile
+    private var expectedMode: ReceiverMode
     let savedRange: SpectrumRange?
     let mode: ReceiverMode
     let engine: ObjectIdentifier
     private(set) var expected: UInt32
     private(set) var clock: PatrolClock
     private(set) var tuningSince: Date?
+    private(set) var visitStart: Date?
     private var previous: UInt32
+    private var previousMode: ReceiverMode
     var active: PatrolStop? { clock.index.map { clock.stops[$0] } }
     var coverage: [PatrolCoverage] {
         clock.stops.map { PatrolCoverage(id: $0.band.id, range: $0.range, dial: $0.dial) }
@@ -110,6 +118,7 @@ struct PatrolCoverage: Identifiable, Codable, Sendable {
               requested.frequency == snapshot.tunedFrequency, requested.running else {
             throw RadioError.message("Wait for stable live reception in Receiver Desk.")
         }
+        let target: ReceiverMode = hunt.options.usesShortwavePatrol ? .shortwaveAM : snapshot.mode
         let antenna = snapshot.receiverAntenna ?? session.deskSession(for: device)?.antenna ?? session.selectedAntenna
         let hardware = device.family == .sdrplay && antenna == .highZ ? 1_000...30_000_000 : device.family.frequencyRange
         var stops = [PatrolStop]()
@@ -117,11 +126,11 @@ struct PatrolCoverage: Identifiable, Codable, Sendable {
             guard let range = band.range, (1...1440).contains(band.minutes), band.validTime else {
                 throw RadioError.message("Check row \(i+1). Enter MHz limits, 1–1440 minutes and distinct local times in HH:mm.")
             }
-            if snapshot.mode == .shortwaveAM && (!ReceiverMode.shortwaveRange.contains(range.lower) ||
+            if target == .shortwaveAM && (!ReceiverMode.shortwaveRange.contains(range.lower) ||
                                                   !ReceiverMode.shortwaveRange.contains(range.upper)) {
                 throw RadioError.message("Row \(i+1) is outside Shortwave AM.")
             }
-            guard let dial = range.centeredDial(mode: snapshot.mode, hardware: hardware) else {
+            guard let dial = range.centeredDial(mode: target, hardware: hardware) else {
                 throw RadioError.message("Row \(i+1) must fit one SDR capture in the current mode and antenna range.")
             }
             var frequency = dial.frequency
@@ -130,13 +139,16 @@ struct PatrolCoverage: Identifiable, Codable, Sendable {
                     throw RadioError.message("Row \(i+1) · Choose a dial within the range or leave it blank.")
                 }
                 var proposed = snapshot
+                proposed.mode = target
+                proposed.tunerOffset = target.tunerOffset
+                proposed.inputRate = target.radioRate
                 proposed.tunedFrequency = requested
                 guard range.fits(proposed) else {
                     throw RadioError.message("Row \(i+1) · The dial must capture the whole range. Try the midpoint.")
                 }
                 frequency = requested
             }
-            if let reason = session.receptionIssue(frequency, mode: snapshot.mode, receiver: device, antenna: antenna) {
+            if let reason = session.receptionIssue(frequency, mode: target, receiver: device, antenna: antenna) {
                 throw RadioError.message("Row \(i+1) · " + reason)
             }
             stops.append(PatrolStop(band: band, range: range, dial: frequency))
@@ -150,17 +162,21 @@ struct PatrolCoverage: Identifiable, Codable, Sendable {
         }) else { throw RadioError.message("No patrol window is active before the end of this session.") }
         clock = PatrolClock(stops)
         original = snapshot.tunedFrequency
+        originalMode = snapshot.mode
+        expectedMode = snapshot.mode
+        previousMode = snapshot.mode
+        savedProfile = hunt.profile
         savedRange = hunt.range
         expected = original
         previous = original
-        mode = snapshot.mode
+        mode = target
         engine = ObjectIdentifier(radio as AnyObject)
     }
 
     func owns(_ radio: any ScanRadio) -> Bool {
         let settings = radio.settings()
         return ObjectIdentifier(radio as AnyObject) == engine && settings.running &&
-            settings.mode == mode && settings.frequency == expected
+            settings.mode == expectedMode && settings.frequency == expected
     }
 
     /// Use the physical receiver's existing engine, never select or start a receiver.
@@ -169,24 +185,28 @@ struct PatrolCoverage: Identifiable, Codable, Sendable {
             throw RadioError.message("Receiver ownership or dial changed")
         }
         let state = hunt.snapshot(session)
-        guard state.running, state.streamFailure == nil, !state.replaying, state.mode == mode else {
+        guard state.running, state.streamFailure == nil, !state.replaying else {
             throw RadioError.message("Receiver stopped, unavailable or replaying")
         }
         if let tuningSince {
-            if now.timeIntervalSince(tuningSince) >= 30 && (state.tunedFrequency != expected || !state.receiving) {
+            if now.timeIntervalSince(tuningSince) >= 30 && (state.tunedFrequency != expected || state.mode != expectedMode || !state.receiving) {
                 throw RadioError.message("Patrol tune timed out")
             }
-            if state.tunedFrequency == previous && state.tunedFrequency != expected { return false }
+            if state.tunedFrequency == previous && state.mode == previousMode &&
+                (state.tunedFrequency != expected || state.mode != expectedMode) { return false }
             if state.tunedFrequency == expected && state.receiving { self.tuningSince = nil }
         }
-        guard state.tunedFrequency == expected else { throw RadioError.message("Dial changed outside patrol") }
+        guard state.tunedFrequency == expected, state.mode == expectedMode else { throw RadioError.message("Dial or mode changed outside patrol") }
         guard clock.advance(at: now) else { return false }
+        visitStart = active == nil ? nil : now
         hunt.pause()
         hunt.stream.reset()
         guard let stop = active else { return true }
         hunt.range = stop.range
-        if stop.dial != expected {
+        if stop.dial != expected || expectedMode != mode {
             previous = expected
+            previousMode = expectedMode
+            expectedMode = mode
             expected = stop.dial
             tuningSince = now
             radio.tune(expected, mode: mode)
@@ -197,10 +217,12 @@ struct PatrolCoverage: Identifiable, Codable, Sendable {
 
     func finish(hunt: SignalHunt, session: RadioSession?) {
         hunt.range = savedRange
+        hunt.profile = savedProfile
         guard let session, let radio = hunt.source(in: session), owns(radio),
-              expected != original, !radio.snapshot().replaying, radio.snapshot().streamFailure == nil else { return }
-        radio.tune(original, mode: mode)
-        if hunt.isSelected(session) { session.tuneRequest = ReceiverTuneRequest(frequency: original, mode: mode) }
+              expected != original || expectedMode != originalMode,
+              !radio.snapshot().replaying, radio.snapshot().streamFailure == nil else { return }
+        radio.tune(original, mode: originalMode)
+        if hunt.isSelected(session) { session.tuneRequest = ReceiverTuneRequest(frequency: original, mode: originalMode) }
     }
 }
 

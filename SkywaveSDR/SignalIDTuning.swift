@@ -138,18 +138,20 @@ struct SignalTuningView: View {
         let effective = modes.contains(mode) ? mode : ReceiverMode.broadcastFM
         let dial = frequency.map { SignalDial(frequency: $0, mode: effective) }
         let issue = dial?.issue(session)
+        let invalid = range == nil ? "Choose a valid receiver frequency." : "Enter a frequency inside the range."
+        let tuneIssue = busy ? "Wait for Signal ID to finish analyzing before tuning." : (dial == nil ? invalid : issue)
         return VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Picker("Listen in", selection: Binding(get: { effective }, set: { manualMode = $0 })) {
                     ForEach(modes) { Text($0.rawValue).tag($0) }
                 }.frame(maxWidth: 290)
                 Button("Tune") { dial?.tune(session) }
-                    .disabled(busy || dial == nil || issue != nil)
-                    .help("Listen using this mode and its existing channel filter.")
+                    .disabled(tuneIssue != nil)
+                    .help(tuneIssue ?? "Listen using this mode and its existing channel filter.")
+                SkywaveHelpButton(.idTune, status: tuneIssue, compact: true)
             }
             if dial == nil {
-                Text(range == nil ? "Choose a valid receiver frequency." : "Enter a frequency inside the range.")
-                    .foregroundStyle(.secondary).font(.caption)
+                Text(invalid).foregroundStyle(.secondary).font(.caption)
             } else if let issue {
                 if issue != suggested?.issue(session) {
                     Text(issue).font(.caption).foregroundStyle(.secondary)

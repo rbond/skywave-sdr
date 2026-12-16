@@ -7,6 +7,16 @@ final class SignalIDBrowser: ObservableObject {
     enum Section: String, CaseIterable {
         case all = "All signals", unidentified = "Unidentified", matches = "Possible matches"
         case favorites = "Favorites", recent = "Recently viewed"
+
+        var helpTopic: SkywaveHelpTopic {
+            switch self {
+            case .all: .idLibrary
+            case .unidentified: .idUnidentified
+            case .matches: .idMatches
+            case .favorites: .idFavorites
+            case .recent: .idRecent
+            }
+        }
     }
     @Published var section = Section.all
     @Published var category = ""
@@ -214,7 +224,7 @@ struct SignalIDView: View {
             header
             Divider()
             HSplitView {
-                ScrollView { filters }.frame(minWidth: 165, idealWidth: 182, maxWidth: 235)
+                ScrollView { filters(hasResults: !candidates.isEmpty) }.frame(minWidth: 165, idealWidth: 182, maxWidth: 235)
                 list(candidates).frame(minWidth: 215, idealWidth: 275, maxWidth: 370)
                 inspector(candidates).frame(minWidth: 495, maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -257,6 +267,31 @@ struct SignalIDView: View {
 
     private var busy: Bool { desk.loading || desk.analyzing || desk.finishing }
 
+    private var sourceHelp: String? {
+        if desk.loading { return "Skywave is reading the recording. Wait for the audio waterfall before choosing another source." }
+        if desk.analyzing { return "Keep the dial and mode steady. Choose Stop & Compare to finish early and keep the measurements." }
+        if desk.finishing { return "Skywave is finishing the sample. Save Discovery becomes available after comparison." }
+        if let target = desk.observation { return observationHelp(target) }
+        if !desk.notice.isEmpty { return desk.notice }
+        let snapshot = session.radio.snapshot()
+        if session.listeningBusy || !snapshot.receiving || snapshot.replaying {
+            return "For live analysis, start ordinary SDR listening in Receiver Desk. You can load a recording, open the Journal or browse saved references without a live receiver."
+        }
+        return "Choose Use Current Dial to inspect the tuned frequency. To inspect a different trace, right-click it in Receiver Desk and choose Identify Signal Here."
+    }
+
+    private func observationHelp(_ target: SignalObservation) -> String? {
+        if desk.analyzing { return "Sampling live RF. Changing the receiver or dial interrupts analysis. Stop & Compare keeps the sample so far." }
+        if desk.finishing || matcher.comparing { return "Wait for the comparison to finish before saving a new discovery." }
+        if desk.measurements.clipped { return "The signal reaches a display edge. Skywave can’t estimate the occupied width or center reliably. Try a sample with the whole signal in view." }
+        if target.savedID != nil { return "This is a saved observation. The current library may suggest different matches from those in the Journal." }
+        if target.recording != nil { return "You’re comparing decoded audio. Its peaks and width describe what you hear. The recording cannot recover the original radio bandwidth." }
+        if target.frozen { return "This is history. You can compare the saved trace or choose Use Current Dial for a new live sample." }
+        if abs(target.offset) >= 1 { return "This trace is away from the dial. You can analyze RF here. For audio, tune the receiver first and choose Use Current Dial." }
+        if desk.measurements.waterfallBinHz != nil { return "These measurements come from the waterfall. Choose Analyze 45 s while the signal is live for finer detail." }
+        return nil
+    }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 10) {
@@ -281,6 +316,7 @@ struct SignalIDView: View {
                     journalSelection = nil
                     showingJournal = true
                 }.disabled(busy)
+                SkywaveHelpButton(.signalID, status: sourceHelp)
             }
             if let target = desk.observation {
                 HStack(spacing: 10) {
@@ -310,6 +346,7 @@ struct SignalIDView: View {
                             .disabled(busy || matcher.comparing)
                     }
                     Button("Clear") { desk.clear() }
+                    SkywaveHelpButton(.idAnalysis, status: observationHelp(target), compact: true)
                 }
             }
             if desk.loading { Text("Analyzing recording…").foregroundStyle(.secondary) }
@@ -356,9 +393,33 @@ struct SignalIDView: View {
         }
     }
 
-    private var filters: some View {
+    private func libraryHelp(hasResults: Bool) -> String? {
+        if library.signals.isEmpty {
+            return library.refreshing ? "Skywave is loading the catalog." : "Connect to the internet and choose Update Library to save the catalog on this Mac."
+        }
+        if library.section == .matches && (busy || matcher.comparing) {
+            return "Suggestions may change while Skywave measures and compares this signal."
+        }
+        if library.section == .favorites && library.favorites.isEmpty { return "Choose an entry in All signals and click its star to add your first favorite." }
+        if library.section == .recent && library.recent.isEmpty { return "Select a reference in All signals to start your history." }
+        if !hasResults {
+            if !library.search.isEmpty || !library.category.isEmpty || !library.modulation.isEmpty || !library.width.isEmpty {
+                return "No entries fit the current search and filters. Reset Filters clears both and keeps this section open."
+            }
+            if library.section == .matches { return "There’s too little evidence to rank a candidate. Open All signals to compare by hand or try a clearer sample." }
+            return "This section has no entries in the local catalog. Try All signals or update the library when online."
+        }
+        if library.section == .matches && !showAllMatches { return "The list shows up to five suggestions. Choose Show all to see additional candidates." }
+        return nil
+    }
+
+    private func filters(hasResults: Bool) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Library").font(.headline)
+            HStack {
+                Text("Library").font(.headline)
+                Spacer()
+                SkywaveHelpButton(library.section.helpTopic, status: libraryHelp(hasResults: hasResults))
+            }
             ForEach(SignalIDBrowser.Section.allCases, id: \.self) { section in
                 Button {
                     library.reset(section)

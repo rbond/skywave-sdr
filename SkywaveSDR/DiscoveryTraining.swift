@@ -6,36 +6,55 @@ final class TrainingTap: @unchecked Sendable {
     private let lock = NSLock()
     private let sampleRate: Int
     private let includeIQ: Bool
+    private var fineDetail: Bool
     private var audio = [Float]()
     private var iq = Data()
     private var closed = false
     static let iqLimit = 131_072
 
-    init(audioRate: Int, includeIQ: Bool) {
+    // One buffer serves both uses. Only the separately authorized prefix can
+    // become Capture.cu8, even when the full FFT window is available.
+    private var captureLimit: Int { fineDetail ? TrainingDetail.byteCount : (includeIQ ? Self.iqLimit : 0) }
+
+    init(audioRate: Int, includeIQ: Bool, fineDetail: Bool = false) {
         self.sampleRate = audioRate
         self.includeIQ = includeIQ
+        self.fineDetail = fineDetail
         audio.reserveCapacity(audioRate * 2 * 3)
-        if includeIQ { iq.reserveCapacity(Self.iqLimit) }
+        iq.reserveCapacity(captureLimit)
+    }
+
+    func cancelDetail() {
+        lock.withLock {
+            fineDetail = false
+            if iq.count > captureLimit { iq = iq.prefix(captureLimit) }
+        }
     }
 
     func append(_ bytes: [UInt8], _ samples: [Float]) {
         lock.withLock {
             guard !closed else { return }
-            if includeIQ && iq.count < Self.iqLimit {
-                iq.append(contentsOf: bytes.prefix(Self.iqLimit - iq.count))
+            if iq.count < captureLimit {
+                iq.append(contentsOf: bytes.prefix(captureLimit - iq.count))
             }
             let remaining = sampleRate * 2 * 3 - audio.count
             if remaining > 0 { audio.append(contentsOf: samples.prefix(remaining)) }
         }
     }
 
-    func finish() -> (wav: Data?, iq: Data?) {
-        let (samples, raw) = lock.withLock { closed = true; return (audio, iq) }
+    fileprivate func finish(center: UInt32, rate: UInt32, observedHz: Double) -> (wav: Data?, iq: Data?, detail: TrainingDetail?) {
+        let (samples, bytes, detail) = lock.withLock {
+            closed = true
+            defer { audio = []; iq = Data() }
+            return (audio, iq, fineDetail)
+        }
         let pcm = samples.prefix(samples.count / 2 * 2).map {
             $0.isFinite ? Int16(max(-1, min(1, $0)) * Float(Int16.max)) : 0
         }
         let wav = pcm.isEmpty ? nil : TransmissionArchive.wav(TransmissionAudio(samples: pcm, sampleRate: sampleRate))
-        return (wav, raw.isEmpty ? nil : raw)
+        let raw = includeIQ && !bytes.isEmpty ? bytes.prefix(Self.iqLimit) : nil
+        let crop = detail ? TrainingDetail.spectrum(bytes, center: center, rate: rate, observedHz: observedHz) : nil
+        return (wav, raw, crop)
     }
 }
 
@@ -51,6 +70,7 @@ struct TrainingSample: Identifiable, Codable, Sendable {
     let audioBytes: Int
     let waterfall: SignalWaterfallPrint?
     let spectrum: SignalAudioPrint?
+    var detail: TrainingDetail? = nil
     var verdict = Verdict.pending
     var label = ""
     var notes = ""
@@ -96,11 +116,13 @@ actor TrainingStore {
 
     func save(_ entry: SignalDiscovery, media: SignalDiscoveryMedia, tap: TrainingTap?, run: UUID?,
               center: UInt32, rate: UInt32, reserveGB: Int) throws {
-        let (clip, raw) = tap?.finish() ?? (nil, nil)
+        try Task.checkCancellation()
+        let (clip, raw, detail) = tap?.finish(center: center, rate: rate, observedHz: entry.frequency) ?? (nil, nil, nil)
+        try Task.checkCancellation()
         let sample = TrainingSample(entry: entry, runID: run, centerHz: center, rate: rate,
             iqBytes: raw?.count ?? 0, iqFormat: raw == nil ? nil : "Interleaved unsigned 8-bit I,Q · full receiver span",
             audioBytes: clip?.count ?? 0, waterfall: SignalWaterfallPrint(rows: media.rows),
-            spectrum: clip.flatMap(SignalAudioPrint.preview))
+            spectrum: clip.flatMap(SignalAudioPrint.preview), detail: detail)
         var files = ["Sample.json": try JSONEncoder().encode(sample),
                      "Waterfall.json": try JSONEncoder().encode(media.rows)]
         files["Audio.wav"] = clip
@@ -145,7 +167,7 @@ actor TrainingStore {
 }
 
 @MainActor final class TrainingCollector: ObservableObject {
-    private var detach: (() -> Void)?
+    private var active: (tap: TrainingTap, detach: () -> Void)?
     @Published var enabled = false {
         didSet { if !enabled { stopTap() } }
     }
@@ -155,9 +177,13 @@ actor TrainingStore {
     @Published var iq = false {
         didSet { if !iq { stopTap() } }
     }
-    func stopTap() {
-        detach?()
-        detach = nil
+    @Published var fineDetail = false {
+        didSet { if !fineDetail { active?.tap.cancelDetail() } }
+    }
+    func stopTap(complete: Bool = false) {
+        if !complete { active?.tap.cancelDetail() }
+        active?.detach()
+        active = nil
     }
     @Published private(set) var saved = 0
     @Published private(set) var issue = ""
@@ -186,12 +212,15 @@ actor TrainingStore {
         let reserve = monitor.limits.reserveGB
         let radio = hunt.source(in: session) as? ReceiverRadio
         var tap: TrainingTap?
-        if (rate > 0 || iq), let radio, let info = radio.songAudioState(),
+        if (rate > 0 || iq || fineDetail), let radio, let info = radio.songAudioState(),
            !info.replaying, info.mode == state.mode, info.frequency == state.tunedFrequency,
            radio.snapshot().tuneEpoch == state.tuneEpoch, state.mode != .hdRadio {
-            let candidate = TrainingTap(audioRate: rate, includeIQ: iq)
+            let candidate = TrainingTap(audioRate: rate, includeIQ: iq, fineDetail: fineDetail)
             radio.observeTraining(candidate, generation: info.generation)
-            detach = { [weak radio] in radio?.stopTraining(candidate) }
+            active = (candidate, { [weak radio] in
+                radio?.stopTraining(candidate)
+                if radio?.songAudioState()?.generation != info.generation { candidate.cancelDetail() }
+            })
             tap = candidate
         }
         collecting = true
@@ -201,14 +230,17 @@ actor TrainingStore {
             defer { collecting = false }
             if tap != nil {
                 try? await Task.sleep(for: .milliseconds(rate > 0 ? 3100 : 250))
-                stopTap()
+                stopTap(complete: !Task.isCancelled)
             }
+            guard !Task.isCancelled else { return }
             do {
                 try await store.save(draft.entry, media: media, tap: tap, run: run,
                     center: state.tunedFrequency + state.tunerOffset, rate: state.inputRate, reserveGB: reserve)
                 saved += 1
                 issue = ""
                 monitor.savedTraining(run)
+            } catch is CancellationError {
+                return
             } catch {
                 issue = error.localizedDescription
                 enabled = false

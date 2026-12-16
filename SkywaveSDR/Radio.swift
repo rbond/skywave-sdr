@@ -51,6 +51,7 @@ struct RadioSnapshot: Sendable {
     var spectrum: [Float] = []
     var receiving: Bool { running && tunedFrequency > 0 && !spectrum.isEmpty }
     var activitySpectrum: [Float] = []
+    var exploreSpectrum: [Float] = []
     var frame = 0
     var audioDiagnostics = ""
     var replaySeconds = 0
@@ -169,6 +170,13 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
     private var stopping = false
     private var activePlayback: RadioAudio?
     private var measuringRF = false
+    private var exploring = false
+    func setExploring(_ value: Bool) {
+        lock.withLock {
+            exploring = value
+            if !value { state.exploreSpectrum = [] }
+        }
+    }
     private var audioTapForEpoch: (epoch: Int, receive: @Sendable ([Float], Date) -> Void)?
     private var remoteAudioTap: (@Sendable ([Float], Int) -> Void)?
     private var songAudioTap: (@Sendable (SongAudioFrame) -> Void)?
@@ -425,7 +433,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
         songReplayActive = false
         state.tunedFrequency = 0
         state.streamFailure = nil
-        state.spectrum = []; state.activitySpectrum = []
+        state.spectrum = []; state.activitySpectrum = []; state.exploreSpectrum = []
         state.gainError = nil
         state.filterError = nil
         state.tunerBandwidthSupported = false
@@ -550,7 +558,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                         $0.carrierMargin = 0; $0.tunerOffset = currentMode.tunerOffset
                         $0.inputRate = inputRate
                         $0.tunedFrequency = tuned; $0.tuneEpoch = epoch
-                        $0.spectrum = []; $0.activitySpectrum = []; $0.rfReading = nil
+                        $0.spectrum = []; $0.activitySpectrum = []; $0.exploreSpectrum = []; $0.rfReading = nil
                         $0.replaySeconds = 0; $0.replaying = false
                         $0.gainError = nil; $0.rfOverload = false
                         $0.status = "Starting · waiting for \(currentMode.rawValue) samples"
@@ -573,6 +581,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                         let remoteTap = scanMuted || measuringRF ? nil : remoteAudioTap
                         let canObserve = !scanMuted && !measure
                             && !songReplayActive && !state.replaying && !deskControlsSuspended && audioTap == nil
+                        let exploreWide = canObserve && exploring && currentMode == .broadcastFM
                         let signalObserver = canObserve && signalIDTap?.generation == songGeneration ? signalIDTap?.receive : nil
                         let training = canObserve && trainingTap?.generation == songGeneration ? trainingTap?.tap : nil
                         let huntBuffer = canObserve && huntTap?.generation == songGeneration ? huntTap?.buffer : nil
@@ -674,6 +683,9 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                         let processingMS = (ProcessInfo.processInfo.systemUptime-processingStart)*1000
                         if Date().timeIntervalSince(lastFrame) > 0.05 {
                             let bins = Self.spectrum(bytes)
+                            // WFM's normal 8 kHz display bins cannot resolve a voice sideband.
+                            // Keep the extra detail local to Explore, separate from Discovery.
+                            let detailBins = exploreWide ? Self.spectrum(bytes, fftSize: 8192, binCount: 8192) : []
                             let overload = connection.hardwareOverload ?? Self.adcClipping(bytes)
                             if activitySpectrum.isEmpty, currentMode.isAM || currentMode == .weather || currentMode.sideband != nil {
                                 activitySpectrum = Self.spectrum(bytes, fftSize: 8192, binCount: 8192)
@@ -705,6 +717,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                                 $0.status = "Receiving · \(currentMode.rawValue)"
                                 $0.carrierMargin = amMargin
                                 $0.spectrum = bins; $0.activitySpectrum = activitySpectrum; $0.frame += 1
+                                $0.exploreSpectrum = detailBins
                                 $0.rds = decoder.rdsInfo; $0.stereoLocked = decoder.stereoLocked
                                 $0.hd = hd?.info ?? HDInfo()
                                 $0.audioDiagnostics = String(format:"Audio buffer %d ms · gaps %d · dropped blocks %d · processing %.1f / %.1f ms · queued USB",Int(Double(audioStats.queuedFrames)/currentMode.audioRate*1000),audioStats.underruns,audioStats.overruns,processingMS,Double(length)/2/Double(inputRate)*1000)
@@ -743,7 +756,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                 update {
                     $0.status = error.localizedDescription
                     $0.streamFailure = error as? SDRplayFailure
-                    $0.spectrum = []; $0.activitySpectrum = []; $0.frame += 1
+                    $0.spectrum = []; $0.activitySpectrum = []; $0.exploreSpectrum = []; $0.frame += 1
                 }
             }
             update { state in activeDeviceID = nil; state.running = false }

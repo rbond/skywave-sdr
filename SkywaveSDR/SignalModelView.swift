@@ -1,0 +1,232 @@
+import SwiftUI
+
+/// Created only when opening Model check. Core ML and feature extraction
+/// run on this actor, away from the receiver and the UI.
+actor SignalModelRunner {
+    struct Results: Sendable {
+        let benchmark: SignalClassifier.Benchmark
+        let demonstrations: [String: String]
+        let evaluation: SignalModelEvaluation
+    }
+
+    func run(_ items: [TrainingDataset.Item], bundle: Bundle = .main) throws -> Results {
+        let model = try SignalClassifier(bundle: bundle)
+        let benchmark = try SignalClassifier.Benchmark.load(in: bundle)
+        var demos = [String: String]()
+        for example in benchmark.examples {
+            demos[example.family] = try model.predict(SignalShape(example.image()))
+        }
+        var predictions = [UUID: String]()
+        for item in items where item.eligible || item.sample.verdict == .pending {
+            try Task.checkCancellation()
+            if let image = item.waterfall {
+                predictions[item.id] = try model.predict(SignalShape(image))
+            }
+        }
+        return Results(benchmark: benchmark, demonstrations: demos,
+                       evaluation: SignalModelEvaluation(items: items, predictions: predictions))
+    }
+}
+
+struct SignalModelView: View {
+    let items: [TrainingDataset.Item]
+    let loading: Bool
+    var bundle: Bundle = .main
+    let review: () -> Void
+    @State private var synthetic = false
+    @State private var family: String?
+    @State private var preview = false
+    @State private var results: SignalModelRunner.Results?
+    @State private var error = ""
+
+    private var helpStatus: String? {
+        if !error.isEmpty { return error }
+        guard let data = results?.evaluation else { return "Checking the bundled model and local waterfalls…" }
+        if synthetic {
+            if let family { return "The counts under the traces show how the model classified generated examples in \(family). Select the highlighted trace again to close the breakdown." }
+            return "Choose a synthetic waterfall to see its family’s test results. These tests are independent of the session picker."
+        }
+        if data.attempted == 0 {
+            if data.preview > 0 {
+                return "The preview includes \(data.preview) unreviewed \(data.preview == 1 ? "trace" : "traces"). Compared needs an exportable sample with a confirmed, supported label. Review independently before revealing predictions."
+            }
+            if data.unsupported > 0 {
+                return "The exportable labels here fall outside the supported families. Keep accurate labels and try another session."
+            }
+            return "There are no comparable confirmations in this selection. Check Dataset quality or try Synthetic tests without any captures."
+        }
+        return "Compared includes Unknown results. Unsupported labels and unreviewed previews are counted separately."
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Waterfall classifier", systemImage: "waveform.path.ecg").font(.headline)
+                Text("Core ML · v\(SignalClassifier.version) · Experimental").font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                Picker("Test set", selection: $synthetic) {
+                    Text("Your captures").tag(false)
+                    Text("Synthetic tests").tag(true)
+                }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                SkywaveHelpButton(synthetic ? .synthetic : .modelCheck, status: helpStatus)
+            }
+            if !error.isEmpty {
+                ContentUnavailableView("Model unavailable", systemImage: "exclamationmark.triangle", description: Text(error))
+            } else if let results {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if synthetic { benchmark(results) } else { local(results.evaluation) }
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(.trailing, 8)
+                }
+            } else {
+                ProgressView("Checking waterfalls locally…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            Divider()
+            HStack(spacing: 12) {
+                Text("Only the waterfall shape and frequency scale enter the model. It never changes your labels, tunes the receiver or uploads data. Unknown covers interference, unsupported resolution and inconclusive predictions.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                SkywaveHelpButton(.classifier, label: "How it works")
+            }
+        }
+        .task(id: loading) {
+            results = nil
+            error = ""
+            guard !loading else { return }
+            do {
+                let check = try await SignalModelRunner().run(items, bundle: bundle)
+                if !Task.isCancelled { results = check }
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
+            }
+        }
+    }
+
+    private func metric(_ title: String, _ value: Int, _ tint: Color = .primary) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).foregroundStyle(.secondary).font(.callout)
+            Text("\(value)").font(.title2.weight(.semibold)).foregroundStyle(tint).monospacedDigit()
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private func local(_ data: SignalModelEvaluation) -> some View {
+        HStack {
+            metric("Compared", data.attempted)
+            metric("Correct", data.correct, .mint)
+            metric("Incorrect", data.incorrect)
+            metric("Unknown", data.unknown)
+            metric("Unsupported labels", data.unsupported)
+        }.padding(12).background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 9))
+        HStack {
+            Text(data.attempted == 0 ? "No comparable confirmations yet" : "Results by confirmed family").font(.headline)
+            Spacer()
+            Button("Review samples", systemImage: "checklist", action: review)
+                .disabled(TrainingDataset.reviewQueue(items).isEmpty)
+        }
+        if data.attempted > 0 {
+            Grid(alignment: .leading, horizontalSpacing: 30, verticalSpacing: 6) {
+                GridRow { Text("Family"); Text("Total"); Text("Correct"); Text("Incorrect"); Text("Unknown") }
+                    .foregroundStyle(.secondary)
+                ForEach(data.classes) { row in
+                    GridRow {
+                        Text(row.label).bold()
+                        Text("\(row.attempted)")
+                        Text("\(row.correct)")
+                        Text("\(row.incorrect)")
+                        Text("\(row.unknown)")
+                    }
+                }
+            }.monospacedDigit()
+        }
+        Text("Confirm only signals you recognize. Supported labels are AM, NFM, WFM, SSB (including USB or LSB), two-tone FSK and Carrier. Only exportable samples with supported labels count. Unknown stays in the total.")
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Divider()
+        HStack {
+            Text("Unreviewed preview").font(.headline)
+            Text("\(data.preview) usable").foregroundStyle(.secondary)
+            Spacer()
+            Button(preview ? "Hide predictions" : "Show predictions") { preview.toggle() }.disabled(data.preview == 0)
+        }
+        if preview && data.preview > 0 {
+            HStack {
+                ForEach(Array(SignalClassifier.families.dropLast()) + ["Unknown"], id: \.self) { family in
+                    metric(family, data.previews[family] ?? 0)
+                }
+            }
+        }
+        Text("These are guesses across the selected captures, including repeats. Review independently before viewing predictions if you plan to measure accuracy.")
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private func benchmark(_ result: SignalModelRunner.Results) -> some View {
+        let report = result.benchmark
+        Text("Trained on \(report.training) synthetic signals and noise examples").font(.headline)
+        Text("Both tests use fresh signals. The second changes the audio, fading, drift and interference. Real reception can differ substantially.")
+            .font(.callout).foregroundStyle(.secondary)
+        Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 7) {
+            GridRow {
+                Text("Test"); Text("Correct"); Text("Incorrect"); Text("Unknown"); Text("Controls rejected")
+            }.foregroundStyle(.secondary)
+            ForEach(report.tests, id: \.name) { test in
+                let total = test.count - test.controls
+                let unknown = test.unknown - test.rejectedControls
+                GridRow {
+                    Text(test.name).bold()
+                    Text("\(test.correct) / \(total)")
+                    Text("\(total - test.correct - unknown)")
+                    Text("\(unknown)")
+                    Text("\(test.rejectedControls) / \(test.controls)")
+                }
+            }
+        }.monospacedDigit()
+        Text("Controls are noise and interference. Returning Unknown is the desired result for those examples.")
+            .font(.caption).foregroundStyle(.secondary)
+        Divider()
+        HStack {
+            Text("Synthetic waterfalls").font(.headline)
+            Spacer()
+            Text("Select a trace for its test results").font(.callout).foregroundStyle(.secondary)
+        }
+        HStack(spacing: 10) {
+            ForEach(report.examples, id: \.family) { example in
+                let guess = result.demonstrations[example.family] ?? "Unknown"
+                let match = guess == (example.family == "Other" ? "Unknown" : example.family)
+                Button {
+                    family = family == example.family ? nil : example.family
+                } label: {
+                    VStack(spacing: 5) {
+                        Text(example.family).font(.callout.bold())
+                        WaterfallView(trainingPixels: example.pixels)
+                            .frame(height: 73)
+                            .overlay(RoundedRectangle(cornerRadius: 8)
+                                .stroke(family == example.family ? Color.mint : .clear, lineWidth: 2))
+                        Text(guess).foregroundStyle(match ? Color.mint : .orange).font(.callout)
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel("\(example.family), predicted \(guess). Show test results.")
+            }
+        }
+        if let family {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(report.tests, id: \.name) { test in
+                    let counts = test.matrix[family] ?? [:]
+                    let breakdown = counts.keys.sorted().map { "\($0) \(counts[$0] ?? 0)" }.joined(separator: " · ")
+                    Text(test.name + "  →  " + breakdown).font(.caption.monospacedDigit())
+                }
+            }
+        } else {
+            Text("Top · generated family     Bottom · local Core ML prediction for the first held-out example in each class.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+}
+
+extension WaterfallView {
+    init(trainingPixels: Data) {
+        let width = TrainingWaterfall.columns
+        let rows = stride(from: 0, to: trainingPixels.count, by: width).map { start in
+            trainingPixels.dropFirst(start).prefix(width).map { -95 + Float($0) * 0.23 }
+        }
+        self.init(rows: rows, historyDepth: TrainingWaterfall.rows)
+    }
+}
