@@ -405,6 +405,7 @@ struct ReceiverView: View {
     @State private var explorer: DeskExplorer?
     @AppStorage("PinnedStationsExpanded") private var pinsExpanded = true
     @AppStorage("ReceiverDeskSignalControlsExpanded") private var signalControlsExpanded = false
+    @State private var classicAircraftControlsVisible = true
     @AppStorage("KenwoodDeskConnection") private var deskConnection = KenwoodDeskConnection.usb
     @AppStorage("HasOpenedReceiverSetup") private var hasOpenedReceiverSetup = false
     @State private var pinToEdit: PinnedStation?
@@ -950,9 +951,12 @@ struct ReceiverView: View {
     }
 
     private var sdrActivityPanel: some View {
-        let snapshot = viewedSnapshot
         let external = viewedExternal
         let activity = receiverBarActivity
+        let snapshot = activity?.snapshot ?? viewedSnapshot
+        let aircraftReceiver = activity?.band == .aircraft && external == nil ? activity?.receiver : nil
+        let controls = layout == .studio ? $studioControlsVisible : $classicAircraftControlsVisible
+        let showingGain = aircraftReceiver != nil && controls.wrappedValue
         let owner = external?.name ?? activity.map { scanPresentation($0.band).title }
         let receiving = external != nil ? external?.activity?.state.isReceiving == true : snapshot.receiving
         let phase = external?.activity?.state.label ?? (activity?.band == .ftDigital ? session.ftReceptionPhase.label
@@ -960,9 +964,19 @@ struct ReceiverView: View {
         return ScrollView {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Label(viewedReceiver?.name ?? "Receiver unavailable", systemImage: "cable.connector").font(.title2)
+                Label(viewedReceiver?.name ?? "Receiver unavailable", systemImage: "cable.connector").font(.title2).lineLimit(1)
                 Spacer()
+                if aircraftReceiver != nil {
+                    Toggle("Signal Controls", systemImage: "slider.horizontal.3", isOn: controls)
+                        .toggleStyle(.button).fixedSize()
+                        .help("Show or hide live aircraft gain controls")
+                }
                 compactReceiverSelector
+            }
+            if let aircraftReceiver, showingGain {
+                let panel = AircraftSignalControls(session: session, receiver: aircraftReceiver)
+                if layout == .studio { panel.studioPanel() }
+                else { GroupBox { panel.padding(6) } }
             }
             HStack(alignment: .top, spacing: 18) {
                 VStack(alignment: .leading, spacing: 12) {
@@ -976,7 +990,9 @@ struct ReceiverView: View {
                         Text(owner).font(.headline)
                         Text(external?.activity?.detail ?? activity.map { scanPresentation($0.band).status } ?? "Opening receiver…")
                             .foregroundStyle(.secondary)
-                        Text("Manage reception and receiver controls in the owning window. Switching receivers here keeps all running sessions in place.")
+                        Text(aircraftReceiver == nil
+                            ? "Manage reception and receiver controls in the owning window. Switching receivers here keeps all running sessions in place."
+                            : "Adjust gain here or in Live Aircraft Map. Tracking stays on 1090 MHz when you switch receivers.")
                             .font(.callout).foregroundStyle(.secondary)
                         if let external { externalReceiverOpenButton(external.name) }
                     } else {
@@ -1015,15 +1031,17 @@ struct ReceiverView: View {
                             } else {
                                 LabeledContent("Tuner gain", value: gain.rtlManualGain.map { String(format: "%.1f dB", Double($0) / 10) } ?? "Automatic")
                             }
-                        } else { Text("Gain settings not reported").font(.caption).foregroundStyle(.secondary) }
+                        } else if aircraftReceiver == nil {
+                            Text("Gain settings not reported").font(.caption).foregroundStyle(.secondary)
+                        }
                         if external?.activity?.rfOverload == true { Label("RF overload", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
                         if external?.activity?.iqClipping == true {
                             Label("I/Q samples clipping", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                         }
-                        if external == nil && snapshot.rfOverload {
+                        if !showingGain && external == nil && snapshot.rfOverload {
                             Label(viewedReceiver?.family == .sdrplay ? "Receiver overload" : "I/Q samples clipping", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                         }
-                        if let error = external?.activity?.gainError ?? snapshot.gainError { Text(error).foregroundStyle(.orange) }
+                        if !showingGain, let error = external?.activity?.gainError ?? snapshot.gainError { Text(error).foregroundStyle(.orange) }
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
                 }.frame(width: 255)
             }

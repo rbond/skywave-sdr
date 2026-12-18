@@ -11,6 +11,7 @@ struct AircraftMapView: View {
     @State private var selected: UInt32?
     @State private var camera: MapCameraPosition = .automatic
     @State private var fittedFirstPosition = false
+    @State private var showingSignalControls = false
     @State private var registryResult: RegistryResult?
 
     private struct RegistryResult {
@@ -35,6 +36,18 @@ struct AircraftMapView: View {
                     Text("1090 MHz · ADS-B from your antenna").foregroundStyle(.secondary)
                 }
                 Spacer()
+                if let receiver = session.assignedReceiver(for: .aircraft) {
+                    Button("Signal Controls", systemImage: "slider.horizontal.3") {
+                        showingSignalControls.toggle()
+                    }
+                    .popover(isPresented: $showingSignalControls, arrowEdge: .bottom) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(receiver.name).font(.subheadline).foregroundStyle(.secondary)
+                            AircraftSignalControls(session: session, receiver: receiver)
+                        }
+                        .frame(width: 500).padding()
+                    }
+                }
                 Button("Fit Aircraft", systemImage: "arrow.up.left.and.arrow.down.right") {
                     selected = nil
                     camera = .automatic
@@ -89,6 +102,9 @@ struct AircraftMapView: View {
         .frame(minWidth: 860, minHeight: 590)
         .onAppear { antenna = session.selectedAntenna == .highZ ? .a : session.selectedAntenna }
         .onReceive(refresh) { _ in refreshTracks() }
+        .onChange(of: running) { _, active in
+            if !active { showingSignalControls = false }
+        }
         .onChange(of: selected) { _, value in
             if let track = tracks.first(where: { $0.id == value }), let position = track.position {
                 camera = .region(MKCoordinateRegion(center: position.coordinate, latitudinalMeters: 100_000,

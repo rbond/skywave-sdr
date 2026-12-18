@@ -357,6 +357,37 @@ struct ReceiverSquelchView: View {
 }
 
 @MainActor
+struct AircraftSignalControls: View {
+    @ObservedObject var session: RadioSession
+    let receiver: RadioDevice
+
+    private var gain: Binding<ReceiverGainSettings> {
+        Binding(get: { session.aircraftGain(for: receiver) },
+                set: { session.setAircraftGain($0, for: receiver) })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Label("Aircraft gain · 1090 MHz", systemImage: "airplane").font(.headline)
+                Spacer()
+                Button("Reset Gain") { gain.wrappedValue = ReceiverGainSettings() }
+                    .controlSize(.small)
+                    .help("Restore automatic gain for aircraft tracking on this receiver")
+            }
+            ServiceReceiverGainControls(session: session, band: .aircraft, receiver: receiver,
+                tunerFrequency: AircraftSignalDecoder.frequency,
+                antenna: session.snapshot(for: .aircraft).receiverAntenna ?? .a, gain: gain)
+            if receiver.family == .sdrplay {
+                Text("Higher LNA states reduce RF gain. Turn off Automatic IF gain to set IF reduction manually.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .id(receiver.identity)
+    }
+}
+
+@MainActor
 struct ServiceReceiverGainControls: View {
     @ObservedObject var session: RadioSession
     let band: ScanBand
@@ -393,6 +424,7 @@ struct ServiceReceiverGainControls: View {
             }
         }
         .font(.callout)
+        .disabled(band == .aircraft && (!hasLiveSnapshot || snapshot.mode != .adsb || snapshot.tunedFrequency != tunerFrequency))
         .onAppear(perform: refresh)
         .onChange(of: receiver) { _, _ in refresh() }
         .onChange(of: running) { _, _ in refresh() }

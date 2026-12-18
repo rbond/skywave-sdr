@@ -71,6 +71,58 @@ private struct SignalIQBackend: IQReceiverBackend {
     func open(device: UInt32, antenna: ReceiverAntenna) throws -> any IQReceiverConnection { connection }
 }
 
+private final class AircraftIQ: IQReceiverBackend, IQReceiverConnection, @unchecked Sendable {
+    let rsp: RadioDevice
+    let lock = NSLock()
+    var opened = 0, configured = 0, reads = 0
+    var cancelled = false, closed = false, failNextGain = false
+    var overloaded = false
+    var hardwareOverload: Bool? { lock.withLock { overloaded } }
+    var gains: [ReceiverGainSettings] = []
+
+    init(_ rsp: RadioDevice) { self.rsp = rsp }
+    func discover() throws -> [RadioDevice] { [rsp] }
+    func open(device: UInt32, antenna: ReceiverAntenna) throws -> any IQReceiverConnection {
+        precondition(device == rsp.id && antenna == .b)
+        lock.withLock { opened += 1 }
+        return self
+    }
+    func configure(frequency: UInt32, sampleRate: UInt32) throws { preconditionFailure("Unexpected listening retune") }
+    func configureAircraft(frequency: UInt32, sampleRate: UInt32) throws -> IQSampleFormat {
+        precondition(frequency == 1_090_000_000 && sampleRate == 2_000_000)
+        lock.withLock { configured += 1 }
+        return .signed16
+    }
+    func applyDeskGain(_ settings: ReceiverGainSettings) throws {
+        try lock.withLock {
+            if failNextGain {
+                failNextGain = false
+                throw RadioError.message("Simulated gain failure")
+            }
+            gains.append(settings)
+        }
+    }
+    func read(_ receive: @escaping (UnsafeMutablePointer<UInt8>, Int) -> Bool) throws {
+        lock.withLock { reads += 1 }
+        // Repeat the KLM1023 identification frame from AircraftCheck in native
+        // signed 16-bit I/Q. Each two-sample bit carries one pulse on I.
+        let frame: [UInt8] = [0x8D, 0x48, 0x40, 0xD6, 0x20, 0x2C, 0xC3, 0x71, 0xC3, 0x2C, 0xE0, 0x57, 0x60, 0x98]
+        var bytes = [UInt8](repeating: 0, count: 65_536)
+        func pulse(_ index: Int) { bytes[index * 4] = 0xBC; bytes[index * 4 + 1] = 0x02 }
+        for index in [0, 2, 7, 9] { pulse(index) }
+        for bit in 0..<(frame.count * 8) {
+            let one = frame[bit / 8] & (0x80 >> (bit % 8)) != 0
+            pulse(16 + bit * 2 + (one ? 0 : 1))
+        }
+        while !lock.withLock({ cancelled }) {
+            if !bytes.withUnsafeMutableBufferPointer({ receive($0.baseAddress!, $0.count) }) { return }
+            Thread.sleep(forTimeInterval: 0.008)
+        }
+    }
+    func cancel() { lock.withLock { cancelled = true } }
+    func close() { lock.withLock { closed = true } }
+}
+
 @_cdecl("signal_controls_native_main")
 func signalControlsNativeMain() -> Int32 {
     MainActor.assumeIsolated {
@@ -228,6 +280,48 @@ func signalControlsNativeMain() -> Int32 {
                 let processedEnergy = processedAudio.reduce(0.0) { $0 + Double($1 * $1) }
                 precondition(rawEnergy > 0.01 && processedEnergy < rawEnergy * 0.1, "The selected notch must affect actual remote listening after decoder capture ends")
                 print("PASS: actual acquisition bypasses cleanup for decoder taps, applies listening notch before remote relay and drains USB reads for live hardware updates")
+
+                let aircraftIQ = AircraftIQ(rsp)
+                let aircraftRadio = ReceiverRadio(backend: aircraftIQ, monitorAudio: false)
+                let aircraftSession = RadioSession(radio: aircraftRadio, preferences: preferences,
+                    pinDatabaseURL: folder.appendingPathComponent("aircraft-\(UUID()).sqlite"), transmissionFolder: folder)
+                aircraftRadio.discover()
+                try await waitFor { aircraftRadio.snapshot().devices == [rsp] }
+                aircraftSession.updateReceiverSelection([rsp])
+                aircraftSession.selectReceiver(rsp.id)
+                aircraftSession.startAircraftTracking(receiverID: rsp.id, antenna: .b)
+                try await waitFor { !aircraftRadio.snapshot().spectrum.isEmpty }
+                let initial = aircraftRadio.snapshot()
+                precondition(!initial.rfOverload && initial.aircraft.first?.callsign == "KLM1023")
+                aircraftIQ.lock.withLock { aircraftIQ.overloaded = true }
+                let manual = ReceiverGainSettings(rspLNA: 3, rspAutomaticIF: false, rspIFReduction: 45)
+                aircraftSession.setAircraftGain(manual, for: rsp)
+                try await waitFor { aircraftRadio.snapshot().receiverGain == manual && aircraftRadio.snapshot().rfOverload }
+                precondition(aircraftIQ.lock.withLock { aircraftIQ.gains.last == manual })
+                aircraftIQ.lock.withLock { aircraftIQ.failNextGain = true; aircraftIQ.overloaded = false }
+                var rejectedGain = manual
+                rejectedGain.rspIFReduction += 1
+                aircraftSession.setAircraftGain(rejectedGain, for: rsp)
+                try await waitFor { aircraftRadio.snapshot().gainError == "Simulated gain failure" }
+                let failedFrame = aircraftRadio.snapshot().frame
+                try await waitFor { aircraftRadio.snapshot().frame > failedFrame && !aircraftRadio.snapshot().rfOverload }
+                let afterRejection = aircraftRadio.snapshot().aircraftMessages
+                precondition(afterRejection > initial.aircraftMessages)
+                aircraftSession.setAircraftGain(ReceiverGainSettings(), for: rsp)
+                try await waitFor { aircraftRadio.snapshot().receiverGain == ReceiverGainSettings() }
+                let resetFrame = aircraftRadio.snapshot().frame
+                try await waitFor { aircraftRadio.snapshot().frame > resetFrame }
+                let live = aircraftRadio.snapshot()
+                precondition(live.aircraftMessages > afterRejection && live.aircraft.first?.callsign == "KLM1023")
+                precondition(live.running && live.mode == .adsb && live.tunedFrequency == 1_090_000_000
+                    && live.tuneEpoch == initial.tuneEpoch && live.gainError == nil && aircraftSession.scanning)
+                precondition(aircraftIQ.lock.withLock {
+                    aircraftIQ.gains.last == ReceiverGainSettings() && aircraftIQ.opened == 1 && aircraftIQ.configured == 1
+                        && aircraftIQ.reads == 1 && !aircraftIQ.cancelled && !aircraftIQ.closed
+                }, "Live SDRplay gain must preserve a single uninterrupted ADS-B read")
+                aircraftSession.stopAircraftTracking()
+                try await waitFor { !aircraftSession.scanning && !aircraftRadio.snapshot().running }
+                print("PASS: live SDRplay LNA, manual IF, overload, failed update and reset preserve one stream and increasing ADS-B message counts")
 
                 // Render the production pane at its actual narrow desk width.
                 radio.stop()

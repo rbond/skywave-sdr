@@ -151,6 +151,7 @@ final class RadioSession: ObservableObject {
     // Keep the original key so existing RTL-SDR Digital Modes settings still load.
     private static let ftGainSettingsKey = "DigitalModesRTLTunerGains"
     private static let wsprGainSettingsKey = "WSPRReceiverGains"
+    private static let aircraftGainSettingsKey = "AircraftReceiverGains"
     private var pinDatabase: PinnedStationDatabase?
     @Published private(set) var locationProfiles: [LocationProfile] = []
     @Published private(set) var activeProfileID = LocationProfile.defaultID
@@ -161,6 +162,7 @@ final class RadioSession: ObservableObject {
     @Published private var wsprGainSettings: [String: ReceiverGainSettings] = [:]
     @Published private var aprsGainSettings: [String: ReceiverGainSettings] = [:]
     @Published private var hfAviationGainSettings: [String: ReceiverGainSettings] = [:]
+    @Published private var aircraftGainSettings: [String: ReceiverGainSettings] = [:]
 
     var activeProfile: LocationProfile? { locationProfiles.first { $0.id == activeProfileID } }
 
@@ -188,6 +190,10 @@ final class RadioSession: ObservableObject {
         self.kenwoodRemoteAPRS.tools.savedHistory.scopeDescription = "Kenwood APRS output, USB KISS and Bluetooth share this Mac’s saved stations, trails and packets. Clearing history clears all three."
         self.kenwoodBluetoothAPRS.link.shareSavedHistory(self.kenwoodRemoteAPRS.tools.savedHistory)
         self.sdrplayRecovery = sdrplayRecovery
+        if let data = preferences.data(forKey: Self.aircraftGainSettingsKey),
+           let saved = try? JSONDecoder().decode([String: ReceiverGainSettings].self, from: data) {
+            aircraftGainSettings = saved
+        }
         if let data = preferences.data(forKey: "HFAviationReceiverGains"),
            let saved = try? JSONDecoder().decode([String: ReceiverGainSettings].self, from: data) {
             hfAviationGainSettings = saved
@@ -1423,6 +1429,40 @@ final class RadioSession: ObservableObject {
         return track
     }
 
+    private func validAircraftGain(_ gain: ReceiverGainSettings, for receiver: RadioDevice) -> Bool {
+        guard gain.valid else { return false }
+        switch receiver.family {
+        case .sdrplay:
+            // Both 1090 MHz inputs use the same LNA range. High-Z cannot tune this band.
+            let maximum = ReceiverGainSettings.rspMaximumLNA(at: AircraftSignalDecoder.frequency, antenna: .a)
+            return gain.rtlManualGain == nil && (gain.rspLNA ?? 0) <= maximum
+        case .rtlSDR:
+            return gain == ReceiverGainSettings(rtlManualGain: gain.rtlManualGain)
+        }
+    }
+
+    func aircraftGain(for receiver: RadioDevice) -> ReceiverGainSettings {
+        guard let gain = aircraftGainSettings[receiver.identity], validAircraftGain(gain, for: receiver) else {
+            return ReceiverGainSettings()
+        }
+        return gain
+    }
+
+    func setAircraftGain(_ gain: ReceiverGainSettings, for receiver: RadioDevice) {
+        // The Desk can switch radios while the map is open. Resolve the live owner on every edit.
+        guard assignedReceiver(for: .aircraft) == receiver, validAircraftGain(gain, for: receiver),
+              let engine = usesSpareReceiver(for: .aircraft) ? backgroundRadio : radio else { return }
+        let snapshot = engine.snapshot()
+        guard snapshot.running, snapshot.deskGainDevice == receiver.id, snapshot.mode == .adsb,
+              snapshot.tunedFrequency == AircraftSignalDecoder.frequency else { return }
+        if let step = gain.rtlManualGain, !snapshot.rtlTunerGains.contains(step) { return }
+        engine.setServiceGain(gain)
+        aircraftGainSettings[receiver.identity] = gain
+        if let data = try? JSONEncoder().encode(aircraftGainSettings) {
+            preferences.set(data, forKey: Self.aircraftGainSettingsKey)
+        }
+    }
+
     func startAircraftTracking(receiverID: UInt32? = nil, antenna: ReceiverAntenna? = nil) {
         guard canScheduleDigitalReception(.aircraft) else { return }
         let frequency = AircraftSignalDecoder.frequency
@@ -1436,7 +1476,8 @@ final class RadioSession: ObservableObject {
         let serviceAntenna = device.family == .sdrplay ? antenna : nil
         aircraftStatus = "Tuning to 1090 MHz…"
         startMeasurementScan(.aircraft, measureRF: false, receiver: background, backgroundDevice: background == nil ? nil : device,
-                             antenna: serviceAntenna, concurrentDevice: primaryScanning ? device : nil) { [self] in
+                             antenna: serviceAntenna, gain: aircraftGain(for: device),
+                             concurrentDevice: primaryScanning ? device : nil) { [self] in
             defer {
                 let snapshot = radio.snapshot()
                 if snapshot.mode == .adsb, !snapshot.aircraft.isEmpty {

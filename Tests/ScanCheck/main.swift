@@ -69,6 +69,12 @@ final class FakeRadio: ScanRadio, @unchecked Sendable {
         result.frame = frame
         result.mode = mode
         result.tunedFrequency=frequency; result.tuneEpoch=epoch
+        if mode == .adsb, let startedDevice {
+            result.deskGainDevice = startedDevice
+            if devices.first(where: { $0.id == startedDevice })?.family == .rtlSDR {
+                result.rtlTunerGains = [0, 125, 297, 496]
+            }
+        }
         result.spectrum=[Float](repeating:-75,count:256)
         for i in 124...132 { result.spectrum[i] = -35 }
         result.hd.synchronized=digitalLock
@@ -1809,7 +1815,26 @@ private struct QuietACARSBackend: IQReceiverBackend {
                                 let digital = deskReceiver == rsp ? desk : spare
                                 let aircraft = deskReceiver == rtl ? desk : spare
                                 precondition(digital.serviceGain == gain && aircraft.running && aircraft.mode == .adsb &&
-                                             aircraft.frequency == AircraftSignalDecoder.frequency && aircraft.serviceGain == nil)
+                                             aircraft.frequency == AircraftSignalDecoder.frequency && aircraft.serviceGain == ReceiverGainSettings())
+                            }
+                            let aircraftDevice = session.assignedReceiver(for: .aircraft)
+                            if let aircraftDevice {
+                                let aircraft = aircraftDevice == deskReceiver ? desk : spare
+                                let peer = aircraftDevice == deskReceiver ? spare : desk
+                                let peerGain = peer.serviceGain, peerEpoch = peer.epoch
+                                let starts = aircraft.starts, stops = aircraft.stops, epoch = aircraft.epoch
+                                precondition(aircraft.serviceGain == ReceiverGainSettings())
+                                if aircraftDevice == rtl {
+                                    session.setAircraftGain(.init(rtlManualGain: 123), for: rtl)
+                                    precondition(aircraft.serviceGain == ReceiverGainSettings(), "Unsupported RTL gain accepted")
+                                }
+                                let gain = aircraftDevice == rsp
+                                    ? ReceiverGainSettings(rspLNA: 2, rspAutomaticIF: false, rspIFReduction: 44)
+                                    : ReceiverGainSettings(rtlManualGain: 297)
+                                session.setAircraftGain(gain, for: aircraftDevice)
+                                precondition(aircraft.serviceGain == gain && session.aircraftGain(for: aircraftDevice) == gain, context)
+                                precondition(aircraft.running && aircraft.epoch == epoch && aircraft.starts == starts && aircraft.stops == stops, context)
+                                precondition(peer.serviceGain == peerGain && peer.epoch == peerEpoch, context)
                             }
                             let stopFirst = reverseStop ? modes[b] : modes[a]
                             let remaining = reverseStop ? modes[a] : modes[b]
@@ -1817,16 +1842,22 @@ private struct QuietACARSBackend: IQReceiverBackend {
                             for _ in 0..<100 where assigned(stopFirst) != nil { try? await Task.sleep(for: .milliseconds(10)) }
                             precondition(assigned(stopFirst) == nil && assigned(remaining) != nil && session.scanning)
                             if let band = remaining.band { precondition(session.snapshot(for: band).running) }
+                            if let aircraftDevice {
+                                let aircraft = aircraftDevice == deskReceiver ? desk : spare
+                                let expected = remaining.band == .aircraft ? session.aircraftGain(for: aircraftDevice) : nil
+                                precondition(aircraft.serviceGain == expected, context)
+                            }
                             stop(remaining)
                             for _ in 0..<100 where session.scanning { try? await Task.sleep(for: .milliseconds(10)) }
                             precondition(!session.scanning && !desk.running && !spare.running)
+                            if aircraftDevice != nil { precondition(desk.serviceGain == nil && spare.serviceGain == nil, context) }
                             checked += 1
                         }
                     }
                 }
             }
         }
-        print("PASS: \(checked) independent receiver combinations, both start/stop orders, both desk assignments, Auto selection, occupied-radio rejection, and SDRplay Digital Modes gain isolation from RTL aircraft")
+        print("PASS: \(checked) independent receiver combinations, both start/stop orders, both desk assignments, Auto selection, occupied-radio rejection, and live SDRplay and RTL aircraft gain isolation")
     }
 
     @MainActor private static func checkAircraftCompanionReception() async {

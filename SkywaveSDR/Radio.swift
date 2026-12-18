@@ -567,7 +567,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                         $0.tunedFrequency = tuned; $0.tuneEpoch = epoch
                         $0.spectrum = []; $0.activitySpectrum = []; $0.exploreSpectrum = []; $0.rfReading = nil
                         $0.replaySeconds = 0; $0.replaying = false
-                        $0.gainError = nil; $0.rfOverload = false
+                        $0.receiverGain = nil; $0.gainError = nil; $0.rfOverload = false
                         $0.status = "Starting · waiting for \(currentMode.rawValue) samples"
                     }
                     if !connection.gainUpdatesDuringRead {
@@ -644,6 +644,8 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                                 let vessels = ais?.tracks(now: now) ?? []
                                 let aisCount = ais?.messageCount ?? 0
                                 let channels = ais?.channelCounts ?? [0, 0]
+                                let overload = connection.hardwareOverload ?? IQSampleClipping.detected(
+                                    in: UnsafeRawBufferPointer(buffer), format: signedAircraftIQ ? .signed16 : .unsigned8)
                                 // The display uses 8-bit I/Q. Keep the native sample precision for pulse detection.
                                 let spectrum = Self.spectrum(signedAircraftIQ
                                     ? stride(from: 1, to: length, by: 2).map { buffer[$0] ^ 0x80 }
@@ -652,6 +654,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                                     $0.status = "Receiving · \(currentMode.rawValue)"
                                     $0.aircraft = tracks
                                     $0.aircraftMessages = count
+                                    $0.rfOverload = overload
                                     $0.aisVessels = vessels
                                     $0.aisMessages = aisCount
                                     $0.aisChannelCounts = channels

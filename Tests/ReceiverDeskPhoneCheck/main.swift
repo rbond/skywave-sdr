@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import Vision
 @testable import SkywaveSDR
 
 // Link against the Debug app's object-file list with entry point
@@ -14,6 +15,10 @@ private final class BannerRadio: ScanRadio, @unchecked Sendable {
     var starts = 0
     var stops = 0
     var scanMuted = false
+    var antenna = ReceiverAntenna.a
+    var deskGain = ReceiverGainSettings()
+    var deskSuspended = false
+    var serviceGain: ReceiverGainSettings?
     var frame = 0
     var audioEpoch: Int?
     func discover() {}
@@ -26,6 +31,10 @@ private final class BannerRadio: ScanRadio, @unchecked Sendable {
     func setMode(_ mode: ReceiverMode) { self.mode = mode }
     func selectHDProgram(_ value: UInt32) {}
     func setScanMuted(_ value: Bool) { scanMuted = value }
+    func setAntenna(_ antenna: ReceiverAntenna) { self.antenna = antenna }
+    func setDeskControls(gain: ReceiverGainSettings, bandwidths: [String: Int]) { deskGain = gain }
+    func suspendDeskControls(_ suspended: Bool) { deskSuspended = suspended }
+    func setServiceGain(_ gain: ReceiverGainSettings?) { serviceGain = gain }
     func setForceMono(_ value: Bool) {}
     func setAudio(volume: Float, muted: Bool) {}
     func setAudioTap(epoch: Int, receive: @escaping @Sendable ([Float], Date) -> Void) { audioEpoch = epoch }
@@ -34,7 +43,51 @@ private final class BannerRadio: ScanRadio, @unchecked Sendable {
         frame += 1
         return RadioSnapshot(devices: devices, status: running ? "Receiving" : "Stopped", running: running,
                              spectrum: running ? [-60, -40, -60] : [], frame: frame,
-                             tunedFrequency: frequency, tuneEpoch: epoch, mode: mode, deskGainDevice: deviceID)
+                             inputRate: mode.radioRate, tunedFrequency: frequency, tuneEpoch: epoch, mode: mode, deskGainDevice: deviceID,
+                             receiverGain: serviceGain ?? (deskSuspended ? ReceiverGainSettings() : deskGain),
+                             receiverAntenna: antenna)
+    }
+}
+
+// Let the test window handle the first click without taking keyboard focus.
+@MainActor private final class AircraftDeskWindow: NSWindow {
+    override var isKeyWindow: Bool { true }
+    override var isMainWindow: Bool { true }
+}
+
+// SwiftUI checkboxes are drawn directly in the offscreen host. Locate their
+// labels in the rendered view and dispatch clicks only to the test window.
+@MainActor private func gainControl(_ label: String, in host: NSView) -> CGPoint? {
+    host.layoutSubtreeIfNeeded()
+    let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
+    host.cacheDisplay(in: host.bounds, to: bitmap)
+    let request = VNRecognizeTextRequest()
+    request.usesLanguageCorrection = false
+    request.recognitionLevel = .fast
+    try! VNImageRequestHandler(cgImage: bitmap.cgImage!, options: [:]).perform([request])
+    for row in request.results ?? [] {
+        guard let text = row.topCandidates(1).first, let range = text.string.range(of: label, options: .caseInsensitive),
+              text.string.count < label.count + 10 else { continue }
+        let box = (try? text.boundingBox(for: range))?.boundingBox ?? row.boundingBox
+        return CGPoint(x: box.midX * host.bounds.width, y: (host.isFlipped ? 1 - box.midY : box.midY) * host.bounds.height)
+    }
+    return nil
+}
+
+@MainActor private func click(_ point: CGPoint, in host: NSView) {
+    let window = host.window!
+    let location = host.convert(point, to: nil)
+    let now = ProcessInfo.processInfo.systemUptime
+    // Post mouse-up before dispatching mouse-down so AppKit can track the
+    // checkbox synchronously. Both events stay inside the test process.
+    let down = NSEvent.mouseEvent(with: .leftMouseDown, location: location, modifierFlags: [], timestamp: now,
+        windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+    let up = NSEvent.mouseEvent(with: .leftMouseUp, location: location, modifierFlags: [], timestamp: now + 0.01,
+        windowNumber: window.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 0)!
+    NSApp.postEvent(up, atStart: false)
+    window.sendEvent(down)
+    if let pending = NSApp.nextEvent(matching: .leftMouseUp, until: Date(timeIntervalSinceNow: 0.05), inMode: .default, dequeue: true) {
+        window.sendEvent(pending)
     }
 }
 
@@ -82,21 +135,31 @@ private final class BannerRadio: ScanRadio, @unchecked Sendable {
         independentRadioFactory: { _ in makeRadio() })
     session.updateReceiverSelection([rtl, rsp])
     session.selectReceiver(rsp.id)
+    let listeningGain = ReceiverGainSettings(rspLNA: 1, rspAutomaticIF: false, rspIFReduction: 35)
+    session.setDeskGain(listeningGain)
+    precondition(session.aircraftGain(for: rsp) == ReceiverGainSettings())
     var selection = ReceiverDeskSelection(receiverID: rsp.id)
     let kenwood = KenwoodDeskModel(discover: { [] }, audioDevices: { [] }, permission: { false }, monitorAudio: false)
     let fleet = DiscoveryFleet(root: root.appendingPathComponent("discovery"), preferences: prefs,
                                journal: SignalJournalStore(folder: root.appendingPathComponent("journal")))
     let alerts = SpaceWeatherAlerts()
     @MainActor func desk() -> some View {
-        ReceiverView(session: session, spaceWeatherAlerts: alerts, kenwood: kenwood, usesKenwood: false,
-                     receiverSelector: AnyView(Text("Receiver test")), inspectedReceiverID: selection.device(in: session)?.id,
+        let receiver = selection.device(in: session)
+        let picker = Picker("Listening receiver", selection: .constant(receiver?.id ?? rsp.id)) {
+            Text(rsp.name).tag(rsp.id)
+            Text(rtl.name).tag(rtl.id)
+        }.labelsHidden().frame(width: 150)
+        return ReceiverView(session: session, spaceWeatherAlerts: alerts, kenwood: kenwood, usesKenwood: false,
+                     receiverSelector: AnyView(picker), compactReceiverSelector: AnyView(picker), inspectedReceiverID: receiver?.id,
                      fleet: fleet)
             .defaultAppStorage(prefs)
     }
     let host = NSHostingView(rootView: desk())
-    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1320, height: 940), styleMask: [.titled], backing: .buffered, defer: false)
+    let window = AircraftDeskWindow(contentRect: NSRect(x: 0, y: 0, width: 1320, height: 940), styleMask: [.titled], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     window.contentView = host
+    window.alphaValue = 0
+    window.orderBack(nil)
     if previousPlayback { session.listen(146_520_000, mode: .amateurFM) }
     await waitFor("No initial SDRplay controls") { dial(host) == (previousPlayback ? "146.520" : "94.900") }
     session.startAircraftTracking(receiverID: rsp.id, antenna: .b)
@@ -109,9 +172,39 @@ private final class BannerRadio: ScanRadio, @unchecked Sendable {
     @MainActor func verifyAircraft() {
         precondition(session.assignedReceiver(for: .aircraft) == rsp && session.phoneReceiverIssue(rsp) != nil)
         precondition(session.snapshot(forReceiver: rsp.id)?.mode == .adsb && !session.deskOwnsPlayback(rsp))
-        precondition(aircraft.running && aircraft.scanMuted && aircraft.frequency == 1_090_000_000 &&
+        precondition(aircraft.running && aircraft.scanMuted && aircraft.frequency == 1_090_000_000 && aircraft.antenna == .b &&
                      (aircraft.starts, aircraft.stops, aircraft.epoch) == before, "Desk disturbed aircraft monitoring")
+        precondition(session.gainSettings(for: rsp) == listeningGain, "Aircraft gain changed the SDRplay listening preset")
+        precondition(radios.allSatisfy { $0 === aircraft || $0.serviceGain == nil }, "Gain reached a different radio")
     }
+    try? await Task.sleep(for: .milliseconds(300))
+    var toggle: CGPoint?
+    await waitFor("Studio is missing the active ADS-B gain toggle") {
+        toggle = gainControl("Automatic IF gain", in: host)
+        return toggle != nil
+    }
+    click(toggle!, in: host)
+    await waitFor("Studio gain control did not enable manual IF on the aircraft radio") {
+        aircraft.serviceGain?.rspAutomaticIF == false
+    }
+    await waitFor("Manual IF slider is missing in Studio") { gainControl("IF gain reduction", in: host) != nil }
+    let manual = ReceiverGainSettings(rspLNA: 5, rspAutomaticIF: false, rspIFReduction: 47)
+    session.setAircraftGain(manual, for: rsp)
+    precondition(aircraft.serviceGain == manual && session.aircraftGain(for: rsp) == manual)
+    if !previousPlayback {
+        try? await Task.sleep(for: .milliseconds(250))
+        host.layoutSubtreeIfNeeded()
+        let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "aircraft-gain-studio.png"))
+    }
+    session.setAircraftGain(.init(rspLNA: 6), for: rsp)
+    session.setAircraftGain(.init(rspIFReduction: 19), for: rsp)
+    session.setAircraftGain(.init(rtlManualGain: 125), for: rsp)
+    session.setAircraftGain(.init(rtlManualGain: 125), for: rtl)
+    precondition(aircraft.serviceGain == manual && session.aircraftGain(for: rsp) == manual &&
+                 session.aircraftGain(for: rtl) == ReceiverGainSettings(), "Invalid or wrong-device ADS-B gain was accepted")
+    verifyAircraft()
     precondition(selection.select(rtl.id, in: session))
     host.rootView = desk()
     precondition(session.selectedDevice == rtl.id && session.listeningReceiver == rtl && !session.listeningBusy,
@@ -125,10 +218,23 @@ private final class BannerRadio: ScanRadio, @unchecked Sendable {
 
     precondition(selection.select(rsp.id, in: session))
     host.rootView = desk()
-    await waitFor("Busy SDRplay should be read only") { dial(host) == nil }
+    await waitFor("Inspecting the SDRplay should lock tuning and retain live gain") {
+        dial(host) == nil && gainControl("Automatic IF gain", in: host) != nil
+    }
     precondition(playback.running && playback.frequency == 101_100_000)
     verifyAircraft()
     prefs.set("classic", forKey: "ReceiverDeskLayout")
+    host.rootView = desk()
+    await waitFor("Classic lost manual IF while the SDRplay was tracking") {
+        dial(host) == nil && gainControl("IF gain reduction", in: host) != nil
+    }
+    let playbackEpoch = playback.epoch
+    let automatic = ReceiverGainSettings(rspLNA: 2)
+    session.setAircraftGain(automatic, for: rsp)
+    precondition(aircraft.serviceGain == automatic && session.aircraftGain(for: rsp) == automatic)
+    precondition(playback.running && playback.epoch == playbackEpoch && playback.frequency == 101_100_000 &&
+                 playback.deskGain == ReceiverGainSettings(), "Parked ADS-B gain disturbed RTL playback")
+    verifyAircraft()
     precondition(selection.select(rtl.id, in: session))
     host.rootView = desk()
     await waitFor("Classic lost the RTL-SDR controls") { dial(host) == "101.100" }
@@ -144,22 +250,48 @@ private final class BannerRadio: ScanRadio, @unchecked Sendable {
     }
     session.stopAircraftTracking()
     await waitFor("Aircraft monitoring did not stop") { session.assignedReceiver(for: .aircraft) == nil }
+    session.setAircraftGain(manual, for: rsp)
+    precondition(aircraft.serviceGain == nil && !aircraft.deskSuspended && session.aircraftGain(for: rsp) == automatic,
+                 "A stopped ADS-B session retained or accepted a gain override")
+    precondition(session.gainSettings(for: rsp) == listeningGain)
     let restore = previousPlayback && !closeDuringTracking
     precondition(session.deskOwnsPlayback(rsp) == restore, "Unexpected SDRplay Desk ownership after tracking")
     if restore {
         precondition(session.snapshot(forReceiver: rsp.id)?.tunedFrequency == 146_520_000 &&
                      session.snapshot(forReceiver: rsp.id)?.mode == .amateurFM &&
-                     session.snapshot(forReceiver: rsp.id)?.receiving == true)
+                     session.snapshot(forReceiver: rsp.id)?.receiving == true &&
+                     session.snapshot(forReceiver: rsp.id)?.receiverGain == listeningGain)
     } else {
         precondition(!radios.contains { $0.deviceID == rsp.id && $0.running }, "Unrequested SDRplay playback")
     }
     if !closeDuringTracking {
+        if !previousPlayback {
+            // The RTL is now the listening radio. A new aircraft request uses the spare engine.
+            let rtlEpoch = playback.epoch
+            session.startAircraftTracking(receiverID: rsp.id, antenna: .b)
+            await waitFor("Spare SDRplay did not resume the saved ADS-B gain") {
+                session.usesSpareReceiver(for: .aircraft) && session.snapshot(for: .aircraft).receiving &&
+                    session.snapshot(for: .aircraft).receiverGain == automatic
+            }
+            let spare = radios.first { $0.deviceID == rsp.id && $0.running && $0.mode == .adsb }!
+            let spareBefore = (spare.starts, spare.stops, spare.epoch)
+            session.setAircraftGain(manual, for: rsp)
+            precondition(spare !== aircraft && spare.serviceGain == manual && spare.frequency == 1_090_000_000 &&
+                         spare.running && spare.scanMuted && (spare.starts, spare.stops, spare.epoch) == spareBefore)
+            session.stopAircraftTracking()
+            await waitFor("Spare SDRplay gain was not cleared") { !session.scanning && spare.serviceGain == nil }
+            precondition(!spare.running && playback.epoch == rtlEpoch && playback.serviceGain == nil)
+            let reopened = RadioSession(radio: makeRadio(), preferences: prefs,
+                pinDatabaseURL: root.appendingPathComponent("verify.sqlite"), transmissionFolder: root.appendingPathComponent("verify-clips"))
+            precondition(reopened.aircraftGain(for: rsp) == manual && reopened.aircraftGain(for: rtl) == ReceiverGainSettings() &&
+                         reopened.gainSettings(for: rsp) == listeningGain, "Aircraft gain did not persist separately by receiver")
+        }
         precondition(session.selectedDevice == rtl.id && playback.running && playback.frequency == 99_500_000 &&
                      playback.starts == 1 && playback.stops == 0, "Stopping aircraft monitoring changed RTL-SDR playback")
         window.contentView = nil; window.close()
         await waitFor("Desk playback leaked after close") { radios.allSatisfy { !$0.running } }
     }
-    print("PASS SDRplay ADS-B + editable RTL-SDR in Studio and Classic, prior playback \(previousPlayback), early close \(closeDuringTracking)")
+    print("PASS live SDRplay ADS-B gain + editable RTL-SDR in Studio and Classic, prior playback \(previousPlayback), early close \(closeDuringTracking)")
 }
 
 // The reservation exists before the first asynchronous ADS-B tune. Neither

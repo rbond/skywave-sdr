@@ -17,11 +17,14 @@
 | Listen on an SDR | Edit the MHz field and press Return, choose a mode and step, or tune a saved station. Use the pin icon to save. **All stations** offers Tune, Edit and confirmed removal. Short windows put this list beside the dial. The location menu selects a profile. Receiver details include Force Mono. |
 | Review a signal | Open the Spectrum menu for level range, smoothing and Full FM. A full-band refresh pauses reception during the sweep. Use Freeze, zoom and Fit on the waterfall. Right-click a trace for the Signal ID inspector. Reviewing an observation leaves tuning alone. **Tune here** is explicit. The compact comparison uses local references. Open **Full Signal ID** for the complete analysis tools. |
 | Adjust reception | The inspector groups Receiver, Channel, Audio and Hardware. Use the applicable gain, channel width, squelch, noise cleanup and filter controls. Hardware and decoder restrictions still apply. **Reset Filters** preserves squelch. |
+| Adjust aircraft gain | While tracking, open **Signal Controls** next to **Fit Aircraft** in Live Aircraft Map, or select the tracking receiver in the Desk. Adjust **LNA state** on SDRplay. Turn off **Automatic IF gain** to set the reduction manually. Both views share the same aircraft gain. **Reset Gain** returns to defaults. |
 | Check audio | Replay and Go Live share the same audio buffer. The bar shows available history. The arrows move between saved stations. Mute, volume and Song Identification use the existing listening session. |
 | Kenwood TH-D74 | Stop USB listening before changing A/B. Check frequency, mode, step, radio squelch, read-back and battery. USB plots show the audio or Detect output. Bluetooth APRS shows packet activity, recent stations and connection controls. A packet connection does not provide SDR spectrum. |
 | Radtel RT-950 Pro | Select a known radio. Compare A/B/C state, Link freshness, battery, GNSS and APRS. Selecting a control band does not change which band sends audio. Review a tune and cancel it. USB Link provides audio plots and recording. Bluetooth alone does not. |
 
 ## Hands-on checks still needed
+
+- [ ] Start tracking on SDRplay and listen on RTL-SDR. Change aircraft gain in the map, then in the Desk. Confirm the map stays on 1090 MHz, the message counter advances when signals are present, and RTL-SDR audio continues. After stopping tracking, verify the original listening gain returns.
 
 - [ ] On the same SDR at the same tuning, switch while listening and again during replay. Confirm uninterrupted audio, spectrum motion, waterfall history and receiver ownership. Compare responsiveness, CPU and memory at equal window sizes, with the same controls open, over several minutes.
 - [ ] Start scanning or Discovery and connect a paired iPhone. Confirm counters advance and the phone keeps audio and command ownership through both switches. Test an idle receiver, a busy receiver and the return to the original station.
