@@ -7,6 +7,7 @@ Use **Signal Discovery** to find activity across a range. Use **Signal ID** to i
 ## Explore without an SDR
 Everything in this guide is on your Mac. Choose a topic in the sidebar or press **⌘F** to search for a control or a term. Press Return to open the top result. **Expand all** opens every answer in the current article.
 
+- **Review saved training samples** in Signal Discovery → Saved → Training samples…. You can compare examples, play saved clips and skip uncertain captures.
 - **Review a previous night** in Signal Discovery → Combined report. Open a frequency to inspect the saved evidence.
 - **Practice identification** in Signal ID → Load Recording with a local file. You can also try Analyze Sample on a reference with downloaded audio.
 - **Review your discoveries** in Signal ID → Journal. Saved captures stay available when the radio is disconnected.
@@ -33,7 +34,7 @@ Choose **Help** or the question mark beside the control. The panel describes tha
 
 # desk | Explore a listening mode
 @keywords: Receiver Desk modulation AM shortwave broadcast radio FM NFM WFM amateur unclear signal suggestion decoder listen as USB LSB recommended settings
-@related: waterfall, explorer, idTune, signalID, glossary
+@related: squelch, waterfall, explorer, idTune, signalID, glossary
 
 Use **Explore** in Receiver Desk when you can see a transmission and want to work out how to listen. It examines the signal at the dial. For discovery across many frequencies, open **Signal Discovery → Explorer**.
 
@@ -50,6 +51,34 @@ Use **Explore** in Receiver Desk when you can see a transmission and want to wor
 
 ## Why does it say Unclear signal?
 The analyzer needs steady energy around the dial. A carrier alone, a brief burst, noise or several overlapping signals may leave too little evidence. Check the center frequency, wait for the next transmission or try the modes manually. A suggestion cannot confirm a station or decode arbitrary digital audio.
+
+# squelch | Manual and adaptive squelch
+@keywords: Receiver Desk live spectrum signal controls channel filter squelch threshold margin headroom noise floor hiss static quiet mute weak fading signal AM FM USB LSB SSB shortwave CB NOAA weather Explore
+@related: desk, detection, live, waterfall, glossary
+
+Squelch quiets the radio between transmissions. It can also hide a weak station. Start with **Off** while tuning, especially on a fading shortwave signal.
+
+## Quiet a channel | listen
+1. In **Receiver Desk**, open **Live Spectrum & Waterfall → Signal Controls → Channel Filter**.
+2. Under **Squelch**, choose **Adaptive**. Start with **Margin** at **6 dB** and listen through a gap in the conversation.
+3. If static keeps breaking through, raise the margin a little. If you lose parts of words, lower it or switch to **Off**.
+
+In NOAA Weather, Aviation Weather and HF Aviation, choose an SDR source and click **Squelch** beside the receiver picker. NOAA alerts, recording and live transcription still receive audio when squelch closes.
+
+## Which setting should I use?
+- **Off** is the default. You hear the channel continuously.
+- **Manual** works well when noise is steady. **Threshold** sets how far the signal must rise above the surrounding spectrum noise to open the audio, from **1 to 35 dB**. On a quiet channel, raise the threshold just until the static stops, then check the next transmission.
+- **Adaptive** tracks the channel's background as it changes. **Margin** sets the extra signal strength needed to open the audio, from **1 to 20 dB**.
+
+Interference can still open the audio. Squelch cannot clean up hiss while someone is speaking. Try **Noise Reduction** if available.
+
+## Why can I see a signal but hear nothing?
+Switch squelch **Off** to check for a weak signal. The waterfall, Signal Discovery and decoder inputs keep working even when squelch silences playback. To change which signals appear in Live, use **Signal Discovery → Explorer → Detection**.
+
+## Which modes share my setting?
+Skywave saves squelch for each receiver and listening mode. **Explore** uses the mode selected under **Listen as**. Two-way FM modes share a setting on each receiver. CB AM has its own. **Reset Filters** leaves squelch alone.
+
+Squelch works in all analog RTL-SDR and SDRplay listening modes, including NOAA Weather and single sideband. The Mac and Skywave Remote hear the same squelched audio. You can adjust it in **Signal Controls** on supported versions of Skywave Remote. HD Radio and dedicated digital modes have no listening squelch. External radios keep their own hardware settings.
 
 # waterfall | Freeze and inspect the waterfall
 @keywords: where is freeze button resume zoom detect signals live spectrum detections list boxes right click marker history identify signal here
@@ -72,6 +101,23 @@ Choose the numbered list beside **Detect Signals** to review active and recent d
 
 **Clear history** removes recent detections from this list. Saved journal entries and reports remain. **Signal Discovery & Spectrum Explorer…** opens the discovery workspace. Select **Explorer** to change your monitoring range.
 
+# savedDiscovery | Saved discoveries without an SDR
+@keywords: saved discoveries without a receiver offline mode no SDR connected no USB unplug disconnected reconnect check for SDRs local archives training samples journal watchlist guided review
+@related: samples, guidedReview, combined, receivers, idJournal, activity, patterns, compare, history, logbook
+
+Open **Signal Discovery → Saved** on your Mac. Skywave opens this view automatically when no receiver is available. You can return here with an SDR connected. Opening saved data leaves the live receivers and timers alone.
+
+## Review saved data
+- **Training samples…** opens the entire local library, including captures made outside overnight sessions. Use **Guided review**, **Readiness**, **Dataset quality**, **Model check** and **Train & compare** here. **Review** beside a session filters the samples to that run.
+- **Sessions** lists overnight runs by local start time. Choose **Morning report** beside a session to view the combined report for that morning. Use **Combined report** to browse other dates.
+- **Journal…** opens saved discoveries. **Bookmarks…** narrows the list to saved bookmarks. **Signal ID** lets you browse cached references or load a recording.
+
+## Browse activity and history
+**24 hours**, **Watchlist** and **Alerts & saves** show the selected receiver’s saved records. The 24-hour window rolls forward even when the SDR is unplugged. Choose **Patterns** for a listening location or **Compare** for two periods. **Shortwave history** uses a saved setup. **DX logbook** uses your journal. Select **Refresh** for a new snapshot of each list.
+
+## Return to a receiver
+Connect the SDR and choose **Check for SDRs** or **Receiver Setup**. Once a receiver appears, choose **Receiver** or **All receivers**. Skywave keeps the saved view open until you switch. For live collection use **Receiver → Overnight → Training samples…**. You can still review an open training sample if its receiver disconnects. Live detection, tuning, recording and changes to watches require an available SDR.
+
 # receivers | Choose and monitor receivers
 @keywords: follow desk select in desk all receivers disconnected no SDR multiple radios RTL SDRplay remote phone start eligible stop all
 @related: explorer, live, profiles, overnight, patrol, combined
@@ -81,7 +127,7 @@ Open **Signal Discovery** from the Receiver Desk sidebar. Each physical SDR can 
 ## Follow the Desk or stay with one SDR
 Use **Receiver → SDR → Follow Desk** to follow the radio selected in Receiver Desk. Choose a named device to keep inspecting that radio while listening to another. **Select in Desk** brings it forward for tuning or live Signal ID.
 
-If there is no receiver, choose **Combined report** to review past sessions or **Help → Skywave Help** to browse all topics offline.
+With no SDR, Skywave opens **Saved**. Review samples and past activity here or choose **Combined report**. After connecting a radio, click **Check for SDRs**, then choose **Receiver** or **All receivers**.
 
 ## Run several receivers | background
 1. Start listening on each SDR in Receiver Desk.
@@ -160,7 +206,7 @@ The switches here also appear in Watchlist and Overnight. Watched and strong sig
 
 # detection | Detection settings
 @keywords: noise floor weak signal false positives sensitivity low normal high minimum signal duration threshold grouping suppress peaks detection profiles shortwave hunting mode
-@related: explorer, live, filters, profiles, bestBets, glossary
+@related: explorer, live, squelch, filters, profiles, bestBets, glossary
 
 Open **Signal Discovery → Explorer → Detection** to balance weak-signal discovery against noise. Change one control at a time and watch the same range in Live.
 

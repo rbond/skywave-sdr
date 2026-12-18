@@ -222,6 +222,7 @@ struct AviationWeatherView: View {
                         SDRplayAntennaPicker(antenna: $antenna).disabled(active)
                     }
                     Spacer()
+                    ReceiverSquelchButton(session: session, device: assignedReceiver ?? receiver, mode: .aviationAM)
                 }
             }
             HStack {

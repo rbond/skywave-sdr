@@ -767,8 +767,9 @@ actor HuntReportStore {
     }
 
     private func save(_ record: SignalDiscovery, media: SignalDiscoveryMedia) {
-        let runID = overnight.runID
+        let runID = overnight.beginCaptureSave()
         Task {
+            defer { overnight.finishCaptureSave(runID) }
             do {
                 try await journal.save(record, media: media)
                 overnight.saved(runID, clip: media.clip != nil, discovery: record.id)

@@ -10,6 +10,7 @@ private final class SignalTestRadio: ScanRadio, @unchecked Sendable {
     var running = false
     var deviceID: UInt32?
     var filters = ReceiverSignalSettings()
+    var squelch: [String: ReceiverSquelchSettings] = [:]
     var gains = ReceiverGainSettings()
     var bandwidths: [String: Int] = [:]
     func discover() {}
@@ -24,6 +25,7 @@ private final class SignalTestRadio: ScanRadio, @unchecked Sendable {
             tunedFrequency: frequency, mode: mode, deskGainDevice: deviceID, rtlTunerGains: deviceID == 0 ? [0, 125, 297, 496] : [], tunerBandwidthSupported: true)
     }
     func setSignalControls(_ value: ReceiverSignalSettings) { filters = value }
+    func setListeningSquelch(_ value: [String: ReceiverSquelchSettings]) { squelch = value }
     func setDeskControls(gain: ReceiverGainSettings, bandwidths: [String: Int]) { gains = gain; self.bandwidths = bandwidths }
     func scanTune(_ value: UInt32, mode: ReceiverMode) -> Int { tune(value, mode: mode); return 1 }
     func setScanMuted(_ value: Bool) {}
@@ -104,9 +106,16 @@ func signalControlsNativeMain() -> Int32 {
                 let key = IPhoneReceiverRouter.key(rsp)
                 var request = router.signalControls(key)!
                 precondition(request.valid && request.settings == second && request.hardwareBandwidths == [300_000, 600_000, 1_536_000])
+                precondition(request.squelch == ReceiverSquelchSettings(), "Analog squelch must start off")
+                let adaptive = ReceiverSquelchSettings(mode: .adaptive, threshold: 10, margin: 7)
+                request.squelch = adaptive
                 request.settings.audio.manualNotch = true; request.settings.audio.notchFrequency = 1_250
                 try router.setSignalControls(request, key: key)
                 precondition((phone.radio as! SignalTestRadio).filters == request.settings && radio.filters == first)
+                precondition(router.signalControls(key)?.squelch == adaptive)
+                precondition((phone.radio as! SignalTestRadio).squelch[ReceiverMode.amateurUSB.rawValue] == adaptive
+                    && radio.squelch.isEmpty && session.squelchSettings(for: rtl, mode: .amateurUSB) == ReceiverSquelchSettings(),
+                    "Remote squelch must target the selected receiver")
                 var rejected = false
                 do { try router.setSignalControls(request, key: IPhoneReceiverRouter.key(rtl)) } catch { rejected = true }
                 precondition(rejected, "Stale receiver controls must be rejected")
@@ -128,11 +137,14 @@ func signalControlsNativeMain() -> Int32 {
                     "Phone LNA/IF changes must target the selected physical receiver")
                 precondition(session.signalSettings(for: rsp) == request.settings, "Gain changes must preserve listening filters")
                 var legacyRequest = request; legacyRequest.gain = nil; legacyRequest.settings.audio.lowPass = 3_200
+                legacyRequest.squelch = nil
                 try router.setSignalControls(legacyRequest, key: key)
                 precondition(session.gainSettings(for: rsp) == requestedRSPGain, "Build-34 filter commands must preserve existing gains")
                 request = router.signalControls(key)!
+                precondition(request.squelch == adaptive, "Older phones must leave Mac squelch alone")
                 var badLNA = request; badLNA.gain?.maximumLNA = 8; badLNA.gain?.settings.rspLNA = 8
                 phone.radio.tune(500_000_000, mode: .amateurFM)
+                precondition(router.signalControls(key)?.squelch == ReceiverSquelchSettings(), "Each mode needs its own squelch")
                 badLNA.mode = ReceiverMode.amateurFM.rawValue; badLNA.frequency = 500_000_000
                 rejected = false; do { try router.setSignalControls(badLNA, key: key) } catch { rejected = true }
                 precondition(rejected, "The server must use the actual frequency/input LNA limit, not phone metadata")
@@ -153,6 +165,11 @@ func signalControlsNativeMain() -> Int32 {
                 precondition(radio.gains.rtlManualGain == nil, "Automatic RTL tuner gain must be selectable")
                 phone.radio.tune(99_500_000, mode: .hdRadio)
                 var hdRequest = router.signalControls(key)!
+                precondition(hdRequest.squelch == nil, "HD Radio must not advertise squelch")
+                var hdSquelch = hdRequest
+                hdSquelch.squelch = adaptive
+                rejected = false; do { try router.setSignalControls(hdSquelch, key: key) } catch { rejected = true }
+                precondition(rejected, "A phone must not enable squelch for a decoder mode")
                 hdRequest.gain?.settings.rspAutomaticIF = true
                 try router.setSignalControls(hdRequest, key: key)
                 precondition((phone.radio as! SignalTestRadio).gains.rspAutomaticIF, "HD Radio must retain adjustable receiver gain")
@@ -161,6 +178,7 @@ func signalControlsNativeMain() -> Int32 {
                 precondition(rejected, "HD gain support must not enable unsupported decoder filters")
                 phone.radio.tune(7_200_000, mode: .amateurUSB)
                 request = router.signalControls(key)!
+                precondition(request.squelch == adaptive, "Returning to USB must restore the receiver's squelch")
                 print("PASS: remote RTL tuner gain, SDRplay LNA/manual/automatic IF, receiver isolation, hardware-derived limits, HD gain and build-34 compatibility")
                 let encoded = try SkywaveRemote.frame(.setSignalControls(request))
                 let decoded = try JSONDecoder().decode(RemoteMessage.self, from: encoded.dropFirst(4))
@@ -168,6 +186,8 @@ func signalControlsNativeMain() -> Int32 {
                 precondition(copy == request)
                 let saved = try JSONDecoder().decode(ReceiverDeskSettings.self, from: preferences.data(forKey: "ReceiverDeskSignalSettings")!)
                 precondition(saved.signalByReceiver[rtl.identity] == first && saved.signalByReceiver[rsp.identity] == request.settings)
+                precondition(saved.squelchByReceiver[rsp.identity]?[ReceiverMode.amateurUSB.rawValue] == adaptive)
+                print("PASS: phone squelch routing, receiver and mode isolation, legacy commands, persistence and HD exclusion")
 
                 // Verify the production acquisition path, including driver writes after read drains.
                 let iq = SignalIQConnection()
@@ -242,6 +262,16 @@ func signalControlsNativeMain() -> Int32 {
                 let helpImage = help.bitmapImageRepForCachingDisplay(in: help.bounds)!
                 help.cacheDisplay(in: help.bounds, to: helpImage)
                 try helpImage.representation(using: .png, properties: [:])!.write(to: folder.appendingPathComponent("help.png"))
+                let squelchHost = NSHostingView(rootView: VStack(alignment: .leading, spacing: 16) {
+                    ForEach(ReceiverSquelchSettings.Mode.allCases, id: \.self) { mode in
+                        ListeningSquelchControls(settings: .constant(ReceiverSquelchSettings(mode: mode)))
+                    }
+                }.frame(width: 210).padding(12).environment(\.colorScheme, .light).background(Color.white))
+                window.setContentSize(NSSize(width: 234, height: 470)); window.contentView = squelchHost
+                try? await Task.sleep(for: .milliseconds(150)); squelchHost.layoutSubtreeIfNeeded()
+                let squelchImage = squelchHost.bitmapImageRepForCachingDisplay(in: squelchHost.bounds)!
+                squelchHost.cacheDisplay(in: squelchHost.bounds, to: squelchImage)
+                try squelchImage.representation(using: .png, properties: [:])!.write(to: folder.appendingPathComponent("squelch.png"))
                 for rspGain in [true, false] {
                     var demo = ReceiverGainSettings(rtlManualGain: 297, rspLNA: 3, rspAutomaticIF: false, rspIFReduction: 48)
                     let binding = Binding(get: { demo }, set: { demo = $0 })

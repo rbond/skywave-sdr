@@ -94,7 +94,7 @@ protocol ScanRadio: RadioSource {
     func setSongAudioTap(_ receive: (@Sendable (SongAudioFrame) -> Void)?)
     func setAntenna(_ antenna: ReceiverAntenna)
     func setMonitoringAudio(_ enabled: Bool)
-    func setCBSquelch(_ threshold: Float)
+    func setListeningSquelch(_ settings: [String: ReceiverSquelchSettings])
     func startReplay()
     func goLive()
     func setRFMeasurement(_ enabled: Bool)
@@ -103,7 +103,6 @@ protocol ScanRadio: RadioSource {
     func waitUntilStopped() async
     func setTransmissionCapture(_ enabled: Bool)
     func transmissionCapture(epoch: Int) -> TransmissionCapture?
-    func setPersonalSquelch(_ threshold: Float)
     func setDeskControls(gain: ReceiverGainSettings, bandwidths: [String: Int])
     func setSignalControls(_ settings: ReceiverSignalSettings)
     func suspendDeskControls(_ suspended: Bool)
@@ -117,7 +116,8 @@ protocol ScanRadio: RadioSource {
     func setAudio(volume: Float, muted: Bool)
     func tune(_ frequency: UInt32, mode: ReceiverMode?)
 }
-extension ScanRadio { func setCBSquelch(_ threshold: Float) {}
+extension ScanRadio {
+    func setListeningSquelch(_ settings: [String: ReceiverSquelchSettings]) {}
     func songAudioState() -> SongAudioState? { nil }
     func setSongAudioTap(_ receive: (@Sendable (SongAudioFrame) -> Void)?) {}
     func setAntenna(_ antenna: ReceiverAntenna) {}
@@ -130,7 +130,6 @@ extension ScanRadio { func setCBSquelch(_ threshold: Float) {}
     func waitUntilStopped() async {}
     func setTransmissionCapture(_ enabled: Bool) {}
     func transmissionCapture(epoch: Int) -> TransmissionCapture? { nil }
-    func setPersonalSquelch(_ threshold: Float) {}
     func setDeskControls(gain: ReceiverGainSettings, bandwidths: [String: Int]) {}
     func setSignalControls(_ settings: ReceiverSignalSettings) {}
     func suspendDeskControls(_ suspended: Bool) {}
@@ -367,10 +366,11 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
     private var audioVolume: Float = 0.25
     private var audioMuted = false
     private var forceMono = false
-    private var personalSquelch: Float = 0
-    func setPersonalSquelch(_ value: Float) { lock.lock(); personalSquelch=value; lock.unlock() }
-    private var cbSquelch: Float = 0
-    func setCBSquelch(_ threshold: Float) { lock.lock(); cbSquelch=threshold; lock.unlock() }
+    private var listeningSquelch: [String: ReceiverSquelchSettings] = [:]
+    func setListeningSquelch(_ settings: [String: ReceiverSquelchSettings]) {
+        guard settings.values.allSatisfy(\.valid) else { return }
+        lock.withLock { listeningSquelch = settings }
+    }
     func setForceMono(_ value: Bool) { lock.lock(); forceMono = value; lock.unlock() }
     func setAudio(volume: Float, muted: Bool) {
         lock.lock(); audioVolume = volume; audioMuted = muted; lock.unlock()
@@ -501,7 +501,12 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                     var decoder = FMDemodulator(mode:currentMode,frequency:tuned)
                     var aircraft = isAircraft ? AircraftSignalDecoder() : nil
                     var ais = isAIS ? AISSignalDecoder() : nil
-                    var squelch = CBSquelch()
+                    var squelch = ListeningSquelch()
+                    var squelchSpectrum: ListeningSpectrum?
+                    func resetSquelch() {
+                        squelch = ListeningSquelch()
+                        squelchSpectrum = nil
+                    }
                     var carrierMargin: Float = 0
                     let hd = currentMode == .hdRadio ? try HDDecoder() : nil
                     var currentVolume: Float = 0
@@ -529,6 +534,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                             sdrplay: device >= SDRplayReceiver.firstDeviceID) : ReceiverSignalSettings()
                     }
                     func applyHardware(_ filters: ReceiverHardwareFilters) {
+                        resetSquelch()
                         appliedHardware = filters
                         do {
                             try connection.applyHardwareFilters(filters)
@@ -538,6 +544,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                         }
                     }
                     func applyGain(_ gain: ReceiverGainSettings) {
+                        resetSquelch()
                         appliedGain = gain
                         do {
                             let effective = connection.normalizedGain(gain)
@@ -572,12 +579,16 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                         lock.lock()
                         let shouldCancel = stopping || requestedFrequency != tuned || requestedMode != currentMode || requestedEpoch != epoch
                         currentVolume = (audioMuted || scanMuted) ? 0 : audioVolume
-                        let threshold = currentMode.isPersonalFM ? personalSquelch : cbSquelch
                         let measure = measuringRF
                         let shouldCaptureReplay = !scanMuted && !measuringRF
                         let mono = forceMono
                         let program = requestedHDProgram
                         let audioTap = audioTapForEpoch.flatMap { $0.epoch == epoch ? $0.receive : nil }
+                        // Audible NOAA reception has an alert/recording tap. It
+                        // receives ungated audio below, just like decoder taps.
+                        let listening = !scanMuted && !measure && currentMode.supportsListeningFilters
+                        let gateSettings = listening ? listeningSquelch[currentMode.rawValue] ?? ReceiverSquelchSettings()
+                            : ReceiverSquelchSettings()
                         let remoteTap = scanMuted || measuringRF ? nil : remoteAudioTap
                         let canObserve = !scanMuted && !measure
                             && !songReplayActive && !state.replaying && !deskControlsSuspended && audioTap == nil
@@ -612,6 +623,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                             if let error = audioFilters.error { update { $0.filterError = error } }
                         }
                         if bandwidth != appliedBandwidth {
+                            resetSquelch()
                             appliedBandwidth = bandwidth
                             decoder.setDeskBandwidth(bandwidth)
                         }
@@ -656,6 +668,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                         }
                         let processingStart = ProcessInfo.processInfo.systemUptime
                         var activitySpectrum: [Float] = []
+                        var gateBins: [Float] = []
                         if let hd {
                             signalObserver?(bytes, [])
                             hd.select(program)
@@ -669,14 +682,25 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                             training?.append(bytes, audio)
                             if let audioTap, let receivedAt, !audio.isEmpty { audioTap(audio, receivedAt) }
                             transmission?.append(audio)
+                            if gateSettings.mode != .off {
+                                if squelchSpectrum == nil { squelchSpectrum = ListeningSpectrum() }
+                                gateBins = squelchSpectrum!.spectrum(bytes)
+                            } else {
+                                squelchSpectrum = nil
+                            }
                             if currentMode == .cbAM || currentMode.isPersonalFM {
-                                let detailed=Self.spectrum(bytes,fftSize:8192,binCount:8192)
+                                let detailed = gateBins.isEmpty ? Self.spectrum(bytes, fftSize: 8192, binCount: 8192) : gateBins
                                 activitySpectrum = detailed
                                 carrierMargin=currentMode.isPersonalFM ? VoiceSignalMeter.margin(detailed) : AMScanSignal.margin(detailed)
-                                audio=squelch.process(audio,margin:carrierMargin,threshold:threshold)
                             }
                             if currentMode.supportsListeningFilters { audio = audioFilters.process(audio) }
                             emitSongAudio(audio, frequency: tuned, mode: currentMode)
+                            // Only gate playback and the phone relay. Keep the raw taps,
+                            // decoder input and signal measurements running continuously.
+                            if let width = bandwidth ?? currentMode.defaultDeskBandwidth(at: tuned) {
+                                audio = squelch.process(audio, bins: gateBins, mode: currentMode,
+                                                        bandwidth: width, settings: gateSettings)
+                            }
                             playback?.write(audio,volume:currentVolume)
                             remoteTap?(audio, Int(currentMode.audioRate))
                         }
@@ -685,10 +709,10 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                             let bins = Self.spectrum(bytes)
                             // WFM's normal 8 kHz display bins cannot resolve a voice sideband.
                             // Keep the extra detail local to Explore, separate from Discovery.
-                            let detailBins = exploreWide ? Self.spectrum(bytes, fftSize: 8192, binCount: 8192) : []
+                            let detailBins = exploreWide ? (gateBins.isEmpty ? Self.spectrum(bytes, fftSize: 8192, binCount: 8192) : gateBins) : []
                             let overload = connection.hardwareOverload ?? Self.adcClipping(bytes)
                             if activitySpectrum.isEmpty, currentMode.isAM || currentMode == .weather || currentMode.sideband != nil {
-                                activitySpectrum = Self.spectrum(bytes, fftSize: 8192, binCount: 8192)
+                                activitySpectrum = gateBins.isEmpty ? Self.spectrum(bytes, fftSize: 8192, binCount: 8192) : gateBins
                             }
                             let amMargin = currentMode == .broadcastAM || currentMode == .shortwaveAM || currentMode == .amateurAM
                                 ? AMScanSignal.margin(activitySpectrum) : carrierMargin

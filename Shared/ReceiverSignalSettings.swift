@@ -36,6 +36,24 @@ struct ReceiverSignalSettings: Codable, Equatable, Sendable {
     var valid: Bool { audio.valid && hardware.valid }
 }
 
+/// Stored separately for each receiver and analog listening mode.
+struct ReceiverSquelchSettings: Codable, Equatable, Sendable {
+    enum Mode: String, Codable, CaseIterable, Sendable {
+        case off, manual, adaptive
+    }
+
+    static let thresholdRange = 1...35
+    static let marginRange = 1...20
+
+    var mode: Mode = .off
+    var threshold = 12 // dB above nearby noise
+    var margin = 6 // dB above the adaptive baseline
+
+    var valid: Bool {
+        Self.thresholdRange.contains(threshold) && Self.marginRange.contains(margin)
+    }
+}
+
 struct ListeningFilterSettings: Codable, Equatable, Sendable {
     enum NoiseReduction: Int, Codable, CaseIterable, Sendable {
         case off, low, medium, high
@@ -95,6 +113,8 @@ struct RemoteSignalControls: Codable, Equatable, Sendable {
     var error: String?
     // Optional so build-34 clients/servers continue their existing filter workflow.
     var gain: RemoteReceiverGain? = nil
+    // Absent in status when unsupported, or in a command to leave squelch alone.
+    var squelch: ReceiverSquelchSettings? = nil
 
     var valid: Bool {
         receiverID.utf8.count <= 512 && mode.utf8.count <= 80 && settings.valid
@@ -104,6 +124,7 @@ struct RemoteSignalControls: Codable, Equatable, Sendable {
         && [channelBandwidth, channelMinimum, channelMaximum, channelDefault].allSatisfy { $0.map { (100...500_000).contains($0) } ?? true }
         && validChannelRange
         && (gain?.valid ?? true)
+        && (squelch?.valid ?? true)
         && (error?.utf8.count ?? 0) <= 2048
     }
 

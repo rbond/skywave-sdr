@@ -19,6 +19,8 @@ final class OvernightArchive: Sendable {
     init(folder: URL) { self.folder = folder }
 
     private func write(_ run: OvernightSession) throws {
+        HistoricalProfiles.writes.lock()
+        defer { HistoricalProfiles.writes.unlock() }
         let fm = FileManager.default
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         let file = folder.appendingPathComponent(run.id.uuidString)
@@ -64,6 +66,7 @@ final class OvernightArchive: Sendable {
 
 @MainActor final class OvernightMonitor: ObservableObject {
     @Published private(set) var report: OvernightSession?
+    @Published private var pendingSaves = [UUID: Int]()
     @Published private(set) var health: OvernightHealth = .stalled
     @Published private(set) var freeBytes: Int64?
     @Published private(set) var storagePaused = false
@@ -104,6 +107,26 @@ final class OvernightArchive: Sendable {
     var runID: UUID? { running ? report?.id : nil }
     var clipAllowed: Bool { !storagePaused && usedClips < limits.clips }
     var traceAllowed: Bool { !storagePaused && usedTraces < limits.traces }
+
+    // The last audio clip and training capture can reach disk after the
+    // timer ends. Keep a finished run read-only until its final saves settle.
+    func beginCaptureSave() -> UUID? {
+        guard let id = runID else { return nil }
+        pendingSaves[id, default: 0] += 1
+        return id
+    }
+
+    func finishCaptureSave(_ id: UUID?) {
+        guard let id, let count = pendingSaves[id] else { return }
+        pendingSaves[id] = count > 1 ? count - 1 : nil
+    }
+
+    func hasPendingSaves(for id: UUID) -> Bool { pendingSaves[id] != nil }
+
+    func updateHistoricalProfile(_ result: HistoricalProfileResult) {
+        guard report?.id == result.run.id, !running, result.run.completion != nil else { return }
+        report = result.run
+    }
 
     func load() {
         if report == nil {
@@ -287,6 +310,7 @@ final class OvernightArchive: Sendable {
         }
         if let owner {
             if let patrol { patrol.finish(hunt: owner, session: desk) }
+            owner.notebook.finish(owner.discoverySource.key)
             report?.highlights = DiscoveryHighlight.select(run: run, windows: owner.notebook.windows, source: owner.discoverySource)
         }
         if patrol != nil || report?.patrol != nil { patrolEnabled = false }

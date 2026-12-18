@@ -1,32 +1,86 @@
 import SwiftUI
 
+/// Keep reviews at the window level. A change of physical receiver replaces
+/// the Live view, but must not tear down a draft or a training experiment.
+@MainActor final class DiscoveryTrainingPresentation: ObservableObject {
+    struct Request: Identifiable {
+        let id = UUID()
+        let hunt: SignalHunt?
+        let run: UUID?
+        let collector: TrainingCollector
+
+        @MainActor init(hunt: SignalHunt? = nil, run: UUID? = nil) {
+            self.hunt = hunt
+            self.run = run
+            collector = hunt?.training ?? TrainingCollector()
+        }
+
+        @MainActor func canCollect(_ devices: [RadioDevice]) -> Bool {
+            guard run == nil, let device = hunt?.device else { return false }
+            return devices.contains { $0.physicalIdentity == device.physicalIdentity }
+        }
+    }
+
+    @Published var request: Request?
+    @Published private(set) var revision = 0
+    func dismissed() { revision += 1 }
+}
+
+struct DiscoveryTrainingSheet: View {
+    @ObservedObject var session: RadioSession
+    let fleet: DiscoveryFleet
+    let request: DiscoveryTrainingPresentation.Request
+
+    var body: some View {
+        TrainingLibrary(collector: request.collector, store: fleet.journal.training,
+            receiver: request.hunt?.discoverySource.label ?? "", reports: fleet.reports,
+            initialRun: request.run, reviewOnly: !request.canCollect(session.receiverDevices))
+    }
+}
+
 struct TrainingControls: View {
-    @ObservedObject var collector: TrainingCollector
-    let store: TrainingStore
-    let receiver: String
-    let reports: DiscoveryReports
-    @State private var show = false
+    @EnvironmentObject private var training: DiscoveryTrainingPresentation
+    @ObservedObject private var collector: TrainingCollector
+    let hunt: SignalHunt
+
+    init(hunt: SignalHunt) {
+        self.hunt = hunt
+        collector = hunt.training
+    }
+
     var body: some View {
         HStack {
-            Button("Training samples…", systemImage: "waveform.badge.plus") { show = true }
+            Button("Training samples…", systemImage: "waveform.badge.plus") {
+                training.request = .init(hunt: hunt)
+            }
             Spacer()
             Text(collector.enabled ? "On · \(collector.saved) saved" : "Off")
                 .foregroundStyle(collector.enabled ? Color.mint : .secondary).font(.caption)
-        }
-        .sheet(isPresented: $show) {
-            TrainingLibrary(collector: collector, store: store, receiver: receiver, reports: reports)
         }
     }
 }
 
 enum TrainingFilter: String, CaseIterable {
-    case all = "All samples", queue = "Review queue", pending = "Unreviewed", confirmed = "Confirmed"
+    case all = "All samples", guided = "Guided review", queue = "Review queue", priority = "Review priorities"
+    case pending = "Unreviewed", confirmed = "Confirmed"
     case rejected = "Rejected", issues = "Quality notes", export = "Exportable"
 
-    func matching(_ rows: [TrainingDataset.Item]) -> [TrainingDataset.Item] {
+    case excluded = "Excluded confirmations"
+    case controls = "Usable controls", lowContrast = "Low contrast"
+
+    func matching(_ rows: [TrainingDataset.Item], readiness: TrainingReadiness? = nil) -> [TrainingDataset.Item] {
         switch self {
         case .all: return rows
         case .queue: return TrainingDataset.reviewQueue(rows)
+        case .guided: return GuidedEvidence.queue(rows)
+        case .priority:
+            let ranked = readiness ?? TrainingReadiness(items: rows)
+            let visible = Set(rows.map(\.id))
+            return ranked.priorities.filter { visible.contains($0.id) }
+        case .excluded: return rows.filter { $0.sample.verdict == .accepted && TrainingReadiness.family(for: $0) == nil }
+        case .controls: return rows.filter { TrainingReadiness.family(for: $0) == "Other" }
+        case .lowContrast:
+            return rows.filter { $0.sample.verdict == .pending && $0.problem == TrainingWaterfall.Issue.lowContrast.rawValue }
         case .pending: return rows.filter { $0.sample.verdict == .pending }
         case .confirmed: return rows.filter { $0.sample.verdict == .accepted }
         case .rejected: return rows.filter { $0.sample.verdict == .rejected }
@@ -43,32 +97,77 @@ struct TrainingLibrary: View {
     let reports: DiscoveryReports
 
     private enum Scope: Hashable { case all, session(UUID), manual }
-    private enum Page { case samples, quality, model }
+    private enum Page { case samples, readiness, quality, model, train }
+    private let reviewOnly: Bool
+
+    init(collector: TrainingCollector, store: TrainingStore, receiver: String, reports: DiscoveryReports,
+         initialRun: UUID? = nil, reviewOnly: Bool = false) {
+        self.collector = collector
+        self.store = store
+        self.receiver = receiver
+        self.reports = reports
+        self.reviewOnly = reviewOnly || initialRun != nil
+        _filter = State(initialValue: initialRun == nil ? .guided : .all)
+        _scope = State(initialValue: initialRun.map(Scope.session) ?? .all)
+    }
+
+    @State private var readiness = TrainingReadiness()
     @State private var scope = Scope.all
     @State private var data = TrainingDataset(items: [])
     @State private var runs = [OvernightSession]()
     @State private var selected: UUID?
     @State private var issue = ""
     @State private var search = ""
-    @State private var filter = TrainingFilter.all
+    @State private var filter: TrainingFilter
+    @State private var schedule: ShortwaveSchedule?
+    @State private var hintPreference: Bool?
+    private var showHints: Binding<Bool> {
+        Binding(get: { hintPreference ?? (filter == .guided) }, set: { hintPreference = $0 })
+    }
+    @State private var navigation = ReviewNavigation()
+    @State private var dataVersion = 0
+    @State private var ranking: Ranking?
+    @State private var mediaOptions = false
+
+    private struct RankKey: Hashable {
+        let scope: Scope
+        let version: Int
+    }
+
+    private struct Ranking {
+        let key: RankKey
+        let items: [TrainingDataset.Item]
+    }
     @State private var page = Page.samples
     @State private var revision = 0
     @State private var loading = true
+    @State private var fullRefresh = true
+    @State private var fitting = false
     @Environment(\.dismiss) private var dismiss
 
     private func refresh() async {
         loading = true
         var warnings = [String]()
-        do {
-            let next = try await store.assess()
+        if fullRefresh {
+            schedule = await ShortwaveSchedule.cached()
             guard !Task.isCancelled else { return }
+        }
+        do {
+            let next = try await store.assess(reusing: fullRefresh ? nil : data)
+            guard !Task.isCancelled else { return }
+            let dashboard = await store.readiness(next.items)
+            guard !Task.isCancelled else { return }
+            readiness = dashboard
+            fullRefresh = false
             data = next
             if next.unreadable > 0 { warnings.append("\(next.unreadable) unreadable training entries.") }
         } catch {
             guard !Task.isCancelled else { return }
             data = TrainingDataset(items: [])
+            readiness = TrainingReadiness()
             warnings.append(error.localizedDescription)
         }
+        dataVersion += 1
         do {
             let history = try await reports.history()
             guard !Task.isCancelled else { return }
@@ -96,37 +195,53 @@ struct TrainingLibrary: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
                 Text("Training samples").font(.title2.bold())
-                Picker("View", selection: $page) {
-                    Text("Samples").tag(Page.samples)
-                    Text("Dataset quality").tag(Page.quality)
-                    Text("Model check").tag(Page.model)
-                }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                Text("\((data.items.count + data.unreadable).formatted()) / \(TrainingStore.maximumSamples.formatted()) · " +
+                    String(format: "%.1f MiB / %d GiB", Double(data.bytes) / 1_048_576, TrainingStore.maximumBytes / 1_073_741_824))
+                    .monospacedDigit().foregroundStyle(.secondary)
+                    .help("All receivers share this library. Collection stops at either limit or at the free-space reserve.")
                 Spacer()
                 if loading { ProgressView().controlSize(.small) }
                 Button("Open folder") { NSWorkspace.shared.open(store.root) }.disabled(data.items.isEmpty)
-                Button("Refresh") { revision += 1 }.disabled(loading)
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Refresh") { fullRefresh = true; revision += 1 }.disabled(loading || fitting)
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).disabled(fitting)
             }
             HStack {
-                Picker("Session", selection: $scope) {
-                    Text("All receivers and sessions").tag(Scope.all)
-                    Text("Outside overnight sessions").tag(Scope.manual)
-                    ForEach(runs) { run in
-                        Text(run.start.formatted(date: .abbreviated, time: .shortened) + " · " + run.receiver)
-                            .tag(Scope.session(run.id))
-                    }
-                    ForEach(Set(data.items.compactMap(\.sample.runID)).subtracting(runs.map(\.id))
-                        .sorted { $0.uuidString < $1.uuidString }, id: \.self) { id in
-                        Text("Session " + id.uuidString.prefix(8)).tag(Scope.session(id))
-                    }
-                }.frame(maxWidth: 462)
+                Picker("View", selection: $page) {
+                    Text("Samples").tag(Page.samples)
+                    Text("Readiness").tag(Page.readiness)
+                    Text("Dataset quality").tag(Page.quality)
+                    Text("Model check").tag(Page.model)
+                    Text("Train & compare").tag(Page.train)
+                }.pickerStyle(.segmented).controlSize(.small).labelsHidden().fixedSize().disabled(fitting)
                 Spacer()
-                Text("Library · \(data.items.count + data.unreadable)/500 · " +
-                    String(format: "%.1f / 128 MB", Double(data.bytes)/1e6)).monospacedDigit().foregroundStyle(.secondary)
+                if page == .train || page == .readiness {
+                    Text("All receivers and sessions").foregroundStyle(.secondary)
+                    SkywaveHelpButton(page == .readiness ? .readiness : .retraining)
+                } else { sessionPicker }
+            }
+            if data.items.count + data.unreadable >= TrainingStore.maximumSamples || data.bytes >= TrainingStore.maximumBytes {
+                Label("Library full. Back up the Training folder and remove unwanted samples before collecting more.",
+                      systemImage: "externaldrive.badge.exclamationmark").foregroundStyle(.orange).font(.callout)
             }
             if !issue.isEmpty { Text(issue).foregroundStyle(.orange) }
             Divider()
             switch page {
+            case .readiness:
+                TrainingReadinessView(summary: readiness) { newFilter in
+                    scope = .all
+                    filter = newFilter
+                    search = ""
+                    selected = nil
+                    page = .samples
+                }.disabled(loading)
+            case .train:
+                SignalTrainingLabView(store: store, data: data, runs: runs, loading: loading, fitting: $fitting) {
+                    scope = .all
+                    filter = .queue
+                    search = ""
+                    selected = nil
+                    page = .samples
+                }
             case .quality:
                 TrainingQualityView(store: store, items: scopedItems, session: session,
                     runs: scope == .all ? runs : [], select: { scope = .session($0) },
@@ -144,15 +259,50 @@ struct TrainingLibrary: View {
                 samples(scopedItems)
             }
         }
-        .frame(width: 806, height: 558).padding(18)
+        .frame(width: 916, height: min(654, max(550, (NSScreen.main?.visibleFrame.height ?? 800) - 100))).padding(16)
+        .interactiveDismissDisabled(fitting)
         .task(id: revision) { await refresh() }
-        .onChange(of: collector.saved) { _, _ in revision += 1 }
-        .onChange(of: scope) { _, _ in selected = nil; search = ""; filter = .all }
-        .onChange(of: filter) { _, _ in selected = nil }
+        .onChange(of: collector.saved) { _, _ in if !fitting { revision += 1 } }
+        .onChange(of: fitting) { _, running in if !running { revision += 1 } }
+        .task(id: RankKey(scope: scope, version: dataVersion)) {
+            // Ranking only uses previously assessed metadata. Don't repeat it
+            // when the selection, draft, search string or collector changes.
+            let key = RankKey(scope: scope, version: dataVersion)
+            let rows = scopedItems
+            let sorted = await store.guidedQueue(rows)
+            guard !Task.isCancelled else { return }
+            ranking = Ranking(key: key, items: sorted)
+        }
+        .onChange(of: scope) { _, _ in selected = nil; navigation = ReviewNavigation(); search = "" }
+        .onChange(of: filter) { _, _ in selected = nil; navigation = ReviewNavigation() }
+        .onChange(of: search) { _, _ in navigation = ReviewNavigation() }
+    }
+
+    private var sessionPicker: some View {
+        Picker("Session", selection: Binding(get: { scope }, set: { scope = $0; filter = .all })) {
+            Text("All receivers and sessions").tag(Scope.all)
+            Text("Outside overnight sessions").tag(Scope.manual)
+            ForEach(runs) { run in
+                Text(run.start.formatted(date: .abbreviated, time: .shortened) + " · " + run.receiver)
+                    .tag(Scope.session(run.id))
+            }
+            ForEach(Set(data.items.compactMap(\.sample.runID)).subtracting(runs.map(\.id))
+                .sorted { $0.uuidString < $1.uuidString }, id: \.self) { id in
+                Text("Session " + id.uuidString.prefix(8)).tag(Scope.session(id))
+            }
+        }.labelsHidden().frame(maxWidth: 318)
+            .help(session.map { $0.start.formatted() + " · " + $0.receiver } ?? "Filter by receiver and overnight session")
     }
 
     private func samplesHelp(visible: Int) -> String? {
         if loading { return "Reading samples from this Mac…" }
+        if visible == 0 && !navigation.skipped.isEmpty {
+            return "Skipped samples are still in your library. Choose Restore skipped to see them again."
+        }
+        if visible == 0 && filter == .guided && !data.items.isEmpty {
+            return "Guided review needs a distinct, usable, unreviewed waterfall. Try All samples, clear the search or change the session."
+        }
+        if reviewOnly { return "Review saved samples here. To change collection settings, open Training samples from Overnight on a live receiver." }
         if !collector.issue.isEmpty && !collector.enabled { return collector.issue }
         if visible == 0 {
             if !data.items.isEmpty {
@@ -163,6 +313,8 @@ struct TrainingLibrary: View {
             }
             return "Collection is on. Keep a live signal in view for at least five seconds. A journal save alone does not create a training sample."
         }
+        if filter == .guided { return "Start with samples that have more evidence. Compare a reference, listen or skip. Only Save review changes a label." }
+        if filter == .priority { return "Priorities favor underrepresented setups and bands. A search range cannot confirm a signal family." }
         if filter == .queue {
             return "The queue picks one trace per unconfirmed group. Click Save review before changing rows. Leave uncertain signals Unreviewed."
         }
@@ -171,66 +323,128 @@ struct TrainingLibrary: View {
             : "Collection is off for \(receiver). You can still review saved samples and test the model offline."
     }
 
-    private func samples(_ rows: [TrainingDataset.Item]) -> some View {
-        let visible = filter.matching(rows).filter { item in
-            let sample = item.sample
-            return search.isEmpty || [sample.description, sample.label, sample.notes, sample.verdict.rawValue,
-                sample.entry.title, item.warning ?? ""].contains { $0.localizedStandardContains(search) }
-        }
-        return VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                Text("Collection · " + receiver).bold().lineLimit(1)
-                Spacer()
-                SkywaveHelpButton(.samples, status: samplesHelp(visible: visible.count))
-            }
-            HStack(spacing: 14) {
+    private var collectionControls: some View {
+        HStack(spacing: 12) {
+            if reviewOnly {
+                Label("Saved samples", systemImage: "internaldrive").bold()
+                Text("Review and train locally. Collection settings are in Receiver → Overnight.")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else {
                 Toggle("Collect while detecting", isOn: $collector.enabled)
-                Toggle("Fine spectrum", isOn: $collector.fineDetail).disabled(!collector.enabled)
-                    .help("Use a short I/Q buffer in memory for a narrow spectrum around the detected signal. Raw I/Q is saved only with the separate I/Q option.")
-                Toggle("Dial audio (up to 3 s)", isOn: $collector.audio).disabled(!collector.enabled)
-                Toggle("Raw I/Q (128 KiB max)", isOn: $collector.iq).disabled(!collector.enabled)
+                    .toggleStyle(.switch).controlSize(.small)
+                    .help("Save local training samples while Detect Signals runs on this SDR. Collection stops when detection or the timed session ends.")
+                Button("Media options…", systemImage: "slider.horizontal.3") { mediaOptions = true }
+                    .popover(isPresented: $mediaOptions) { TrainingMediaOptions(collector: collector) }
+                Text(receiver).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary).help(receiver)
             }
-            Text("Waterfalls, measurements and setup names stay local. Fine spectrum saves a narrow snapshot using temporary I/Q. Audio is dial-only. Raw I/Q saves the full span and may include other transmissions.")
-                .fixedSize(horizontal: false, vertical: true)
-            Text("After 5 s of activity · One per minute per SDR and one per frequency every 30 min · Stops at session end or the storage limit. The Overnight free-space reserve applies.")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if !collector.issue.isEmpty { Text(collector.issue).foregroundStyle(.orange) }
+            Spacer(minLength: 0)
+            if !reviewOnly && collector.enabled {
+                Text(TrainingMediaOptions.summary(collector)).font(.caption).fixedSize()
+            }
+            SkywaveHelpButton(.samples, status: samplesHelp(visible: scopedItems.count))
+        }
+    }
+
+    private func samples(_ rows: [TrainingDataset.Item]) -> some View {
+        let waiting = filter == .guided && ranking?.key.scope != scope
+        // Keep the existing rows mounted while a background save is assessed
+        // so a draft or a playing clip is not discarded on each refresh.
+        let candidates = filter == .guided ? (waiting ? [] : ranking?.items ?? [])
+            : filter.matching(rows, readiness: readiness)
+        let visible = candidates.filter { item in
+            let sample = item.sample
+            return !navigation.skipped.contains(item.id) && (search.isEmpty ||
+                [sample.description, sample.label, sample.notes, sample.verdict.rawValue,
+                 sample.entry.title, item.warning ?? ""].contains { $0.localizedStandardContains(search) })
+        }
+        let item = visible.first { $0.id == selected } ?? visible.first
+        return VStack(alignment: .leading, spacing: 9) {
+            collectionControls
+            if !reviewOnly && !collector.issue.isEmpty { Text(collector.issue).foregroundStyle(.orange) }
             HStack {
                 Picker("Show", selection: $filter) {
                     ForEach(TrainingFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }.frame(width: 214)
+                }.frame(width: 225)
                 Text("\(visible.count) of \(rows.count)").foregroundStyle(.secondary).monospacedDigit()
+                if !navigation.skipped.isEmpty {
+                    Button("Restore skipped (\(navigation.skipped.count))") {
+                        selected = navigation.last
+                        navigation = ReviewNavigation()
+                    }.controlSize(.small)
+                }
                 TextField("Search labels, setup or frequency", text: $search).textFieldStyle(.roundedBorder)
+                SkywaveHelpButton(.guidedReview, label: "Review help")
             }
-            if filter == .queue {
+            if filter == .guided {
+                Text("More evidence first · One example per group. Skip anything you can’t identify.").font(.callout).foregroundStyle(.secondary)
+            } else if filter == .priority {
+                Text("One trace per group, favoring gaps in coverage. A band alone cannot identify a signal.")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else if filter == .queue {
                 Text("One usable trace per session and frequency group without a confirmation. A decision applies only to that sample.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             HStack(spacing: 14) {
-                List(visible, selection: $selected) { item in
-                    let sample = item.sample
+                List(visible, selection: $selected) { row in
+                    let sample = row.sample
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(sample.entry.observation.frequencyLabel + " · " + sample.verdict.rawValue).bold()
-                        Text(sample.label.isEmpty ? item.measurements : sample.label).lineLimit(1)
+                        Text(sample.entry.observation.frequencyLabel + " · " + sample.verdict.rawValue).bold().lineLimit(1)
+                        Text(sample.label.isEmpty ? row.measurements : sample.label).lineLimit(1)
                             .font(.callout).foregroundStyle(.secondary)
                         Text(SignalDiscovery.utc(sample.entry.date)).font(.caption).foregroundStyle(.secondary)
-                    }.tag(item.id)
-                }.frame(width: 274)
-                if let item = visible.first(where: { $0.id == selected }) ?? visible.first {
-                    TrainingReview(store: store, sample: item.sample, assessment: item) {
-                        revision += 1
-                    }.id(item.id)
-                } else {
-                    ContentUnavailableView("No matching samples", systemImage: "waveform",
-                        description: Text(data.items.isEmpty ? "Enable collection and leave Detect Signals running on a live SDR." :
-                            "Try All samples or select a different session."))
+                        if filter == .guided {
+                            Text(GuidedEvidence.reason(row)).font(.caption).lineLimit(2)
+                        } else if filter == .priority, let reason = readiness.reasons[row.id] {
+                            Text(reason).font(.caption).foregroundStyle(Color.accentColor)
+                        }
+                    }.tag(row.id)
+                }.frame(width: 268)
+                .onChange(of: item?.id, initial: true) { _, id in
+                    if let id, selected != id { selected = id }
                 }
-            }
+                if let item {
+                    TrainingReview(store: store, assessment: item, schedule: schedule,
+                                   showHints: showHints, refresh: { revision += 1 }) {
+                        selected = navigation.skip(item.id, in: visible)
+                    }.id(item.id)
+                } else if loading || waiting {
+                    ProgressView("Reading training samples…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ContentUnavailableView {
+                        Label(navigation.skipped.isEmpty ? "No matching samples" : "End of this list", systemImage: "waveform")
+                    } description: {
+                        Text(samplesHelp(visible: 0) ?? "Try a different session.")
+                    } actions: {
+                        if !rows.isEmpty {
+                            Button("Show all samples") { filter = .all; search = ""; navigation = ReviewNavigation() }
+                        }
+                    }
+                }
+            }.frame(maxHeight: .infinity)
         }
     }
 }
 
-private extension TrainingDataset.Item {
+extension TrainingStore {
+    func guidedQueue(_ items: [TrainingDataset.Item]) -> [TrainingDataset.Item] {
+        GuidedEvidence.queue(items)
+    }
+}
+
+/// Skip is a view operation. Never save, reject or reclassify a sample.
+struct ReviewNavigation {
+    private(set) var skipped = Set<UUID>()
+    private(set) var last: UUID?
+
+    mutating func skip(_ id: UUID, in visible: [TrainingDataset.Item]) -> UUID? {
+        guard let index = visible.firstIndex(where: { $0.id == id }) else { return nil }
+        skipped.insert(id)
+        last = id
+        return visible.dropFirst(index + 1).first?.id ?? visible.prefix(index).first?.id
+    }
+}
+
+extension TrainingDataset.Item {
     var measurements: String {
         let m = sample.entry.measurements
         return [m.width.map { SignalReference.hz($0) + " wide" },
@@ -239,77 +453,35 @@ private extension TrainingDataset.Item {
     }
 }
 
-private struct TrainingReview: View {
-    let store: TrainingStore
-    @State var sample: TrainingSample
-    let assessment: TrainingDataset.Item
-    let refresh: () -> Void
-    @State private var rows = [[Float]]()
-    @State private var sound: NSSound?
-    @State private var message = ""
-    @State private var deleting = false
+private struct TrainingMediaOptions: View {
+    @ObservedObject var collector: TrainingCollector
+    @Environment(\.dismiss) private var dismiss
+
+    static func summary(_ collector: TrainingCollector) -> String {
+        let media = [collector.fineDetail ? "Fine spectrum" : nil, collector.audio ? "Dial" : nil,
+                     collector.candidateAudio ? "Off-dial" : nil, collector.iq ? "I/Q" : nil].compactMap { $0 }
+        return media.isEmpty ? "Waterfalls only" : media.joined(separator: " · ")
+    }
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 7) {
-                Text(sample.description).font(.callout)
-                if !rows.isEmpty { WaterfallView(rows: rows, historyDepth: rows.count).frame(height: 74) }
-                if let detail = sample.detail { TrainingSpectrumView(detail: detail, observedHz: sample.entry.frequency) }
-                if let note = assessment.warning { Text(note).font(.caption).foregroundStyle(.orange) }
-                HStack {
-                    Text(assessment.measurements).font(.callout)
-                    if let crop = assessment.waterfall {
-                        Text(SignalReference.hz(crop.effectiveBinHz) + "/bin").font(.callout)
-                    }
-                    Spacer()
-                    Button("Files") { NSWorkspace.shared.open(store.folder(sample.id)) }
-                }
-                if sound != nil || assessment.iq {
-                    HStack {
-                        if let sound {
-                            Button("Play audio") { sound.stop(); sound.play() }
-                        }
-                        if assessment.iq { Text("\(sample.iqBytes) bytes I/Q · \(sample.rate) S/s").font(.caption) }
-                    }
-                }
-                if sample.entry.title != sample.entry.observation.frequencyLabel {
-                    Text("Suggestion when captured · " + sample.entry.title).font(.callout).foregroundStyle(.secondary)
-                }
-                Picker("Decision", selection: $sample.verdict) {
-                    ForEach(TrainingSample.Verdict.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented)
-                TextField("Classification to confirm or reject", text: $sample.label).textFieldStyle(.roundedBorder)
-                TextField("Review notes", text: $sample.notes).textFieldStyle(.roundedBorder)
-                HStack {
-                    Button("Delete…", role: .destructive) { deleting = true }
-                    Spacer()
-                    Button("Save review") {
-                        Task {
-                            do { try await store.review(sample); message = "Review saved"; refresh() }
-                            catch { message = error.localizedDescription }
-                        }
-                    }
-                }
-                if !message.isEmpty { Text(message).font(.callout) }
-            }.frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .task {
-            do {
-                let media = try await store.media(sample.id)
-                if let width = media.rows.first?.count, width > 0, media.rows.allSatisfy({ $0.count == width }) {
-                    rows = media.rows
-                }
-                if assessment.audio { sound = media.audio.flatMap { NSSound(data: $0) } }
-            } catch { message = error.localizedDescription }
-        }
-        .onDisappear { sound?.stop() }
-        .alert("Delete this training sample and its media?", isPresented: $deleting) {
-            Button("Delete", role: .destructive) {
-                Task {
-                    do { try await store.remove(sample.id); refresh() }
-                    catch { message = error.localizedDescription }
-                }
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Training media").font(.headline)
+                Spacer()
+                SkywaveHelpButton(.samples)
+                Button("Done") { dismiss() }
             }
-            Button("Cancel", role: .cancel) {}
-        }
+            Text("Waterfalls, measurements and setup names stay on this Mac. Each option applies to future samples on this receiver.")
+            Toggle("Fine spectrum", isOn: $collector.fineDetail)
+            Text("Keep a narrow spectrum plot from a temporary I/Q buffer.").foregroundStyle(.secondary)
+            Toggle("Dial audio (up to 3 s)", isOn: $collector.audio)
+            Toggle("Off-dial audio (up to 3 s)", isOn: $collector.candidateAudio)
+            Text("Save a clip from elsewhere in this SDR’s live span using temporary I/Q. The dial stays put. The current analog mode may not match the signal, so a clip can sound garbled.").foregroundStyle(.secondary)
+            Toggle("Raw I/Q (128 KiB max)", isOn: $collector.iq)
+            Text("Stores a separate copy from the full span. It may include other transmissions. Audio and fine spectrum work with this off.").foregroundStyle(.secondary)
+            Divider()
+            Text("After 5 s of activity · One sample per minute per SDR and one per group every 30 min. The library limits and Overnight free-space reserve apply.").font(.caption)
+            if !collector.enabled { Text("Turn on Collect while detecting to start saving samples.").foregroundStyle(.orange) }
+        }.frame(width: 370, alignment: .leading).fixedSize(horizontal: false, vertical: true).padding()
     }
 }

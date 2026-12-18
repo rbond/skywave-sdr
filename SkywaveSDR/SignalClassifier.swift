@@ -10,6 +10,13 @@ struct SignalClassifier {
     static let minimumScore = 0.75
     static let minimumLead = 0.55
 
+    /// Coarse bins can still supply wide FM and noise controls. Use the same
+    /// scale limits when planning a run and when measuring library readiness.
+    static func supports(_ label: String, binHz: Double) -> Bool {
+        families.contains(label) && (100...8_000).contains(binHz) &&
+            (binHz <= 1_000 || label == "WFM" || label == "Other")
+    }
+
     enum Failure: LocalizedError {
         case missing, incompatible
         var errorDescription: String? {
@@ -77,13 +84,13 @@ struct SignalClassifier {
         try self.init(url: url)
     }
 
-    init(url: URL) throws {
+    init(url: URL, expectedVersion: String = SignalClassifier.version) throws {
         let configuration = MLModelConfiguration()
         configuration.computeUnits = .cpuOnly
         model = try MLModel(contentsOf: url, configuration: configuration)
         let description = model.modelDescription
         guard let key = description.predictedProbabilitiesName,
-              description.metadata[.versionString] as? String == Self.version else { throw Failure.incompatible }
+              description.metadata[.versionString] as? String == expectedVersion else { throw Failure.incompatible }
         probabilities = key
     }
 
@@ -96,7 +103,12 @@ struct SignalClassifier {
     }
 
     func predict(_ shape: SignalShape) throws -> String {
-        guard (100...8_000).contains(shape.binHz), shape.features.values.allSatisfy(\.isFinite) else { return "Unknown" }
+        Self.decision(try scores(shape), binHz: shape.binHz)
+    }
+
+    /// Guided review shows a raw score only after the ordinary decision gates pass.
+    func scores(_ shape: SignalShape) throws -> [String: Double] {
+        guard (100...8_000).contains(shape.binHz), shape.features.values.allSatisfy(\.isFinite) else { return [:] }
         let input = try MLDictionaryFeatureProvider(dictionary: shape.features)
         let output = try model.prediction(from: input)
         guard let distribution = output.featureValue(for: probabilities)?.dictionaryValue else { throw Failure.incompatible }
@@ -105,6 +117,6 @@ struct SignalClassifier {
             guard let score = distribution[family]?.doubleValue, score.isFinite else { throw Failure.incompatible }
             scores[family] = score
         }
-        return Self.decision(scores, binHz: shape.binHz)
+        return scores
     }
 }

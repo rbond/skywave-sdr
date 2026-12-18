@@ -12,7 +12,7 @@ mkdir -p .build/song-audio-check .build/module-cache
 xcrun swiftc -parse-as-library -Xfrontend -disable-sandbox -module-cache-path .build/module-cache \
   -I "$song_build/Build/Products/Debug" \
   -import-objc-header SkywaveSDR/SkywaveSDR-Bridging-Header.h \
-  Tests/SongAudioCheck/native.swift \
+  Tests/SongAudioCheck/native.swift Tests/SongAudioCheck/Squelch.swift \
   -Xlinker -filelist -Xlinker "$song_objects" \
   -Xlinker -e -Xlinker _song_audio_native_main \
   -lsqlite3 -lz -o .build/song-audio-check/check

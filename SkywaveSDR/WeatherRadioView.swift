@@ -198,6 +198,7 @@ struct WeatherRadioView: View {
                         SDRplayAntennaPicker(antenna: $antenna).pickerStyle(.menu).disabled(listening)
                     }
                     Spacer()
+                    ReceiverSquelchButton(session: session, device: assigned ?? receiver, mode: .weather)
                 }
             } else {
                 KenwoodDigitalControls(input: kenwoodInput, portID: $kenwoodPortID, audioID: $kenwoodAudioID, receiveMode: .nfm)

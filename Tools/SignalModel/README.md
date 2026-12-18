@@ -1,8 +1,8 @@
-# Skywave waterfall model v1
+# Skywave waterfall models
 
-The Mac app uses a fixed Core ML classifier to compare broad modulation families in saved observations. Create ML runs only in this developer tool. No captures, download, GPU, receiver or external Python environment are required.
+The Mac app ships with a fixed Core ML classifier for broad modulation families. This developer tool reproduces the bundled v1.0 model using synthetic data. The Mac can also use Create ML to train a separate v1.1-local candidate from synthetic data and confirmed captures. Both paths use the same Swift generator, feature extraction, tree parameters and evaluation rules.
 
-## Reproduce
+## Reproduce the bundled model
 
 From the repository root on a Mac with full Xcode installed, run `zsh Tools/SignalModel/train.sh`. The default output is `.build/signal-model/`. An explicit output directory is also accepted. Keep the generated `SkywaveModulation.mlmodel` and `SkywaveModulationReport.json` together. Xcode compiles the copies in `SkywaveSDR/` into the Mac target. Model training can vary across toolchains.
 
@@ -31,4 +31,18 @@ Unknown counts against target detection. It is the desired outcome for controls.
 
 ## Receiver validation
 
-Use observations from a separate session. Label only known signals before viewing model predictions. Model check compares only export-eligible confirmations in the selected scope with recognized family labels. This keeps repeat groups, conflicts and rejected labels out of the score. Unreviewed previews may include repeat observations. A small or single-family session does not establish general accuracy. For future training with real data, reserve independent receiver sessions and avoid the same frequencies and repeated transmissions crossing splits.
+Label only known signals before viewing model predictions. Model check compares only export-eligible confirmations in the selected scope with recognized family labels. This keeps repeat groups, conflicts and rejected labels out of the score. Unreviewed previews may include repeat observations.
+
+## Train and compare on the Mac
+
+**Train & compare** creates a separate candidate from the original 8,400 synthetic training examples plus eligible, confirmed local observations. It excludes captures outside the supported resolution for their family. The training library and its labels stay on the Mac. The developer tool does not read the training library.
+
+With confirmations from at least two reception nights, Skywave reserves the most recent night across receivers for testing. With only one night, all eligible captures go into training and only the synthetic tests are available. Exact duplicate images cannot appear across training and evaluation. Both models classify the same reserved examples and both synthetic sets from the table above.
+
+Compare correct, wrong and Unknown counts together. Look for higher errors on other families and more accepted controls. A small test, a single family, or repeated observations of one transmitter across nights provide limited evidence. Gather new independent nights before treating a gain as reproducible. The local model and comparison are saved together. Training does not replace the bundled classifier.
+
+## Readiness and controls
+
+Readiness counts unique, supported confirmations across all sessions before the whole-night split. The 100-per-family goal affects the dashboard only. A confirmed noise or interference sample maps to the internal Other class. A rejection, Unknown or the free-text label Other never supplies a control. For an explicitly confirmed low-contrast control, the normalizer uses a 4 dB floor to avoid magnifying small fluctuations. Flat and clipped inputs remain excluded. Controls are reported separately as rejections or false identifications.
+
+Training history compares local candidates only for matching benchmarks. A real test set is identified by the reserved morning, labels and a digest of the actual test inputs. Legacy reports can still be viewed. Synthetic comparisons use the fixed versioned partitions and require identical bundled results. Avoid tuning repeatedly against a single night and evaluating on that same night.

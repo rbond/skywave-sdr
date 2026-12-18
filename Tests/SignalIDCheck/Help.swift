@@ -27,6 +27,11 @@ func checkSkywaveHelp(_ folder: URL) throws {
         }
     }
     let queries: [(String, Topic)] = [
+        ("no SDR connected", .savedDiscovery), ("check for SDRs", .savedDiscovery),
+        ("guided review", .guidedReview), ("restore skipped", .guidedReview),
+        ("adaptive squelch", .squelch), ("correct historical profile", .profiles),
+        ("train & compare", .retraining), ("CNN readiness", .readiness),
+        ("review priorities", .readiness), ("training history", .retraining),
         ("Where is the Freeze button?", .waterfall), ("How do I create a bookmark?", .bookmarks),
         ("why is Live only empty?", .bestBets), ("where is watch", .watchlist), ("why is record disabled", .live),
         ("where do I load the test recording", .idRecording), ("Apply range & detect", .explorer),
@@ -39,7 +44,7 @@ func checkSkywaveHelp(_ folder: URL) throws {
     for (text, topic) in queries {
         precondition(catalog.search(text).first?.id == topic, "Wrong help result for \(text)")
     }
-    for topic: Topic in [.modelCheck, .synthetic, .samples, .quality, .idMatches] {
+    for topic: Topic in [.modelCheck, .synthetic, .samples, .guidedReview, .quality, .idMatches] {
         precondition(catalog.articles[topic]!.related.contains(.classifier))
     }
     try checkClassifierHelp(resources)

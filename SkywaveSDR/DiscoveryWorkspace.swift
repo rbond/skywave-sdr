@@ -3,7 +3,18 @@ import SwiftUI
 struct DiscoveryWorkspace: View {
     @ObservedObject var session: RadioSession
     let fleet: DiscoveryFleet
-    enum ViewMode: String, CaseIterable { case receiver = "Receiver", all = "All receivers", report = "Combined report" }
+    enum ViewMode: String, CaseIterable {
+        case receiver = "Receiver", all = "All receivers", saved = "Saved", report = "Combined report"
+
+        func available(hasRadios: Bool, retainedSessions: Bool = false) -> Self {
+            if !hasRadios && (self == .receiver || (self == .all && !retainedSessions)) { return .saved }
+            return self
+        }
+    }
+    @Environment(\.openWindow) private var openWindow
+    @StateObject private var training = DiscoveryTrainingPresentation()
+    @State private var morning = ""
+    @State private var checking = false
     @State private var mode = ViewMode.receiver
     @State private var selected: String?
     @State private var page = SignalHuntView.Page.live
@@ -11,13 +22,31 @@ struct DiscoveryWorkspace: View {
     var body: some View {
         let devices = fleet.receivers(in: session)
         let current = selected == nil ? session.listeningReceiver : devices.first { $0.physicalIdentity == selected }
+        // The fleet also keeps disconnected radios with active timers so
+        // All receivers can still end and save them. They cannot tune.
+        let hasRadios = !session.receiverDevices.isEmpty
+        let visible = mode.available(hasRadios: hasRadios, retainedSessions: !devices.isEmpty)
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Picker("View", selection: $mode) {
-                    ForEach(ViewMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                Picker("View", selection: Binding(get: { visible }, set: { next in
+                    morning = ""
+                    mode = next
+                })) {
+                    ForEach(ViewMode.allCases, id: \.self) { item in
+                        if item.available(hasRadios: hasRadios, retainedSessions: !devices.isEmpty) == item {
+                            Text(item.rawValue).tag(item)
+                        }
+                    }
                 }.labelsHidden().pickerStyle(.segmented).fixedSize()
                 Spacer()
-                if mode == .receiver {
+                if !hasRadios {
+                    Label("No SDR connected", systemImage: "antenna.radiowaves.left.and.right.slash")
+                        .foregroundStyle(.secondary)
+                    Button(checking ? "Checking…" : "Check for SDRs", systemImage: "arrow.clockwise") {
+                        checking = true
+                    }.disabled(checking)
+                    Button("Receiver Setup") { openWindow(id: "receiver-setup") }
+                } else if visible == .receiver {
                     Picker("SDR", selection: $selected) {
                         Text("Follow Desk" + (session.listeningReceiver.map { " · " + $0.discoveryLabel } ?? "")).tag(nil as String?)
                         ForEach(devices, id: \.physicalIdentity) { device in
@@ -33,19 +62,18 @@ struct DiscoveryWorkspace: View {
                 }
             }.padding(.horizontal, 14).frame(height: 46).background(.quaternary.opacity(0.35))
             Divider()
-            switch mode {
+            switch visible {
             case .receiver:
                 if let current {
                     SignalHuntView(session: session, hunt: fleet.hunt(for: current), page: $page)
                         .id(current.physicalIdentity)
                 } else {
-                    ContentUnavailableView("No receiver selected", systemImage: "antenna.radiowaves.left.and.right",
-                        description: Text("Choose a connected SDR or open Combined report to review earlier sessions."))
-                        .overlay(alignment: .topTrailing) {
-                            SkywaveHelpButton(.receivers, status: "No receiver is selected. Open Full Guide to browse every screen offline, or use Combined report to review saved sessions.")
-                                .padding(16)
-                        }
+                    Text("The selected SDR is disconnected. Choose another in the SDR menu or review saved data below.")
+                        .foregroundStyle(.secondary).padding(.top, 12)
+                    saved
                 }
+            case .saved:
+                saved
             case .all:
                 DiscoveryReceiverList(session: session, fleet: fleet, devices: devices) { device, destination in
                     selected = device.physicalIdentity
@@ -53,9 +81,38 @@ struct DiscoveryWorkspace: View {
                     mode = .receiver
                 }
             case .report:
-                CombinedMorningView(session: session, fleet: fleet)
+                CombinedMorningView(session: session, fleet: fleet, morning: morning)
             }
         }.frame(minWidth: 900, minHeight: 600)
+        // Hardware changes must not replace an in-progress review or pull
+        // someone away from a saved view after a receiver reconnects.
+        .onChange(of: visible, initial: true) { _, next in
+            if next != mode { mode = next }
+        }
+        .task(id: checking) {
+            guard checking else { return }
+            defer { checking = false }
+            session.refreshReceiverDiscovery()
+            // The radio enumerates in the background. Receiver Desk may be closed.
+            for _ in 0..<15 {
+                try? await Task.sleep(for: .milliseconds(200))
+                guard !Task.isCancelled else { return }
+                let found = session.radio.snapshot().devices
+                if !found.isEmpty { session.updateReceiverSelection(found); return }
+            }
+        }
+        .sheet(item: $training.request, onDismiss: { training.dismissed() }) { request in
+            DiscoveryTrainingSheet(session: session, fleet: fleet, request: request)
+        }
+        .environmentObject(training)
+        .environment(\.guidedTuning, GuidedTuning(session: session, fleet: fleet))
+    }
+
+    private var saved: some View {
+        SavedDiscoveryView(fleet: fleet) { date in
+            morning = date
+            mode = .report
+        }
     }
 }
 

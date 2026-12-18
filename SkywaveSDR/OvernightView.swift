@@ -6,6 +6,7 @@ struct OvernightView: View {
     @ObservedObject var monitor: OvernightMonitor
     @State private var copied = false
     @State private var editPatrol = false
+    @State private var contributions: TrainingContributions?
 
     static func helpStatus(hunt: SignalHunt, session: RadioSession) -> String? {
         let monitor = hunt.overnight
@@ -123,8 +124,7 @@ struct OvernightView: View {
                             Text(monitor.freeBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) + " free" } ?? "Space unknown")
                                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         }
-                        TrainingControls(collector: hunt.training, store: hunt.journalStore.training,
-                                         receiver: hunt.discoverySource.label, reports: hunt.notebook.reports)
+                        TrainingControls(hunt: hunt)
                         Toggle("Record watched signals on the dial", isOn: $hunt.autoRecord)
                         Toggle("Sample strong signals on the dial", isOn: $hunt.sampleInteresting)
                             .help("Save up to 10 s of audio from a tuned signal at +12 dB or more for at least 5 seconds.")
@@ -152,13 +152,15 @@ struct OvernightView: View {
                         SkywaveHelpButton(.report, status: reportStatus(run))
                         Button(copied ? "Copied" : "Copy report", systemImage: "doc.on.doc") {
                             NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(run.summary, forType: .string)
+                            let report = run.summary + (contributions?.report(for: [run]) ?? "")
+                            NSPasteboard.general.setString(report, forType: .string)
                             copied = true
                         }
                         Button("Reports", systemImage: "folder") { NSWorkspace.shared.open(monitor.archive.folder) }
                     }.padding(14)
                     ScrollView {
-                        OvernightDetails(run: run, session: session, hunt: hunt).id(run.id).padding(.horizontal, 16).padding(.bottom, 16)
+                        OvernightDetails(run: run, session: session, hunt: hunt, contributions: $contributions)
+                            .id(run.id).padding(.horizontal, 16).padding(.bottom, 16)
                     }
                 }
             } else {
@@ -173,6 +175,7 @@ struct OvernightView: View {
             DiscoveryPatrolEditor(hunt: hunt, bands: hunt.options.patrolBands ?? PatrolBand.shortwave)
         }
         .onAppear { monitor.load() }
+        .onChange(of: monitor.report?.setup) { _, _ in copied = false }
         .onChange(of: monitor.limits.reserveGB) { _, _ in monitor.refreshSpace(at: .now) }
     }
 }
@@ -181,10 +184,12 @@ private struct OvernightDetails: View {
     let run: OvernightSession
     @ObservedObject var session: RadioSession
     @ObservedObject var hunt: SignalHunt
+    @Binding var contributions: TrainingContributions?
     @State private var selected: OvernightSignal?
     @State private var search = ""
     @State private var records = [SignalDiscovery]()
     @State private var journalError = ""
+    @State private var profileRevision = 0
     @State private var sort = Sort.duration
     @State private var recurringOnly = false
     enum Sort: String, CaseIterable { case duration = "Duration", returns = "Appearances", peak = "Strength" }
@@ -221,9 +226,16 @@ private struct OvernightDetails: View {
                 stat("Quiet", OvernightSession.duration(run.covered - run.busy))
                 stat("Missing", OvernightSession.duration(run.expectedSeconds - run.covered))
             }.padding(10).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
-            if let setup = run.setup { Text(setup.label).font(.callout) }
+            HistoricalProfileRow(run: run, notebook: hunt.notebook, journal: hunt.journalStore,
+                                 setups: hunt.options.saved + [hunt.options.setup],
+                                 pending: { hunt.overnight.hasPendingSaves(for: $0) }) { result in
+                hunt.overnight.updateHistoricalProfile(result)
+                profileRevision += 1
+            }
             if let settings = run.explorerSettings { Text(settings).font(.caption).foregroundStyle(.secondary) }
             if let range = run.monitoredRange { Text(range.label).font(.callout.monospacedDigit()) }
+            TrainingContributionPanel(runs: [run], store: hunt.journalStore.training,
+                contributions: $contributions, reload: profileRevision)
             PatrolReportView(run: run, notebook: hunt.notebook, training: hunt.journalStore.training) { selected = $0 }
             if !run.buckets.isEmpty { OvernightPlot(run: run) }
             if let bucket = run.quietest, let noise = bucket.noise {
@@ -284,7 +296,7 @@ private struct OvernightDetails: View {
             Text("Estimated from 1-second samples per frequency group. An absence of at least 10 monitored seconds separates appearances. Suggested identities are unconfirmed.")
                 .font(.caption).foregroundStyle(.secondary)
         }.frame(maxWidth: .infinity, alignment: .leading)
-        .task(id: run.clips + run.traces) {
+        .task(id: [run.clips, run.traces, profileRevision]) {
             do {
                 let entries = try await hunt.journalStore.list().records
                 guard !Task.isCancelled else { return }

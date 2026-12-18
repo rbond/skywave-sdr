@@ -191,13 +191,8 @@ struct ReceiverDeskControlsView: View {
             } else {
                 Text("This mode uses a fixed decoder filter.").foregroundStyle(.secondary)
             }
-            if mode.isPersonalFM || mode == .cbAM {
-                let squelch = mode == .cbAM ? $session.cbSquelch : $session.personalSquelch
-                LabeledContent("Squelch") {
-                    Text(squelch.wrappedValue == 0 ? "Off" : "\(Int(squelch.wrappedValue)) dB").monospacedDigit()
-                }
-                Slider(value: squelch, in: 0...35, step: 1) { Text("Squelch threshold") }
-                    .labelsHidden()
+            if mode.supportsListeningFilters {
+                ReceiverSquelchView(session: session, device: session.listeningReceiver, mode: mode, state: state)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -213,6 +208,56 @@ struct ReceiverDeskControlsView: View {
 
     static func kilohertz(_ hertz: Int) -> String {
         "\((Double(hertz) / 1_000).formatted(.number.precision(.fractionLength(0...3)))) kHz"
+    }
+}
+
+/// Compact entry point for service windows that already have a volume row.
+struct ReceiverSquelchButton: View {
+    @ObservedObject var session: RadioSession
+    let device: RadioDevice?
+    let mode: ReceiverMode
+    @State private var showing = false
+
+    var body: some View {
+        let setting = device.map { session.squelchSettings(for: $0, mode: mode) } ?? ReceiverSquelchSettings()
+        Button("Squelch") { showing = true }
+            .disabled(device == nil)
+            .foregroundStyle(setting.mode == .off ? Color.primary : Color.accentColor)
+            .help("Squelch · " + setting.mode.rawValue.capitalized)
+            .popover(isPresented: $showing) {
+                ReceiverSquelchView(session: session, device: device, mode: mode)
+                    .frame(width: 270).padding()
+            }
+    }
+}
+
+struct ReceiverSquelchView: View {
+    @ObservedObject var session: RadioSession
+    let device: RadioDevice?
+    let mode: ReceiverMode
+    var state: RadioSnapshot? = nil
+
+    private var settings: Binding<ReceiverSquelchSettings> {
+        Binding(get: {
+            device.map { session.squelchSettings(for: $0, mode: mode) } ?? ReceiverSquelchSettings()
+        }, set: { value in
+            if let device { session.setSquelchSettings(value, for: device, mode: mode) }
+        })
+    }
+
+    var body: some View {
+        ListeningSquelchControls(settings: settings)
+            .disabled(device == nil)
+            .overlay(alignment: .topTrailing) {
+                HStack(spacing: 4) {
+                    if let state, state.running, state.mode == mode, settings.wrappedValue.mode != .off {
+                        Text(state.squelchOpen ? "Open" : "Closed")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(state.squelchOpen ? Color.green : Color.secondary)
+                    }
+                    SkywaveHelpButton(.squelch, status: mode.rawValue, compact: true)
+                }
+            }
     }
 }
 

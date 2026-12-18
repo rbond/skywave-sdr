@@ -33,7 +33,32 @@ private func run(_ processor: ListeningAudioFilters, _ input: [Float], block: In
 }
 
 @main struct SignalControlsCheck {
+    private static func checkSquelch() throws {
+        let defaults = ReceiverSquelchSettings()
+        check(defaults == ReceiverSquelchSettings(mode: .off, threshold: 12, margin: 6), "Squelch must default to bypass")
+        var status = RemoteSignalControls(receiverID: "sdr:test", mode: "Broadcast FM", frequency: 94_900_000,
+            settings: ReceiverSignalSettings(), hardwareBandwidths: [], hardwareBandwidthSupported: false,
+            sdrplay: false, highZ: false, voice: false, blankerSupported: true)
+        let legacy = try JSONEncoder().encode(status)
+        let legacyJSON = try JSONSerialization.jsonObject(with: legacy) as! [String: Any]
+        let decoded = try JSONDecoder().decode(RemoteSignalControls.self, from: legacy)
+        check(legacyJSON["squelch"] == nil && decoded.valid && decoded.squelch == nil, "Legacy controls must omit squelch")
+        for mode in ReceiverSquelchSettings.Mode.allCases {
+            for (threshold, margin) in [(1, 1), (35, 20)] {
+                status.squelch = ReceiverSquelchSettings(mode: mode, threshold: threshold, margin: margin)
+                let copy = try JSONDecoder().decode(RemoteSignalControls.self, from: JSONEncoder().encode(status))
+                check(copy.valid && copy == status, "Valid squelch values must survive remote transport")
+            }
+            for (threshold, margin) in [(0, 6), (36, 6), (12, 0), (12, 21)] {
+                status.squelch = ReceiverSquelchSettings(mode: mode, threshold: threshold, margin: margin)
+                check(!status.valid, "Invalid squelch settings must be rejected in all modes")
+            }
+        }
+        print("PASS: squelch defaults, legacy control compatibility, bounds and transport")
+    }
+
     static func main() throws {
+        try checkSquelch()
         let input = tones(48_000)
         let defaults = ListeningAudioFilters()
         check(run(defaults, input) == input, "Disabled filters must be an exact bypass")
@@ -98,6 +123,14 @@ private func run(_ processor: ListeningAudioFilters, _ input: [Float], block: In
         let legacy = Data(#"{"gainByReceiver":{"radio":{"rspAutomaticIF":false,"rspIFReduction":36}},"bandwidthByMode":{"Broadcast FM":180000},"stepByMode":{"Broadcast FM":100000}}"#.utf8)
         let saved = try JSONDecoder().decode(ReceiverDeskSettings.self, from: legacy)
         check(saved.gainByReceiver["radio"]?.rspIFReduction == 36 && saved.signalByReceiver.isEmpty && saved.bandwidthByMode["Broadcast FM"] == 180_000, "Existing saved gains and bandwidths must migrate")
+        check(saved.squelchByReceiver.isEmpty, "Existing installations must start with squelch off")
+        var desk = saved
+        let adaptive = ReceiverSquelchSettings(mode: .adaptive)
+        desk.squelchByReceiver["radio"] = [ReceiverMode.broadcastFM.rawValue: adaptive, ReceiverMode.hdRadio.rawValue: adaptive,
+            ReceiverMode.amateurUSB.rawValue: ReceiverSquelchSettings(mode: .manual, threshold: 0)]
+        let reloaded = try JSONDecoder().decode(ReceiverDeskSettings.self, from: JSONEncoder().encode(desk))
+        check(reloaded.squelchByReceiver["radio"] == [ReceiverMode.broadcastFM.rawValue: adaptive],
+            "Persistence must discard unsupported modes and invalid levels while keeping valid squelch")
         let legacyGain = try JSONDecoder().decode(ReceiverGainSettings.self, from: Data(#"{"rspAutomaticIF":false,"rspIFReduction":48,"rspLNA":3}"#.utf8))
         check(legacyGain.valid && legacyGain.rspLNA == 3 && legacyGain.rspIFReduction == 48, "Shared gain model must preserve existing saved values")
         var invalidGain = legacyGain; invalidGain.rspIFReduction = 60

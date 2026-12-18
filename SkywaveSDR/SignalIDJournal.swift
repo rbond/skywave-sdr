@@ -118,10 +118,12 @@ actor SignalJournalStore {
     }
 
     func save(_ record: SignalDiscovery, media: SignalDiscoveryMedia?) throws {
+        HistoricalProfiles.writes.lock()
+        defer { HistoricalProfiles.writes.unlock() }
         let fm = FileManager.default
         let destination = directory(record.id)
-        let json = try JSONEncoder().encode(record)
         if let media {
+            let json = try JSONEncoder().encode(record)
             let staging = folder.appendingPathComponent(".saving-" + UUID().uuidString)
             try fm.createDirectory(at: staging, withIntermediateDirectories: true)
             defer { try? fm.removeItem(at: staging) }
@@ -131,7 +133,16 @@ actor SignalJournalStore {
             try encoder.encode(media).write(to: staging.appendingPathComponent("capture.plist"))
             try fm.moveItem(at: staging, to: destination)
         } else {
-            try json.write(to: destination.appendingPathComponent("entry.json"), options: .atomic)
+            // A journal editor opened before a session correction owns the
+            // user’s annotations, never the latest antenna or location.
+            let file = destination.appendingPathComponent("entry.json")
+            var updated = try JSONDecoder().decode(SignalDiscovery.self, from: Data(contentsOf: file))
+            guard updated.id == record.id else { throw RadioError.message("The discovery changed. Refresh and try again.") }
+            updated.title = record.title
+            updated.notes = record.notes
+            updated.status = record.status
+            updated.dx = record.dx
+            try JSONEncoder().encode(updated).write(to: file, options: .atomic)
         }
     }
 
@@ -141,6 +152,8 @@ actor SignalJournalStore {
     }
 
     func remove(_ id: UUID) throws {
+        HistoricalProfiles.writes.lock()
+        defer { HistoricalProfiles.writes.unlock() }
         try FileManager.default.removeItem(at: directory(id))
     }
 

@@ -51,7 +51,7 @@ If a row fails at startup, narrow its range or clear the dial field. Check the a
 
 # report | Morning report
 @keywords: session so far read results monitoring gaps missing quiet coverage noise floor recurring unknowns yesterday audio waterfall interrupted checklist
-@related: reportDetail, reception, combined, overnight, samples
+@related: reportDetail, reception, combined, overnight, samples, readiness, profiles
 
 Open **Signal Discovery → Overnight** to see **Session so far** during a run and **Morning report** after it ends. Begin with coverage, then look for frequencies worth revisiting.
 
@@ -66,6 +66,12 @@ Expand **Band patrol** for visits and time received in each range. **Morning hig
 Rank by **Duration**, **Appearances** or **Strength**. An absence of at least ten monitored seconds starts a new appearance. **Recurring unknowns only** keeps returning groups without a suggestion. Clear that filter and the search to restore all rows.
 
 Select a frequency to open its details. **High** confidence describes evidence of activity. Interference can earn a high rating too. A frequency group can contain several detections.
+
+## Training contribution
+**Saved** records the original number of training saves. **In library** counts those still readable on this Mac. **Unreviewed**, **Usable signals** and **Controls** reflect current reviews. Rejected, unusable and excluded samples can also be in the library. Choose **Check library** or **Refresh** to update the counts. **Review samples…** opens the session without changing receiver settings.
+
+## Fix a saved antenna or location | save
+In a completed report, use **Correct historical profile…** beside the recorded setup. Leave any field you want to keep blank in the replacement column. Check **Review changes** before saving. To change another receiver’s labels, select its own session in **Combined report**.
 
 ## Copy or find reports | save
 **Copy report** puts the session summary, frequencies, gaps and intervals on the clipboard. **Reports** opens this receiver’s archive in Finder. Skywave writes checkpoints about once a minute and saves a text report at the end. An interrupted run may show only its last checkpoint.
@@ -111,7 +117,7 @@ Turn off **Matches only**, clear the search and choose **All bands** when shown.
 
 # combined | Combined report
 @keywords: morning all receivers multiple SDR offline disconnected yesterday earlier archived sessions noon compare copy refresh
-@related: receivers, report, reportDetail, reception, overnight
+@related: receivers, report, reportDetail, reception, overnight, readiness, profiles
 
 Choose **Signal Discovery → Combined report** to read timed sessions across SDRs, including saved reports when the radios are unplugged.
 
@@ -119,6 +125,12 @@ Choose **Signal Discovery → Combined report** to read timed sessions across SD
 1. Choose **Morning**. Sessions that start between local noon and the next noon share the date of the following morning. For example, Monday evening and early Tuesday appear under Tuesday.
 2. Select **All receivers** or one SDR. Compare each session’s setup, mode, coverage and gaps.
 3. Search for a frequency, signal or receiver. Click a frequency to inspect that session’s captures.
+
+## Correct an earlier setup | save
+Under the receiver’s session, select **Correct historical profile…**. Use the start time to distinguish multiple sessions from one radio. The correction applies to linked records for this session only. Live collection continues with the profile selected in **Insights → Profiles**.
+
+## Compare training contributions
+**Training contribution** shows current library totals for the sessions in the report and breaks them down by run. Use **Review samples…** beside a receiver to inspect its captures, including after disconnecting it. Copying a checked report includes the latest library totals and check time. Archived reports keep their original save counts.
 
 ## Why do rows repeat?
 **Distinct groups** counts each frequency once. The ranked list keeps a separate observation for each session. **Visits** in this list counts appearances of the signal. Coverage combines monitored and missing time across receivers, so simultaneous listening contributes time from each radio.
@@ -129,32 +141,98 @@ Choose **Signal Discovery → Combined report** to read timed sessions across SD
 **Copy report** includes all rows for the selected morning and receiver, even when search hides some. **Reports** opens the combined archive in Finder.
 
 # samples | Training samples
-@keywords: collect while detecting overnight training library fine spectrum labels review queue decision confirm reject recordings audio raw IQ I/Q FFT disk space
-@related: quality, modelCheck, synthetic, overnight, glossary, classifier
+@keywords: collect while detecting overnight training library capacity full storage maximum fine spectrum labels review queue decision confirm reject recordings audio raw IQ I/Q FFT disk space
+@related: guidedReview, readiness, quality, modelCheck, retraining, synthetic, overnight, glossary, classifier
 
-Go to **Signal Discovery → Overnight → Automatic saves → Training samples… → Samples**. The collection controls apply to the named SDR. The session picker filters saved samples across receivers.
+Open **Signal Discovery → Saved → Training samples…** to review the whole library without an SDR. For collection, go to **Receiver → Overnight → Automatic saves → Training samples… → Samples**. The collection controls apply to the named SDR. The session picker filters saved samples across receivers.
 
 ## Collect while detecting | background
 Enable **Collect while detecting** and run **Detect Signals** on a live receiver. After five seconds of activity Skywave can save a waterfall, measurements and setup information locally. Collection works during ordinary detection too. A timed session turns collection off when it ends.
 
 ## Choose optional media | save
+Click **Media options…** in **Samples**. These choices apply to future captures on this receiver. You can set them before starting collection. Each option starts off and works independently.
 - **Fine spectrum** saves a narrow plot from a temporary I/Q buffer. Move over the plot to inspect frequency and level. A retune or incomplete buffer can leave a waterfall without a fine plot.
 - **Dial audio** can save up to three seconds from a signal on the tuned channel. Use **Play audio** during review.
+- **Off-dial audio** tries to save up to three seconds from a detection elsewhere in this receiver’s live span. It uses a temporary I/Q buffer and the current analog listening mode. The receiver stays on its channel. Enable both audio options to cover both cases.
 - **Raw I/Q** stores up to 128 KiB from the full receiver span and can include other signals. Leave this off to keep only the fine plot when using **Fine spectrum**.
 
 ## Review a sample | save
-1. Choose a session, then **Show → Review queue**. Select a trace and inspect the evidence before looking at predictions.
-2. Choose **Confirmed** for a family you recognize or **Rejected** for a proposed label you can rule out. Enter the classification you confirmed or rejected. Leave uncertain samples **Unreviewed**.
+1. Choose a session and select a trace. **Guided review** starts with more evidence. **Review queue** keeps one usable trace per unconfirmed group. Turn off **Show hints** to inspect a sample without the model result.
+2. Choose **Confirmed** for a family you recognize or **Rejected** for a proposed label you can rule out. Use **Family** to fill in a supported name or enter a classification. Leave uncertain samples **Unreviewed**.
 3. Add notes and click **Save review** before changing rows. Each decision affects only that sample. **Delete…** removes it and its media after confirmation.
 
 ## Why aren’t more samples appearing?
 Each SDR collects at most once per minute and skips the same frequency group for 30 minutes. Check **Refresh**, the search and **All samples**. Journal entries are separate.
 
-The library holds up to 500 entries or 128 MB. Check the Overnight free-space reserve. If collection stopped, make room and re-enable it. **Open folder** shows the library and **Files** shows the selected sample.
+## What happens when the training library is full?
+All receivers share **10,000 samples** or **4 GiB**, whichever comes first. Two SDRs running for ten hours can add up to 1,200 samples. Audio and raw I/Q use more space. Check the library totals and the Overnight free-space reserve before starting.
+
+Skywave keeps older samples when the library fills. For a backup, choose **Samples → Open folder** and copy the Training folder in Finder. **Export dataset…** includes only eligible examples and omits the original media. If needed, use **Delete…** on unwanted examples, then re-enable collection.
+
+# guidedReview | Guided signal review
+@keywords: guided review compare learn compare waterfalls family AM SSB modulation skip restore skipped evidence hints unknown audio off-dial audio receiver tuning uncertainty low confidence known noise interference
+@related: samples, classifier, readiness, modelCheck, idOffline, desk, shortwaveGuide
+
+Open **Signal Discovery → Saved → Training samples… → Samples** with or without a receiver. Choose **Show → Guided review** if you came from a report. Start with a trace that has extra evidence. You can explore the entire screen without saving a label.
+
+## What should I review first?
+**Guided review** puts unreviewed samples with useful audio, fine spectrum or a saved station hint near the top. It picks a usable waterfall per group and skips repeated images and groups with a usable confirmation. The small line beneath the date tells you what is available. **Review priorities** instead favors gaps in the training set. **All samples** includes repeats, previous decisions and captures with quality issues.
+
+## Read the evidence | model
+Read across the waterfall for frequency. Look for a central line, matching activity on both sides or two lines taking turns. Check **Fine spectrum** when available. A few wide columns can hide a much narrower structure. A strong signal or a good schedule match can still be ambiguous.
+
+**Show hints** displays the bundled Core ML result and any saved identification clue. An uncalibrated score describes the model’s preference among its training families. It does not give the probability that you received a particular station. **Unknown** means the model declined to suggest a family. The question mark beside the score opens the classifier walkthrough.
+
+On shortwave, **Schedule** shows a saved HFCC clue or checks the cached season within 1 kHz at the capture time in UTC. A listing indicates a planned broadcast. It cannot tell you which station reached your antenna. If Core ML suggests FM alongside a shortwave listing, compare AM as well and skip when the evidence is inconclusive.
+
+## Compare and learn
+Choose **Compare & learn**. Pick a family under **Compare with** to see your capture beside an identified waterfall from the local Signal Identification Wiki library when available. **Enlarge** opens a bigger comparison. A clearly marked synthetic example can stand in for missing images. The time and frequency scales can differ. Browsing examples leaves your review untouched.
+
+- **AM** often has a steady central carrier and similar activity to either side. For a typical shortwave broadcast try Shortwave AM in Receiver Desk.
+- **SSB** voice often clusters on one side with gaps between words. USB and LSB both belong to SSB. Shortwave is a frequency range and can carry many signal types.
+- **NFM** often appears as narrow bursts of voice. **WFM** can occupy a much broader channel, as in FM broadcasting. Check the scale before comparing widths.
+- **FSK** here means two tones that alternate. **Carrier** means a steady line without detectable modulation. A weak AM station can also look like a single line.
+- **Noise / interference** is a separate control. Only confirm interference you can independently recognize. An unfamiliar signal, silence or a rejected label is insufficient.
+
+## Listen or tune | tune
+**Play audio** plays a saved clip locally. Check the listening mode and whether it came from the dial or an off-dial preview. An unsuitable decoder may produce garbled sound. **No clip** means there is no playable recording. Enable **Media options… → Dial audio** and **Off-dial audio** for future collection.
+
+Off-dial previews need a compatible live analog stream at 2.048 million samples per second and room for the channel inside its span. A retune, a short buffer or an edge detection can leave only the waterfall. These clips stay in the training folder. The watched and strong signal journal recorders still use the dial.
+
+**Tune…** lets you choose a listening mode and explicitly tune the original SDR to the observed frequency. It can start listening. Select that SDR in Receiver Desk first. Wait for any timed session, recording, replay or phone use to end. What is on air now may differ from what was captured.
+
+## Decide or skip | save
+Choose **Family** only when you have independent evidence. Set **Confirmed** for a recognized family or **Rejected** for a specific label you can rule out. **Save review** writes your decision for this sample. No model prediction, reference choice or schedule hint fills the classification field. Notes are optional.
+
+Choose **Skip** if you are unsure. It leaves the saved sample untouched. **Restore skipped** brings skipped rows back. Changing the session, filter or search also resets skips. If you have unsaved edits, Skip asks before discarding them. Save edits before changing rows.
+
+# readiness | Training readiness
+@keywords: CNN readiness dashboard neural network 600 goal family progress signal diversity coverage collection suggestions review priorities missing bands controls noise interference low contrast training contribution
+@related: samples, quality, retraining, modelCheck, classifier, report, combined
+
+Open **Signal Discovery → Overnight → Automatic saves → Training samples… → Readiness**. The dashboard uses all receivers and sessions, including samples outside an overnight run. Opening it leaves your labels and radios alone.
+
+## What counts toward 600?
+The six signal families each have a goal of 100 usable confirmations. The bars show actual counts. AM example 101 stays available for training or testing, but adds no credit toward another family. The total includes captures reserved for testing. This collection goal helps plan an experimental convolutional neural network (CNN). It cannot predict accuracy. The current classifier uses boosted trees and can train before you reach the goal.
+
+**Excluded confirmations** opens reviews with an unsupported label, conflicting labels, repeated inputs, quality problems or unsuitable resolution. **Dataset quality** also checks whether individual waterfall files can be exported.
+
+## What should I collect next?
+**Collection suggestions** lists the largest family gaps first. For each missing family Skywave suggests a search window with fewer confirmed examples of that family. These are possible places to look. A signal inside a suggested range still needs identification. The suggestions leave the dial and patrol plan unchanged.
+
+**Dataset diversity** compares all saved captures with usable confirmations, including controls. Switch between receiver, antenna, frequency range, signal margin above noise and local time. The app uses saved profile labels and the Mac’s local time zone. If a label is wrong, choose **Correct historical profile…** in that receiver’s morning report, then refresh the library. A band with one strong station can have many saves but little variety.
+
+## Review priorities
+Choose **Review priorities** to open unreviewed traces in **Samples**. The list alternates between frequency ranges and favors new channels, gaps in coverage and less represented setups or conditions. It skips repeats and selects one example per session and frequency group. Use **Show → All samples** to see the full selection.
+
+## Confirm noise or interference | save
+Use **Low contrast** to inspect faint, unreviewed traces. A weak signal may still be genuine. If you can independently recognize noise or interference, choose **Family → Noise / interference**, select **Confirmed**, then click **Save review**. Leave uncertain captures **Unreviewed**. Rejecting one label does not establish noise.
+
+**View controls** shows usable controls. They teach the model when to decline identification and count separately from the 600 signals. Controls can include low-contrast traces with real variation. Flat, clipped or malformed captures still fail. **Model check → Your captures** reports how often the model correctly answers **Unknown** for these controls.
 
 # quality | Dataset quality
 @keywords: training dataset export JSON duplicates held out labels conflicts quality notes unusable waterfall session groups review samples exportable disabled
-@related: samples, modelCheck, synthetic, classifier
+@related: samples, readiness, retraining, modelCheck, synthetic, classifier
 
 In **Training samples… → Dataset quality**, check whether your selection contains distinct, usable examples. A saved waterfall needs a reliable label before you can use it for a comparison.
 
@@ -173,7 +251,7 @@ For a better evaluation, collect examples of each family across independent sess
 
 # classifier | How the Core ML classifier works
 @keywords: SkywaveModulation v1.0 Apple Create ML CoreML machine learning AI model prediction inference boosted decision trees feature engineering unknown confidence threshold AM depth slider sidebands synthetic accuracy training CPU neural engine waterfall classifier
-@related: synthetic, modelCheck, samples, quality, idMatches, glossary
+@related: synthetic, modelCheck, retraining, samples, quality, idMatches, glossary
 
 Skywave looks at the shape of a waterfall and asks which family of signals it resembles. A steady line might be a bare carrier or an AM broadcast whose sidebands are too faint to see. Try changing the modulation depth to see why the distinction matters.
 
@@ -216,12 +294,12 @@ The prediction uses only those measurements. Station names, absolute frequency, 
 ## How machine learning uses boosted decision trees
 Imagine one tree asking whether a signal is narrow, then whether its peak is steady. Another might examine sideband energy. Each branch compares one measurement with a learned threshold. A leaf contributes to a family’s score.
 
-**Gradient boosting** builds trees in stages. Each stage learns from the errors of the preceding ones. The current model combines **322 trees** across seven categories, with **46 trees per category**, **9,952 nodes** and a maximum configured depth of five.
+**Gradient boosting** builds trees in stages. Each stage learns from the errors of the preceding ones. The bundled v1.0 model combines **322 trees** across seven categories, with **46 trees per category**, **9,952 nodes** and a maximum configured depth of five.
 
 One real split compares **peakGap** with about **0.443**. This measurement describes the strength difference between the main peak and a second peak farther away. That split contributes one part of a much larger decision.
 
 ## What do Apple’s frameworks do?
-**Accelerate** helps compute spectra. During development, **TabularData** organizes the measurements and known family labels into columns. **Create ML** trains the boosted trees and saves the learned rules in a model file of about 320 KB.
+**Accelerate** helps compute spectra. **TabularData** organizes the measurements and known family labels into columns. **Create ML** trains the boosted trees and saves the learned rules in a model file. The bundled model is about 320 KB.
 
 **Xcode** compiles the model into the Mac app. When you open **Model check**, **Core ML** runs it on this Mac’s CPU. Applying a trained model to an example is called **inference**. This version runs without the GPU, Neural Engine or an internet connection. **SwiftUI** displays the results.
 
@@ -257,16 +335,16 @@ The shipped model stays fixed. Confirmations help you evaluate it. Saving a labe
 3. Check **Dataset quality**, then open **Model check → Your captures**. Compare correct, incorrect and Unknown outcomes. Only eligible confirmations with supported labels count.
 4. Use **Synthetic tests** to inspect individual families. Collect observations across separate sessions, receivers and conditions before drawing conclusions about your own reception.
 
-Future versions could explore training on independently verified captures or using audio and raw I/Q. Those would require separate evaluation. The current classifier runs on demand on the Mac.
+To train a separate model using confirmed waterfalls, choose **Train & compare**. Skywave saves the new model and its results on this Mac. **Model check** continues to use the bundled version.
 
 # modelCheck | Model check · Your captures
 @keywords: Core ML machine learning classification classifier accuracy compared zero 0 usable unreviewed preview predictions no comparable confirmations unsupported labels unknown
-@related: samples, quality, synthetic, idMatches, classifier
+@related: samples, quality, retraining, synthetic, idMatches, classifier
 
-Open **Training samples… → Model check → Your captures** to compare the experimental classifier with your own reviews. It runs locally and leaves tuning, saved labels and Signal ID rankings unchanged.
+Open **Training samples… → Model check → Your captures** to compare the bundled classifier with your own reviews. It runs locally and leaves tuning, saved labels and Signal ID rankings unchanged. To train a separate model, open **Train & compare**.
 
 ## Why does Compared show zero? | model
-**Unreviewed preview** counts usable traces awaiting a decision, including repeats. **Compared** requires exportable confirmations with supported labels. You can have hundreds of previews and zero comparisons.
+**Unreviewed preview** counts usable traces awaiting a decision, including repeats. **Targets compared** requires exportable confirmations in the six supported signal families. Confirmed controls appear separately. You can have hundreds of previews and zero comparisons.
 
 1. Choose **Review samples** or open **Samples**. Confirm only a family you recognize, then **Save review**.
 2. Check **Dataset quality** for exclusions. Choose the same session when returning to **Model check**.
@@ -276,13 +354,13 @@ Open **Training samples… → Model check → Your captures** to compare the ex
 Use **AM**, **NFM**, **WFM**, **SSB** (including USB or LSB), **FSK** for two-tone frequency shift keying, or **Carrier**. Plain FM is ambiguous. A station name or a specific protocol such as FT8 falls outside these families.
 
 ## Read the results
-**Compared** includes **Correct**, **Incorrect** and **Unknown**. **Unsupported labels** counts otherwise exportable labels outside these families. Keep accurate labels even when unsupported.
+**Targets compared** includes **Correct**, **Incorrect** and **Unknown**. **Controls compared** lists recognized noise and interference examples. **Correctly rejected** counts Unknown responses on these controls. **False identifications** counts controls mistaken for real signals. **Unsupported labels** counts otherwise exportable labels outside these families. Keep accurate labels even when unsupported.
 
 The model uses waterfall shape and frequency scale. Fine spectrum, audio, schedule listings and tuned mode stay outside the model. Interference, limited resolution and ambiguous patterns can lead to **Unknown**. Even a confident prediction can be wrong.
 
 # synthetic | Model check · Synthetic tests
 @keywords: machine learning Core ML synthetic signals offline demonstration simulated test controls generated training benchmark held out classifier examples
-@related: modelCheck, quality, samples, classifier
+@related: modelCheck, retraining, quality, samples, classifier
 
 In **Training samples… → Model check**, select **Synthetic tests** to explore the bundled model without collecting or labeling a signal. The tests and examples are part of the app and work offline.
 
@@ -297,3 +375,35 @@ Above each waterfall is the generated family. Below it is this Mac’s predictio
 
 ## What can I conclude?
 These tests show how the model handles simulated signals. Real antennas and local interference can produce different patterns. Use **Your captures** with independent confirmations to measure performance on received signals.
+
+# retraining | Train & compare
+@keywords: retrain retraining local model candidate confirmed captures Create ML v1.1-local holdout test night compare performance train disabled review samples
+@related: samples, readiness, quality, modelCheck, classifier, synthetic
+
+Open **Signal Discovery → Overnight → Automatic saves → Training samples… → Train & compare**. Build a separate model on your Mac to see whether your confirmed waterfalls improve recognition. Training starts only when you request it. **Model check** keeps using the bundled model.
+
+## Prepare examples
+1. Choose **Review samples**. Inspect the waterfall and any supporting evidence before revealing predictions. A dial setting or station suggestion alone cannot establish the modulation.
+2. For a signal you can identify, use **Family**, choose **Confirmed**, then click **Save review**. Leave uncertain examples **Unreviewed**.
+3. Check **Dataset quality** for conflicting labels, repeated images and unusable traces. Return to **Train & compare** to check the counts across all receivers and sessions.
+
+## Why can’t I train yet?
+You need at least one exportable confirmation in a supported family. Choose **AM**, **NFM**, **WFM**, **SSB** (including USB or LSB), two-tone **FSK** or **Carrier**. The model accepts 100 to 8,000 Hz per original waterfall column. Above 1,000 Hz per column only WFM and confirmed noise or interference controls qualify.
+
+## Retrain the model on this Mac | save
+Click **Train & compare**. Create ML trains **v1.1-local** from 8,400 simulated examples plus the eligible captures assigned to training. It uses the waterfall shape and frequency scale. Audio and raw I/Q stay out of the model. Nothing is uploaded.
+
+**Open model folder** shows the selected saved comparison. Each completed run has its own folder under **Training/Models**, including the model and **Comparison.json**. Running the comparison leaves your reviews and receiver settings alone.
+
+## Which night is reserved for testing?
+Each night runs from local noon to the following noon. Skywave groups sessions from all receivers by the night they started. With two or more nights of eligible confirmations, it sets aside the most recent one. Both models face the same examples from that night. With only one night, all eligible captures go into training and the comparison uses the two synthetic tests only.
+
+## Read the comparison | model
+Compare **Correct**, **Incorrect** and **Unknown** on the same test. An Unknown counts as a miss for a known signal. For a noise or interference control, Unknown is the desired rejection. Check whether fewer wrong predictions came at the cost of more Unknowns.
+
+A single night or one signal family gives limited evidence. Try observations from different nights and reception conditions before drawing conclusions.
+
+## Training history
+Select a **Run** in **Training history** to review a previous experiment. The results show the selected model alongside the bundled classifier. When the tests match, the change in local accuracy is shown in percentage points relative to the preceding saved result. Check the change in rejected controls separately. A different test night or different test examples can change the difficulty, so Skywave withholds those comparisons.
+
+Older reports without enough information to verify matching test examples may lack a change value. A damaged model or report can also prevent comparison. **Open model folder** opens the selected run in Finder.

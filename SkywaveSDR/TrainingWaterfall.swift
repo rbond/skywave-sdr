@@ -17,7 +17,7 @@ struct TrainingWaterfall: Sendable {
         case measurements = "Invalid signal measurements"
     }
 
-    static func prepare(_ input: [[Float]], binHz: Double) throws -> TrainingWaterfall {
+    static func prepare(_ input: [[Float]], binHz: Double, confirmedControl: Bool = false) throws -> TrainingWaterfall {
         // Use the fingerprint minimum and the detector's saved crop limits.
         guard (6...64).contains(input.count), let width = input.first?.count,
               (8...512).contains(width), input.allSatisfy({ $0.count == width }) else {
@@ -41,8 +41,11 @@ struct TrainingWaterfall: Sendable {
         peaks.sort()
         guard peaks[input.count - 1] > minimum else { throw Issue.flat }
         let background = Double(floors[input.count / 2])
-        let contrast = Double(peaks[(input.count - 1) * 3 / 4]) - background
-        guard contrast >= 4 else { throw Issue.lowContrast }
+        let measured = Double(peaks[(input.count - 1) * 3 / 4]) - background
+        guard measured >= 4 || confirmedControl else { throw Issue.lowContrast }
+        // Only an explicitly reviewed control may lack a clear signal peak.
+        // Keep the 4 dB floor to avoid stretching faint noise to full scale.
+        let contrast = max(4, measured)
 
         // Pool across frequency before averaging over time. Narrow traces survive
         // resizing, and a short bright impulse does not fill a whole time cell.
@@ -64,6 +67,7 @@ struct TrainingWaterfall: Sendable {
                 pixels.append(UInt8((255 * sum / Double(times.count)).rounded()))
             }
         }
+        if confirmedControl, pixels.min() == pixels.max() { throw Issue.flat }
         return Self(pixels: pixels, originalRows: input.count, originalColumns: width, effectiveBinHz: binHz)
     }
 }

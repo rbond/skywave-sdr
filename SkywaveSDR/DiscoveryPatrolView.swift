@@ -114,7 +114,6 @@ struct PatrolReportView: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        if let count = run.trainingCount { Text("\(count) local training samples saved").font(.caption) }
         if let highlights = run.highlights, !highlights.isEmpty {
             Text("Morning highlights").font(.headline)
             ForEach(highlights) { item in

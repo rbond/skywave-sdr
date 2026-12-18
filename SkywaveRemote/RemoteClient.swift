@@ -53,8 +53,13 @@ final class RemoteClient: ObservableObject {
     @Published private(set) var kenwoodListeningSupported = false
     @Published private(set) var dstarListeningSupported = false
     @Published private(set) var signalControlsSupported = false
-    private var pendingSignalControls: RemoteSignalControls?
-    private var pendingGainChange = false
+    private struct PendingSignalControls {
+        var controls: RemoteSignalControls
+        var filters = false
+        var gain = false
+        var squelch = false
+    }
+    private var pendingSignalControls: PendingSignalControls?
     private var signalControlsTask: Task<Void, Never>?
     private var signalControlsDeadline = Date.distantPast
     @Published private(set) var receiverSelectionSupported = false
@@ -248,7 +253,7 @@ final class RemoteClient: ObservableObject {
         radtelAPRSSupported = false; messageTimeout?.cancel(); messageTimeout = nil
         aprsControlSupported = false; aprsServiceTimeout?.cancel(); aprsServiceTimeout = nil
         signalControlsSupported = false
-        signalControlsTask?.cancel(); signalControlsTask = nil; pendingSignalControls = nil; pendingGainChange = false
+        cancelSignalControls()
         receiverSelectionSupported = false
         kenwoodListeningSupported = false
         dstarListeningSupported = false
@@ -655,23 +660,48 @@ final class RemoteClient: ObservableObject {
         }
     }
 
-    func setSignalControls(_ value: RemoteSignalControls, updateGain: Bool = false) {
+    private func cancelSignalControls() {
+        signalControlsTask?.cancel()
+        signalControlsTask = nil
+        pendingSignalControls = nil
+    }
+
+    func setSignalControls(_ value: RemoteSignalControls, updateGain: Bool = false, updateSquelch: Bool = false) {
         guard connected, signalControlsSupported, radio?.canControl == true, value.valid,
               radio?.selectedReceiverID == value.receiverID,
-              radio?.mode == value.mode, radio?.frequency == value.frequency else { return }
-        if updateGain && (value.gain == nil || radio?.signalControls?.gain == nil) { return }
-        if pendingSignalControls == nil { pendingGainChange = false }
-        pendingGainChange = pendingGainChange || updateGain
-        pendingSignalControls = value; signalControlsDeadline = Date().addingTimeInterval(3)
-        radio?.signalControls = value
+              radio?.mode == value.mode, radio?.frequency == value.frequency,
+              let current = radio?.signalControls, current.receiverID == value.receiverID,
+              current.mode == value.mode, current.frequency == value.frequency else { return }
+        // Apply only the edited section of the view's snapshot. A concurrent Mac
+        // change or another slider in the same debounce window may be newer.
+        var pending = pendingSignalControls ?? PendingSignalControls(controls: current)
+        if updateGain {
+            guard let gain = value.gain, current.gain != nil else { return }
+            pending.controls.gain?.settings = gain.settings
+            pending.gain = true
+        }
+        if updateSquelch {
+            guard let squelch = value.squelch, current.squelch != nil else { return }
+            pending.controls.squelch = squelch
+            pending.squelch = true
+        }
+        if !updateGain && !updateSquelch {
+            pending.controls.settings = value.settings
+            pending.controls.channelBandwidth = value.channelBandwidth
+            pending.filters = true
+        }
+        pendingSignalControls = pending
+        signalControlsDeadline = Date().addingTimeInterval(3)
+        radio?.signalControls = pending.controls
         signalControlsTask?.cancel()
         signalControlsTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(160))
-            guard !Task.isCancelled, let self, pendingSignalControls?.receiverID == radio?.selectedReceiverID,
-                  let pending = pendingSignalControls else { return }
-            var command = pending
-            // Filter-only edits must not restore an older snapshot of Mac gain.
-            if !pendingGainChange { command.gain = nil }
+            guard !Task.isCancelled, let self, let pending = pendingSignalControls, radio?.canControl == true,
+                  pending.controls.receiverID == radio?.selectedReceiverID,
+                  pending.controls.mode == radio?.mode, pending.controls.frequency == radio?.frequency else { return }
+            var command = pending.controls
+            if !pending.gain { command.gain = nil }
+            if !pending.squelch { command.squelch = nil }
             connection?.send(.setSignalControls(command))
         }
     }
@@ -733,16 +763,28 @@ final class RemoteClient: ObservableObject {
                 connection?.close("Invalid D-STAR audio status."); return
             }
             guard next.signalControls?.valid ?? true else { connection?.close("Invalid signal controls."); return }
-            if let pending = pendingSignalControls {
-                if let controls = next.signalControls,
-                   controls.receiverID == pending.receiverID && controls.mode == pending.mode && controls.frequency == pending.frequency,
+            if var pending = pendingSignalControls {
+                if var controls = next.signalControls, next.canControl,
+                   controls.receiverID == pending.controls.receiverID, controls.mode == pending.controls.mode,
+                   controls.frequency == pending.controls.frequency,
+                   !pending.gain || controls.gain != nil, !pending.squelch || controls.squelch != nil,
                    Date() < signalControlsDeadline {
-                    if controls.settings == pending.settings && controls.channelBandwidth == pending.channelBandwidth
-                        && (!pendingGainChange || controls.gain?.settings == pending.gain?.settings) {
-                        pendingSignalControls = nil; pendingGainChange = false
-                    } else { next.signalControls = pending }
+                    // Retain only unacknowledged edits over the latest Mac status.
+                    pending.filters = pending.filters && (controls.settings != pending.controls.settings
+                        || controls.channelBandwidth != pending.controls.channelBandwidth)
+                    pending.gain = pending.gain && controls.gain?.settings != pending.controls.gain?.settings
+                    pending.squelch = pending.squelch && controls.squelch != pending.controls.squelch
+                    if pending.filters {
+                        controls.settings = pending.controls.settings
+                        controls.channelBandwidth = pending.controls.channelBandwidth
+                    }
+                    if pending.gain { controls.gain = pending.controls.gain }
+                    if pending.squelch { controls.squelch = pending.controls.squelch }
+                    pending.controls = controls
+                    pendingSignalControls = pending.filters || pending.gain || pending.squelch ? pending : nil
+                    next.signalControls = controls
                 } else {
-                    pendingSignalControls = nil; pendingGainChange = false; signalControlsTask?.cancel(); signalControlsTask = nil
+                    cancelSignalControls()
                 }
             }
             lastStatus = Date()
@@ -815,7 +857,7 @@ final class RemoteClient: ObservableObject {
                 satelliteStore.message = error.localizedDescription
             }
         case .failure(let reason):
-            pendingSignalControls = nil; pendingGainChange = false; signalControlsTask?.cancel(); signalControlsTask = nil
+            cancelSignalControls()
             problem = reason
         case .aprs(let state):
             guard connected, foreground, aprsVisible, aprsSupported else { return }

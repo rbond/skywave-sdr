@@ -101,19 +101,19 @@ private struct RadioSoftwareGroup: Identifiable {
     static let catalog: [Self] = {
         var groups = [
             Self(name: "Signal ID", entries: [
-                .init("Signal Identification Wiki", "Signal ID, Signal Discovery and Spectrum Explorer · Library, live suggestions and offline downloads",
+                .init("Signal Identification Wiki", "Signal ID, Signal Discovery and Spectrum Explorer · Library, live suggestions, offline downloads and Guided review waterfall comparisons",
                       "Community reference data, waterfall images and audio examples. Skywave combines the Signal and UNID categories and links each entry to its wiki page. Open individual media or download the collection for offline use on this Mac.",
                       "https://www.sigidwiki.com/wiki/Signal_Identification_Guide"),
-                .init("HFCC", "Shortwave Guide · Signal ID · Shortwave Hunting Mode · Spectrum Explorer · Shortwave Intelligence · Morning reports",
+                .init("HFCC", "Shortwave Guide · Signal ID · Shortwave Hunting Mode · Spectrum Explorer · Shortwave Intelligence · Morning reports · Guided review",
                       "The cached seasonal schedule provides broadcasters, transmitter sites, power, languages and airtimes. Skywave uses it for rankings, nearby carriers, upcoming broadcasts, arrivals, the gray-line map, DX suggestions and rechecking logged detections against past airtimes.",
                       "https://new.hfcc.org/data/index.phtml"),
-                .init("Apple Core ML", "Signal Discovery · Training samples · Model check",
-                      "Runs Skywave’s bundled experimental signal family classifier locally on normalized waterfall measurements. The check leaves the receiver, labels and original captures unchanged.",
+                .init("Apple Core ML", "Signal Discovery · Training samples · Guided review, Model check and Train & compare",
+                      "Runs the bundled signal family classifier on normalized waterfall measurements. Train & compare also runs a locally trained model on the same test examples. Confirmed noise and interference samples test whether the classifiers decline identification.",
                       "https://developer.apple.com/documentation/coreml"),
-                .init("Apple Create ML", "Signal Discovery · Offline model training",
-                      "The developer tool trains a boosted tree classifier on Skywave’s synthetic radio signals and exports the model for Core ML. The Mac app does not train on your samples.",
+                .init("Apple Create ML", "Signal Discovery · Training samples · Train & compare",
+                      "The developer tool trains the bundled classifier on simulated radio signals. When you choose Train & compare, the Mac app trains a separate boosted tree classifier using simulated examples and eligible waterfalls you confirmed. Training history compares runs on matching test data. Models and results stay on this Mac.",
                       "https://developer.apple.com/documentation/createml"),
-                .init("Apple Accelerate", "Signal ID, Signal Discovery and Spectrum Explorer · Waterfall detection, shortwave hunting, fine spectrum, synthetic training signals and live analysis",
+                .init("Apple Accelerate", "Signal ID, Signal Discovery and Spectrum Explorer · Waterfall detection, shortwave hunting, fine spectrum, Guided review, synthetic training signals and live analysis",
                       "vDSP smooths waterfall bins for live signal detection, measures receiver and AVFoundation audio spectra, produces fine spectra and synthetic training waterfalls, compares tone sequences and scores similarities in waterfall traces extracted with Image I/O.",
                       "https://developer.apple.com/documentation/accelerate")
             ]),

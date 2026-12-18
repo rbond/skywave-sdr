@@ -318,14 +318,6 @@ final class RadioSession: ObservableObject {
     }
     @Published var volume=0.25 { didSet { radio.setAudio(volume:Float(volume),muted:muted); updateDeskAudioState() } }
     @Published var muted=false { didSet { radio.setAudio(volume:Float(volume),muted:muted); updateDeskAudioState() } }
-    @Published var personalSquelch=0.0 { didSet {
-        radio.setPersonalSquelch(Float(personalSquelch))
-        backgroundRadio?.setPersonalSquelch(Float(personalSquelch))
-    } }
-    @Published var cbSquelch=0.0 { didSet {
-        radio.setCBSquelch(Float(cbSquelch))
-        backgroundRadio?.setCBSquelch(Float(cbSquelch))
-    } }
     @Published var channelVolume = 0.25 { didSet { backgroundRadio?.setAudio(volume: Float(channelVolume), muted: channelMuted) } }
     @Published var channelMuted = false { didSet { backgroundRadio?.setAudio(volume: Float(channelVolume), muted: channelMuted) } }
     @Published private var primaryScanning = false {
@@ -485,20 +477,46 @@ final class RadioSession: ObservableObject {
         if let data = try? JSONEncoder().encode(deskSettings) { preferences.set(data, forKey: Self.deskSettingsKey) }
     }
 
+    func listeningSquelch(for device: RadioDevice?) -> [String: ReceiverSquelchSettings] {
+        device.flatMap { deskSettings.squelchByReceiver[$0.identity] } ?? [:]
+    }
+
+    func squelchSettings(for device: RadioDevice, mode: ReceiverMode) -> ReceiverSquelchSettings {
+        listeningSquelch(for: device)[mode.rawValue] ?? ReceiverSquelchSettings()
+    }
+
+    func setSquelchSettings(_ settings: ReceiverSquelchSettings, for device: RadioDevice, mode: ReceiverMode) {
+        guard mode.supportsListeningFilters, settings.valid else { return }
+        var modes = listeningSquelch(for: device)
+        // The channel browsers and the desk have always shared one two-way FM setting.
+        for key in ReceiverMode.allCases where key == mode || (mode.isPersonalFM && key.isPersonalFM) {
+            modes[key.rawValue] = settings
+        }
+        deskSettings.squelchByReceiver[device.identity] = modes
+        saveDeskSettings()
+        applyDeskSettings()
+    }
+
     func applyDeskSettings() {
         let bandwidths = Dictionary(uniqueKeysWithValues: ReceiverMode.allCases.compactMap { mode in
             deskBandwidth(for: mode).map { (mode.rawValue, $0) }
         })
         radio.setDeskControls(gain: deskGain, bandwidths: bandwidths)
         radio.setSignalControls(deskSignalSettings)
+        radio.setListeningSquelch(listeningSquelch(for: listeningReceiver))
+        if let spare = receiverActivities.first(where: { usesSpareReceiver(for: $0) }) {
+            backgroundRadio?.setListeningSquelch(listeningSquelch(for: assignedReceiver(for: spare)))
+        }
         // Other receivers can keep playing while the desk selects a different radio.
         for route in deskReceiverSessions.values where !route.isUsing(radio) {
             route.radio.setDeskControls(gain: deskSettings.gainByReceiver[route.device.identity] ?? ReceiverGainSettings(), bandwidths: bandwidths)
             route.radio.setSignalControls(signalSettings(for: route.device))
+            route.radio.setListeningSquelch(listeningSquelch(for: route.device))
         }
         for route in phoneReceiverSessions.values where !route.isUsing(radio) {
             route.radio.setDeskControls(gain: deskSettings.gainByReceiver[route.device.identity] ?? ReceiverGainSettings(), bandwidths: bandwidths)
             route.radio.setSignalControls(signalSettings(for: route.device))
+            route.radio.setListeningSquelch(listeningSquelch(for: route.device))
         }
     }
 
@@ -1319,8 +1337,6 @@ final class RadioSession: ObservableObject {
         let receiver = background ?? radio
         background?.setMonitoringAudio(true)
         background?.setAudio(volume: Float(channelVolume), muted: channelMuted)
-        receiver.setCBSquelch(Float(cbSquelch))
-        receiver.setPersonalSquelch(Float(personalSquelch))
         startMeasurementScan(band, measureRF: false, receiver: receiver, backgroundDevice: background == nil ? nil : device,
                              silent: false, antenna: input, concurrentDevice: primaryScanning ? device : nil) { [self] in
             guard !Task.isCancelled else { return }
@@ -1544,6 +1560,7 @@ final class RadioSession: ObservableObject {
             activeBand = band
         }
         SkywaveLog.event(.scan, "\(band.logName) started on the \(backgroundDevice == nil ? "listening" : "spare") receiver.")
+        if !silent { radio.setListeningSquelch(listeningSquelch(for: backgroundDevice ?? listeningReceiver)) }
         radio.setScanMuted(silent)
         radio.setRFMeasurement(measureRF)
         if backgroundDevice == nil { radio.suspendDeskControls(true) }

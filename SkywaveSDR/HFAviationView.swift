@@ -189,6 +189,7 @@ struct HFAviationView: View {
                         SDRplayAntennaPicker(antenna: $antenna, supportsHighZ: true).disabled(active)
                     }
                     Spacer()
+                    ReceiverSquelchButton(session: session, device: assigned ?? displayedChannel.flatMap(receiver(for:)), mode: .aviationHF)
                 }
                 if let channel = displayedChannel, let device = assigned ?? receiver(for: channel) {
                     ServiceReceiverGainControls(session: session, band: .hfAviation, receiver: device,

@@ -154,7 +154,8 @@ final class IPhoneReceiverRouter {
             sdrplay: rsp, highZ: antenna == .highZ, voice: mode.supportsVoiceCleanup,
             blankerSupported: mode.supportsListeningFilters, error: state.filterError,
             gain: RemoteReceiverGain(settings: gain, maximumLNA: maximumLNA, rtlTunerGains: tunerGains,
-                error: state.gainError, overload: state.running ? state.rfOverload : nil))
+                error: state.gainError, overload: state.running ? state.rfOverload : nil),
+            squelch: mode.supportsListeningFilters ? session.squelchSettings(for: device, mode: mode) : nil)
     }
 
     func setSignalControls(_ request: RemoteSignalControls, key: String?) throws {
@@ -164,6 +165,9 @@ final class IPhoneReceiverRouter {
             throw RadioError.message("Signal controls changed receiver or tuning. Read the current controls and try again.")
         }
         if let issue = issue(key) { throw RadioError.message(issue) }
+        guard request.squelch == nil || current.squelch != nil else {
+            throw RadioError.message("Squelch is only available in analog listening modes.")
+        }
         guard mode.supportsListeningFilters || (request.settings == current.settings && request.channelBandwidth == current.channelBandwidth) else {
             throw RadioError.message("This decoder mode keeps its required filters. Gain remains adjustable.")
         }
@@ -196,6 +200,9 @@ final class IPhoneReceiverRouter {
             changedGain = gain
         }
         if let gain = changedGain { session.setGainSettings(gain, for: device) }
+        if let squelch = request.squelch, squelch != current.squelch {
+            session.setSquelchSettings(squelch, for: device, mode: mode)
+        }
         if request.settings != current.settings { session.setSignalSettings(request.settings, for: device) }
         if request.channelBandwidth != current.channelBandwidth { session.setRemoteChannelBandwidth(request.channelBandwidth, for: mode) }
     }

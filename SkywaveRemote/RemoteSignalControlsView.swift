@@ -30,6 +30,13 @@ struct RemoteSignalControlsView: View {
                 Button("Use Mode Default") { var next = controls; next.channelBandwidth = nil; client.setSignalControls(next) }
                 Divider()
             }
+            if controls.squelch != nil {
+                ListeningSquelchControls(settings: squelchBinding)
+                Divider()
+            } else if controls.blankerSupported {
+                Text("Update the Mac app to adjust squelch from this phone.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             ListeningFilterControls(settings: binding(\.audio), voice: controls.voice, blankerSupported: controls.blankerSupported)
                 .disabled(!controls.blankerSupported)
             Divider()
@@ -79,6 +86,14 @@ struct RemoteSignalControlsView: View {
             var next = controls
             next.gain?.settings = settings
             client.setSignalControls(next, updateGain: true)
+        })
+    }
+
+    private var squelchBinding: Binding<ReceiverSquelchSettings> {
+        Binding(get: { controls.squelch ?? ReceiverSquelchSettings() }, set: { settings in
+            var next = controls
+            next.squelch = settings
+            client.setSignalControls(next, updateSquelch: true)
         })
     }
 }

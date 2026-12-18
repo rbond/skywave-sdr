@@ -46,16 +46,19 @@ struct SignalModelView: View {
             if let family { return "The counts under the traces show how the model classified generated examples in \(family). Select the highlighted trace again to close the breakdown." }
             return "Choose a synthetic waterfall to see its family’s test results. These tests are independent of the session picker."
         }
+        if data.controls > 0 {
+            return "Unknown counts as a miss for a signal and a correct rejection for confirmed noise or interference. Controls are scored separately."
+        }
         if data.attempted == 0 {
             if data.preview > 0 {
-                return "The preview includes \(data.preview) unreviewed \(data.preview == 1 ? "trace" : "traces"). Compared needs an exportable sample with a confirmed, supported label. Review independently before revealing predictions."
+                return "The preview includes \(data.preview) unreviewed \(data.preview == 1 ? "trace" : "traces"). Comparison needs an exportable sample with a confirmed, supported label. Review independently before revealing predictions."
             }
             if data.unsupported > 0 {
                 return "The exportable labels here fall outside the supported families. Keep accurate labels and try another session."
             }
             return "There are no comparable confirmations in this selection. Check Dataset quality or try Synthetic tests without any captures."
         }
-        return "Compared includes Unknown results. Unsupported labels and unreviewed previews are counted separately."
+        return "Targets compared includes Unknown results. Unsupported labels and unreviewed previews are counted separately."
     }
 
     var body: some View {
@@ -111,14 +114,14 @@ struct SignalModelView: View {
 
     @ViewBuilder private func local(_ data: SignalModelEvaluation) -> some View {
         HStack {
-            metric("Compared", data.attempted)
+            metric("Targets compared", data.attempted)
             metric("Correct", data.correct, .mint)
             metric("Incorrect", data.incorrect)
             metric("Unknown", data.unknown)
             metric("Unsupported labels", data.unsupported)
         }.padding(12).background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 9))
         HStack {
-            Text(data.attempted == 0 ? "No comparable confirmations yet" : "Results by confirmed family").font(.headline)
+            Text(data.attempted == 0 ? "No confirmed targets to compare" : "Results by confirmed family").font(.headline)
             Spacer()
             Button("Review samples", systemImage: "checklist", action: review)
                 .disabled(TrainingDataset.reviewQueue(items).isEmpty)
@@ -140,6 +143,24 @@ struct SignalModelView: View {
         }
         Text("Confirm only signals you recognize. Supported labels are AM, NFM, WFM, SSB (including USB or LSB), two-tone FSK and Carrier. Only exportable samples with supported labels count. Unknown stays in the total.")
             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Divider()
+        Text("Noise / interference controls").font(.headline)
+        if data.controls > 0 {
+            HStack {
+                metric("Controls compared", data.controls)
+                metric("Correctly rejected", data.rejectedControls, .mint)
+                metric("False identifications", data.controls - data.rejectedControls)
+            }.padding(12).background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 9))
+            Text("Unknown is correct for a control. A family prediction is a false identification. These results stay separate from signal accuracy.")
+                .font(.callout).foregroundStyle(.secondary)
+        } else {
+            Text("For verified noise or interference, choose Family → Noise / interference in Samples, then Confirmed and Save review. A rejected label or an Unknown prediction never creates a control.")
+                .font(.callout).foregroundStyle(.secondary)
+        }
+        if data.controlsOutsideScale > 0 {
+            Text("Outside the model’s 100–8,000 Hz per bin range · \(data.controlsOutsideScale) controls excluded")
+                .font(.callout).foregroundStyle(.secondary)
+        }
         Divider()
         HStack {
             Text("Unreviewed preview").font(.headline)

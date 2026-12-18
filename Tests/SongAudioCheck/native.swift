@@ -6,7 +6,7 @@ private enum CheckFailure: Error, CustomStringConvertible {
     var description: String { switch self { case .failed(let message): message } }
 }
 
-private func check(_ condition: @autoclosure () -> Bool, _ message: String) throws {
+func check(_ condition: @autoclosure () -> Bool, _ message: String) throws {
     if !condition() { throw CheckFailure.failed(message) }
 }
 
@@ -16,6 +16,16 @@ private final class ToneConnection: IQReceiverConnection, @unchecked Sendable {
     enum Signal { case fm, am }
     private let lock = NSLock()
     private let table: [UInt8]
+    private var noiseOnly = false
+    // A repeatable empty channel with audible hiss, so a zero-filled input
+    // cannot make a broken listening gate appear to pass.
+    private static let noise: [UInt8] = {
+        var seed: UInt32 = 0x51_47_4E_4C
+        return (0..<65_536).map { _ in
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            return 112 + UInt8(seed >> 27)
+        }
+    }()
     private var sampleIndex = 0
     private var cancelled = false
     private var opens = 0
@@ -23,7 +33,7 @@ private final class ToneConnection: IQReceiverConnection, @unchecked Sendable {
     private var configurations: [(UInt32, UInt32)] = []
     private var hardwareWrites: [ReceiverHardwareFilters] = []
 
-    init(signal: Signal) {
+    init(signal: Signal, amOffset: Double = -128_000) {
         let rate = 2_048_000.0
         var phase = 0.0
         var bytes: [UInt8] = []
@@ -36,7 +46,7 @@ private final class ToneConnection: IQReceiverConnection, @unchecked Sendable {
                 phase += 2 * Double.pi * 25_000 * tone / rate
                 amplitude = 0.6
             case .am:
-                phase = -2 * Double.pi * 128_000 * Double(sample) / rate
+                phase = 2 * Double.pi * amOffset * Double(sample) / rate
                 amplitude = 0.45 * (1 + 0.35 * tone)
             }
             bytes.append(UInt8(max(0, min(255, 127.5 + 128 * amplitude * cos(phase)))))
@@ -46,6 +56,7 @@ private final class ToneConnection: IQReceiverConnection, @unchecked Sendable {
     }
 
     func markOpened() { lock.withLock { opens += 1 } }
+    func setNoiseOnly(_ enabled: Bool) { lock.withLock { noiseOnly = enabled } }
     func configure(frequency: UInt32, sampleRate: UInt32) throws {
         lock.withLock { configurations.append((frequency, sampleRate)) }
     }
@@ -54,12 +65,17 @@ private final class ToneConnection: IQReceiverConnection, @unchecked Sendable {
     }
     func read(_ receive: @escaping (UnsafeMutablePointer<UInt8>, Int) -> Bool) throws {
         while !lock.withLock({ cancelled }) {
-            var bytes = [UInt8](repeating: 0, count: 65_536)
-            for pair in stride(from: 0, to: bytes.count, by: 2) {
-                let offset = (sampleIndex % 5120) * 2
-                bytes[pair] = table[offset]
-                bytes[pair + 1] = table[offset + 1]
-                sampleIndex += 1
+            var bytes: [UInt8]
+            if lock.withLock({ noiseOnly }) {
+                bytes = Self.noise
+            } else {
+                bytes = [UInt8](repeating: 0, count: 65_536)
+                for pair in stride(from: 0, to: bytes.count, by: 2) {
+                    let offset = (sampleIndex % 5120) * 2
+                    bytes[pair] = table[offset]
+                    bytes[pair + 1] = table[offset + 1]
+                    sampleIndex += 1
+                }
             }
             if !bytes.withUnsafeMutableBufferPointer({ receive($0.baseAddress!, $0.count) }) { return }
             Thread.sleep(forTimeInterval: 0.002)
@@ -119,6 +135,107 @@ private func waitFor(_ message: String, _ predicate: () -> Bool) async throws {
 private func energy(_ frames: [SongAudioFrame]) -> Double {
     let samples = frames.flatMap(\.samples).suffix(24_000)
     return samples.reduce(0.0) { $0 + Double($1 * $1) } / Double(max(samples.count, 1))
+}
+
+/// Match each phone audio block to the raw Signal ID tap on the same IQ read.
+/// Require several blocks after the gain ramp to rule out momentary dropouts.
+private final class SquelchProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var rawCount = 0
+    private var audible = 0
+    private var silent = 0
+
+    func signalID(_ samples: [Float]) {
+        lock.withLock { rawCount = samples.contains { abs($0) > 0.000_01 } ? samples.count : 0 }
+    }
+    func phone(_ samples: [Float]) {
+        lock.withLock {
+            let paired = rawCount > 0 && rawCount == samples.count
+            rawCount = 0
+            audible = paired && samples.contains { abs($0) > 0.000_01 } ? audible + 1 : 0
+            silent = paired && samples.allSatisfy { abs($0) < 0.000_001 } ? silent + 1 : 0
+        }
+    }
+    func matches(open: Bool) -> Bool {
+        lock.withLock { (open ? audible : silent) >= 8 }
+    }
+}
+
+@MainActor
+private func checkWeatherSquelch() async throws {
+    let connection = ToneConnection(signal: .fm)
+    connection.setNoiseOnly(true)
+    let radio = ReceiverRadio(backend: ToneBackend(connection: connection), monitorAudio: false)
+    let probe = SquelchProbe()
+    radio.suspendDeskControls(true)
+    radio.setMode(.weather)
+    radio.setAudioTap(epoch: 0) { samples, _ in probe.signalID(samples) }
+    radio.setRemoteAudioTap { samples, _ in probe.phone(samples) }
+    radio.setListeningSquelch([ReceiverMode.weather.rawValue: ReceiverSquelchSettings(mode: .adaptive)])
+    radio.start(device: 0, frequency: 162_550_000)
+    defer { radio.stop() }
+    try await waitFor("Quiet NOAA playback with live recording and alert input") {
+        probe.matches(open: false) && !radio.snapshot().activitySpectrum.isEmpty
+    }
+    radio.setListeningSquelch([:])
+    try await waitFor("Live NOAA squelch bypass") { probe.matches(open: true) }
+    radio.stop()
+    await radio.waitUntilStopped()
+    print("PASS: NOAA alert and recording tap keeps receiving audio while listening squelch is closed")
+}
+
+@MainActor
+private func checkListeningSquelch(_ mode: ReceiverMode) async throws {
+    let connection = ToneConnection(signal: mode == .broadcastFM ? .fm : .am)
+    connection.setNoiseOnly(true)
+    let radio = ReceiverRadio(backend: ToneBackend(connection: connection), monitorAudio: false)
+    let probe = SquelchProbe()
+    radio.setMode(mode)
+    radio.setForceMono(true)
+    radio.setRemoteAudioTap { samples, _ in probe.phone(samples) }
+    radio.setListeningSquelch([mode.rawValue: ReceiverSquelchSettings(mode: .adaptive, threshold: 12, margin: 6)])
+    radio.start(device: 0, frequency: mode == .broadcastFM ? 101_100_000 : 9_580_000)
+    defer { radio.stop() }
+    // Committing a tune on the receiver queue advances the source generation.
+    try await waitFor("First \(mode.rawValue) squelch frame") { !radio.snapshot().spectrum.isEmpty }
+    let generation = radio.songAudioState()!.generation
+    radio.observeSignalID(generation) { _, samples in probe.signalID(samples) }
+
+    @MainActor func expect(_ open: Bool, _ message: String) async throws {
+        let frame = radio.snapshot().frame
+        try await waitFor("\(mode.rawValue) squelch \(message)") {
+            let state = radio.snapshot()
+            return state.frame > frame && !state.spectrum.isEmpty && state.squelchOpen == open
+                && probe.matches(open: open)
+        }
+    }
+
+    try await expect(false, "rejects empty channel while Signal ID continues")
+    connection.setNoiseOnly(false)
+    try await expect(true, "opens on a carrier")
+    connection.setNoiseOnly(true)
+    try await expect(false, "closes after carrier loss")
+    radio.setListeningSquelch([mode.rawValue: ReceiverSquelchSettings(mode: .off)])
+    try await expect(true, "bypasses live on the same noise")
+    radio.setListeningSquelch([mode.rawValue: ReceiverSquelchSettings(mode: .manual, threshold: 18, margin: 6)])
+    try await expect(false, "closes on a manual threshold")
+    connection.setNoiseOnly(false)
+    try await expect(true, "opens above the manual threshold")
+    connection.setNoiseOnly(true)
+    try await expect(false, "closes below the manual threshold")
+    try check(connection.counts().configurations == 1 && radio.songAudioState()?.generation == generation,
+              "Live squelch changes must preserve the tuning and Signal ID source")
+
+    radio.tune(1_000_000, mode: .broadcastAM)
+    try await waitFor("Broadcast AM retune") {
+        let state = radio.snapshot()
+        return state.mode == .broadcastAM && state.tunedFrequency == 1_000_000 && !state.spectrum.isEmpty
+    }
+    radio.observeSignalID(radio.songAudioState()!.generation) { _, samples in probe.signalID(samples) }
+    try await expect(true, "uses the independent default on a mode change")
+    radio.stop()
+    await radio.waitUntilStopped()
+    print("PASS: \(mode.rawValue) manual and adaptive listening squelch, independent mode defaults, ungated Signal ID")
 }
 
 @MainActor
@@ -522,6 +639,55 @@ private func checkShortwave() async throws {
     print("PASS: Shortwave AM limits, steps, filter settings, guide, waterfall, Signal ID, 1.2 kHz audio and remote mode")
 }
 
+/// Drive the real receiver and collector with a station 256 kHz above the
+/// listening dial. The Desk and its remote relay must keep their own channel.
+@MainActor private func checkCandidateAudio() async throws {
+    let suite = "OffDial-" + UUID().uuidString
+    let preferences = UserDefaults(suiteName: suite)!
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+    let source = ToneConnection(signal: .am, amOffset: 128_000)
+    let radio = ReceiverRadio(backend: ToneBackend(connection: source), monitorAudio: false)
+    let session = RadioSession(radio: radio, preferences: preferences, pinDatabaseURL: root.appendingPathComponent("pins"),
+                               transmissionFolder: root)
+    let journal = SignalJournalStore(folder: root.appendingPathComponent("training-fixture"))
+    let hunt = SignalHunt(preferences: preferences, store: HuntReportStore(url: root.appendingPathComponent("hunt.json")), journal: journal)
+    defer {
+        hunt.enabled = false
+        radio.stop()
+        preferences.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: root)
+    }
+    let dial: UInt32 = 9_580_000
+    let probe = AudioProbe()
+    radio.setRemoteAudioTap { probe.relay($0, rate: $1) }
+    session.listen(dial, mode: .shortwaveAM)
+    try await waitFor("Off-dial RF and relay") { radio.snapshot().activitySpectrum.count == 8192 && probe.snapshot().remoteCount >= 10 }
+    session.updateReceiverSelection([RadioDevice(id: session.selectedDevice, name: "Test SDR")])
+    await hunt.prepare(using: HuntIndex())
+    hunt.training.enabled = true
+    hunt.training.candidateAudio = true
+    hunt.enabled = true
+    let stamp = Date()
+    let snapshot = radio.snapshot()
+    let count = probe.snapshot().remoteCount
+    var detector = WaterfallDetector()
+    for i in 0...6 {
+        let now = stamp.addingTimeInterval(Double(i))
+        detector.receive(snapshot, rows: Array(repeating: snapshot.activitySpectrum, count: 16), sensitivity: .normal, now: now)
+        hunt.update(detector, session: session, now: now)
+    }
+    try await waitFor("Off-dial training audio") { hunt.training.saved == 1 || !hunt.training.issue.isEmpty }
+    let inventory = try await journal.training.list()
+    guard let clip = inventory.samples.first else { throw CheckFailure.failed("Off-dial capture " + hunt.training.issue) }
+    try check(clip.previewFrequency == dial + 256_000 && clip.entry.dial == dial, "Off-dial RF provenance")
+    try check(clip.audioBytes > 44 && clip.audioBytes <= 576_044 && clip.spectrum != nil && clip.iqBytes == 0,
+              "Separate off-dial audio without raw I/Q storage")
+    try check(clip.label.isEmpty && clip.verdict == .pending, "A listening mode cannot label a training candidate")
+    try check(snapshot.tuneEpoch == radio.snapshot().tuneEpoch && source.counts().configurations == 1 &&
+              probe.snapshot().remoteCount > count + 3, "Off-dial sampling disrupted tuning or the phone relay")
+    print("PASS: off-dial training capture through the live radio pipeline, unchanged dial and remote relay")
+}
+
 private struct PairBackend: IQReceiverBackend {
     let devices: [RadioDevice]
     let connections: [UInt32: ToneConnection]
@@ -837,8 +1003,13 @@ func songAudioNativeMain() -> Int32 {
             do {
                 try checkExploreIQ()
                 try checkShortwaveFilter()
+                try checkSquelchSpectra()
                 try await checkShortwave()
+                try await checkCandidateAudio()
                 try await checkSimultaneousDiscovery()
+                try await checkListeningSquelch(.shortwaveAM)
+                try await checkListeningSquelch(.broadcastFM)
+                try await checkWeatherSquelch()
                 for mode in [ReceiverMode.broadcastFM, .broadcastAM] {
                     let plain = try await runTone(mode: mode, notch: false, lifecycle: mode == .broadcastAM)
                     let filtered = try await runTone(mode: mode, notch: true, lifecycle: false)

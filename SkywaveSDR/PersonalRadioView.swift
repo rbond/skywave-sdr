@@ -96,10 +96,8 @@ struct PersonalRadioView: View {
                 StationPinButton(session: session, station: selectedStation, showLabel: true)
                 ChannelAudioControls(session: session, owner: owner)
             }
-            HStack {
-                Text("Squelch"); Slider(value:$session.personalSquelch,in:0...35,step:1)
-                Text(session.personalSquelch==0 ? "Off":"\(Int(session.personalSquelch)) dB").frame(width:55)
-            }
+            ReceiverSquelchView(session: session, device: channelAssignment ?? receiver(for: preset.frequency), mode: service.mode)
+                .frame(maxWidth: 420, alignment: .leading)
             if service == .railroad {
                 Text("US AAR 007–097 · Analog narrowband FM").font(.headline)
                 ScrollView { buttons(service.channels) }.frame(height:260)

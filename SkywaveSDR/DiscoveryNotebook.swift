@@ -64,12 +64,12 @@ struct DiscoveryPreferences: Codable {
 struct DiscoverySource: Codable, Hashable, Sendable {
     let key: String
     let receiver: String
-    let setup: DiscoverySetup
+    var setup: DiscoverySetup
     var label: String { setup.label + " · " + receiver }
 }
 
 struct DiscoveryBand: Codable, Equatable, Sendable {
-    let source: DiscoverySource
+    var source: DiscoverySource
     let mode: ReceiverMode
     let lower: UInt32
     let upper: UInt32
@@ -113,7 +113,7 @@ struct FrequencySample: Codable, Sendable {
 struct DiscoveryWindow: Codable, Sendable, Identifiable {
     var id = UUID()
     let start: Date
-    let band: DiscoveryBand
+    var band: DiscoveryBand
     var samples = 0
     var signals = [UInt32: FrequencySample]()
     var patrolVisit: Date?
@@ -236,6 +236,8 @@ private final class DiscoveryWindowStore: Sendable {
 
     func discard(_ ids: [UUID]) {
         queue.async { [self] in
+            HistoricalProfiles.writes.lock()
+            defer { HistoricalProfiles.writes.unlock() }
             for id in ids { try? FileManager.default.removeItem(at: file(id)) }
         }
     }
@@ -245,6 +247,7 @@ private final class DiscoveryWindowStore: Sendable {
     let reports: DiscoveryReports
     private let store: DiscoveryWindowStore
     private var loading: Task<[DiscoveryWindow], Error>?
+    private var editsWhileLoading = [(UUID, HistoricalProfileEdit)]()
     private var ready = false
     private var completed = [DiscoveryWindow]()
     private var current = [String: DiscoveryWindow]()
@@ -264,18 +267,51 @@ private final class DiscoveryWindowStore: Sendable {
         do {
             guard let values = try await loading?.value, !ready else { return }
             completed = values
-            candidates.removeAll()
+            for (id, edit) in editsWhileLoading { updateWindows(for: id, edit: edit) }
             prune(at: .now)
-            for window in completed {
-                seen[window.band.source.setup.locationKey, default: []].formUnion(window.signals.keys)
-            }
+            rebuildIndexes()
             issue = ""
             ready = true
         } catch { issue = error.localizedDescription }
+        editsWhileLoading.removeAll()
         loading = nil
     }
 
     var windows: [DiscoveryWindow] { completed + Array(current.values) }
+
+    func updateHistoricalProfile(_ result: HistoricalProfileResult) {
+        guard result.run.completion != nil else { return }
+        let id = result.run.id, edit = result.preview.edit
+        if ready {
+            updateWindows(for: id, edit: edit)
+            candidates.removeAll()
+            if edit.site != nil { rebuildIndexes() }
+        } else if loading != nil {
+            // The initial disk read may already have captured the old labels.
+            editsWhileLoading.append((id, edit))
+        }
+        NotificationCenter.default.post(name: .huntSaved, object: nil)
+    }
+
+    private func updateWindows(for id: UUID, edit: HistoricalProfileEdit) {
+        // Finished sessions have already sealed their last window. Do not
+        // relabel unrelated windows from the same receiver or live profile.
+        for i in completed.indices where completed[i].band.session == id {
+            let setup = completed[i].band.source.setup
+            completed[i].band.source.setup = edit.applying(to: setup)
+        }
+    }
+
+    private func rebuildIndexes() {
+        candidates.removeAll()
+        seen.removeAll()
+        for w in windows { seen[w.band.source.setup.locationKey, default: []].formUnion(w.signals.keys) }
+        for site in recent.keys {
+            let known = seen[site] ?? []
+            recent[site] = recent[site]?.filter { known.contains($0.key) }
+            alerted[site]?.formIntersection(known)
+        }
+    }
 
     private func prune(at date: Date) {
         let cutoff = date.addingTimeInterval(-35 * 86400)
@@ -284,9 +320,7 @@ private final class DiscoveryWindowStore: Sendable {
         guard count > 0 else { return }
         store.discard(completed.prefix(count).map(\.id))
         completed.removeFirst(count)
-        candidates.removeAll()
-        seen.removeAll()
-        for w in windows { seen[w.band.source.setup.locationKey, default: []].formUnion(w.signals.keys) }
+        rebuildIndexes()
     }
 
     func learned(for source: DiscoverySource) -> [UInt32: NoiseFingerprint] {

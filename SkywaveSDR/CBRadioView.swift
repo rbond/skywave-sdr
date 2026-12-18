@@ -42,11 +42,8 @@ struct CBRadioView: View {
                 ), showLabel: true)
                 ChannelAudioControls(session: session, owner: owner)
             }
-            HStack {
-                Text("Squelch")
-                Slider(value:$session.cbSquelch,in:0...35,step:1)
-                Text(session.cbSquelch==0 ? "Off" : "\(Int(session.cbSquelch)) dB").frame(width:55)
-            }
+            ReceiverSquelchView(session: session, device: receiver(for: preset.frequency), mode: .cbAM)
+                .frame(maxWidth: 420, alignment: .leading)
             VoiceBandActivityView(session: session, service: .cb, devicesAvailable: !session.availableReceivers.isEmpty,
                                   receiverChoice: $receiverChoice,
                                   selected: preset.frequency) { frequency in
@@ -77,10 +74,14 @@ struct CBRadioView: View {
         }
     }
 
+    private func receiver(for frequency: UInt32) -> RadioDevice? {
+        let id = receiverChoice.requestedID ?? (active && !secondary ? session.listeningReceiver?.id : nil)
+        return session.receiverForChannel(frequency, mode: .cbAM, owner: owner, requestedID: id)
+    }
+
     private func listen(_ frequency: UInt32) {
         if monitoring { session.listenFromActivity(frequency, service: .cb); return }
-        let id = receiverChoice.requestedID ?? (active && !secondary ? session.listeningReceiver?.id : nil)
-        let device = session.receiverForChannel(frequency, mode: .cbAM, owner: owner, requestedID: id)
+        let device = receiver(for: frequency)
         receiverChoice.run(on: device, session: session, continuing: active) { id in
             session.listenOnChannel(frequency, mode: .cbAM, owner: owner, receiverID: id)
         }

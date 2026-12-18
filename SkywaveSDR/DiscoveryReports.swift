@@ -5,7 +5,9 @@ extension OvernightSession {
 
     // A night is named for the morning that ends it. Local noon keeps
     // staggered starts on either side of midnight in the same report.
-    var morning: String {
+    var morning: String { Self.morning(for: start) }
+
+    static func morning(for start: Date) -> String {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .current
         let date = calendar.component(.hour, from: start) < 12
@@ -83,7 +85,7 @@ final class DiscoveryReports: Sendable {
     var folder: URL { root.appending(path: "Overnight/Combined") }
     init(root: URL) { self.root = root }
 
-    private func read() throws -> [OvernightSession] {
+    func archiveFiles() throws -> [URL] {
         let fm = FileManager.default
         let receivers = root.appendingPathComponent("Receivers")
         var dirs = [root.appendingPathComponent("Overnight")]
@@ -91,14 +93,22 @@ final class DiscoveryReports: Sendable {
             dirs += try fm.contentsOfDirectory(at: receivers, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
                 .map { $0.appendingPathComponent("Overnight") }
         }
-        var results = [UUID: OvernightSession]()
+        var files = [URL]()
         for dir in dirs where fm.fileExists(atPath: dir.path) {
             for file in try fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
                 where file.pathExtension == "json" && UUID(uuidString: file.deletingPathExtension().lastPathComponent) != nil {
-                guard let data = try? Data(contentsOf: file),
-                      let run = try? JSONDecoder().decode(OvernightSession.self, from: data) else { continue }
-                results[run.id] = run
+                files.append(file)
             }
+        }
+        return files
+    }
+
+    private func read() throws -> [OvernightSession] {
+        var results = [UUID: OvernightSession]()
+        for file in try archiveFiles() {
+            guard let data = try? Data(contentsOf: file),
+                  let run = try? JSONDecoder().decode(OvernightSession.self, from: data) else { continue }
+            results[run.id] = run
         }
         return Array(results.values)
     }
@@ -112,6 +122,8 @@ final class DiscoveryReports: Sendable {
     func finished(_ run: OvernightSession, failure: @escaping @MainActor @Sendable (String) -> Void) {
         queue.async { [self] in
             do {
+                HistoricalProfiles.writes.lock()
+                defer { HistoricalProfiles.writes.unlock() }
                 let complete = try read().filter { $0.completion != nil }
                 let report = DiscoverySummary(complete, morning: run.morning)
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

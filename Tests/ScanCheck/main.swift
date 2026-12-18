@@ -9,8 +9,7 @@ final class FakeRadio: ScanRadio, @unchecked Sendable {
     var muted=false
     var audioVolume:Float=0.25
     var audioMuted=false
-    var squelch:Float=0
-    var personalGate:Float=0
+    var listeningSquelch: [String: ReceiverSquelchSettings] = [:]
     var epoch=0
     var frame=0
     var measuring = false
@@ -55,8 +54,7 @@ final class FakeRadio: ScanRadio, @unchecked Sendable {
     var deskMonitoringAudio = true
     var starts = 0, stops = 0
     func setMonitoringAudio(_ enabled: Bool) { deskMonitoringAudio = enabled }
-    func setCBSquelch(_ value:Float) { squelch=value }
-    func setPersonalSquelch(_ value:Float) { personalGate=value }
+    func setListeningSquelch(_ settings: [String: ReceiverSquelchSettings]) { listeningSquelch = settings }
     var serviceGain: ReceiverGainSettings?
     func setServiceGain(_ gain: ReceiverGainSettings?) { serviceGain = gain }
     func start(device:UInt32,frequency:UInt32) {
@@ -578,7 +576,10 @@ private struct QuietACARSBackend: IQReceiverBackend {
         let inboxFolder = database.deletingPathExtension().appendingPathExtension("clips")
         defer { try? FileManager.default.removeItem(at: inboxFolder) }
         let fake = FakeRadio()
-        let session = RadioSession(radio: fake, pinDatabaseURL: database, transmissionFolder: inboxFolder)
+        let suite = "ScanCheck-\(UUID())"
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let session = RadioSession(radio: fake, preferences: preferences, pinDatabaseURL: database, transmissionFolder: inboxFolder)
         let released = await session.releaseForExternalReceiver("Weather Sensor Test", frequency: 433_920_000)
         precondition(released && !fake.running && session.externalReceiverName == "Weather Sensor Test" &&
                      session.externalReceiverFrequency == 433_920_000)
@@ -667,12 +668,25 @@ private struct QuietACARSBackend: IQReceiverBackend {
         let good=AMScanSignal.margin(ReceiverRadio.spectrum(rf(station:true),fftSize:8192,binCount:8192))
         let empty=AMScanSignal.margin(ReceiverRadio.spectrum(rf(station:false),fftSize:8192,binCount:8192))
         precondition(good>25 && empty<15,"AM carrier detection failed: \(good), \(empty)")
-        session.volume=0.6; session.muted=true; session.cbSquelch=18
-        precondition(fake.audioVolume==0.6 && fake.audioMuted && fake.squelch==18,"Shared audio controls not propagated")
+        session.volume=0.6; session.muted=true
+        precondition(fake.audioVolume==0.6 && fake.audioMuted,"Shared audio controls not propagated")
         session.listen(CBChannel.all[18].frequency,mode:.cbAM)
         precondition(fake.frequency==27_185_000 && fake.mode == .cbAM && session.tuneRequest?.mode == .cbAM,"CB channel did not sync main tuning")
-        session.personalSquelch=15
-        precondition(fake.personalGate==15 && fake.squelch==18,"Personal and CB squelch settings mixed")
+        let device = fake.devices[0]
+        let manual = ReceiverSquelchSettings(mode: .manual, threshold: 18)
+        let adaptive = ReceiverSquelchSettings(mode: .adaptive, margin: 8)
+        precondition(session.squelchSettings(for: device, mode: .cbAM).mode == .off)
+        session.setSquelchSettings(manual, for: device, mode: .cbAM)
+        session.setSquelchSettings(adaptive, for: device, mode: .gmrsFM)
+        precondition(session.squelchSettings(for: device, mode: .cbAM) == manual &&
+                     fake.listeningSquelch[ReceiverMode.cbAM.rawValue] == manual, "Two-way FM changed CB squelch")
+        for mode in ReceiverMode.allCases where mode.isPersonalFM {
+            precondition(session.squelchSettings(for: device, mode: mode) == adaptive &&
+                         fake.listeningSquelch[mode.rawValue] == adaptive, "Missing shared FM squelch for \(mode.rawValue)")
+        }
+        precondition(session.squelchSettings(for: device, mode: .weather).mode == .off &&
+                     session.squelchSettings(for: device, mode: .broadcastFM).mode == .off,
+                     "Two-way FM squelch leaked into NOAA or broadcast listening")
         for service in PersonalRadioService.allCases {
             session.listen(service.channels[0].frequency,mode:service.mode)
             precondition(fake.frequency==service.channels[0].frequency && fake.mode==service.mode && session.tuneRequest?.mode==service.mode,"Personal radio routing failed")
@@ -853,8 +867,8 @@ private struct QuietACARSBackend: IQReceiverBackend {
         print("PASS: aircraft tuner ownership and restoration")
         print("PASS: band activity channel coverage, offset mapping, sweep, cancellation and listen handoff")
         print("PASS: weather discovery, HD lock without image, cancellation and restoration")
-        print("PASS: GMRS/FRS/MURS tuning and independent squelch")
-        print("PASS: shared volume/mute/squelch and CB channel routing")
+        print("PASS: GMRS/FRS/MURS tuning and shared adaptive two-way FM squelch")
+        print("PASS: shared volume/mute, independent manual CB squelch and CB channel routing")
         print("PASS: AM band plan, carrier detection with DC/adjacent interference, scan ownership, metadata isolation, restoration and result tuning")
         print("PASS: US band plan, signal/DC screening, RDS results, cancellation/settings restoration, stopped receiver restoration, failure cleanup")
     }
@@ -870,7 +884,10 @@ private struct QuietACARSBackend: IQReceiverBackend {
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DeskIndependence-\(UUID())")
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: folder) }
-            let session = RadioSession(radio: main, preferences: UserDefaults(suiteName: "DeskIndependence-\(UUID())")!,
+            let suite = "DeskIndependence-\(UUID())"
+            let preferences = UserDefaults(suiteName: suite)!
+            defer { preferences.removePersistentDomain(forName: suite) }
+            let session = RadioSession(radio: main, preferences: preferences,
                 pinDatabaseURL: folder.appendingPathComponent("pins.sqlite"), backgroundRadio: spare, independentRadioFactory: { monitor in
                     let value = FakeRadio(); value.running = false; value.devices = [rtl, rsp]; value.deskMonitoringAudio = monitor
                     engines.append(value); return value
@@ -880,11 +897,17 @@ private struct QuietACARSBackend: IQReceiverBackend {
             precondition(selection.select(first.id, in: session))
             session.listen(94_900_000, mode: .broadcastFM); session.volume = 0.37
             let firstEngine = session.radio as! FakeRadio
+            let manual = ReceiverSquelchSettings(mode: .manual, threshold: 16)
+            let adaptive = ReceiverSquelchSettings(mode: .adaptive, margin: 5)
+            session.setSquelchSettings(manual, for: first, mode: .broadcastFM)
             precondition(selection.select(second.id, in: session) && session.selectedDevice == second.id, "Free second SDR has no Desk controls")
             precondition(firstEngine.running && firstEngine.stops == 0)
             session.listen(100_100_000, mode: .broadcastFM); session.volume = 0.63; session.muted = true
             let secondEngine = session.radio as! FakeRadio
             precondition(firstEngine !== secondEngine && secondEngine.running)
+            precondition(session.squelchSettings(for: second, mode: .broadcastFM).mode == .off,
+                         "Second SDR inherited squelch from the first")
+            session.setSquelchSettings(adaptive, for: second, mode: .broadcastFM)
             let transport = TestKenwoodTransport(), audio = FakeDeskAudio()
             let kenwood = KenwoodDigitalChecks.model(transport, audio)
             await kenwood.start(portID: KenwoodDigitalChecks.port.id, audioID: KenwoodDigitalChecks.device.id, listeningBand: .a)
@@ -892,8 +915,14 @@ private struct QuietACARSBackend: IQReceiverBackend {
             for _ in 0..<3 {
                 precondition(selection.select(first.id, in: session) && session.selectedDevice == first.id)
                 precondition(session.volume == 0.37 && !session.muted)
+                precondition(session.squelchSettings(for: first, mode: .broadcastFM) == manual &&
+                             firstEngine.listeningSquelch[ReceiverMode.broadcastFM.rawValue] == manual)
                 precondition(selection.select(second.id, in: session) && session.selectedDevice == second.id)
                 precondition(session.volume == 0.63 && session.muted)
+                precondition(session.squelchSettings(for: second, mode: .broadcastFM) == adaptive &&
+                             secondEngine.listeningSquelch[ReceiverMode.broadcastFM.rawValue] == adaptive &&
+                             firstEngine.listeningSquelch[ReceiverMode.broadcastFM.rawValue] == manual,
+                             "Changing Desk selection replaced a receiver’s squelch")
             }
             precondition(engines.count == 2 && firstEngine.starts == 1 && secondEngine.starts == 1)
             precondition(firstEngine.stops == 0 && secondEngine.stops == 0 && kenwood.listening)
@@ -924,7 +953,7 @@ private struct QuietACARSBackend: IQReceiverBackend {
             try await KenwoodDigitalChecks.wait { session.phoneReceiverSessions.isEmpty }
             precondition(!firstEngine.running && !kenwood.busy)
         }
-        print("PASS: RTL/SDRplay in both orders retain independent tuning, playback, volume/mute, live per-radio statuses and selected controls while Kenwood listens; targeted Stop and phone sharing/close cleanup stay isolated")
+        print("PASS: RTL/SDRplay in both orders retain independent tuning, playback, volume/mute, squelch and live status while Kenwood listens. Targeted Stop and phone sharing/close cleanup stay isolated.")
     }
 
     @MainActor private static func checkIPhoneAPRS() async throws {

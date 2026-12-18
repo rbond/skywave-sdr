@@ -1,6 +1,6 @@
 # profiles | Antenna and location profiles
 @keywords: Insights setup save coordinates GPS site change antenna labels receiver locked location name
-@related: explorer, compare, patterns, filters
+@related: explorer, compare, patterns, filters, report, combined, readiness
 
 Open **Signal Discovery → Insights → Profiles** or click the setup name beside **Detect Signals**. Use a profile to label where you listened and which antenna you connected. Receiver Desk keeps its tuning, hardware settings and presets.
 
@@ -16,6 +16,15 @@ Apply a listening position in **Explorer** first. When saving the setup, check *
 
 ## Switch or remove a setup
 Choose a saved name to start a new observation period. The Live list clears. Earlier bookmarks and reports keep their labels, even if you remove a setup with the trash button. If the controls are locked, finish the timed session or recording first.
+
+## Correct historical profile | save
+1. Choose **Signal Discovery → Combined report**. Select the morning and find the receiver session by its name and start time. For the latest completed run you can also open **Overnight**.
+2. Click **Correct historical profile…** beside the recorded setup. Type an antenna or location name, or pick an existing name from the adjacent menu. Each field left blank keeps the original value of that field on each record.
+3. Choose **Review changes**. Check the receiver, dates, replacement labels and linked counts. **Apply correction** updates this session’s report, the combined text report and the remaining linked training samples, journal entries and reception history. **Open backup** reveals the original files in Finder.
+
+Only completed sessions can be corrected. Wait for outstanding saves to finish. If a review changes after the preview, check the updated records and try again. Deleted records stay deleted. Older recordings without a session link keep their original labels.
+
+The correction preserves review decisions, media, hardware ports and saved coordinates. A location change can regroup earlier observations in Insights. To change the profile used for future captures, choose it separately in **Insights → Profiles**.
 
 # bookmarks | Bookmarks
 @keywords: Insights create save trace frequency signal note bookmark vs watch waterfall journal recently lost

@@ -17,7 +17,8 @@ struct ShortwaveIntelligenceView: View {
     @State private var liveOnly = false
     @State private var showAlerts = false
     @State private var draft: SignalJournalDraft?
-    @State private var review: SignalDiscovery?
+    @State private var pendingOnly = false
+    @State private var logSearch = ""
     @State private var refreshed = Date.distantPast
     @State private var version = 0
     @Environment(\.openWindow) private var openWindow
@@ -59,8 +60,12 @@ struct ShortwaveIntelligenceView: View {
                 case .bets, .map: shortlist
                 case .upcoming: ShortwaveOutlook(hunt: hunt, session: session, upcoming: starts)
                 case .carriers: ShortwaveCarriers(hunt: hunt, session: session, picks: picks, draft: $draft)
-                case .history: propagation
-                case .log: logbook
+                case .history:
+                    ShortwaveHistoryPanel(source: hunt.discoverySource, history: history,
+                                          journal: journal, issue: hunt.notebook.issue)
+                case .log:
+                    DXLogbookPanel(journal: journal, broadcasts: hunt.index.broadcasts,
+                                   pendingOnly: $pendingOnly, logSearch: $logSearch)
                 }
             }
             .padding(14)
@@ -89,9 +94,6 @@ struct ShortwaveIntelligenceView: View {
         }
         .onChange(of: hunt.index.scheduleID) { selection = nil; picks = [] }
         .sheet(item: $draft) { SignalDiscoveryEditor(journal: journal, draft: $0) }
-        .sheet(item: $review) { entry in
-            SignalJournalView(journal: journal, desk: .shared, selected: entry.id, onOpen: { openWindow(id: "signal-id") })
-        }
     }
 
     private var helpTopic: SkywaveHelpTopic {
@@ -346,16 +348,26 @@ struct ShortwaveIntelligenceView: View {
                 .font(.caption).foregroundStyle(.secondary)
         }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
     }
+}
 
+struct ShortwaveHistoryPanel: View {
+    let source: DiscoverySource?
+    let history: ShortwaveHistory?
+    @ObservedObject var journal: SignalJournal
+    let issue: String
 
-    private var propagation: some View {
+    var body: some View {
         let reports = journal.entries.compactMap(\.confirmedDX).filter { !$0.country.isEmpty }
         let countries = Dictionary(grouping: reports) { $0.country.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
         return VStack(alignment: .leading, spacing: 10) {
-            Text("Shortwave AM · \(hunt.discoverySource.label) · Up to 35 days").bold()
+            if let source {
+                Text("Shortwave AM · \(source.label) · Up to 35 days").bold()
+            } else {
+                Text("No saved Shortwave AM observations in the past 35 days").bold()
+            }
             Text("Ranked by average margin above the noise floor. Counts are channel samples from tracks seen at least three times in a half-hour window.")
                 .font(.callout).foregroundStyle(.secondary)
-            if !hunt.notebook.issue.isEmpty { Text(hunt.notebook.issue).foregroundStyle(.orange) }
+            if !issue.isEmpty { Text(issue).foregroundStyle(.orange) }
             if !journal.warning.isEmpty { Text(journal.warning).foregroundStyle(.orange) }
             HStack(alignment: .top, spacing: 14) {
                 bins("Frequency bands", history?.bands ?? [])
@@ -390,15 +402,23 @@ struct ShortwaveIntelligenceView: View {
                         Text(String(format: "%+.1f dB", bin.mean)).monospacedDigit()
                     }
                     ProgressView(value: max(0, bin.mean), total: max(1, rows.first?.mean ?? 1)).tint(.cyan)
-                    Text("\(bin.samples) samples · \(bin.days.count) UTC days").font(.caption).foregroundStyle(.secondary)
+                    Text("\(bin.samples) samples · \(bin.days.count) UTC \(bin.days.count == 1 ? "day" : "days")").font(.caption).foregroundStyle(.secondary)
                 }.padding(.vertical, 3)
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
+}
 
-    @State private var pendingOnly = false
-    @State private var logSearch = ""
-    private var logbook: some View {
+struct DXLogbookPanel: View {
+    @ObservedObject var journal: SignalJournal
+    let broadcasts: [ShortwaveBroadcast]
+    @Binding var pendingOnly: Bool
+    @Binding var logSearch: String
+    @State private var draft: SignalJournalDraft?
+    @State private var review: SignalDiscovery?
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
         let entries = journal.entries.filter { entry in
             guard pendingOnly ? entry.dxEligible && entry.confirmedDX == nil : entry.confirmedDX != nil else { return false }
             return logSearch.isEmpty || [entry.title, entry.confirmedDX?.label ?? "", entry.notes, entry.observation.frequencyLabel,
@@ -412,7 +432,7 @@ struct ShortwaveIntelligenceView: View {
                 }.pickerStyle(.segmented).labelsHidden().frame(width: 250)
                 TextField("Search station, country, frequency or notes", text: $logSearch).textFieldStyle(.roundedBorder)
             }
-            Text("All receivers · Log a live match from Best bets or confirm a saved shortwave recording or bookmark here. Review opens the original journal entry.")
+            Text("All receivers · Choose From journal to confirm a saved shortwave observation. Review opens the original journal entry.")
                 .font(.callout).foregroundStyle(.secondary)
             if !journal.warning.isEmpty { Text(journal.warning).foregroundStyle(.orange) }
             List(entries) { entry in
@@ -426,7 +446,7 @@ struct ShortwaveIntelligenceView: View {
                     Spacer()
                     if pendingOnly {
                         Button("Log DX…") {
-                            draft = SignalJournalDraft(entry: entry.dxDraft(using: hunt.index.broadcasts), media: nil)
+                            draft = SignalJournalDraft(entry: entry.dxDraft(using: broadcasts), media: nil)
                         }
                     }
                     Button("Review") { review = entry }
@@ -439,6 +459,10 @@ struct ShortwaveIntelligenceView: View {
                             : "Choose From journal to review a shortwave bookmark or dial recording."))
                 }
             }
+        }
+        .sheet(item: $draft) { SignalDiscoveryEditor(journal: journal, draft: $0) }
+        .sheet(item: $review) { entry in
+            SignalJournalView(journal: journal, desk: .shared, selected: entry.id, onOpen: { openWindow(id: "signal-id") })
         }
     }
 }

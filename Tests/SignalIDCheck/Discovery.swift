@@ -2,12 +2,13 @@ import Foundation
 import SwiftUI
 @testable import SkywaveSDR
 
-private final class TestReceiver: ScanRadio, @unchecked Sendable {
+final class TestReceiver: ScanRadio, @unchecked Sendable {
     let device = RadioDevice(id: 1, name: "Test SDR")
+    var connected = true
     var frequency: UInt32 = 99_500_000
     var mode = ReceiverMode.broadcastFM
     var running = false
-    func snapshot() -> RadioSnapshot { RadioSnapshot(devices: [device], running: running, tunedFrequency: frequency, mode: mode) }
+    func snapshot() -> RadioSnapshot { RadioSnapshot(devices: connected ? [device] : [], running: running, tunedFrequency: frequency, mode: mode) }
     func settings() -> (frequency: UInt32, mode: ReceiverMode, program: UInt32, running: Bool) { (frequency, mode, 0, running) }
     func start(device: UInt32, frequency: UInt32) { running = true; self.frequency = frequency }
     func stop() { running = false }
@@ -23,8 +24,15 @@ private final class TestReceiver: ScanRadio, @unchecked Sendable {
 }
 
 @MainActor func checkDiscoveries(_ folder: URL) async throws {
+    try await checkGuidedEvidence()
+    try await checkGuidedComparison()
+    try await checkTrainingAudio()
     try await checkDataset(folder)
     checkModel()
+    try checkTrainingReadiness()
+    try await checkTrainingContributions(folder)
+    try await checkHistoricalProfiles(folder)
+    try await checkTrainingLab(folder)
     let suite = UUID().uuidString
     let preferences = UserDefaults(suiteName: suite)!
     defer { preferences.removePersistentDomain(forName: suite) }
@@ -151,6 +159,10 @@ private final class TestReceiver: ScanRadio, @unchecked Sendable {
     if ProcessInfo.processInfo.environment["SIGNAL_ID_LIVE_LAYOUT"] == "1" {
         try await checkLiveLayout(session, folder: folder, preferences: preferences)
     }
+    try await checkGuidedReview(session, folder: folder, preferences: preferences)
+    try await checkSavedActivity(folder)
+    try await checkSavedReception(folder)
+    try await checkSavedWorkspace(folder)
 }
 
 // Exercise the actual split view without showing a window or opening hardware.

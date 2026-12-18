@@ -150,7 +150,21 @@ extension SignalHunt {
         reports = DiscoveryReports(root: root)
         notebook = DiscoveryNotebook(root: root)
         unassigned = SignalHunt(preferences: preferences,
-            store: HuntReportStore(url: root.appendingPathComponent("Activity.json")), journal: journal)
+            store: HuntReportStore(url: root.appendingPathComponent("Activity.json")), journal: journal, notebook: notebook)
+    }
+
+    // A receiver may have only a watchlist and no recordings or reports. Do
+    // not instantiate a hunt (which claims the legacy store) just to read it.
+    var savedActivityDefaults: (owner: String?, watches: [String: Data]) {
+        let base = "SignalHuntWatches"
+        var watches = [String: Data]()
+        for (name, value) in preferences.dictionaryRepresentation() {
+            if name == base { watches[""] = value as? Data }
+            else if name.hasPrefix(base + "."), name.count > base.count + 1 {
+                watches[String(name.dropFirst(base.count + 1))] = value as? Data
+            }
+        }
+        return (preferences.string(forKey: "DiscoveryOriginalReceiver"), watches)
     }
 
     func hunt(for device: RadioDevice?) -> SignalHunt {

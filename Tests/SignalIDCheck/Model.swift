@@ -13,13 +13,16 @@ func checkModel() {
     precondition(Evaluation.canonicalLabel("Broadcast FM") == "WFM")
     precondition(Evaluation.canonicalLabel("2-FSK") == "FSK")
     precondition(Evaluation.canonicalLabel("Unmodulated carrier") == "Carrier")
-    for label in ["FM", "FM?", "AM or SSB", "FT8", "4FSK", "Unknown", ""] {
+    for label in [Evaluation.controlLabel, "noise/interference", " Noise ", "INTERFERENCE"] {
+        precondition(Evaluation.canonicalLabel(label) == "Other")
+    }
+    for label in ["FM", "FM?", "AM or SSB", "FT8", "4FSK", "Unknown", "Other", "Noise?", ""] {
         precondition(Evaluation.canonicalLabel(label) == nil)
     }
 
     var predictions = [UUID: String]()
     func capture(_ label: String, _ guess: String?, _ verdict: TrainingSample.Verdict = .accepted,
-                 usable: Bool = true, excluded: Bool = false) -> TrainingDataset.Item {
+                 usable: Bool = true, excluded: Bool = false, binHz: Double = 250) -> TrainingDataset.Item {
         let radio = RadioSnapshot(tunedFrequency: 105_300_000, mode: .broadcastFM)
         let target = SignalObservation(snapshot: radio, rows: [], frequency: 105_300_000,
                                        frozen: true, device: 0, generation: nil)
@@ -32,7 +35,7 @@ func checkModel() {
         sample.verdict = verdict
         predictions[sample.id] = guess
         let crop = TrainingWaterfall(pixels: [UInt8](repeating: 0, count: 1024), originalRows: 64,
-                                     originalColumns: 24, effectiveBinHz: 250)
+                                     originalColumns: 24, effectiveBinHz: binHz)
         return TrainingDataset.Item(sample: sample, waterfall: usable ? crop : nil, audio: false, iq: false,
             problem: usable ? nil : "Unreadable", exclusion: excluded ? "Conflict" : nil)
     }
@@ -55,4 +58,19 @@ func checkModel() {
     let ssb = result.classes[1]
     precondition(ssb.attempted == 3 && ssb.correct == 1 && ssb.incorrect == 1 && ssb.unknown == 1)
     print("PASS: Reviewed model checks, aliases, abstentions, scope, unsupported labels and preview isolation")
+
+    let mixed = [
+        capture(Evaluation.controlLabel, "Unknown", binHz: 8_000), capture("noise", "Carrier", binHz: 100),
+        capture("Interference", "Unknown", binHz: 8_001), capture("noise", "Unknown", binHz: 99),
+        capture("noise", "Unknown", .pending), capture("noise", "Unknown", .rejected),
+        capture("noise", nil), capture("noise", "Unknown", excluded: true),
+        capture("noise", "Unknown", usable: false), capture("Unknown", "Unknown"),
+        capture("SSB", "Unknown"), capture("NFM", "NFM")
+    ]
+    let comparison = Evaluation(items: mixed, predictions: predictions)
+    precondition(comparison.controls == 2 && comparison.rejectedControls == 1 && comparison.controlsOutsideScale == 2)
+    precondition(comparison.classes.map(\.label) == ["NFM", "SSB"] && comparison.attempted == 2)
+    precondition(comparison.correct == 1 && comparison.unknown == 1 && comparison.incorrect == 0)
+    precondition(comparison.unsupported == 1 && comparison.preview == 1 && comparison.unscored == 7)
+    print("PASS: confirmed noise controls scored separately, unsupported scale, guesses and rejected labels excluded")
 }

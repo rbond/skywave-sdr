@@ -56,7 +56,7 @@ struct TrainingQualityView: View {
                     .buttonStyle(.borderedProminent).disabled(queue.isEmpty)
                 SkywaveHelpButton(.quality, status: helpStatus(queued: queue.count, exportable: eligible.count))
             }
-            Text("Start with one clear, unreviewed trace per session and frequency group. Confirm only signals you recognize. The receiver mode and station suggestions never become labels automatically.")
+            Text("Review one clear trace per session and frequency group. Use Quality notes to inspect low-contrast captures. Confirm only known signals or verified noise and interference.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {

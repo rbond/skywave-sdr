@@ -82,16 +82,18 @@ func checkDataset(_ folder: URL) async throws {
 
     sameChannel.label = "AM"
     try await store.review(sameChannel)
-    audit = try await store.assess()
+    audit = try await store.assess(reusing: audit)
     precondition(audit.items.filter(\.eligible).map(\.id) == [sameImage.id], "Hold out both conflicting channel labels")
     precondition(audit.items.contains { $0.eligible && !$0.resolved && !$0.mediaIssue })
     try await store.remove(sameChannel.id)
     try await store.remove(sameImage.id)
+    audit = try await store.assess(reusing: audit)
+    precondition(audit.items.filter(\.eligible).map(\.id) == [best.id], "Unchanged items must lose obsolete exclusions")
     try FileManager.default.removeItem(at: store.folder(best.id).appendingPathComponent("Capture.cu8"))
     try Data(repeating: 0, count: best.audioBytes).write(to: store.folder(best.id).appendingPathComponent("Audio.wav"))
     try FileManager.default.removeItem(at: store.folder(pending.id).appendingPathComponent("Waterfall.json"))
     try Data("invalid".utf8).write(to: store.folder(alternate.id).appendingPathComponent("Waterfall.json"))
-    audit = try await store.assess()
+    audit = try await store.assess(reusing: audit)
     precondition(audit.items.contains { $0.eligible && $0.mediaIssue && !$0.audio && !$0.iq })
     precondition(audit.items.filter { $0.problem != nil }.count == 2 && TrainingDataset.reviewQueue(audit.items).isEmpty)
 
@@ -123,4 +125,113 @@ func checkDataset(_ folder: URL) async throws {
     try await store.remove(best.id)
     try await expectNoExport()
     print("PASS: Training waterfall quality, review queue, conflicts, duplicate suppression and fresh export")
+
+    var control = try await save(9_620_000, 191, .pending)
+    control.label = SignalModelEvaluation.controlLabel
+    try await store.review(control)
+    let controlFile = store.folder(control.id).appendingPathComponent("Waterfall.json")
+    let weak = trace(191).map { $0.map { min(-84, $0) } }
+    let weakData = try JSONEncoder().encode(weak)
+    try weakData.write(to: controlFile)
+    var checked = try await store.assess()
+    precondition(checked.items.contains { $0.id == control.id && $0.waterfall == nil &&
+        $0.warning?.contains(SignalModelEvaluation.controlLabel) == true })
+    try await expectNoExport(only: [control.id])
+    control.verdict = .accepted
+    try await store.review(control)
+    checked = try await store.assess(reusing: checked)
+    let exported = try checked.package(only: [control.id]).examples
+    precondition(exported.count == 1 && exported[0].label == "NOISE / INTERFERENCE")
+    precondition(exported[0].pixels.max() == 64, "A 1 dB trace must retain the 4 dB normalization floor")
+    let unchanged = try Data(contentsOf: controlFile)
+    precondition(weakData == unchanged)
+
+    var duplicate = try await save(9_630_000, 175, .accepted)
+    duplicate.label = "noise"
+    try await store.review(duplicate)
+    try weakData.write(to: store.folder(duplicate.id).appendingPathComponent("Waterfall.json"))
+    checked = try await store.assess(reusing: checked)
+    precondition(checked.items.filter(\.eligible).count == 1, "Control aliases must deduplicate without conflicting")
+    try await store.remove(duplicate.id)
+    control.verdict = .rejected
+    try await store.review(control)
+    try await expectNoExport(only: [control.id])
+    control.verdict = .accepted
+    control.label = "AM"
+    try await store.review(control)
+    try await expectNoExport(only: [control.id])
+    control.label = "Interference"
+    try await store.review(control)
+    try JSONEncoder().encode(weak.map { $0.map { _ in -85 } }).write(to: controlFile)
+    try await expectNoExport(only: [control.id])
+    print("PASS: only explicitly confirmed controls allow low contrast, flat data excluded, review changes rechecked")
+    try await checkTrainingCapacity(folder.appendingPathComponent("capacity"))
+}
+
+private func checkTrainingCapacity(_ root: URL) async throws {
+    precondition(TrainingStore.maximumSamples == 10_000 && TrainingStore.maximumBytes == 4_294_967_296)
+    let dial: UInt32 = 9_395_000
+    let target = SignalObservation(snapshot: RadioSnapshot(tunedFrequency: dial, mode: .shortwaveAM),
+        rows: [], frequency: Double(dial), frozen: true, device: 0, generation: nil, capturedAt: Date(),
+        receiverName: "Test SDR", antenna: "Test dipole")
+    var measured = SignalMeasurements()
+    measured.lower = -1_000
+    measured.upper = 1_000
+    measured.rows = Array(repeating: [-80, -80, -80, -70, -50, -65, -80, -80], count: 8)
+    let media = SignalDiscoveryMedia(target: target, measurements: measured, clip: nil)
+    func entry() -> SignalDiscovery {
+        SignalDiscovery(target: target, measurements: measured, filter: nil, suggestions: [])
+    }
+    @Sendable func capture(_ store: TrainingStore, _ item: SignalDiscovery, reserveGB: Int = 0) async throws -> Bool {
+        do {
+            try await store.save(item, media: media, tap: nil, run: nil, center: dial + 128_000,
+                                 rate: 2_048_000, reserveGB: reserveGB)
+            return true
+        } catch is RadioError { return false }
+    }
+
+    // Reopen the old, full library in place. Reviewed data must survive the
+    // change, and quota checks have to keep working between UI refreshes.
+    let old = TrainingStore(root: root, sampleLimit: 500)
+    for _ in 0..<500 {
+        let saved = try await capture(old, entry())
+        precondition(saved)
+    }
+    let oldFull = try await capture(old, entry())
+    precondition(!oldFull)
+    var reviewed = try await old.list().samples.first!
+    reviewed.verdict = .accepted
+    reviewed.label = "AM"
+    try await old.review(reviewed)
+
+    let upgraded = TrainingStore(root: root)
+    let blocked = try await capture(upgraded, entry(), reserveGB: 1_000_000_000)
+    precondition(!blocked, "Disk reserve must take precedence over library capacity")
+    let another = try await capture(upgraded, entry())
+    let reopened = try await upgraded.list()
+    precondition(another && reopened.samples.count == 501 && reopened.unreadable == 0)
+    precondition(reopened.samples.contains { $0.id == reviewed.id && $0.verdict == .accepted && $0.label == "AM" })
+
+    let shared = TrainingStore(root: root, sampleLimit: 502)
+    let a = entry(), b = entry()
+    async let rtl = capture(shared, a)
+    async let rsp = capture(shared, b)
+    let pair = try await (rtl, rsp)
+    let full = try await shared.list()
+    precondition(pair.0 != pair.1 && full.samples.count == 502, "Only one receiver can take the last slot")
+
+    let bytes = TrainingStore(root: root, limit: full.bytes)
+    let tooLarge = try await capture(bytes, entry())
+    precondition(!tooLarge)
+    reviewed.notes = "A larger review exceeds the byte quota"
+    do {
+        try await bytes.review(reviewed)
+        preconditionFailure("Review exceeded byte quota")
+    } catch is RadioError {}
+    try await bytes.remove(pair.0 ? a.id : b.id)
+    let replaced = try await capture(bytes, entry())
+    let final = try await TrainingStore(root: root).list()
+    precondition(replaced && final.samples.count == 502 && final.bytes == full.bytes)
+    precondition(final.samples.first { $0.id == reviewed.id }?.notes == "")
+    print("PASS: Training library upgrade beyond 500, shared last slot, byte quota, disk reserve and review persistence")
 }

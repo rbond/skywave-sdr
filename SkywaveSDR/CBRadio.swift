@@ -9,21 +9,37 @@ struct CBChannel: Identifiable {
         return khz.enumerated().map { CBChannel(id:$0.offset+1,frequency:$0.element*1000) }
     }()
 }
-/// Hysteresis, hang time and a short gain ramp prevent squelch chatter and clicks.
+/// Shared by the 48 kHz stereo listening modes. Hold short speech gaps, then
+/// fade both channels together. A low threshold must still release on silence.
 struct CBSquelch {
     private(set) var open = false
     private var hangFrames = 0
     private var gain: Float = 0
     mutating func process(_ samples: [Float], margin: Float, threshold: Float) -> [Float] {
-        let frames=samples.count/2
-        if threshold <= 0 || margin >= threshold { open=true; hangFrames=12000 }
-        else if open && margin >= threshold-3 { hangFrames=12000 }
-        else { hangFrames=max(0,hangFrames-frames); if hangFrames==0 { open=false } }
-        let target: Float=open ? 1:0
-        var output=samples
+        if threshold <= 0 {
+            open = true
+            gain = 1
+            hangFrames = 0
+            return samples
+        }
+        let frames = samples.count / 2
+        let release = max(threshold * 0.5, threshold - 3)
+        if margin >= threshold || (open && hangFrames > 0 && margin >= release) {
+            open = true
+            hangFrames = 12_000
+        } else {
+            hangFrames = max(0, hangFrames - frames)
+            open = hangFrames > 0
+        }
+        if open && gain == 1 { return samples }
+        if !open && gain == 0 { return Array(repeating: 0, count: samples.count) }
+        let target: Float = open ? 1 : 0
+        var output = samples
         for frame in 0..<frames {
-            gain += 0.004*(target-gain)
-            output[frame*2] *= gain; output[frame*2+1] *= gain
+            gain += 0.004 * (target - gain)
+            if abs(target - gain) < 0.00001 { gain = target }
+            output[frame * 2] *= gain
+            output[frame * 2 + 1] *= gain
         }
         return output
     }

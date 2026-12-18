@@ -11,9 +11,12 @@ struct ReceiverDeskSettings: Codable, Sendable {
     var gainByReceiver: [String: ReceiverGainSettings] = [:]
     var bandwidthByMode: [String: Int] = [:]
     var signalByReceiver: [String: ReceiverSignalSettings] = [:]
+    var squelchByReceiver: [String: [String: ReceiverSquelchSettings]] = [:]
     var stepByMode: [String: Int] = [:]
 
-    private enum CodingKeys: String, CodingKey { case gainByReceiver, bandwidthByMode, stepByMode, signalByReceiver }
+    private enum CodingKeys: String, CodingKey {
+        case gainByReceiver, bandwidthByMode, stepByMode, signalByReceiver, squelchByReceiver
+    }
     init() {}
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -22,6 +25,10 @@ struct ReceiverDeskSettings: Codable, Sendable {
         stepByMode = try c.decodeIfPresent([String: Int].self, forKey: .stepByMode) ?? [:]
         signalByReceiver = try c.decodeIfPresent([String: ReceiverSignalSettings].self, forKey: .signalByReceiver) ?? [:]
         signalByReceiver = signalByReceiver.filter { $0.value.valid }
+        let saved = try c.decodeIfPresent([String: [String: ReceiverSquelchSettings]].self, forKey: .squelchByReceiver)
+        squelchByReceiver = (saved ?? [:]).mapValues { modes in
+            modes.filter { ReceiverMode(rawValue: $0.key)?.supportsListeningFilters == true && $0.value.valid }
+        }
     }
 
     static let steps = [100, 500, 1_000, 2_500, 5_000, 6_250, 8_330, 9_000, 10_000, 12_500, 25_000, 50_000, 100_000, 200_000]

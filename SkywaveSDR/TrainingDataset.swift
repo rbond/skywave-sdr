@@ -1,7 +1,8 @@
 import Foundation
 
 extension TrainingWaterfall {
-    static func prepare(_ input: [[Float]], measurements: SignalMeasurements) throws -> TrainingWaterfall {
+    static func prepare(_ input: [[Float]], measurements: SignalMeasurements,
+                        confirmedControl: Bool = false) throws -> TrainingWaterfall {
         guard let width = input.first?.count, width > 0 else { throw Issue.dimensions }
         guard !measurements.clipped else { throw Issue.clipped }
         let span = measurements.upper - measurements.lower
@@ -12,7 +13,7 @@ extension TrainingWaterfall {
               measurements.waterfallBinHz.map({ $0 > 0 && $0 <= binHz * 1.000001 }) ?? true else {
             throw Issue.measurements
         }
-        return try prepare(input, binHz: binHz)
+        return try prepare(input, binHz: binHz, confirmedControl: confirmedControl)
     }
 }
 
@@ -31,6 +32,7 @@ struct TrainingDataset: Sendable {
         let iq: Bool
         let problem: String?
         var exclusion: String?
+        var fileStamps: TrainingStore.FileStamps?
         var id: UUID { sample.id }
         var group: Group {
             let entry = sample.entry
@@ -46,6 +48,9 @@ struct TrainingDataset: Sendable {
         var confirmed: Bool { sample.verdict == .accepted && !label.isEmpty }
         var eligible: Bool { confirmed && waterfall != nil && exclusion == nil }
         var warning: String? {
+            if sample.verdict == .pending, problem == TrainingWaterfall.Issue.lowContrast.rawValue {
+                return "Low contrast. If you can verify noise or interference, choose Family → Noise / interference, then Confirmed and Save review. Leave uncertain captures unreviewed."
+            }
             if let problem { return problem }
             if let exclusion { return exclusion }
             if sample.verdict == .accepted && label.isEmpty { return "Missing classification" }
@@ -79,7 +84,11 @@ struct TrainingDataset: Sendable {
         let groups = Dictionary(grouping: candidates) { items[$0].group }
         let inputs = Dictionary(grouping: candidates) { items[$0].waterfall!.pixels }
         for bucket in Array(groups.values) + Array(inputs.values) where bucket.count > 1 {
-            if Set(bucket.map { items[$0].label }).count > 1 {
+            let labels = Set(bucket.map { index in
+                let label = items[index].label
+                return SignalModelEvaluation.canonicalLabel(label) == "Other" ? SignalModelEvaluation.controlLabel : label
+            })
+            if labels.count > 1 {
                 for i in bucket { assessed[i].exclusion = "Conflicting confirmed labels" }
             }
         }
@@ -139,30 +148,47 @@ struct TrainingDataset: Sendable {
 }
 
 extension TrainingStore {
-    func assess() throws -> TrainingDataset {
-        let inventory = try list()
-        let items = try inventory.samples.map { sample in
-            try Task.checkCancellation()
-            let dir = folder(sample.id)
+    // A review or a new capture changes only a few items. Reuse validated
+    // crops from the open window while all their files still match. Rebuild
+    // group exclusions across the entire set even if only one label changed.
+    // Manual refresh, export and training omit the snapshot to reread files.
+    func assess(reusing previous: TrainingDataset? = nil) throws -> TrainingDataset {
+        let prior = Dictionary(uniqueKeysWithValues: (previous?.items ?? []).map { ($0.id, $0) })
+        var items = [TrainingDataset.Item]()
+        var unreadable = 0
+        let bytes = try visitSamples(stamps: true) { id, dir, stamps in
+            if let stamps, var cached = prior[id], cached.fileStamps == stamps {
+                cached.exclusion = nil
+                items.append(cached)
+                return
+            }
+            guard let sample = readSample(id, at: dir) else { unreadable += 1; return }
             let audio = Self.validAudio(dir.appendingPathComponent("Audio.wav"), bytes: sample.audioBytes)
             let iq = sample.iqBytes > 0 && sample.iqBytes <= TrainingTap.iqLimit && sample.iqBytes.isMultiple(of: 2) &&
                 Self.fileSize(dir.appendingPathComponent("Capture.cu8")) == sample.iqBytes
-            let file = dir.appendingPathComponent("Waterfall.json")
-            let image: TrainingWaterfall?
-            var problem: String?
-            do {
-                guard let count = Self.fileSize(file), (1...2_000_000).contains(count) else {
-                    throw RadioError.message("Missing or invalid waterfall")
-                }
-                let rows = try JSONDecoder().decode([[Float]].self, from: Data(contentsOf: file))
-                image = try TrainingWaterfall.prepare(rows, measurements: sample.entry.measurements)
-            } catch {
-                image = nil
-                problem = (error as? TrainingWaterfall.Issue)?.rawValue ?? "Missing or unreadable waterfall"
-            }
-            return TrainingDataset.Item(sample: sample, waterfall: image, audio: audio, iq: iq, problem: problem)
+            let (image, problem) = reviewedWaterfall(for: sample, in: dir)
+            items.append(TrainingDataset.Item(sample: sample, waterfall: image, audio: audio, iq: iq,
+                                              problem: problem, fileStamps: stamps))
         }
-        return TrainingDataset(items: items, unreadable: inventory.unreadable, bytes: inventory.bytes)
+        items.sort { $0.sample.entry.date > $1.sample.entry.date }
+        return TrainingDataset(items: items, unreadable: unreadable, bytes: bytes)
+    }
+
+    // The training library and the overnight report apply the same checks.
+    // Raw capture files remain unchanged when the reviewer changes a label.
+    func reviewedWaterfall(for sample: TrainingSample, in dir: URL) -> (TrainingWaterfall?, String?) {
+        let file = dir.appendingPathComponent("Waterfall.json")
+        do {
+            guard let count = Self.fileSize(file), (1...2_000_000).contains(count) else {
+                throw RadioError.message("Missing or invalid waterfall")
+            }
+            let rows = try JSONDecoder().decode([[Float]].self, from: Data(contentsOf: file))
+            let control = sample.verdict == .accepted && SignalModelEvaluation.canonicalLabel(sample.label) == "Other"
+            let image = try TrainingWaterfall.prepare(rows, measurements: sample.entry.measurements, confirmedControl: control)
+            return (image, nil)
+        } catch {
+            return (nil, (error as? TrainingWaterfall.Issue)?.rawValue ?? "Missing or unreadable waterfall")
+        }
     }
 
     private static func fileSize(_ url: URL) -> Int? {

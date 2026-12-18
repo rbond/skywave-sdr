@@ -100,6 +100,17 @@ For a field check start in Broadcast AM at 9.395 MHz. Select Overnight → Edit 
 
 Open a completed Broadcast AM session in the individual and combined morning reports. Choose **Reception history & station matches…** and compare the activity bars with the saved range totals. Inspect a frequency across visits, change the training sample and check the UTC match detail. Select a quiet band and verify the empty state. Recheck HFCC and confirm the original report remains unchanged. The offline fixtures check detection minutes on either side of an airtime boundary, hidden peaks, an adjacent frequency, a different receiver and session, and missing history or schedules.
 
+### Phase 14.3 · Train & compare and overnight capacity
+
+The browser suite runs storage and whole-night partition checks by default. Run `SKYWAVE_SIGNAL_BUILD=.build/Hunt-Mac SIGNAL_MODEL_TRAIN=1 zsh Tests/SignalIDCheck/browser.sh` after a Debug build to fit a candidate on isolated fixtures, reproduce the baseline matrices, compare on held-out examples and verify cancellation and saved results. The tests never use your reception library.
+
+Use a test library and open **Signal Discovery → Overnight → Automatic saves → Training samples…**. Confirm the shared meter shows limits of 10,000 samples and 4 GiB. With 500 earlier samples, collect another eligible signal and verify the count increases while the original entries remain. Check the configured free-space reserve before running two SDRs overnight. When the timer ends, collection should turn off.
+
+1. Start with only unreviewed samples. Open **Train & compare** and verify the app points you to **Review samples** before training. Use **Family** to label an independently verified example, select **Confirmed** and click **Save review**.
+2. With one night of eligible confirmations, run **Train & compare**. Both models should have results on the same two synthetic tests. No real comparison should appear for observations used for training.
+3. Confirm a distinct example on a second night. Include observations from both receivers on either side of midnight. Verify that the newest eligible night stays together for testing, including both receivers. Confirm that unsupported labels, unreviewed captures and conflicting examples stay out of the comparison.
+4. Check **Open model folder** in **Train & compare** for a new model and `Comparison.json`. Verify the previous run is still in its own folder. Reopen the panel and verify the latest result. **Model check** should still use bundled v1.0. Verify review decisions and receiver tuning are unchanged. Search the offline guide for **Train & compare**.
+
 ### Phase 14.2 · Synthetic signals and Core ML
 
 Run `zsh Tools/SignalModel/train.sh --check .build/Hunt-Mac/Build/Products/Debug/SkywaveSDR.app` with the appropriate built app path. This replays the synthetic tests against the deployed model, verifies both confusion matrices and checks the example crops. The native Signal ID suite exercises abstentions, coarse resolution, label matching and unreviewed counts. SongAudioCheck tests signed off-dial and on-dial FFT placement, cancellation, incomplete windows, default opt-out and raw storage separation.
@@ -117,3 +128,42 @@ Open **Signal Discovery → Overnight → Training samples… → Dataset qualit
 The native SwiftUI check includes synthetic spectrum tests for five listening modes, ambiguous carriers, adjacent signals, retunes, stale and overloaded frames, replay and viewport limits. It checks exact-frequency pin hints and the expiry and isolation of recent stereo and RDS evidence. SongAudioCheck drives the production FFT with noisy AM, NFM, WFM and suppressed-carrier USB and LSB samples, including a 105.300 MHz FM broadcast with 23 kHz peak deviation while listening in AM. It also verifies that high-resolution WFM detail runs only during Explore and preserves the audio generation and discovery data.
 
 On a live SDR, tune a strong local FM station and choose **Mode → Explore**. Select **AM** under **Listen as** and leave the frequency alone. Look for **Suggested · WFM** and choose **Apply**. Confirm that WFM audio returns on the same frequency. If only **Pinned · WFM** appears, the saved preset is available but the live estimate was inconclusive. Try a quiet unpinned dial and verify that no old suggestion persists. Check that selecting a normal service restores the usual waterfall limits. Verify phone-owned receivers remain under phone control.
+
+### Phase 14.4 · Training readiness
+
+Run the browser suite with `SIGNAL_ID_LIVE_LAYOUT=1 SIGNAL_MODEL_TRAIN=1` for all checks, including offscreen dashboard snapshots, temporary training runs and matching test results. These tests use isolated files.
+
+1. Open **Training samples… → Readiness**. With a fresh library, check that all six bars show zero and that the suggestions cover all six families. An unreviewed library can show priority reviews with zero progress.
+2. Review a known trace. Use **Family**, select **Confirmed**, then **Save review**. Verify its credit and the receiver, antenna, band, margin and time counts. A family with 103 usable samples contributes 100 toward the goal. Its other three remain usable.
+3. Check **Collection suggestions**. Adding examples in one search window favors a less represented alternative for the same family. At 100 examples that family leaves the suggestions. The dial and patrol settings stay unchanged.
+4. Choose **Review priorities**. Check that repeated session groups and images are skipped, that multiple bands are represented near the top and that the form has no preselected label. Return to **All samples** to see repeats.
+5. Confirm known interference via **Family → Noise / interference**. Check **View controls** and the separate **Model check → Your captures** control score. Verify rejecting an AM label, a flat trace or an unknown label does not add a control.
+6. In **Training history**, compare two saved runs with identical test sets. Expect percentage-point changes for accuracy. Add a new test-night confirmation and train again. The local change should disappear while the two fixed synthetic comparisons remain available. A broken report must not hide valid results.
+7. Inspect **Training contribution** in both reports after a two-receiver run. Open **Review samples…** on one session, confirm or delete a disposable example and close. Verify the live totals and copied report change, while the original save count stays fixed. Confirm there are no collection switches on a sheet opened from a report.
+
+### Saved discoveries without an SDR
+
+The browser checks cover startup with zero devices, receiver changes while reviewing, captures outside a timer, per-receiver watchlists and activity, archives and location history. Run with `SIGNAL_ID_LIVE_LAYOUT=1` for the offscreen 900 × 600 Saved workspace.
+
+1. Start Signal Discovery without an SDR. **Saved** opens automatically. Check **Training samples…** for the complete library including manual captures, all five review pages and no collection controls. Confirm that the tuning action is unavailable.
+2. Open **Review** on one session and check the receiver and date. **Morning report** opens that morning across receivers. Check **Journal…**, **Bookmarks…**, the 24-hour chart, saved watchlists and alerts. Check that changing the saved receiver leaves the Desk selection alone.
+3. Check the location selector in **Patterns** and the setup selector in **Shortwave history**. Verify **Compare** and **DX logbook** still open without hardware.
+4. Reconnect an SDR, click **Check for SDRs** and verify that the current saved view stays open. Choose **Receiver → Overnight → Training samples…** to configure collection. With no radio running, type a disposable review note, unplug the SDR and refresh receiver discovery. Verify the sheet stays open and the note remains unsaved. Reconnect the same hardware to restore its controls.
+
+### Phase 14.5 · Guided signal review
+
+The native browser checks use isolated samples to verify evidence ranking, deduplication, HFCC airtimes, conflicting clues, actual Core ML scores, reference image filtering and fallback, explicit review decisions, reversible skips, receiver checks and AM/NFM previews with a stronger mirror signal. With `SIGNAL_ID_LIVE_LAYOUT=1`, the suite also renders the training sheet. The SongAudioCheck suite feeds an off-dial AM signal through the production radio, verifies the saved preview and checks that the tune generation and phone relay remain undisturbed.
+
+1. Open **Signal Discovery → Overnight → Training samples… → Samples → Show → Guided review**. Check the availability line on each row. A usable clip should appear before comparable waterfall-only rows. Select a session and verify that its rows are the only candidates.
+2. Select a shortwave trace. Check the UTC time, band, width, waterfall description and HFCC hint or schedule status. Turn off **Show hints**, move to another row and verify that the model stays hidden. Turn it back on and check for a score or a reason for declining. The classification and decision must stay unchanged.
+3. Choose **Compare & learn** and switch between AM and SSB. Verify the different visual and listening cues. Check **Enlarge**, browse cached wiki images and try a family without a local image. Check that a synthetic fallback is labeled. Leave the classification field blank.
+4. Choose **Skip**. Confirm that the next row appears without a saved decision. Select **Restore skipped** and verify that the previous sample is still unreviewed. Try again with unsaved notes and cancel the discard prompt.
+5. On an available SDR, enable **Collect while detecting**, **Media options… → Dial audio**, **Off-dial audio** and **Fine spectrum**. Leave **Raw I/Q** off. Keep an off-dial analog station inside the live span and turn on detection. For an eligible save check **Play audio**, its listening mode and preview frequency, **Fine spectrum**, unchanged tuning and the absence of a raw capture file. Existing waterfall-only samples stay unchanged.
+6. Choose **Tune…**. Check the original receiver and listening mode before tuning. Try a sample from the other SDR and verify a disabled action until you select that receiver in Desk. A running patrol must remain protected. Tuning must leave the verdict untouched.
+7. Use **Review samples…** in both morning reports. Check that the session is selected and the collection controls are absent. Choose **Review help** and find **Guided signal review** in the exported offline guide.
+
+### Correct historical profile
+
+The browser suite creates two simultaneous receiver sessions, an older run and manual captures with matching labels and frequencies. It checks strict session selection, profile-only changes, individual and combined text reports, both receiver archive layouts, original backups and stale-editor handling. It also checks saved media, training verdicts, location-only changes, in-memory history, and the original report ordering.
+
+For a manual test with disposable data, open **Combined report** on a finished session. Choose **Correct historical profile…**, select an existing antenna name, leave location blank and inspect **Review changes**. Cancel and check the preview was read-only. Repeat and choose **Apply correction**. Use **Open backup** to compare the old files. Check **Readiness → Dataset diversity → Antenna** and **Insights → Compare**. Verify the other receiver and both live profiles still have their original labels.

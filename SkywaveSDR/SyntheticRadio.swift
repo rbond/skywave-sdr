@@ -1,7 +1,7 @@
 import Accelerate
 import Foundation
 
-/// Synthetic complex RF snapshots for the offline trainer. Each row is a short
+/// Synthetic complex RF snapshots for the Mac and command-line trainers. Each row is a short
 /// observation of a channelized stream, separated by a receiver display interval.
 final class SyntheticRadio {
     private enum Kind: String { case AM, NFM, WFM, SSB, FSK, Carrier, Other }
@@ -24,7 +24,12 @@ final class SyntheticRadio {
 
     private let setup: FFTSetup
     private let tau = 2 * Double.pi
-    init() { setup = vDSP_create_fftsetup(9, FFTRadix(kFFTRadix2))! }
+    init() throws {
+        guard let plan = vDSP_create_fftsetup(9, FFTRadix(kFFTRadix2)) else {
+            throw SignalClassifier.Failure.incompatible
+        }
+        setup = plan
+    }
     deinit { vDSP_destroy_fftsetup(setup) }
 
     /// Add a complex sinusoid by rotating a phasor once per sample.

@@ -111,13 +111,28 @@ struct DiscoveryInsightsView: View {
     }
 
     private var patterns: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("Likely return times · " + hunt.options.setup.site, systemImage: "clock.arrow.circlepath").font(.title3.bold())
-            Text("Based on at least three detections in the same half hour on two or more UTC dates at this location. These are estimates. Stations can share a frequency.")
-                .foregroundStyle(.secondary)
+        ReceptionPredictions(site: hunt.options.setup.site, predictions: predictions,
+            watched: Set(hunt.watches.map(\.frequency)), watch: { hunt.watch($0, name: "Recurring signal") }) {
             Toggle("Alert me to new frequencies at this location", isOn: $hunt.options.rules.alertNew)
             Text("New groups show NEW for five minutes. Alerts require three seconds of activity. Watch and schedule alerts take priority.")
                 .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+struct ReceptionPredictions<Options: View>: View {
+    let site: String
+    let predictions: [DiscoveryPrediction]
+    var watched = Set<UInt32>()
+    var watch: ((UInt32) -> Void)?
+    @ViewBuilder let options: () -> Options
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Likely return times · " + site, systemImage: "clock.arrow.circlepath").font(.title3.bold())
+            Text("Based on at least three detections in the same half hour on two or more UTC dates at this location. These are estimates. Stations can share a frequency.")
+                .foregroundStyle(.secondary)
+            options()
             Divider()
             if predictions.isEmpty {
                 ContentUnavailableView("Learning the schedule", systemImage: "waveform",
@@ -127,7 +142,7 @@ struct DiscoveryInsightsView: View {
                     Text("Frequency").frame(width: 145, alignment: .leading)
                     Text("Next likely 30-minute window").frame(maxWidth: .infinity, alignment: .leading)
                     Text("Days seen").frame(width: 95)
-                    Spacer().frame(width: 88)
+                    if watch != nil { Spacer().frame(width: 88) }
                 }.font(.caption).foregroundStyle(.secondary)
                 ScrollView {
                     LazyVStack(spacing: 10) {
@@ -136,9 +151,11 @@ struct DiscoveryInsightsView: View {
                                 Text(SignalReference.hz(Double(item.frequency))).bold().frame(width: 145, alignment: .leading)
                                 Text(SignalDiscovery.utc(item.next)).monospacedDigit().frame(maxWidth: .infinity, alignment: .leading)
                                 Text("\(item.days)").frame(width: 95)
-                                let watched = hunt.watches.contains { $0.frequency == item.frequency }
-                                Button(watched ? "Watching" : "Watch") { hunt.watch(item.frequency, name: "Recurring signal") }
-                                    .disabled(watched).frame(width: 88)
+                                if let watch {
+                                    let active = watched.contains(item.frequency)
+                                    Button(active ? "Watching" : "Watch") { watch(item.frequency) }
+                                        .disabled(active).frame(width: 88)
+                                }
                             }
                         }
                     }
@@ -358,7 +375,7 @@ private struct DiscoveryBookmarks: View {
     }
 }
 
-private struct ReceptionComparison: View {
+struct ReceptionComparison: View {
     let periods: [DiscoveryPeriod]
     @State private var first = ""
     @State private var second = ""
@@ -427,7 +444,8 @@ private struct ReceptionComparison: View {
                     if entry.id != avoiding { Text(entry.title).tag(entry.id) }
                 }
             }
-            Text("\(item.frequencies.count) frequency groups · \(item.samples) monitored samples").bold()
+            let count = item.frequencies.count
+            Text("\(count) frequency \(count == 1 ? "group" : "groups") · \(item.samples) monitored samples").bold()
             Text(item.summary).lineLimit(1)
             Text(item.ranges).lineLimit(1).help(item.ranges)
             let settings = item.settings.sorted().joined(separator: " / ")

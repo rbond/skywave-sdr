@@ -101,6 +101,59 @@ import Network
         }
     }
 
+    static func checkSquelch(_ client: RemoteClient, _ server: TestMac, _ legacy: RemoteSignalControls) async throws {
+        var current = legacy
+        current.squelch = ReceiverSquelchSettings()
+        server.status.signalControls = current
+        try await wait("Mac squelch support") { client.radio?.signalControls == current }
+        server.messages = []
+        var edited = current
+        edited.squelch?.mode = .adaptive
+        client.setSignalControls(edited, updateSquelch: true)
+        edited.squelch?.margin = 8
+        client.setSignalControls(edited, updateSquelch: true)
+        var filtered = current
+        filtered.settings.audio.lowPass = 4_000
+        client.setSignalControls(filtered)
+        precondition(client.radio?.signalControls?.squelch == edited.squelch, "Filter edits must preserve queued squelch")
+        try await wait("combined filter and squelch command") {
+            server.messages.contains {
+                guard case .setSignalControls(let command) = $0 else { return false }
+                return command.squelch == edited.squelch && command.settings == filtered.settings && command.gain == nil
+            }
+        }
+        server.status.signalControls = filtered
+        try await Task.sleep(for: .milliseconds(250))
+        precondition(client.radio?.signalControls?.squelch == edited.squelch, "Stale status reverted optimistic squelch")
+        filtered.squelch = edited.squelch
+        server.status.signalControls = filtered
+        try await Task.sleep(for: .milliseconds(250))
+        var macEdit = filtered
+        macEdit.squelch?.mode = .manual
+        server.status.signalControls = macEdit
+        try await wait("Mac squelch update") { client.radio?.signalControls == macEdit }
+        server.messages = []
+        var reset = filtered
+        reset.settings = ReceiverSignalSettings()
+        client.setSignalControls(reset)
+        precondition(client.radio?.signalControls?.squelch == macEdit.squelch, "Reset filters must preserve current Mac squelch")
+        try await wait("filter reset without squelch write") {
+            server.messages.contains {
+                guard case .setSignalControls(let command) = $0 else { return false }
+                return command.settings == reset.settings && command.squelch == nil
+            }
+        }
+        reset.squelch = nil
+        server.status.signalControls = reset
+        try await wait("old Mac without squelch") { client.radio?.signalControls == reset }
+        server.messages = []
+        client.setSignalControls(edited, updateSquelch: true)
+        try await Task.sleep(for: .milliseconds(250))
+        precondition(!server.messages.contains { if case .setSignalControls = $0 { true } else { false } },
+            "Squelch edits must require Mac support")
+        print("PASS: remote squelch, coalesced slider edits, independent acknowledgements, legacy Mac and filter reset")
+    }
+
     static func checkSongIdentification(_ client: RemoteClient, _ server: TestMac, _ mac: RemoteMac) async throws {
         func songMessage(_ value: RemoteMessage) -> Bool {
             switch value {
@@ -505,6 +558,7 @@ import Network
         precondition(server.messages.dropFirst(gainCommandCount).allSatisfy { if case .setSignalControls = $0 { false } else { true } },
             "Gain edits must not be sent to a Mac without gain metadata")
         print("PASS: gain metadata, RTL gain commands, optimistic gain acknowledgement, filter-only gain preservation and build-34 compatibility")
+        try await checkSquelch(client, server, newMacGain)
         server.status = signalBaseline
         try await wait("legacy status without filters") { client.radio?.signalControls == nil }
         print("PASS: filter capability negotiation, bounded settings, optimistic slider edits, debounce, acknowledgement and stale-tune guard")

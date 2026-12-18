@@ -14,8 +14,15 @@ struct FMDemodulator {
         return result
     }
     let mode: ReceiverMode
-    init(mode: ReceiverMode = .broadcastFM, frequency: UInt32 = 0) {
+    init(mode: ReceiverMode = .broadcastFM, frequency: UInt32 = 0, channelOffsetHz: Int? = nil) {
         self.mode = mode
+        if let channelOffsetHz {
+            // Offline channel selection. Mix the candidate back to baseband
+            // before decimation without requantizing weak I/Q to 8 bits.
+            mixer = Self.oscillator(cycles: -channelOffsetHz / Self.mixerStepHz, length: 16_384)
+        } else {
+            mixer = mode.tunerOffset == 0 ? [] : Self.deskMixer
+        }
         narrow = NFMDemodulator(isAM: mode.isAM, narrow: mode.narrowVoice(at: frequency),
                                  personal: mode.isPersonalFM, sideband: mode.sideband,
                                  channelBandwidth: mode == .amateurAM || mode == .shortwaveAM
@@ -45,8 +52,17 @@ struct FMDemodulator {
     private var iRing = [Float](repeating: 0, count: 161)
     private var qRing = [Float](repeating: 0, count: 161)
     private var position = 0, phase = 0, mixerPhase = 0
-    private static let mixerCos = (0..<16).map { Float(cos(2 * Double.pi * Double($0)/16)) }
-    private static let mixerSin = (0..<16).map { Float(sin(2 * Double.pi * Double($0)/16)) }
+    // The live Desk still uses its 16-sample, +128 kHz oscillator. A separate
+    // decoder can select any half-bin of the 8192-point discovery waterfall.
+    private let mixer: [SIMD2<Float>]
+    static let mixerStepHz = 2_048_000 / 16_384
+    private static let deskMixer = oscillator(cycles: 1, length: 16)
+    private static func oscillator(cycles: Int, length: Int) -> [SIMD2<Float>] {
+        (0..<length).map {
+            let angle = 2 * Double.pi * Double(cycles * $0) / Double(length)
+            return SIMD2(Float(cos(angle)), Float(sin(angle)))
+        }
+    }
     private var previousI: Float = 0, previousQ: Float = 0
     mutating func process(_ bytes: [UInt8], count: Int) -> [Float] {
         var output: [Float] = []
@@ -54,10 +70,10 @@ struct FMDemodulator {
         for index in stride(from: 0, to: count - 1, by: 2) {
             let (real, imag) = blanker.process(i: (Float(bytes[index]) - 127.5) / 128,
                                                 q: (Float(bytes[index+1]) - 127.5) / 128)
-            if mode.tunerOffset != 0 {
-                let c = Self.mixerCos[mixerPhase], s = Self.mixerSin[mixerPhase]
+            if !mixer.isEmpty {
+                let c = mixer[mixerPhase].x, s = mixer[mixerPhase].y
                 iRing[position] = real*c-imag*s; qRing[position] = real*s+imag*c
-                mixerPhase = (mixerPhase+1)%16
+                mixerPhase = (mixerPhase + 1) & (mixer.count - 1)
             } else { iRing[position] = real; qRing[position] = imag }
             position = (position + 1) % 161
             phase += 1

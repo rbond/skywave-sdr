@@ -4,6 +4,7 @@ struct CombinedMorningView: View {
     @ObservedObject var session: RadioSession
     let fleet: DiscoveryFleet
     @State private var history = [UUID: OvernightSession]()
+    @State private var checkpoints = Set<UUID>()
     @State private var date = ""
     @State private var receiver: String?
     @State private var search = ""
@@ -11,12 +12,22 @@ struct CombinedMorningView: View {
     @State private var message = ""
     @State private var loading = true
     @State private var reload = 0
+    @State private var contributions: TrainingContributions?
+
+    init(session: RadioSession, fleet: DiscoveryFleet, morning: String = "") {
+        self.session = session
+        self.fleet = fleet
+        _date = State(initialValue: morning)
+    }
 
     private func refresh() async {
         do {
             let rows = try await fleet.reports.history()
             guard !Task.isCancelled else { return }
             history = DiscoverySummary.archived(rows)
+            // archived() also gives unfinished checkpoints a display label.
+            // Only finalized sessions are eligible for profile corrections.
+            checkpoints = Set(rows.filter { $0.completion == nil }.map(\.id))
             message = ""
         } catch { message = error.localizedDescription }
         loading = false
@@ -52,7 +63,8 @@ struct CombinedMorningView: View {
                     Button("Refresh", systemImage: "arrow.clockwise") { reload += 1 }
                     Button("Copy report", systemImage: "doc.on.doc") {
                         NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(summary.text, forType: .string)
+                        let report = summary.text + (contributions?.report(for: summary.runs) ?? "")
+                        NSPasteboard.general.setString(report, forType: .string)
                         message = "Copied the selected report."
                     }.disabled(runs.isEmpty)
                     Button("Reports", systemImage: "folder") {
@@ -80,7 +92,7 @@ struct CombinedMorningView: View {
                     }
                     Text("Sessions starting between local noon and the following noon. Coverage weights each receiver by its monitored and missing time.")
                         .font(.caption).foregroundStyle(.secondary)
-                    summaryView(summary)
+                    summaryView(summary, unfinished: checkpoints.subtracting(live.map(\.id)))
                 }
             }.padding(16)
         }
@@ -90,7 +102,13 @@ struct CombinedMorningView: View {
         }
     }
 
-    private func summaryView(_ summary: DiscoverySummary) -> some View {
+    private var availableSetups: [DiscoverySetup] {
+        let receivers = fleet.hunts.values.flatMap { $0.options.saved + [$0.options.setup] }
+        return receivers + history.values.compactMap(\.setup)
+    }
+
+    private func summaryView(_ summary: DiscoverySummary, unfinished: Set<UUID>) -> some View {
+        let setups = availableSetups
         let rows = summary.ranked.filter { entry in
             let s = entry.signal
             return search.isEmpty || [String(s.frequency), SignalReference.hz(Double(s.frequency)), entry.run.receiver,
@@ -105,6 +123,8 @@ struct CombinedMorningView: View {
                     metric("Audio clips", "\(summary.clips)")
                     metric("Waterfalls", "\(summary.traces)")
                 }.padding(12).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+                TrainingContributionPanel(runs: summary.runs, store: fleet.journal.training,
+                    contributions: $contributions, reload: reload)
                 ForEach(summary.runs) { run in
                     VStack(alignment: .leading, spacing: 5) {
                         HStack {
@@ -116,7 +136,14 @@ struct CombinedMorningView: View {
                         PatrolReportView(run: run, notebook: fleet.notebook, training: fleet.journal.training) {
                             selected = DiscoverySummary.Entry(run: run, signal: $0)
                         }
-                        if let setup = run.setup { Text(setup.label).font(.caption).foregroundStyle(.secondary) }
+                        HistoricalProfileRow(run: run, notebook: fleet.notebook, journal: fleet.journal,
+                                             setups: setups, isCheckpoint: unfinished.contains(run.id), pending: { id in
+                            fleet.hunts.values.contains { $0.overnight.hasPendingSaves(for: id) }
+                        }) { result in
+                            for hunt in fleet.hunts.values { hunt.overnight.updateHistoricalProfile(result) }
+                            history[result.run.id] = result.run
+                            reload += 1
+                        }
                         Text(run.start.formatted(date: .abbreviated, time: .shortened) + " – " + run.through.formatted(date: .omitted, time: .shortened) +
                              String(format: "   ·   %.1f%% covered", run.coverage) + "   ·   \(run.gapCount) gaps   ·   \(run.clips) clips   ·   \(run.traces) traces")
                             .font(.callout.monospacedDigit()).foregroundStyle(.secondary)

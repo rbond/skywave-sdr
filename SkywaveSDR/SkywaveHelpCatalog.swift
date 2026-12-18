@@ -2,24 +2,24 @@ import Foundation
 
 /// Stable links used by screens, related reading and the offline guide.
 enum SkywaveHelpTopic: String, CaseIterable, Identifiable, Sendable {
-    case start, desk, waterfall, glossary
-    case receivers, live, explorer, detection, watchlist, alerts, activity
+    case start, desk, squelch, waterfall, glossary
+    case receivers, savedDiscovery, live, explorer, detection, watchlist, alerts, activity
     case overnight, patrol, report, reportDetail, reception, combined
     case profiles, bookmarks, patterns, compare, filters
     case bestBets, carriers, nextHour, worldMap, history, logbook, shortwaveGuide, arrivals
-    case samples, quality, classifier, modelCheck, synthetic
+    case samples, guidedReview, readiness, quality, classifier, modelCheck, synthetic, retraining
     case signalID, idLibrary, idUnidentified, idMatches, idFavorites, idRecent, idAnalysis
     case idRecording, idTune, idJournal, idSave, idOffline, idFingerprints, idSchedule
 
     var id: Self { self }
 
     static let groups: [(title: String, topics: [Self])] = [
-        ("Getting started", [.start, .desk, .waterfall, .glossary]),
-        ("Signal Discovery", [.receivers, .live, .explorer, .detection, .watchlist, .activity, .alerts]),
+        ("Getting started", [.start, .desk, .squelch, .waterfall, .glossary]),
+        ("Signal Discovery", [.receivers, .savedDiscovery, .live, .explorer, .detection, .watchlist, .activity, .alerts]),
         ("Overnight & reports", [.overnight, .patrol, .report, .reportDetail, .reception, .combined]),
         ("Insights", [.profiles, .bookmarks, .patterns, .compare, .filters]),
         ("Shortwave", [.bestBets, .carriers, .nextHour, .worldMap, .history, .logbook, .arrivals, .shortwaveGuide]),
-        ("Training samples", [.samples, .quality, .classifier, .modelCheck, .synthetic]),
+        ("Training samples", [.samples, .guidedReview, .readiness, .quality, .classifier, .modelCheck, .synthetic, .retraining]),
         ("Signal ID", [.signalID, .idLibrary, .idUnidentified, .idMatches, .idFavorites, .idRecent,
                        .idAnalysis, .idRecording, .idTune, .idSchedule, .idSave, .idJournal, .idOffline, .idFingerprints])
     ]
