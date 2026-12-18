@@ -24,7 +24,7 @@ Protect session ownership in `SkywaveSDR/FMScan.swift`, radio acquisition, DSP a
 
 ## Manual Classic and Studio comparison
 
-The installed copy in `/Applications/Skywave SDR.app`, the signed `~/Applications/Skywave Classic.app` and the archive under `~/Documents/Misc/Skywave Baselines/pre-studio` are reserved for the owner. Leave them untouched during development. The installed and saved builds share preferences and application data. Use separate build products under `.build/Studio` and isolated test data. Never start two copies against the same radios.
+The installed copy in `/Applications/Skywave SDR.app`, the signed `~/Applications/Skywave Classic.app` and the archive under `~/projects/skywave_sdr/Deliverables/Baselines/pre-studio` are reserved for the owner. Leave them untouched during development. The installed and saved builds share preferences and application data. Use separate build products under `.build/Studio` and isolated test data. Never start two copies against the same radios.
 
 Run each case first on the tagged build, then on the candidate with matching hardware, settings, data and window size. Once both layouts exist, also switch Classic → Studio → Classic **in one live window**. Record build, OS, radio, result and evidence per case. Leave unavailable hardware cases open.
 
