@@ -12,14 +12,15 @@ import Foundation
     private var cachedImage: CGImage?
     private(set) var convertedRows = 0
 
-    func image(rows: [[Float]], historyDepth: Int, horizontalRange: ClosedRange<Double>) -> CGImage? {
+    func image(rows: [[Float]], historyDepth: Int, horizontalRange: ClosedRange<Double>,
+               maximumColumns: Int = 256) -> CGImage? {
         guard historyDepth > 0, horizontalRange.lowerBound.isFinite, horizontalRange.upperBound.isFinite,
               horizontalRange.lowerBound >= 0, horizontalRange.upperBound <= 1 else {
             clear(); return nil
         }
         let rows = Array(rows.prefix(historyDepth))
         let nextWidth = rows.filter { !$0.isEmpty }.map {
-            WaterfallColumns(binCount: $0.count, normalized: horizontalRange).count
+            WaterfallColumns(binCount: $0.count, normalized: horizontalRange, maximumColumns: maximumColumns).count
         }.max() ?? 0
         guard nextWidth > 0 else { clear(); return nil }
         let (stride, strideOverflow) = nextWidth.multipliedReportingOverflow(by: 4)
@@ -62,7 +63,7 @@ import Foundation
             for offset in stride(from: 3, to: blank.count, by: 4) { blank[offset] = 255 }
             return blank
         }
-        let columns = WaterfallColumns(binCount: bins.count, normalized: range)
+        let columns = WaterfallColumns(binCount: bins.count, normalized: range, maximumColumns: width)
         let colors = (0..<columns.count).map { column -> [UInt8] in
             let peak = bins[columns.bins(in: column)].max() ?? -120
             let strength = peak.isFinite ? min(1, max(0, (peak + 85) / 65)) : 0

@@ -44,11 +44,22 @@ struct RadioDevice: Identifiable, Equatable, Sendable {
     }
 }
 struct RadioSnapshot: Sendable {
+    static let rspWideCaptureRate: UInt32 = 10_000_000
+    static let rtlWideCaptureRate: UInt32 = 2_560_000
     var devices: [RadioDevice] = []
     var status = "Ready to discover receivers"
     var running = false
     var streamFailure: SDRplayFailure?
     var spectrum: [Float] = []
+    // Display-only. Discovery, scans, Signal ID and Remote use spectrum/inputRate.
+    var wideSpectrum: [Float] = []
+    var wideCaptureRate: UInt32 = 0
+    var wideCaptureError: String?
+    mutating func clearWideCapture() {
+        wideSpectrum = []
+        wideCaptureRate = 0
+        wideCaptureError = nil
+    }
     var receiving: Bool { running && tunedFrequency > 0 && !spectrum.isEmpty }
     var activitySpectrum: [Float] = []
     var exploreSpectrum: [Float] = []
@@ -90,6 +101,8 @@ protocol RadioSource: Sendable {
     func snapshot() -> RadioSnapshot
 }
 protocol ScanRadio: RadioSource {
+    func setWideCaptureEnabled(_ enabled: Bool)
+    var wideCaptureEnabled: Bool { get }
     func waitUntilDiscoveryFinished() async
     func songAudioState() -> SongAudioState?
     func setSongAudioTap(_ receive: (@Sendable (SongAudioFrame) -> Void)?)
@@ -118,6 +131,8 @@ protocol ScanRadio: RadioSource {
     func tune(_ frequency: UInt32, mode: ReceiverMode?)
 }
 extension ScanRadio {
+    func setWideCaptureEnabled(_ enabled: Bool) {}
+    var wideCaptureEnabled: Bool { false }
     func waitUntilDiscoveryFinished() async {}
     func setListeningSquelch(_ settings: [String: ReceiverSquelchSettings]) {}
     func songAudioState() -> SongAudioState? { nil }
@@ -172,6 +187,21 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
     private var activePlayback: RadioAudio?
     private var measuringRF = false
     private var exploring = false
+    private var wideCaptureRequested = false
+    var wideCaptureEnabled: Bool { lock.withLock { wideCaptureRequested } }
+    func setWideCaptureEnabled(_ enabled: Bool) { lock.withLock { wideCaptureRequested = enabled } }
+
+    private enum CaptureProfile { case normal, wide, manualFilter }
+    // Read under lock. Services borrowing the Desk engine keep their original
+    // capture profiles, even if they use the same broadcast decoder.
+    private func captureProfile(sdrplay: Bool) -> CaptureProfile {
+        guard wideCaptureRequested, requestedMode.supportsWideCapture,
+              !deskControlsSuspended, !scanMuted, !measuringRF, audioTapForEpoch == nil else { return .normal }
+        if signalSettings.hardware.bandwidth != 0,
+           signalSettings.effective(mode: requestedMode, frequency: requestedFrequency, antenna: antenna,
+                                    sdrplay: sdrplay).hardware.bandwidth != 0 { return .manualFilter }
+        return .wide
+    }
     func setExploring(_ value: Bool) {
         lock.withLock {
             exploring = value
@@ -442,6 +472,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
         songReplayActive = false
         state.tunedFrequency = 0
         state.streamFailure = nil
+        state.clearWideCapture()
         state.spectrum = []; state.activitySpectrum = []; state.exploreSpectrum = []
         state.gainError = nil
         state.filterError = nil
@@ -464,12 +495,15 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                     lock.lock(); activeConnection = nil; lock.unlock()
                     connection.close()
                 }
+                let isRSP = device >= SDRplayReceiver.firstDeviceID
+                var retryNarrow: String?
                 while true {
                     lock.lock()
                     let quit = stopping
                     let tuned = requestedFrequency
                     let currentMode = requestedMode
                     let epoch = requestedEpoch
+                    let profile = captureProfile(sdrplay: isRSP)
                     lock.unlock()
                     if quit { break }
                     let inputRate = currentMode.radioRate
@@ -477,13 +511,29 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                     let center = tuned + currentMode.tunerOffset
                     stage = "configuring \(currentMode.rawValue)"
                     let aircraftFormat: IQSampleFormat?
+                    var channel: WideCaptureChannel?
+                    var wideError = profile == .manualFilter ? "Wide Capture needs Automatic tuner bandwidth." : nil
+                    if profile == .wide {
+                        if let retryNarrow {
+                            wideError = retryNarrow
+                        } else {
+                            do {
+                                channel = try WideCaptureChannel(connection: connection, frequency: center, mode: currentMode)
+                            } catch {
+                                wideError = "Using standard capture. " + error.localizedDescription
+                            }
+                        }
+                    }
+                    retryNarrow = nil
+                    let wide = channel
                     if isAircraft {
                         aircraftFormat = try connection.configureAircraft(frequency: center, sampleRate: inputRate)
                     } else {
-                        try connection.configure(frequency: center, sampleRate: inputRate)
+                        if wide == nil { try connection.configure(frequency: center, sampleRate: inputRate) }
                         aircraftFormat = nil
                     }
                     let signedAircraftIQ = aircraftFormat == .signed16
+                    let signedInput = signedAircraftIQ || wide?.sampleFormat == .signed16
                     let isAIS = currentMode == .ais
                     let hasAudio = !isAircraft && !isAIS
                     lock.lock()
@@ -574,6 +624,8 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                         $0.carrierMargin = 0; $0.tunerOffset = currentMode.tunerOffset
                         $0.inputRate = inputRate
                         $0.tunedFrequency = tuned; $0.tuneEpoch = epoch
+                        $0.clearWideCapture()
+                        $0.wideCaptureError = wideError
                         $0.spectrum = []; $0.activitySpectrum = []; $0.exploreSpectrum = []; $0.rfReading = nil
                         $0.replaySeconds = 0; $0.replaying = false
                         $0.receiverGain = nil; $0.gainError = nil; $0.rfOverload = false
@@ -586,7 +638,14 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                     applyHardware(lock.withLock { requestedFilters().hardware })
                     let receive: (UnsafeMutablePointer<UInt8>, Int) -> Bool = { [self] pointer, length in
                         lock.lock()
-                        let shouldCancel = stopping || requestedFrequency != tuned || requestedMode != currentMode || requestedEpoch != epoch
+                        // The phone or Reset Filters can change the tuner width
+                        // during replay. Defer only that capture restart until
+                        // playback returns to live audio.
+                        let requestedProfile = captureProfile(sdrplay: isRSP)
+                        let holdWidth = (songReplayActive || state.replaying) &&
+                            profile != .normal && requestedProfile != .normal && requestedProfile != profile
+                        let shouldCancel = stopping || requestedFrequency != tuned || requestedMode != currentMode ||
+                            requestedEpoch != epoch || (requestedProfile != profile && !holdWidth)
                         currentVolume = (audioMuted || scanMuted) ? 0 : audioVolume
                         let measure = measuringRF
                         let shouldCaptureReplay = !scanMuted && !measuringRF
@@ -607,10 +666,11 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                         let huntBuffer = canObserve && huntTap?.generation == songGeneration ? huntTap?.buffer : nil
                         let gain = requestedGain
                         let bandwidth = deskControlsSuspended ? nil : deskBandwidths[currentMode.rawValue]
-                        let filters = requestedFilters()
+                        var filters = requestedFilters()
+                        if holdWidth, let appliedHardware { filters.hardware.bandwidth = appliedHardware.bandwidth }
                         lock.unlock()
                         if shouldCancel { return false }
-                        guard length >= 2048, length % (signedAircraftIQ ? 4 : 2) == 0 else { return true }
+                        guard length >= 2048, length % (signedInput ? 4 : 2) == 0 else { return true }
                         if gain != appliedGain {
                             if !connection.gainUpdatesDuringRead {
                                 gainAfterRead = gain
@@ -638,7 +698,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                         }
                         let receivedAt = audioTap.map { _ in Date() }
                         let buffer = UnsafeBufferPointer(start: pointer, count: length)
-                        let bytes = signedAircraftIQ ? [] : Array(buffer)
+                        let bytes = signedAircraftIQ ? [] : (wide?.decodeInput(buffer) ?? Array(buffer))
                         if !hasAudio {
                             let now = Date()
                             if signedAircraftIQ {
@@ -688,19 +748,22 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                             catch { streamError = error; return false }
                         } else {
                             decoder.forceMono = mono
-                            var audio=decoder.process(bytes,count:length)
+                            var audio=decoder.process(bytes,count:bytes.count)
                             signalObserver?(bytes, audio)
                             huntBuffer?.append(audio)
                             training?.append(bytes, audio)
                             if let audioTap, let receivedAt, !audio.isEmpty { audioTap(audio, receivedAt) }
                             transmission?.append(audio)
-                            if gateSettings.mode != .off {
+                            // Wide RSP reads arrive more often. Reuse the same
+                            // FFT plan for narrow channel meters and squelch.
+                            let needsMeter = currentMode == .cbAM || currentMode.isPersonalFM
+                            if gateSettings.mode != .off || (wide != nil && needsMeter) {
                                 if squelchSpectrum == nil { squelchSpectrum = ListeningSpectrum() }
                                 gateBins = squelchSpectrum!.spectrum(bytes)
                             } else {
                                 squelchSpectrum = nil
                             }
-                            if currentMode == .cbAM || currentMode.isPersonalFM {
+                            if needsMeter {
                                 let detailed = gateBins.isEmpty ? Self.spectrum(bytes, fftSize: 8192, binCount: 8192) : gateBins
                                 activitySpectrum = detailed
                                 carrierMargin=currentMode.isPersonalFM ? VoiceSignalMeter.margin(detailed) : AMScanSignal.margin(detailed)
@@ -719,10 +782,12 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                         let processingMS = (ProcessInfo.processInfo.systemUptime-processingStart)*1000
                         if Date().timeIntervalSince(lastFrame) > 0.05 {
                             let bins = Self.spectrum(bytes)
+                            let deskBins = wide?.spectrum(buffer) ?? []
                             // WFM's normal 8 kHz display bins cannot resolve a voice sideband.
                             // Keep the extra detail local to Explore, separate from Discovery.
                             let detailBins = exploreWide ? (gateBins.isEmpty ? Self.spectrum(bytes, fftSize: 8192, binCount: 8192) : gateBins) : []
-                            let overload = connection.hardwareOverload ?? Self.adcClipping(bytes)
+                            let overload = connection.hardwareOverload ?? IQSampleClipping.detected(
+                                in: UnsafeRawBufferPointer(buffer), format: signedInput ? .signed16 : .unsigned8)
                             if activitySpectrum.isEmpty, currentMode.isAM || currentMode == .weather || currentMode.sideband != nil {
                                 activitySpectrum = gateBins.isEmpty ? Self.spectrum(bytes, fftSize: 8192, binCount: 8192) : gateBins
                             }
@@ -753,10 +818,12 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                                 $0.status = "Receiving · \(currentMode.rawValue)"
                                 $0.carrierMargin = amMargin
                                 $0.spectrum = bins; $0.activitySpectrum = activitySpectrum; $0.frame += 1
+                                $0.wideSpectrum = deskBins
+                                $0.wideCaptureRate = deskBins.isEmpty ? 0 : (wide?.rate ?? 0)
                                 $0.exploreSpectrum = detailBins
                                 $0.rds = decoder.rdsInfo; $0.stereoLocked = decoder.stereoLocked
                                 $0.hd = hd?.info ?? HDInfo()
-                                $0.audioDiagnostics = String(format:"Audio buffer %d ms · gaps %d · dropped blocks %d · processing %.1f / %.1f ms · queued USB",Int(Double(audioStats.queuedFrames)/currentMode.audioRate*1000),audioStats.underruns,audioStats.overruns,processingMS,Double(length)/2/Double(inputRate)*1000)
+                                $0.audioDiagnostics = String(format:"Audio buffer %d ms · gaps %d · dropped blocks %d · processing %.1f / %.1f ms · queued USB",Int(Double(audioStats.queuedFrames)/currentMode.audioRate*1000),audioStats.underruns,audioStats.overruns,processingMS,Double(bytes.count)/2/Double(inputRate)*1000)
                             }
                             lastFrame = Date()
                         }
@@ -779,9 +846,17 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                     } while true
                     if let streamError { throw streamError }
                     lock.lock()
-                    let finished = stopping, retune = requestedFrequency != tuned || requestedMode != currentMode || requestedEpoch != epoch
+                    let finished = stopping, retune = requestedFrequency != tuned || requestedMode != currentMode ||
+                        requestedEpoch != epoch || captureProfile(sdrplay: isRSP) != profile
                     lock.unlock()
                     if finished { break }
+                    // On driver rejection or USB overrun try normal capture
+                    // once, on the same handle. Do not open a second receiver.
+                    if wide != nil, !retune, case .failure(let error) = result,
+                       (error as? SDRplayFailure)?.code != Int32(SKY_RSP_REMOVED) {
+                        retryNarrow = "Using standard capture. " + error.localizedDescription
+                        continue
+                    }
                     try result.get()
                     guard retune else { throw RadioError.message("Receiver stream ended. Check the USB connection.") }
                 }
@@ -792,14 +867,12 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                 update {
                     $0.status = error.localizedDescription
                     $0.streamFailure = error as? SDRplayFailure
+                    $0.clearWideCapture()
                     $0.spectrum = []; $0.activitySpectrum = []; $0.exploreSpectrum = []; $0.frame += 1
                 }
             }
-            update { state in activeDeviceID = nil; state.running = false }
+            update { state in activeDeviceID = nil; state.running = false; state.clearWideCapture() }
         }
-    }
-    private static func adcClipping(_ bytes: [UInt8]) -> Bool {
-        bytes.withUnsafeBytes { IQSampleClipping.detected(in: $0, format: .unsigned8) }
     }
 
     // Windowed complex FFT. Values are relative dBFS, not calibrated RF power.

@@ -362,6 +362,8 @@ struct ReceiverView: View {
     @State private var spectrumDisplay = SpectrumDisplay.live
     @State private var liveBandExpanded = true
     @State private var spectrumTrace = ReceiverSpectrumTrace()
+    @State private var wideCapture = WideCaptureDeskTrace()
+    @State private var confirmingWideCapture = false
     @State private var cpuMeter = ProcessCPUMeter()
     @AppStorage("ReceiverDeskSpectrumRange") private var spectrumRange = SpectrumLevelRange.automatic
     @AppStorage("ReceiverDeskSpectrumSmoothing") private var spectrumSmoothing = SpectrumSmoothing.raw
@@ -379,6 +381,7 @@ struct ReceiverView: View {
         let capturedAt = Date()
         let snapshot: RadioSnapshot
         let rows: [[Float]]
+        let wideRows: [[Float]]
         let detections: WaterfallDetector
         let hints: [UUID: HuntHint]
         let range: SpectrumRange?
@@ -627,26 +630,33 @@ struct ReceiverView: View {
             }.id(aprsMessageRoute.event)
         }
         .onDisappear { endExploring(); fleet.stopAll("Receiver Desk closed") }
-        .onChange(of: hunt.range) { _, _ in waterfallZoom = 1 }
+        .onChange(of: hunt.range) { _, _ in if !wideWaterfall { waterfallZoom = 1 } }
         .onChange(of: usesKenwood) { _, _ in
             detector = WaterfallDetector()
             frozenWaterfall = nil
+            waterfallPin = nil
             rows.removeAll()
+            wideCapture = WideCaptureDeskTrace()
             spectrumTrace = ReceiverSpectrumTrace()
         }
         .onChange(of: session.selectedDevice) { _, _ in
             detector = WaterfallDetector()
             state = radio.snapshot(); rows.removeAll(); spectrumTrace = ReceiverSpectrumTrace()
+            wideCapture = WideCaptureDeskTrace()
+            confirmingWideCapture = false
+            waterfallPin = nil
             frozenWaterfall = nil; frequencyFocused = false; refreshTuningReadout()
         }
         .onChange(of: inspectedReceiverID) { _, _ in refreshInspectedState() }
         .onChange(of: session.activeProfileID) { _, _ in pinRemovalError = nil }
         .onChange(of: spectrumSmoothing) { _, smoothing in
             spectrumTrace = ReceiverSpectrumTrace()
+            wideCapture.resetSmoothing(smoothing)
             if state.running { spectrumTrace.update(state.spectrum, smoothing: smoothing) }
         }
         .onChange(of: session.tuneRequest) { _, request in
             guard let request else { return }
+            if waterfallPin?.frequency != request.frequency || waterfallPin?.mode != request.mode { waterfallPin = nil }
             if explorer?.requestID != request.id { endExploring() }
             mode = request.mode
             frequency = frequencyText(request.frequency)
@@ -669,11 +679,15 @@ struct ReceiverView: View {
             }
             if next.tuneEpoch != state.tuneEpoch || next.tunedFrequency != state.tunedFrequency
                 || next.mode != state.mode || (state.running && !next.running) {
+                if !next.running || waterfallPin?.frequency != next.tunedFrequency || waterfallPin?.mode != next.mode {
+                    waterfallPin = nil
+                }
                 rows.removeAll()
                 spectrumTrace = ReceiverSpectrumTrace()
             }
             fleet.pump(session)
             detector = hunt.stream.detector
+            if !usesKenwood { wideCapture.receive(next, after: state, smoothing: spectrumSmoothing) }
             if !usesKenwood, next.running, next.frame != state.frame, !next.spectrum.isEmpty {
                 spectrumTrace.update(next.spectrum, smoothing: spectrumSmoothing)
                 let waterfallBins = explorer != nil && !next.exploreSpectrum.isEmpty
@@ -1209,7 +1223,12 @@ struct ReceiverView: View {
             Toggle("Force Mono", isOn: $forceMono)
                 .disabled(mode != .broadcastFM || session.listeningBusy)
                 .onChange(of: forceMono) { _, value in radio.setForceMono(value) }
-            Text(String(format: "Sample rate %.3f MS/s", Double(state.inputRate) / 1_000_000))
+            if state.wideCaptureRate > 0 {
+                Text(String(format: "Capture %.3f MS/s · Decoder %.3f MS/s",
+                            Double(state.wideCaptureRate) / 1e6, Double(state.inputRate) / 1e6))
+            } else {
+                Text(String(format: "Sample rate %.3f MS/s", Double(state.inputRate) / 1e6))
+            }
             if !state.audioDiagnostics.isEmpty { Text(state.audioDiagnostics) }
             if mode == .hdRadio, let lower = state.hd.lowerMER, let upper = state.hd.upperMER {
                 Text(String(format: "Digital signal quality %.1f / %.1f dB", lower, upper))
@@ -1640,20 +1659,39 @@ struct ReceiverView: View {
         }
     }
 
+    private var supportsWideCaptureDisplay: Bool { layout == .studio && explorer == nil }
+    private var showsWideCapture: Bool { supportsWideCaptureDisplay && !wideCapture.rows.isEmpty }
+    private var displayedTrace: ReceiverSpectrumTrace { showsWideCapture ? wideCapture.trace : spectrumTrace }
+    private var wideWaterfall: Bool {
+        supportsWideCaptureDisplay && !(frozenWaterfall?.wideRows ?? wideCapture.rows).isEmpty
+    }
+    private var decoderRows: [[Float]] {
+        explorer == nil && hunt.enabled && !hunt.stream.rows.isEmpty ? hunt.stream.rows : rows
+    }
+    private var displayedRows: [[Float]] {
+        if wideWaterfall { return frozenWaterfall?.wideRows ?? wideCapture.rows }
+        return frozenWaterfall?.rows ?? decoderRows
+    }
+
     private func deskSpectrum(viewport: WaterfallViewport?, compact: Bool) -> some View {
-        let span = viewport?.span ?? Double(state.inputRate)
+        let trace = displayedTrace
+        let rate = showsWideCapture ? state.wideCaptureRate : state.inputRate
+        let span = viewport?.span ?? Double(rate)
         let position = viewport?.position(of: Double(state.tunedFrequency)) ?? (0.5 - Double(state.tunerOffset) / max(1, span))
         let tuned = state.receiving && (0...1).contains(position) ? position : nil
         let passband = tuned.flatMap { spectrumPassband(at: $0, span: span) }
-        let detail = explorer != nil && !state.exploreSpectrum.isEmpty ? state.exploreSpectrum : state.activitySpectrum
-        let useDetail = span < Double(state.inputRate) / 2 && detail.count > spectrumTrace.bins.count
-        let bins = state.running ? (useDetail ? detail : spectrumTrace.bins) : []
-        let levels = spectrumRange.limits(noiseFloor: spectrumTrace.noiseFloor, peak: bins.max())
+        let detail = explorer != nil && !state.exploreSpectrum.isEmpty ? state.exploreSpectrum :
+            (state.activitySpectrum.isEmpty ? state.spectrum : state.activitySpectrum)
+        let useDetail = viewport?.usesDecoderDetail == true ||
+            (!showsWideCapture && span < Double(rate) / 2 && detail.count > trace.bins.count)
+        let bins = state.running ? (useDetail ? detail : trace.bins) : []
+        let levels = spectrumRange.limits(noiseFloor: trace.noiseFloor, peak: bins.max())
         let broadcast = state.mode == .broadcastFM || state.mode == .hdRadio
         let sweep = broadcast && viewport?.isOverview == true ? session.fullFMSpectrum : nil
         return VStack(alignment: .leading, spacing: 5) {
             SpectrumView(bins: bins, tuningPosition: tuned, passband: passband, levels: levels,
                          viewport: viewport, sweep: sweep)
+                .overlay { if showsWideCapture, let viewport { WideCaptureEdges(viewport: viewport) } }
                 .overlay {
                     if controlsShown, let passband, let tuned, state.mode == .broadcastFM {
                         filterHandles(passband, center: tuned, span: span)
@@ -1662,7 +1700,7 @@ struct ReceiverView: View {
                 .frame(minHeight: compact ? 0 : 125, maxHeight: .infinity)
                 .accessibilityLabel("Live spectrum, relative dBFS")
             HStack {
-                if state.running, state.inputRate > 0, state.tunedFrequency > 0 {
+                if state.running, rate > 0, state.tunedFrequency > 0 {
                     if let viewport {
                         Text(String(format: "%.3f MHz", viewport.visible.lowerBound / 1e6))
                         Spacer()
@@ -1675,13 +1713,16 @@ struct ReceiverView: View {
                                 Button("Full FM snapshot") { spectrumDisplay = .fullFM }
                                     .help("View Full FM. Only Refresh starts a sweep and pauses listening.")
                             }
+                        } else if showsWideCapture {
+                            Text("Wide Capture · \(frequencyText(state.tunedFrequency)) MHz tuned")
+                                .foregroundStyle(StudioDeskColors.highlight)
                         } else {
                             Text("\(frequencyText(state.tunedFrequency)) MHz tuned")
                         }
                         Spacer()
                         Text(String(format: "%.3f MHz", viewport.visible.upperBound / 1e6))
                     } else {
-                        Text("\(frequencyText(state.tunedFrequency)) MHz tuned · \(Double(state.inputRate) / 1e6, specifier: "%.3f") MHz span")
+                        Text("\(frequencyText(state.tunedFrequency)) MHz tuned · \(Double(rate) / 1e6, specifier: "%.3f") MHz span")
                     }
                 } else {
                     Text(state.devices.isEmpty ? "Connect a receiver and refresh the device list." : "Start the receiver to see the live signal.")
@@ -1693,20 +1734,37 @@ struct ReceiverView: View {
 
     private func signalDisplays(compact: Bool = false) -> some View {
         let reference = frozenWaterfall?.snapshot ?? state
-        let discoveryRows = explorer == nil && hunt.enabled && !hunt.stream.rows.isEmpty ? hunt.stream.rows : rows
-        let displayed = frozenWaterfall?.rows ?? discoveryRows
+        let wide = wideWaterfall
+        let primary = displayedRows
+        let detail = frozenWaterfall?.rows ?? decoderRows
+        let rate = wide ? reference.wideCaptureRate : reference.inputRate
+        // Discovery's optional watch range belongs to the decoder. Keep that
+        // watch running without letting it crop or off-center Wide Capture.
+        let watchRange = frozenWaterfall == nil
+            ? (hunt.enabled && hunt.range?.fits(reference) == true ? hunt.range : nil)
+            : frozenWaterfall?.range
         let viewport = WaterfallViewport(frequency: reference.tunedFrequency,
-                                         offset: reference.tunerOffset, rate: reference.inputRate,
-                                         mode: reference.mode, bins: displayed.first?.count ?? 0, zoom: waterfallZoom,
-                                         customRange: frozenWaterfall == nil
-                                            ? (hunt.enabled && hunt.range?.fits(reference) == true ? hunt.range : nil)
-                                            : frozenWaterfall?.range,
-                                         exploreRange: explorer == nil ? nil : tuningRange, receiverRange: tuningRange)
+                                         offset: reference.tunerOffset, rate: rate,
+                                         mode: reference.mode, bins: primary.first?.count ?? 0, zoom: waterfallZoom,
+                                         customRange: wide ? nil : watchRange,
+                                         exploreRange: explorer == nil ? nil : tuningRange, receiverRange: tuningRange,
+                                         detailBins: wide && !reference.activitySpectrum.isEmpty ? (detail.first?.count ?? 0) : 0)
+        let displayed = viewport?.usesDecoderDetail == true ? detail : primary
         // A frozen waterfall may belong to an earlier tuning. Never relabel a new live spectrum with its old coordinates.
+        let liveRate = showsWideCapture ? state.wideCaptureRate : state.inputRate
         let sameTuning = reference.tunedFrequency == state.tunedFrequency && reference.mode == state.mode
-            && reference.inputRate == state.inputRate && reference.tunerOffset == state.tunerOffset
+            && rate == liveRate && reference.tunerOffset == state.tunerOffset
+        let spectrumViewport = sameTuning ? viewport : WaterfallViewport(frequency: state.tunedFrequency,
+            offset: state.tunerOffset, rate: liveRate, mode: state.mode, bins: displayedTrace.bins.count,
+            zoom: waterfallZoom, receiverRange: tuningRange)
         return VStack(alignment: .leading, spacing: 5) {
-            deskSpectrum(viewport: sameTuning ? viewport : nil, compact: compact)
+            if showsWideCapture, state.wideCaptureRate == RadioSnapshot.rspWideCaptureRate,
+               spectrumViewport?.wideCaptureEdges.isEmpty == false {
+                Label("Amber edges have reduced sensitivity", systemImage: "waveform")
+                    .font(.caption).foregroundStyle(.orange)
+                    .help("The SDRplay samples 10 MHz through an 8 MHz filter. The outer 1 MHz on each side may show weaker signals.")
+            }
+            deskSpectrum(viewport: spectrumViewport, compact: compact)
             HStack {
                 Text("Waterfall").font(.headline)
                 if frozenWaterfall != nil { Text("Frozen").font(.caption).foregroundStyle(.orange) }
@@ -1738,7 +1796,7 @@ struct ReceiverView: View {
                         .disabled(viewport.isFit)
                 }
                 Button {
-                    identifySignal(reference, rows: displayed, frequency: Double(reference.tunedFrequency))
+                    identifyWaterfall(at: Double(reference.tunedFrequency))
                 } label: {
                     Label("Identify Signal", systemImage: "waveform").labelStyle(.iconOnly)
                 }
@@ -1746,7 +1804,8 @@ struct ReceiverView: View {
                 .disabled(displayed.isEmpty || session.listeningBusy)
                 Button(frozenWaterfall == nil ? "Freeze" : "Resume") {
                     if frozenWaterfall != nil { frozenWaterfall = nil }
-                    else { frozenWaterfall = FrozenWaterfall(snapshot: state, rows: displayed, detections: detector, hints: hunt.hints,
+                    else { frozenWaterfall = FrozenWaterfall(snapshot: state, rows: decoderRows, wideRows: wide ? primary : [],
+                        detections: detector, hints: hunt.hints,
                         range: hunt.enabled && hunt.range?.fits(state) == true ? hunt.range : nil) }
                 }
                 .disabled(frozenWaterfall == nil && (rows.isEmpty || session.listeningBusy))
@@ -1754,6 +1813,7 @@ struct ReceiverView: View {
                 SkywaveHelpButton(.waterfall, status: frozenWaterfall != nil
                     ? "The picture is frozen. Right-click a trace to inspect its frequency or choose Resume to follow live signals."
                     : rows.isEmpty ? "Freeze and Identify need a waterfall frame. Start live listening in Receiver Desk."
+                    : wide ? "Click a station to tune. Right-click to inspect. Detection boxes use the narrower decoder signal."
                     : "Right-click a trace to inspect it in place. An ordinary click outside a detection can move the dial.", compact: true)
             }
             .padding(.top, 3)
@@ -1762,7 +1822,9 @@ struct ReceiverView: View {
                 if let viewport {
                     let displayDetector = frozenWaterfall?.detections ?? detector
                     let marks = hunt.enabled ? WaterfallMark.layout(displayDetector, viewport: viewport, size: geometry.size, hints: frozenWaterfall?.hints ?? hunt.hints) : []
-                    WaterfallView(rows: displayed, horizontalRange: viewport.normalized, plot: viewport.plot)
+                    WaterfallView(rows: displayed, horizontalRange: viewport.normalized, plot: viewport.plot,
+                                  maximumColumns: wide ? 1024 : 256)
+                        .overlay { if wide { WideCaptureEdges(viewport: viewport) } }
                         .overlay {
                             if viewport.isOverview {
                                 DeskBandGuide(viewport: viewport, pins: session.pinnedStations)
@@ -1770,10 +1832,13 @@ struct ReceiverView: View {
                             }
                         }
                         .overlay { if !marks.isEmpty { WaterfallMarkers(marks: marks) } }
+                        .modifier(WideCaptureHover(viewport: viewport, size: geometry.size,
+                                              rows: wide && frozenWaterfall == nil ? displayed : [],
+                                              reference: reference, step: session.deskStep(for: reference.mode)))
                         .overlay {
                             SignalInspectionMenu { x in
                                 let frequency = viewport.sampled.lowerBound + x * (viewport.sampled.upperBound - viewport.sampled.lowerBound)
-                                identifySignal(reference, rows: displayed, frequency: frequency)
+                                identifyWaterfall(at: frequency)
                             }
                             .frame(width: geometry.size.width * (viewport.plot.upperBound - viewport.plot.lowerBound))
                             .position(x: geometry.size.width * (viewport.plot.lowerBound + viewport.plot.upperBound) / 2,
@@ -1782,7 +1847,7 @@ struct ReceiverView: View {
                         .contentShape(Rectangle())
                         .gesture(SpatialTapGesture().onEnded { tap in
                             guard geometry.size.width > 0, geometry.size.height > 0 else { return }
-                            if let signal = WaterfallMark.hit(tap.location, in: marks) {
+                            if !wide || frozenWaterfall != nil, let signal = WaterfallMark.hit(tap.location, in: marks) {
                                 inspectDetection(signal, detector: displayDetector, live: frozenWaterfall == nil)
                                 return
                             }
@@ -1806,7 +1871,8 @@ struct ReceiverView: View {
                 }
             }
             .accessibilityLabel("Signal history, newest at the top")
-            .help(hunt.enabled ? "Click a mint live box or orange past box to inspect. Click elsewhere to tune." :
+            .help(wide && frozenWaterfall == nil ? "Click to tune to the indicated frequency. Right-click to inspect. Detection boxes cover the decoder’s narrower span." :
+                  hunt.enabled ? "Click a mint live box or orange past box to inspect. Click elsewhere to tune." :
                   "Click a signal to tune. Freeze holds the waterfall for inspection.")
         }
     }
@@ -1887,9 +1953,22 @@ struct ReceiverView: View {
         presentSignalID()
     }
 
-    private func identifySignal(_ snapshot: RadioSnapshot, rows: [[Float]], frequency: Double) {
+    private func identifyWaterfall(at frequency: Double) {
+        var snapshot = frozenWaterfall?.snapshot ?? state
+        // Analysis consumes decoder IQ. A frequency in the wider display may
+        // only have history; never analyze it at the decoder's sample rate.
+        let center = Double(snapshot.tunedFrequency) + Double(snapshot.tunerOffset)
+        let radius: Double = snapshot.mode == .broadcastFM || snapshot.mode == .hdRadio ? 110_000 : 12_500
+        let usable = WaterfallViewport.decoderPassbandRadius(mode: snapshot.mode, captureRate: snapshot.wideCaptureRate)
+        let outsideDecoder = abs(frequency - center) + radius > usable
+        let historyOnly = wideWaterfall && outsideDecoder
+        if historyOnly {
+            snapshot.inputRate = snapshot.wideCaptureRate
+            snapshot.spectrum = snapshot.wideSpectrum
+        }
+        let rows = historyOnly ? displayedRows : (frozenWaterfall?.rows ?? decoderRows)
         SignalIDDesk.shared.inspect(session, snapshot: snapshot, rows: rows,
-                                    frequency: frequency, frozen: frozenWaterfall != nil,
+                                    frequency: frequency, frozen: historyOnly || frozenWaterfall != nil,
                                     capturedAt: frozenWaterfall?.capturedAt ?? .now)
         presentSignalID()
     }
@@ -1907,67 +1986,32 @@ struct ReceiverView: View {
     private func tuneWaterfall(x: CGFloat, y: CGFloat, viewport: WaterfallViewport) {
         guard !session.listeningBusy, (0..<1).contains(x), (0..<1).contains(y) else { return }
         let reference = frozenWaterfall?.snapshot ?? state
-        let history = frozenWaterfall?.rows ?? (explorer == nil && hunt.enabled && !hunt.stream.rows.isEmpty ? hunt.stream.rows : rows)
-        let rowIndex = Int(y * 100)
-        guard history.indices.contains(rowIndex) else { return }
-        let bins = history[rowIndex]
-        guard !bins.isEmpty else { return }
-        let binWidth = Double(reference.inputRate) / Double(bins.count)
-        guard let columnX = viewport.columnPosition(at: x) else { return }
-        let atClick = viewport.frequency(at: Double(x))
-        let columns = WaterfallColumns(binCount: bins.count, normalized: viewport.normalized)
-        let column = min(columns.count - 1, Int(columnX * CGFloat(columns.count)))
-        let sourceBins = columns.bins(in: column)
-        func center(of index: Int) -> Double {
-            viewport.capture.lowerBound + (Double(index) + 0.5) * binWidth
-        }
-        let peak = sourceBins.filter { viewport.visible.contains(center(of: $0)) && viewport.available.contains(center(of: $0)) }
-            .max { bins[$0] < bins[$1] }
-        let estimated = peak.map { center(of: $0) } ?? atClick
+        let history = viewport.usesDecoderDetail ? (frozenWaterfall?.rows ?? decoderRows) : displayedRows
+        let row = Int(y * 100)
+        guard history.indices.contains(row), let frequency = viewport.station(at: x, bins: history[row],
+            mode: reference.mode, tuned: reference.tunedFrequency, step: session.deskStep(for: reference.mode),
+            wide: wideWaterfall, exploring: explorer != nil), tuningRange.contains(frequency) else { return }
         if let explorer {
-            // A raw FFT bin is centered at its index. Do not snap to service presets.
             guard !hunt.overnight.running, !state.replaying else { return }
-            let target = peak.map { viewport.capture.lowerBound + Double($0) * binWidth } ?? atClick
-            guard let value = UInt32(exactly: target.rounded()), tuningRange.contains(value) else { return }
-            let decoder = listeningMode(at: value)
-            if let issue = session.receptionIssue(value, mode: decoder) { inputError = issue; return }
+            let decoder = listeningMode(at: frequency)
+            if let issue = session.receptionIssue(frequency, mode: decoder) { inputError = issue; return }
             inputError = nil
-            waterfallPin = PinnedStation(frequency: value, mode: decoder, name: "Waterfall signal")
-            session.listen(value, mode: decoder)
+            waterfallPin = PinnedStation(frequency: frequency, mode: decoder, name: "Waterfall signal")
+            session.listen(frequency, mode: decoder)
             explorer.requestID = session.tuneRequest?.id
             return
         }
-        let bandPlan: [UInt32]
-        switch reference.mode {
-        case .broadcastFM, .hdRadio: bandPlan = FMScanSignal.frequencies
-        case .broadcastAM: bandPlan = AMScanSignal.frequencies
-        case .cbAM: bandPlan = CBChannel.all.map(\.frequency)
-        case .gmrsFM: bandPlan = (PersonalRadioChannel.shared + PersonalRadioChannel.inputs).map(\.frequency)
-        case .frsFM: bandPlan = PersonalRadioChannel.shared.map(\.frequency)
-        case .mursFM: bandPlan = PersonalRadioChannel.murs.map(\.frequency)
-        case .railroadFM: bandPlan = PersonalRadioChannel.railroad.map(\.frequency)
-        case .marineFM: bandPlan = PersonalRadioChannel.marine.map(\.frequency)
-        case .amateurFM, .amateurUSB:
-            bandPlan = AmateurPreset.allCases.filter { $0.mode == reference.mode }.map(\.frequency)
-        case .shortwaveAM, .amateurLSB, .amateurAM: bandPlan = []
-        case .weather: bandPlan = WeatherChannel.all.map(\.frequency)
-        default: bandPlan = [reference.tunedFrequency]
-        }
-        let closest = bandPlan.filter { viewport.available.contains(Double($0)) }
-            .min { abs(Double($0) - estimated) < abs(Double($1) - estimated) }
-        let halfBin = binWidth / 2
-        let rounded: Double
-        if let closest, abs(Double(closest) - estimated) <= halfBin + 1_000 {
-            rounded = Double(closest)
-        } else {
-            let step = reference.mode == .shortwaveAM || reference.mode == .amateurLSB || reference.mode == .amateurAM
-                ? Double(session.deskStep(for: reference.mode)) : 1_000
-            let stepped = (estimated / step).rounded() * step
-            rounded = min(floor(viewport.available.upperBound), max(ceil(viewport.available.lowerBound), stepped))
-        }
-        guard let frequency = UInt32(exactly: rounded), tuningRange.contains(frequency) else { return }
+        tuneWaterfallChannel(frequency, reference: reference)
+    }
+
+    private func tuneWaterfallChannel(_ frequency: UInt32, reference: RadioSnapshot) {
+        guard tuningRange.contains(frequency) else { return }
         if let issue = session.receptionIssue(frequency, mode: reference.mode) { inputError = issue; return }
         inputError = nil
+        if wideWaterfall {
+            if frozenWaterfall == nil && waterfallZoom < 1 { waterfallZoom = 1 }
+            if reference.mode == .hdRadio && state.tunedFrequency != frequency { radio.selectHDProgram(0) }
+        }
         let station = PinnedStation(frequency: frequency, mode: reference.mode, name: "Waterfall signal")
         waterfallPin = station
         session.listen(frequency, mode: station.mode)
@@ -2023,7 +2067,12 @@ struct ReceiverView: View {
                     .fixedSize()
                     .help("Tuned frequency")
             }
-            if receiving, let rate = external ? externalActivity?.sampleRate : snapshot.inputRate {
+            if receiving, !external, snapshot.wideCaptureRate > 0 {
+                Text(String(format: "Capture %.3f MS/s · Decoder %.3f MS/s",
+                            Double(snapshot.wideCaptureRate) / 1e6, Double(snapshot.inputRate) / 1e6))
+                    .monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
+                    .help("Receiver capture and decoder sample rates")
+            } else if receiving, let rate = external ? externalActivity?.sampleRate : snapshot.inputRate {
                 Text(String(format: "%.3f MS/s", Double(rate) / 1_000_000))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
@@ -2284,6 +2333,68 @@ struct ReceiverView: View {
         inputError = "Enter a frequency from \(lower.formatted()) to \(upper.formatted()) MHz for this receiver."
     }
 }
+/// Resolve the preview and the click against the same receiver channel plan.
+private struct WideCaptureHover: ViewModifier {
+    let viewport: WaterfallViewport
+    let size: CGSize
+    let rows: [[Float]]
+    let reference: RadioSnapshot
+    let step: Int
+    @State private var pointer: CGPoint?
+
+    func body(content: Content) -> some View {
+        if !rows.isEmpty {
+            content
+                .onContinuousHover { phase in
+                    if case let .active(location) = phase { pointer = location }
+                    else { pointer = nil }
+                }
+                .overlay {
+                    if let pointer, size.width > 0, size.height > 0,
+                       let row = Int(exactly: floor(pointer.y * 100 / size.height)), rows.indices.contains(row),
+                       let channel = viewport.station(at: pointer.x / size.width, bins: rows[row],
+                           mode: reference.mode, tuned: reference.tunedFrequency, step: step, wide: true) {
+                        let x = viewport.position(of: Double(channel)) * size.width
+                        ZStack {
+                            Rectangle().fill(.white.opacity(0.7)).frame(width: 1)
+                                .position(x: x, y: size.height / 2)
+                            Text(String(format: "%.*f MHz", channel.isMultiple(of: 100_000) ? 1 : 4, Double(channel) / 1e6))
+                                .font(.caption.monospacedDigit().weight(.medium))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6).padding(.vertical, 3)
+                                .background(.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 4))
+                                .position(x: min(size.width - 52, max(52, x)),
+                                          y: pointer.y < 26 ? size.height - 14 : 14)
+                        }
+                        .clipped().allowsHitTesting(false)
+                    }
+                }
+        } else {
+            content
+        }
+    }
+}
+
+private struct WideCaptureEdges: View {
+    let viewport: WaterfallViewport
+
+    var body: some View {
+        Canvas { context, size in
+            for edge in viewport.wideCaptureEdges {
+                let left = edge.lowerBound * size.width, right = edge.upperBound * size.width
+                let rect = CGRect(x: left, y: 0, width: right - left, height: size.height)
+                context.fill(Path(rect), with: .color(.orange.opacity(0.11)))
+                let inner = edge.upperBound < viewport.plot.upperBound ? right : left
+                context.fill(Path(CGRect(x: inner, y: 0, width: 1, height: size.height)),
+                             with: .color(.orange.opacity(0.6)))
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 // Pins give context beyond the receiver's live I/Q. No history is invented for
 // those frequencies, and clicks in the margins never select an edge FFT bin.
 private struct DeskBandGuide: View {
@@ -2420,9 +2531,11 @@ struct WaterfallView: View {
     var historyDepth = 100
     var horizontalRange: ClosedRange<Double> = 0...1
     var plot: ClosedRange<Double> = 0...1
+    var maximumColumns = 256
     @State private var imageCache = WaterfallImageCache()
     var body: some View {
-        let image = imageCache.image(rows: rows, historyDepth: historyDepth, horizontalRange: horizontalRange)
+        let image = imageCache.image(rows: rows, historyDepth: historyDepth, horizontalRange: horizontalRange,
+                                     maximumColumns: maximumColumns)
         Canvas { context, size in
             context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(layout == .studio ? StudioDeskColors.scope : Color(white: 0.035)))
             if let image {
@@ -2955,6 +3068,24 @@ private extension ReceiverView {
         }
     }
 
+    var canSwitchWideCapture: Bool {
+        !session.listeningBusy && !inspectingSDR && !state.replaying && !hunt.overnight.running &&
+        explorer == nil && session.listeningReceiver.map(session.phoneOwns) != true
+    }
+
+    var wideCaptureTitle: String {
+        session.listeningReceiver?.family == .sdrplay ? "Wide Capture · 10 MHz" : "Wide Capture · 2.56 MHz"
+    }
+
+    func switchWideCapture() {
+        guard canSwitchWideCapture else { return }
+        frozenWaterfall = nil
+        waterfallPin = nil
+        liveBandExpanded = true
+        waterfallZoom = 1
+        session.setWideCaptureEnabled(!session.wideCaptureEnabled)
+    }
+
     var studioScope: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 7) {
@@ -2964,6 +3095,15 @@ private extension ReceiverView {
                     }
                     if spectrumDisplay == .live {
                         Divider()
+                        if session.listeningReceiver != nil, mode.supportsWideCapture {
+                            Toggle(wideCaptureTitle, isOn: Binding(get: { session.wideCaptureEnabled }, set: { _ in
+                                if state.running { confirmingWideCapture = true }
+                                else { switchWideCapture() }
+                            }))
+                            .disabled(!canSwitchWideCapture)
+                            .help("Use Automatic hardware bandwidth. Changing the capture restarts reception.")
+                            Divider()
+                        }
                         Picker("Level range", selection: $spectrumRange) {
                             ForEach(SpectrumLevelRange.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                         }
@@ -2985,7 +3125,7 @@ private extension ReceiverView {
                         StudioIconButton("Shortwave Guide", "book") { openWindow(id: "shortwave-guide") }
                     }
                     Spacer(minLength: 0)
-                    if state.running, let peak = spectrumTrace.bins.max() {
+                    if state.running, let peak = displayedTrace.bins.max() {
                         Text(String(format: "Peak %.1f dBFS", peak))
                             .monospacedDigit().font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
@@ -3002,8 +3142,18 @@ private extension ReceiverView {
                 }
             }
             .controlSize(.small)
+            .alert(session.wideCaptureEnabled ? "Turn off Wide Capture?" : "Turn on \(wideCaptureTitle)?", isPresented: $confirmingWideCapture) {
+                Button(session.wideCaptureEnabled ? "Turn Off" : "Turn On") { switchWideCapture() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Changing the capture restarts reception and clears replay history. If you are listening to HD Radio, it will need to lock again. Wide Capture requires Automatic hardware bandwidth.")
+            }
             if spectrumDisplay == .fullFM { fullFMSpectrumPanel }
             else if liveBandExpanded {
+                if let problem = state.wideCaptureError {
+                    Label(problem, systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(.orange).lineLimit(2).help(problem)
+                }
                 signalDisplays(compact: true)
                     .controlSize(.small)
             } else {
@@ -3018,7 +3168,7 @@ private extension ReceiverView {
                     .disabled(session.listeningBusy || (frozenWaterfall == nil && (!state.receiving || rows.isEmpty)))
                     .help("Inspect the tuned frequency or right-click any waterfall trace")
                 Spacer(minLength: 0)
-                SpectrumReadouts(frequencyLabel: nil, noiseFloor: state.running ? spectrumTrace.noiseFloor : nil,
+                SpectrumReadouts(frequencyLabel: nil, noiseFloor: state.running ? displayedTrace.noiseFloor : nil,
                                  rfOverload: state.running ? state.rfOverload : nil, cpuCores: cpuMeter.cores)
             }.font(.caption)
         }
@@ -3028,8 +3178,7 @@ private extension ReceiverView {
 
     func inspectStudioDial() {
         let source = frozenWaterfall?.snapshot ?? state
-        let live = explorer == nil && hunt.enabled && !hunt.stream.rows.isEmpty ? hunt.stream.rows : rows
-        identifySignal(source, rows: frozenWaterfall?.rows ?? live, frequency: Double(source.tunedFrequency))
+        identifyWaterfall(at: Double(source.tunedFrequency))
     }
 
     func studioInspector(below: Bool) -> some View {

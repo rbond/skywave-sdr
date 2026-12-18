@@ -158,6 +158,22 @@ final class RadioSession: ObservableObject {
     @Published private(set) var pinnedStations: [PinnedStation] = []
     @Published private(set) var pinError: String?
     @Published private(set) var deskSettings = ReceiverDeskSettings()
+    // An opt-in belongs to the selected radio for this session. Never fan a
+    // capture restart out to other active Desk or iPhone receiver engines.
+    @Published private var wideCaptureReceivers: Set<String> = []
+    var wideCaptureEnabled: Bool {
+        guard let device = listeningReceiver else { return false }
+        if radio.snapshot().running { return radio.wideCaptureEnabled }
+        return wideCaptureReceivers.contains(device.physicalIdentity)
+    }
+
+    func setWideCaptureEnabled(_ enabled: Bool) {
+        guard !listeningBusy, let device = listeningReceiver,
+              !phoneOwns(device), !radio.snapshot().replaying else { return }
+        if enabled { wideCaptureReceivers.insert(device.physicalIdentity) }
+        else { wideCaptureReceivers.remove(device.physicalIdentity) }
+        radio.setWideCaptureEnabled(enabled)
+    }
     @Published private var ftGainSettings: [String: ReceiverGainSettings] = [:]
     @Published private var wsprGainSettings: [String: ReceiverGainSettings] = [:]
     @Published private var aprsGainSettings: [String: ReceiverGainSettings] = [:]
@@ -508,6 +524,9 @@ final class RadioSession: ObservableObject {
     }
 
     func applyDeskSettings() {
+        if !radio.snapshot().running, !listeningBusy {
+            radio.setWideCaptureEnabled(wideCaptureEnabled)
+        }
         let bandwidths = Dictionary(uniqueKeysWithValues: ReceiverMode.allCases.compactMap { mode in
             deskBandwidth(for: mode).map { (mode.rawValue, $0) }
         })
@@ -1296,7 +1315,10 @@ final class RadioSession: ObservableObject {
         guard receiverRequestError == nil else { return }
         tuneRequest = ReceiverTuneRequest(frequency:frequency,mode:mode)
         radio.tune(frequency,mode:mode)
-        if !radio.snapshot().running { radio.start(device:selectedDevice,frequency:frequency) }
+        if !radio.snapshot().running {
+            radio.setWideCaptureEnabled(wideCaptureEnabled)
+            radio.start(device:selectedDevice,frequency:frequency)
+        }
         if let device = listeningReceiver {
             for (key, route) in deskReceiverSessions where route.isUsing(radio) && key != device.physicalIdentity { deskReceiverSessions[key] = nil }
             deskReceiverSessions[device.physicalIdentity] = DeskReceiverSession(device: device, radio: radio, volume: volume, muted: muted, antenna: selectedAntenna)

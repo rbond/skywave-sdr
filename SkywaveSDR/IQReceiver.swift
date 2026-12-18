@@ -47,6 +47,7 @@ struct IQPipeTelemetry: Equatable, Sendable {
 
 protocol IQReceiverConnection: Sendable {
     func configure(frequency: UInt32, sampleRate: UInt32) throws
+    func configureWideCapture(frequency: UInt32) throws -> IQSampleFormat
     func configureAircraft(frequency: UInt32, sampleRate: UInt32) throws -> IQSampleFormat
     func applyDeskGain(_ settings: ReceiverGainSettings) throws
     func normalizedGain(_ settings: ReceiverGainSettings) -> ReceiverGainSettings
@@ -66,6 +67,10 @@ protocol IQReceiverConnection: Sendable {
 }
 
 extension IQReceiverConnection {
+    func configureWideCapture(frequency: UInt32) throws -> IQSampleFormat {
+        throw RadioError.message("Wide Capture is unavailable on this receiver.")
+    }
+
     func applyDeskGain(_ settings: ReceiverGainSettings) throws {}
     func normalizedGain(_ settings: ReceiverGainSettings) -> ReceiverGainSettings { settings }
     var gainUpdatesDuringRead: Bool { true }

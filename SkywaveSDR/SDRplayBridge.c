@@ -50,6 +50,7 @@ struct SkyRSP {
     int terminal;
     int selected;
     int streaming;
+    bool wide_capture;
     int overload;
     sdrplay_api_Bw_MHzT profile_bandwidth;
     sdrplay_api_Bw_MHzT filter_bandwidth;
@@ -261,6 +262,14 @@ int sky_rsp_start(SkyRSP *receiver, uint32_t frequency, uint32_t sample_rate, in
     return start_stream(receiver, frequency, sample_rate, antenna, decimation, bandwidth, 2, 0, false);
 }
 
+int sky_rsp_start_wide_capture(SkyRSP *receiver, uint32_t frequency, int antenna) {
+    // The outer MHz on either side of the sampled spectrum is in the
+    // transition band of the widest RSP2 IF filter. Keep the native I/Q.
+    int result = start_stream(receiver, frequency, 10000000, antenna, 1, sdrplay_api_BW_8_000, 4, 0, false);
+    receiver->wide_capture = result == 0;
+    return result;
+}
+
 int sky_rsp_start_aircraft(SkyRSP *receiver, uint32_t frequency, uint32_t sample_rate, int antenna) {
     // SDRplay's zero-IF ADS-B profile samples at 8 MS/s and decimates by four.
     const unsigned decimation = 4;
@@ -385,6 +394,15 @@ void sky_rsp_finish(SkyRSP *receiver) {
         }
         api.Uninit(receiver->device.dev);
         receiver->streaming = 0;
+        if (receiver->wide_capture) {
+            // Let the same lease retry at normal speed after a wide stream
+            // stalls. Preserve cancellation, removal and device failure.
+            receiver->wide_capture = false;
+            pthread_mutex_lock(&receiver->lock);
+            if (receiver->terminal == SKY_RSP_OVERRUN || receiver->terminal == SKY_RSP_TIMEOUT)
+                receiver->terminal = 0;
+            pthread_mutex_unlock(&receiver->lock);
+        }
     }
 }
 
@@ -408,6 +426,9 @@ int sky_rsp_discover(SkyRSPDevice *devices, unsigned capacity, unsigned *count) 
     (void)devices; (void)capacity; *count = 0; return SKY_RSP_NO_SDK;
 }
 int sky_rsp_open(const char *serial, SkyRSP **receiver) { (void)serial; *receiver = 0; return SKY_RSP_NO_SDK; }
+int sky_rsp_start_wide_capture(SkyRSP *receiver, uint32_t frequency, int antenna) {
+    (void)receiver; (void)frequency; (void)antenna; return SKY_RSP_NO_SDK;
+}
 int sky_rsp_start_aircraft(SkyRSP *receiver, uint32_t frequency, uint32_t sample_rate, int antenna) {
     (void)receiver; (void)frequency; (void)sample_rate; (void)antenna; return SKY_RSP_NO_SDK;
 }

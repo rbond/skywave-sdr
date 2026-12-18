@@ -5,6 +5,10 @@
 
 #ifdef SDRPLAY_API_VERSION
 static int updates, starts, fail_update;
+static sdrplay_api_ErrT test_uninit(HANDLE handle) {
+    (void)handle;
+    return sdrplay_api_Success;
+}
 static sdrplay_api_ReasonForUpdateT expected_gain_update;
 static sdrplay_api_DeviceParamsT *test_params;
 static sdrplay_api_ErrT test_update(HANDLE dev, sdrplay_api_TunerSelectT tuner,
@@ -33,9 +37,20 @@ static sdrplay_api_ErrT test_init(HANDLE dev, sdrplay_api_CallbackFnsT *callback
         assert(test_params->rxChannelA->rsp2TunerParams.rfNotchEnable == 0);
         assert(test_params->rxChannelA->ctrlParams.dcOffset.DCenable == 1);
         assert(test_params->rxChannelA->ctrlParams.dcOffset.IQenable == 1);
-    } else {
-        assert(starts == 3 && test_params->rxChannelA->tunerParams.bwType == sdrplay_api_BW_5_000);
+    } else if (starts == 3) {
+        assert(test_params->rxChannelA->tunerParams.bwType == sdrplay_api_BW_5_000);
         assert(test_params->rxChannelA->ctrlParams.adsbMode == sdrplay_api_ADSB_NO_DECIMATION_LOWPASS);
+    } else if (starts == 4) {
+        assert(test_params->devParams->fsFreq.fsHz == 10000000);
+        assert(test_params->rxChannelA->tunerParams.rfFreq.rfHz == 94900000);
+        assert(test_params->rxChannelA->tunerParams.ifType == sdrplay_api_IF_Zero);
+        assert(test_params->rxChannelA->tunerParams.bwType == sdrplay_api_BW_8_000);
+        assert(test_params->rxChannelA->rsp2TunerParams.antennaSel == sdrplay_api_Rsp2_ANTENNA_B);
+        assert(!test_params->rxChannelA->ctrlParams.decimation.enable);
+        assert(test_params->rxChannelA->ctrlParams.adsbMode == sdrplay_api_ADSB_DECIMATION);
+    } else {
+        assert(starts == 5 && test_params->devParams->fsFreq.fsHz == 2048000);
+        assert(test_params->rxChannelA->tunerParams.bwType == sdrplay_api_BW_1_536);
     }
     return sdrplay_api_Success;
 }
@@ -84,9 +99,26 @@ int main(void) {
     assert(channel.tunerParams.gain.LNAstate == 1 && channel.tunerParams.gain.gRdB == 40);
     assert(starts == 3 && receiver->streaming && channel.tunerParams.rfFreq.rfHz == 1090000000);
     assert(channel.tunerParams.bwType == sdrplay_api_BW_5_000 && channel.ctrlParams.decimation.decimationFactor == 4);
+    puts("PASS: live ADS-B gain updates, rollback and reset preserve the SDRplay aircraft stream and capture profile");
+
+    receiver->streaming = 0;
+    assert(sky_rsp_start_wide_capture(receiver, 94900000, 1) == 0 && starts == 4);
+    assert(receiver->sample_bytes == 4 && receiver->ring == receiver->wide_ring);
+    short i[] = {-30000, 12345}, q[] = {27654, -12345}, readback[4] = {0};
+    receiver->callbacks.StreamACbFn(i, q, NULL, 2, 0, receiver);
+    assert(sky_rsp_read(receiver, (uint8_t *)readback, sizeof(readback)) == 0);
+    assert(readback[0] == i[0] && readback[1] == q[0] && readback[2] == i[1] && readback[3] == q[1]);
+    expected_gain_update = 0;
+    assert(sky_rsp_set_filters(receiver, 0, 0, 1, 1) == 0 && channel.tunerParams.bwType == sdrplay_api_BW_8_000);
+    api.Uninit = test_uninit;
+    receiver->terminal = SKY_RSP_OVERRUN;
+    sky_rsp_finish(receiver);
+    assert(receiver->terminal == 0 && !receiver->streaming && !receiver->wide_capture);
+    assert(sky_rsp_start(receiver, 99700000, 2048000, 1, 1) == 0 && starts == 5);
+    assert(receiver->sample_bytes == 2 && receiver->ring == receiver->narrow_ring);
     pthread_cond_destroy(&receiver->ready); pthread_mutex_destroy(&receiver->lock);
     free(receiver->wide_ring); free(receiver);
-    puts("PASS: live ADS-B gain updates, rollback and reset preserve the SDRplay aircraft stream and capture profile");
+    puts("PASS: wide capture configures 10 MS/s, 8 MHz IF and signed 16-bit I/Q, then restores standard FM");
 }
 #else
 int main(void) { puts("SKIP: SDRplay bridge checks require the installed SDK headers"); }

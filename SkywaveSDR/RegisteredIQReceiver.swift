@@ -26,6 +26,7 @@ final class RegisteredIQReceiver: IQReceiverConnection, @unchecked Sendable {
     func applyHardwareFilters(_ settings: ReceiverHardwareFilters) throws { try base.applyHardwareFilters(settings) }
     var hardwareOverload: Bool? { base.hardwareOverload }
     func configure(frequency: UInt32, sampleRate: UInt32) throws { try base.configure(frequency: frequency, sampleRate: sampleRate) }
+    func configureWideCapture(frequency: UInt32) throws -> IQSampleFormat { try base.configureWideCapture(frequency: frequency) }
     func configureAircraft(frequency: UInt32, sampleRate: UInt32) throws -> IQSampleFormat { try base.configureAircraft(frequency: frequency, sampleRate: sampleRate) }
     func configureBroadcastTV(frequency: UInt32, sampleRate: UInt32) throws { try base.configureBroadcastTV(frequency: frequency, sampleRate: sampleRate) }
     func configureWeatherSensors(frequency: UInt32) throws { try base.configureWeatherSensors(frequency: frequency) }

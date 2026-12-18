@@ -65,6 +65,10 @@ enum ReceiverMode: String, CaseIterable, Identifiable, Sendable, Codable {
         }
         return nil
     }
+    /// Desk audio decoders accept a resampled channel. Packet decoders keep
+    /// their own acquisition formats and clocks.
+    var supportsWideCapture: Bool { self != .adsb && self != .ais }
+
     var radioRate: UInt32 {
         switch self {
         case .hdRadio: 1_488_375

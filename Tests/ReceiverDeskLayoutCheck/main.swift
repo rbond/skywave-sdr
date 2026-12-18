@@ -17,6 +17,30 @@ private final class LayoutRadio: ScanRadio, @unchecked Sendable {
     var starts = 0
     var stops = 0
     var commands = 0
+    #if !LAYOUT_BASELINE
+    var wideRate: UInt32 = 0
+    var wideError: String?
+    var wideCaptureEnabled = false
+    func setWideCaptureEnabled(_ enabled: Bool) { wideCaptureEnabled = enabled }
+
+    // Simulated carriers remain at fixed RF frequencies across a retune.
+    private func wideFMBins() -> [Float] {
+        var bins = (0..<1024).map { i in Float(-84 + (i * 17 + i * i * 7 + frame * 5) % 11) }
+        let stations = [91.1, 92.9, 93.7, 94.9, 95.5, 97.1, 98.5, 99.7, 101.5, 103.3]
+        let binHz = Double(wideRate) / 1024
+        for (index, station) in stations.enumerated() {
+            let center = 512 + Int(((station * 1e6 - Double(frequency)) / binHz).rounded())
+            let peak = station == 99.7 ? -28 : -32 - index * 7 % 19
+            for delta in -18...18 where bins.indices.contains(center + delta) {
+                let slope = Int(pow(Double(abs(delta)) / 9, 3) * 14)
+                let variation = abs(delta * 7 + frame * 3) % 8
+                let level = (15...18).contains(abs(delta)) ? peak - 26 : peak - slope
+                bins[center + delta] = max(bins[center + delta], Float(level - variation))
+            }
+        }
+        return bins
+    }
+    #endif
     init(_ devices: [RadioDevice]) { self.devices = devices }
     func discover() { commands += 1 }
     func start(device: UInt32, frequency: UInt32) {
@@ -48,9 +72,22 @@ private final class LayoutRadio: ScanRadio, @unchecked Sendable {
             let signal = -38 - 7 * abs(bin - 128)
             return Float(max(floor, signal))
         } : []
-        return RadioSnapshot(devices: devices, status: running ? "Receiving" : "Stopped", running: running,
+        var snapshot = RadioSnapshot(devices: devices, status: running ? "Receiving" : "Stopped", running: running,
             spectrum: bins, frame: frame, replaySeconds: 15, replaying: replaying, rds: rds,
             tunedFrequency: frequency, tuneEpoch: epoch, mode: mode, deskGainDevice: deviceID)
+        #if !LAYOUT_BASELINE
+        snapshot.inputRate = mode.radioRate
+        snapshot.wideCaptureError = wideError
+        if running, wideCaptureEnabled, wideRate > 0 {
+            snapshot.wideCaptureRate = wideRate
+            snapshot.wideSpectrum = wideFMBins()
+            snapshot.hd.synchronized = true
+            snapshot.hd.playing = true
+            snapshot.hd.station = frequency == 94_900_000 ? "BULL" : "HD Radio"
+            snapshot.hd.title = "Simulated reception"
+        }
+        #endif
+        return snapshot
     }
 }
 
@@ -170,6 +207,34 @@ private enum InspectorPlacement { case right, bottom, hidden }
     }
 
     for mode in [ReceiverMode.broadcastFM, .hdRadio] {
+        func wide(_ receiver: ReceiverFamily, _ dial: UInt32, zoom: Double = 1) throws -> WaterfallViewport {
+            let width = receiver == .sdrplay ? RadioSnapshot.rspWideCaptureRate : RadioSnapshot.rtlWideCaptureRate
+            guard let viewport = WaterfallViewport(frequency: dial, offset: 0, rate: width, mode: mode,
+                bins: 1024, zoom: zoom, receiverRange: receiver.frequencyRange) else { throw Failure("Missing Wide Capture") }
+            return viewport
+        }
+        let rsp = try wide(.sdrplay, 94_900_000)
+        try check(rsp.visible == 89_900_000...99_900_000 && rsp.wideCaptureEdges == [0...0.1, 0.9...1]
+            && rsp.wideFMChannel(at: 0.98) == 99_700_000 && rsp.wideFMChannel(at: 0.976) == 99_700_000,
+            "\(mode) RSP2 94.9 did not expose the reduced-sensitivity 99.7 channel")
+        let next = try wide(.sdrplay, 99_700_000)
+        try check(next.visible == 94_700_000...104_700_000 && next.position(of: 99_700_000) == 0.5
+            && next.wideFMChannel(at: next.position(of: 101_500_000)) == 101_500_000,
+            "\(mode) Wide Capture retune did not recenter and reveal higher stations")
+        let rtl = try wide(.rtlSDR, 94_900_000)
+        try check(rtl.visible == 93_620_000...96_180_000 && rtl.wideCaptureEdges.isEmpty
+            && rtl.wideFMChannel(at: rtl.position(of: 95_500_000)) == 95_500_000
+            && rtl.wideFMChannel(at: rtl.position(of: 99_700_000)) == nil,
+            "\(mode) RTL Wide Capture must use its own span")
+        let rtlBand = try wide(.rtlSDR, 94_900_000, zoom: 0)
+        let edge = try wide(.sdrplay, 107_900_000)
+        let zoomed = try wide(.sdrplay, 94_900_000, zoom: 2)
+        try check(rtlBand.wideFMChannel(at: rtlBand.position(of: 99_700_000)) == nil
+            && edge.wideFMChannel(at: edge.position(of: 107_900_000)) == 107_900_000
+            && edge.visible.upperBound == 108_000_000 && edge.wideCaptureEdges.count == 1
+            && zoomed.wideCaptureEdges.isEmpty && zoomed.wideFMChannel(at: 0.5) == 94_900_000,
+            "\(mode) Wide Capture zoom or band clipping enabled an unmeasured station")
+
         let dial: UInt32 = 99_500_000
         let fit = try view(mode, dial)
         let legacy = try view(mode, dial, zoom: 0, receiver: nil)
@@ -234,7 +299,148 @@ private enum InspectorPlacement { case right, bottom, hidden }
     let explore = try view(.broadcastFM, 99_500_000, zoom: 0, custom: custom, explore: 98_000_000...99_900_000)
     try check(explore.visible == 98_476_000...99_900_000 && explore.maximumSpan == explore.fitSpan && explore.isFit,
               "Explore must stay inside its own range and the live capture")
+    try checkWideServices()
     print("PASS  Waterfall zoom, FM and HD band edges, hardware limits, measured clicks, custom range and Explore")
+}
+
+@MainActor private func checkWideServices() throws {
+    for mode in ReceiverMode.allCases {
+        try check(mode.supportsWideCapture == (mode != .adsb && mode != .ais), "Wrong Wide Capture eligibility for \(mode)")
+    }
+    func view(_ mode: ReceiverMode, _ dial: UInt32, zoom: Double = 1,
+              limits: ClosedRange<UInt32> = ReceiverFamily.sdrplay.frequencyRange) throws -> WaterfallViewport {
+        guard let result = WaterfallViewport(frequency: dial, offset: mode.tunerOffset,
+            rate: RadioSnapshot.rspWideCaptureRate, mode: mode, bins: 16_384, zoom: zoom,
+            receiverRange: limits, detailBins: 8192) else { throw Failure("Missing wide view for \(mode)") }
+        let center = Double(dial + mode.tunerOffset)
+        try check(result.capture.lowerBound == center - 5e6 && result.capture.upperBound == center + 5e6,
+                  "\(mode) lost tuner offset")
+        return result
+    }
+    func click(_ viewport: WaterfallViewport, mode: ReceiverMode, dial: UInt32, target: UInt32) throws {
+        let count = viewport.usesDecoderDetail ? 8192 : 16_384
+        var bins = [Float](repeating: -95, count: count)
+        let step = (viewport.binCapture.upperBound - viewport.binCapture.lowerBound) / Double(count)
+        let peak = Int(((Double(target) - viewport.binCapture.lowerBound) / step).rounded())
+        guard bins.indices.contains(peak) else { throw Failure("Peak outside \(mode) capture") }
+        bins[peak] = -27
+        let x = viewport.position(of: viewport.binCapture.lowerBound + (Double(peak) + 0.5) * step)
+        let selected = viewport.station(at: x, bins: bins, mode: mode, tuned: dial, step: mode.defaultDeskStep, wide: true)
+        try check(selected == target, "\(mode) selected \(String(describing: selected)) instead of \(target)")
+    }
+    let am = try view(.broadcastAM, 1_000_000)
+    let nearEdge = try view(.broadcastAM, 1_300_000)
+    try check(!nearEdge.usesDecoderDetail && !am.usesDecoderDetail,
+              "AM must retain stations outside the narrow filter")
+    try click(nearEdge, mode: .broadcastAM, dial: 1_300_000, target: 550_000)
+    let amDetail = try view(.broadcastAM, 1_000_000, zoom: 2)
+    try check(amDetail.usesDecoderDetail && am.visible == 535_000...1_705_000, "AM lost service bounds or close zoom detail")
+    try click(am, mode: .broadcastAM, dial: 1_000_000, target: 1_500_000)
+    let air = try view(.aviationAM, 123_000_000)
+    try check(!air.usesDecoderDetail && air.visible == 118_000_000...128_000_000,
+              "Aviation AM lost measured span")
+    try click(air, mode: .aviationAM, dial: 123_000_000, target: 127_725_000)
+    let weather = try view(.weather, 162_475_000)
+    try check(weather.usesDecoderDetail && weather.visible == 162_400_000...162_550_000,
+              "Weather lost its service bounds")
+    try click(weather, mode: .weather, dial: 162_475_000, target: 162_525_000)
+    let weatherWide = try view(.weather, 162_475_000, zoom: 0)
+    try check(!weatherWide.usesDecoderDetail && weatherWide.span == 10e6 &&
+              weatherWide.columnPosition(at: 0.1) == nil, "Weather allowed out-of-service clicks")
+    let usb = try view(.amateurUSB, 14_175_000)
+    try check(usb.usesDecoderDetail && usb.minimumSpan == 1_000 &&
+              usb.binCapture == 13_279_000...15_327_000, "USB detail lost 128 kHz tuner offset")
+    try click(usb, mode: .amateurUSB, dial: 14_175_000, target: 14_200_000)
+    let lsb = try view(.amateurLSB, 7_100_000)
+    try click(lsb, mode: .amateurLSB, dial: 7_100_000, target: 7_200_000)
+    let sw = try view(.shortwaveAM, 10_000_000)
+    try check(sw.visible == 5_128_000...15_128_000 && !sw.usesDecoderDetail, "Shortwave capture lost offset")
+    try click(sw, mode: .shortwaveAM, dial: 10_000_000, target: 14_500_000)
+    let highZ = try view(.shortwaveAM, 29_000_000, zoom: 0, limits: 1_000...30_000_000)
+    try check(highZ.visible.upperBound == 30_000_000 &&
+              highZ.columnPosition(at: highZ.position(of: 29_900_000)) == nil &&
+              highZ.columnPosition(at: highZ.position(of: 29_870_000)) != nil &&
+              highZ.columnPosition(at: highZ.position(of: 31_000_000)) == nil,
+              "High-Z allowed a click above 30 MHz")
+    print("PASS  Wide Capture eligibility, AM, aviation, NOAA, USB, LSB, shortwave, decoder detail and High-Z clipping")
+}
+
+@MainActor private func checkWideCapture(folder: URL, output: URL) async throws {
+    let suite = "StudioWideCapture-\(UUID())"
+    let prefs = UserDefaults(suiteName: suite)!
+    defer { prefs.removePersistentDomain(forName: suite) }
+    prefs.set(true, forKey: "HasOpenedReceiverSetup")
+    prefs.set(ReceiverDeskLayout.studio.rawValue, forKey: ReceiverDeskLayout.preferenceKey)
+    prefs.set(StudioAppearance.dark.rawValue, forKey: StudioAppearance.preferenceKey)
+    let device = RadioDevice(id: SDRplayReceiver.firstDeviceID, name: "SDRplay RSP2pro", family: .sdrplay, identity: "layout-wide")
+    let radio = LayoutRadio([device])
+    radio.wideRate = RadioSnapshot.rspWideCaptureRate
+    let session = RadioSession(radio: radio, preferences: prefs, pinDatabaseURL: folder.appendingPathComponent("wide.sqlite"),
+                               transmissionFolder: folder.appendingPathComponent("wide-clips"))
+    session.updateReceiverSelection([device])
+    session.selectReceiver(device.id)
+    try check(!session.wideCaptureEnabled, "Wide Capture must be opt-in")
+    session.setWideCaptureEnabled(true)
+    session.togglePin(PinnedStation(frequency: 94_900_000, mode: .hdRadio, name: "94.9 The Bull HD"))
+    session.listen(94_900_000, mode: .hdRadio)
+    var trace = WideCaptureDeskTrace()
+    let first = radio.snapshot()
+    trace.receive(first, after: RadioSnapshot(), smoothing: .smooth)
+    trace.receive(first, after: first, smoothing: .smooth)
+    try check(trace.rows.count == 1 && trace.trace.bins.count == 1024
+              && first.spectrum.count == 256 && first.inputRate == ReceiverMode.hdRadio.radioRate,
+              "Wide Capture changed decoder bins or duplicated a row")
+    let cache = WaterfallImageCache()
+    let frame = cache.image(rows: trace.rows, historyDepth: 100, horizontalRange: 0...1, maximumColumns: 1024)
+    try check(frame?.width == 1024, "Wide Capture lost RF resolution during drawing")
+    let hub = FerriteRadioHub(defaults: prefs)
+    let fleet = DiscoveryFleet(root: folder.appendingPathComponent("wide-discovery"), preferences: prefs,
+                              journal: SignalJournalStore(folder: folder.appendingPathComponent("wide-journal")))
+    let view = ReceiverView(session: session, spaceWeatherAlerts: SpaceWeatherAlerts(),
+        kenwood: KenwoodDeskModel(discover: { [] }, audioDevices: { [] }), usesKenwood: false,
+        receiverSelector: AnyView(Text(device.name).background(SelectorMarker())),
+        radtelAPRS: RadtelAPRSManager(hub: hub, preferences: prefs), ferrite: hub, fleet: fleet)
+    let host = NSHostingView(rootView: view.defaultAppStorage(prefs))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1320, height: 940),
+                          styleMask: .titled, backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    defer { window.contentView = nil; window.close() }
+    try await Task.sleep(for: .seconds(6))
+    try capture(host, output, "studio-wide-fm-949")
+    // The hidden window has no event number. Confirm its measured surface
+    // exists, then resolve a click through the same station picker as the UI.
+    guard find(host, matching: { $0 is SignalInspectionMenu.Surface && !$0.bounds.isEmpty }) != nil,
+          let viewport = WaterfallViewport(frequency: first.tunedFrequency, offset: first.tunerOffset,
+              rate: radio.wideRate, mode: first.mode, bins: trace.rows[0].count, zoom: 1,
+              receiverRange: device.family.frequencyRange),
+          let channel = viewport.station(at: 0.98, bins: trace.rows[0], mode: first.mode,
+              tuned: first.tunedFrequency, step: session.deskStep(for: first.mode), wide: true) else {
+        throw Failure("Wide Capture waterfall did not resolve the selected channel")
+    }
+    session.listen(channel, mode: first.mode)
+    let second = radio.snapshot()
+    try check(second.tunedFrequency == 99_700_000 && second.mode == .hdRadio && second.tuneEpoch == first.tuneEpoch + 1,
+              "94.9 HD waterfall click must tune 99.7 HD exactly once, observed \(second.tunedFrequency)")
+    trace.receive(second, after: first, smoothing: .smooth)
+    try check(trace.rows == [second.wideSpectrum] && trace.trace.bins == second.wideSpectrum,
+              "Retune left history or smoothing from the previous station")
+    try await Task.sleep(for: .seconds(6))
+    try capture(host, output, "studio-wide-fm-997")
+    prefs.set(ReceiverDeskLayout.classic.rawValue, forKey: ReceiverDeskLayout.preferenceKey)
+    try await Task.sleep(for: .milliseconds(250))
+    prefs.set(ReceiverDeskLayout.studio.rawValue, forKey: ReceiverDeskLayout.preferenceKey)
+    try await Task.sleep(for: .milliseconds(250))
+    try check(session.wideCaptureEnabled && radio.wideCaptureEnabled && radio.epoch == second.tuneEpoch,
+              "Layout switch restarted or disabled Wide Capture")
+    radio.wideRate = 0
+    radio.wideError = "Wide Capture needs Automatic hardware bandwidth."
+    trace.receive(radio.snapshot(), after: second, smoothing: .smooth)
+    try check(trace.rows.isEmpty && trace.trace.bins.isEmpty && radio.starts == 1 && radio.stops == 0,
+              "Wide Capture fallback left stale data or Desk drawing changed playback")
+    try await Task.sleep(for: .milliseconds(250))
+    try capture(host, output, "studio-wide-fm-fallback")
+    print("PASS  Wide Capture 94.9 to 99.7, RTL limits, edge markers, 1024-column raster, history reset and fallback")
 }
 
 @MainActor private func checkPinnedFM(folder: URL, output: URL) async throws {
@@ -365,6 +571,12 @@ private enum InspectorPlacement { case right, bottom, hidden }
               "Application Support must be inside the isolated test directory")
     _ = NSApplication.shared
     NSApp.setActivationPolicy(.prohibited); NSApp.finishLaunching()
+    #if !LAYOUT_BASELINE
+    if ProcessInfo.processInfo.environment["SKYWAVE_DESK_WIDE_ONLY"] == "1" {
+        try await checkWideCapture(folder: folder, output: output)
+        return
+    }
+    #endif
     let suite = "ReceiverDeskLayoutCheck-\(UUID())"
     let prefs = UserDefaults(suiteName: suite)!
     defer { prefs.removePersistentDomain(forName: suite) }
@@ -564,6 +776,7 @@ private enum InspectorPlacement { case right, bottom, hidden }
     print("PASS  Desk closure stopped Mac playback and discovery, preserving phone, APRS and scan")
     #if !LAYOUT_BASELINE
     try await checkPinnedFM(folder: folder, output: output)
+    try await checkWideCapture(folder: folder, output: output)
     #endif
 }
 

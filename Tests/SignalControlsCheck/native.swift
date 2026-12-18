@@ -66,9 +66,215 @@ private final class SignalIQConnection: IQReceiverConnection, @unchecked Sendabl
     func close() {}
 }
 private struct SignalIQBackend: IQReceiverBackend {
-    let connection: SignalIQConnection
+    let connection: any IQReceiverConnection
     func discover() throws -> [RadioDevice] { [] }
     func open(device: UInt32, antenna: ReceiverAntenna) throws -> any IQReceiverConnection { connection }
+}
+
+/// One physical receiver. A weak local carrier should reach the decoder,
+/// while the stronger distant station should appear only in the wide FFT.
+private final class DeskListeningIQ: IQReceiverConnection, @unchecked Sendable {
+    enum Failure: String { case configure, firstRead }
+    let sdrplay: Bool
+    let failure: Failure?
+    let localHz: Double
+    private let lock = NSLock()
+    private var cancelled = false
+    private var attempts: [UInt32] = []
+    private var wideReads = 0
+    private var filterWidth = 0
+    private var relayRate: Int?
+    private var wide = false // Accessed only on the acquisition queue.
+    var tunerBandwidthSupported: Bool { true }
+    var gainUpdatesDuringRead: Bool { sdrplay }
+    var wideAttempts: [UInt32] { lock.withLock { attempts } }
+    var wideReadCount: Int { lock.withLock { wideReads } }
+    var appliedWidth: Int { lock.withLock { filterWidth } }
+    var wideAudioRate: Int? { lock.withLock { relayRate } }
+
+    init(sdrplay: Bool, failure: Failure?, localHz: Double) {
+        self.sdrplay = sdrplay
+        self.failure = failure
+        self.localHz = localHz
+    }
+
+    func configure(frequency: UInt32, sampleRate: UInt32) throws {
+        precondition(sampleRate == 2_048_000 || sampleRate == 1_488_375)
+        wide = false
+    }
+    func configureWideCapture(frequency: UInt32) throws -> IQSampleFormat {
+        lock.withLock { attempts.append(frequency) }
+        if failure == .configure { throw RadioError.message("Simulated wide capture rejection") }
+        wide = true
+        return sdrplay ? .signed16 : .unsigned8
+    }
+    func applyHardwareFilters(_ settings: ReceiverHardwareFilters) throws {
+        lock.withLock { filterWidth = settings.bandwidth }
+    }
+    func recordRelay(_ samples: [Float], rate: Int) {
+        if wide && !samples.isEmpty { lock.withLock { relayRate = rate } }
+    }
+    private func wideBlock() -> [UInt8] {
+        let pairs = sdrplay ? 65_536 : 32_768
+        let rate: Double = sdrplay ? 10_000_000 : 2_560_000
+        // Integer cycles per block keep both tones continuous across callbacks.
+        let local = (localHz * Double(pairs) / rate).rounded()
+        let other = ((sdrplay ? 4_800_000.0 : 1_200_000.0) * Double(pairs) / rate).rounded()
+        var iq = [Int16](repeating: 0, count: pairs * 2)
+        for i in 0..<pairs {
+            let phase = 2 * Double.pi * Double(i) / Double(pairs)
+            iq[i * 2] = Int16(7_000 * cos(phase * local) + 19_000 * cos(phase * other))
+            iq[i * 2 + 1] = Int16(7_000 * sin(phase * local) + 19_000 * sin(phase * other))
+        }
+        if sdrplay { return iq.withUnsafeBytes { Array($0) } }
+        return iq.map { UInt8((Int($0) + 32_768) >> 8) }
+    }
+    func read(_ receive: @escaping (UnsafeMutablePointer<UInt8>, Int) -> Bool) throws {
+        if wide {
+            lock.withLock { wideReads += 1 }
+            // The SDRplay API accepts configuration before Init runs in read().
+            if failure == .firstRead {
+                throw SDRplayFailure(code: 2, message: "Simulated SDRplay Init rejection")
+            }
+        }
+        var bytes = wide ? wideBlock() : [UInt8](repeating: 128, count: 65_536)
+        // Exercise both librtlsdr's requested transfer length and short callbacks.
+        let alternate = wide && !sdrplay
+        if alternate { bytes += bytes }
+        var count = bytes.count
+        while !lock.withLock({ cancelled }) {
+            guard bytes.withUnsafeMutableBufferPointer({ receive($0.baseAddress!, count) }) else { return }
+            if alternate { count = count == bytes.count ? bytes.count / 2 : bytes.count }
+            Thread.sleep(forTimeInterval: 0.004)
+        }
+    }
+    func cancel() { lock.withLock { cancelled = true } }
+    func close() {}
+}
+
+private func listeningDial(_ mode: ReceiverMode) -> UInt32 {
+    switch mode {
+    case .broadcastFM, .hdRadio: 94_900_000
+    case .broadcastAM: 1_600_000
+    case .shortwaveAM: 9_580_000
+    case .publicSafetyWideFM: 154_280_000
+    case .publicSafetyFM: 155_475_000
+    case .railroadFM: 160_230_000
+    case .marineFM: 156_800_000
+    case .gmrsFM: 462_550_000
+    case .frsFM: 462_562_500
+    case .mursFM: 151_820_000
+    case .cbAM: 27_185_000
+    case .aviationAM: 122_800_000
+    case .aviationHF: 8_864_000
+    case .amateurFM: 146_520_000
+    case .amateurUSB: 14_200_000
+    case .amateurLSB: 7_200_000
+    case .amateurAM: 3_885_000
+    case .weather: 162_550_000
+    case .ais, .adsb: preconditionFailure("Service-only mode")
+    }
+}
+
+@MainActor private func checkWideListening(_ device: RadioDevice, mode: ReceiverMode, failure: DeskListeningIQ.Failure? = nil) async throws {
+    let rsp = device.family == .sdrplay
+    let rate: UInt32 = rsp ? 10_000_000 : 2_560_000
+    let fm = mode == .broadcastFM || mode == .hdRadio
+    let binCount = fm ? 1_024 : (rsp ? 16_384 : 8_192)
+    let first = listeningDial(mode)
+    let offset: UInt32 = fm || mode == .aviationAM || mode == .weather ? 0 : 128_000
+    // Put a tone 1 kHz from the dial in the selected sideband. The raw
+    // oscillator is above the dial in most narrow listening modes.
+    let localHz = fm ? 80_000 : (mode == .amateurLSB ? -1_000 : 1_000) - Int(offset)
+    let source = DeskListeningIQ(sdrplay: rsp, failure: failure, localHz: Double(localHz))
+    let receiver = ReceiverRadio(backend: SignalIQBackend(connection: source), monitorAudio: false)
+    defer { receiver.stop() }
+    func wait(_ label: String, until ready: (RadioSnapshot) -> Bool) async throws -> RadioSnapshot {
+        let end = ContinuousClock.now + .seconds(8)
+        while true {
+            let frame = receiver.snapshot()
+            if ready(frame) { return frame }
+            guard frame.running, ContinuousClock.now < end else {
+                throw RadioError.message("\(device.name) \(mode.rawValue) \(label) failed. \(frame.status) \(frame.wideCaptureError ?? "")")
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+    func hasFrame(_ frame: RadioSnapshot, at dial: UInt32, wide: Bool) -> Bool {
+        frame.receiving && frame.tunedFrequency == dial && frame.mode == mode
+            && frame.inputRate == (mode == .hdRadio ? 1_488_375 : 2_048_000) && frame.tunerOffset == offset
+            && frame.spectrum.count == 256 && frame.wideCaptureRate == (wide ? rate : 0)
+            && frame.wideSpectrum.count == (wide ? binCount : 0)
+    }
+    receiver.setRemoteAudioTap { samples, rate in source.recordRelay(samples, rate: rate) }
+    receiver.setMode(mode)
+    receiver.start(device: device.id, frequency: first)
+    _ = try await wait("standard capture") { hasFrame($0, at: first, wide: false) }
+    precondition(source.wideAttempts.isEmpty)
+    receiver.setWideCaptureEnabled(true)
+    if let failure {
+        let failed = try await wait("fallback") { hasFrame($0, at: first, wide: false) && $0.wideCaptureError != nil }
+        _ = try await wait("continued narrow reception") { $0.frame > failed.frame && hasFrame($0, at: first, wide: false) }
+        precondition(source.wideAttempts == [first + offset], "Failed wide capture must not loop")
+        precondition(source.wideReadCount == (failure == .firstRead ? 1 : 0))
+        print("PASS: \(device.name) \(mode.rawValue) continues tuned reception after wide capture fails at \(failure.rawValue)")
+    } else {
+        let frame = try await wait("wide capture") { hasFrame($0, at: first, wide: true) }
+        precondition(frame.wideCaptureError == nil)
+        let bins = frame.wideSpectrum
+        let strongest = bins.indices.max { bins[$0] < bins[$1] }!
+        let binWidth = Double(rate) / Double(bins.count)
+        let otherHz = Double(strongest - bins.count / 2) * binWidth
+        precondition(abs(otherHz - (rsp ? 4_800_000 : 1_200_000)) <= binWidth)
+        precondition(source.wideAttempts == [first + offset], "Capture center must include the tuner offset")
+        let narrow = fm ? frame.spectrum : frame.activitySpectrum
+        precondition(narrow.count == (fm ? 256 : 8192))
+        let local = narrow.indices.max { narrow[$0] < narrow[$1] }!
+        let localWidth = Double(frame.inputRate) / Double(narrow.count)
+        let measuredHz = Double(local - narrow.count / 2) * localWidth
+        precondition(abs(measuredHz - Double(localHz)) <= localWidth && narrow[local] > -30,
+            "The distant station must not alias into the narrow decoder")
+        if mode != .hdRadio {
+            precondition(source.wideAudioRate == 48_000, "Wide capture must keep delivering audio to the iPhone relay")
+        }
+        var next = first
+        if fm {
+            let viewport = WaterfallViewport(frequency: first, offset: offset, rate: rate, mode: mode, bins: bins.count, zoom: 1)!
+            let x = (Double(strongest) + 0.5) / Double(bins.count)
+            next = viewport.station(at: x, bins: bins, mode: mode, tuned: first, step: mode.defaultDeskStep, wide: true)!
+            precondition(next == (rsp ? 99_700_000 : 96_100_000), "The wide FFT should expose the upper station")
+        } else if mode == .amateurUSB { next += 2_500 }
+        if next != first {
+            receiver.tune(next, mode: mode)
+            _ = try await wait("retune") { hasFrame($0, at: next, wide: true) }
+            precondition(source.wideAttempts == [first + offset, next + offset])
+        }
+        if mode == .broadcastFM || mode == .amateurUSB {
+            var settings = ReceiverSignalSettings()
+            settings.hardware.bandwidth = 600_000
+            receiver.setSignalControls(settings)
+            _ = try await wait("manual IF") {
+                hasFrame($0, at: next, wide: false) && $0.wideCaptureError != nil && source.appliedWidth == 600_000
+            }
+            receiver.setSignalControls(ReceiverSignalSettings())
+            _ = try await wait("automatic IF") {
+                hasFrame($0, at: next, wide: true) && $0.wideCaptureError == nil && source.appliedWidth == 0
+            }
+            receiver.setScanMuted(true)
+            receiver.suspendDeskControls(true)
+            let epoch = receiver.scanTune(first, mode: mode)
+            _ = try await wait("scan isolation") { hasFrame($0, at: first, wide: false) && $0.tuneEpoch == epoch }
+            _ = receiver.scanTune(next, mode: mode)
+            receiver.setScanMuted(false)
+            receiver.suspendDeskControls(false)
+            _ = try await wait("scan restoration") { hasFrame($0, at: next, wide: true) }
+        }
+        receiver.setWideCaptureEnabled(false)
+        _ = try await wait("standard capture restored") { hasFrame($0, at: next, wide: false) && $0.wideCaptureError == nil }
+        print("PASS: \(device.name) \(mode.rawValue) wide capture, tuned FFT, narrow decoder isolation and standard capture")
+    }
+    receiver.stop()
+    _ = try await wait("shutdown") { !$0.running }
 }
 
 private final class AircraftIQ: IQReceiverBackend, IQReceiverConnection, @unchecked Sendable {
@@ -280,6 +486,18 @@ func signalControlsNativeMain() -> Int32 {
                 let processedEnergy = processedAudio.reduce(0.0) { $0 + Double($1 * $1) }
                 precondition(rawEnergy > 0.01 && processedEnergy < rawEnergy * 0.1, "The selected notch must affect actual remote listening after decoder capture ends")
                 print("PASS: actual acquisition bypasses cleanup for decoder taps, applies listening notch before remote relay and drains USB reads for live hardware updates")
+
+                let hdAvailable = (try? HDDecoder()) != nil
+                if !hdAvailable { print("SKIP: wide HD input checks require the Mac build's libskywavehd.dylib") }
+                for device in [rsp, rtl] {
+                    for mode in ReceiverMode.allCases where mode != .adsb && mode != .ais {
+                        if mode == .hdRadio && !hdAvailable { continue }
+                        try await checkWideListening(device, mode: mode)
+                    }
+                    try await checkWideListening(device, mode: .broadcastFM, failure: .configure)
+                    try await checkWideListening(device, mode: .amateurLSB, failure: .configure)
+                }
+                try await checkWideListening(rsp, mode: .broadcastFM, failure: .firstRead)
 
                 let aircraftIQ = AircraftIQ(rsp)
                 let aircraftRadio = ReceiverRadio(backend: aircraftIQ, monitorAudio: false)

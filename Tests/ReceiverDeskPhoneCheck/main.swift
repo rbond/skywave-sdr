@@ -19,6 +19,8 @@ private final class BannerRadio: ScanRadio, @unchecked Sendable {
     var starts = 0
     var stops = 0
     var scanMuted = false
+    var wideCaptureEnabled = false
+    func setWideCaptureEnabled(_ enabled: Bool) { wideCaptureEnabled = enabled }
     var antenna = ReceiverAntenna.a
     var deskGain = ReceiverGainSettings()
     var deskSuspended = false
@@ -397,6 +399,7 @@ private final class BannerRadio: ScanRadio, @unchecked Sendable {
     session.updateReceiverSelection(aircraft.devices)
     session.selectReceiver(rsp.id)
     session.receiverDeskOpened()
+    precondition(!session.wideCaptureEnabled && !aircraft.wideCaptureEnabled)
     let owner = UUID()
     if sharingPhone {
         let route = try! session.acquirePhoneReceiver(rtl, owner: owner)
@@ -405,9 +408,14 @@ private final class BannerRadio: ScanRadio, @unchecked Sendable {
     }
     session.startAircraftTracking(receiverID: rsp.id)
     precondition(!aircraft.running && session.listeningBusy)
+    session.setWideCaptureEnabled(true)
+    precondition(!aircraft.wideCaptureEnabled, "Wide Capture must not reconfigure the aircraft engine")
     session.selectReceiver(rtl.id)
     precondition(session.selectedDevice == rtl.id && !session.listeningBusy)
     let desk = session.radio as! BannerRadio
+    session.setWideCaptureEnabled(true)
+    precondition(desk.wideCaptureEnabled == !sharingPhone && !aircraft.wideCaptureEnabled,
+                 "Only the available Desk engine can opt into wide capture")
     precondition(desk !== aircraft && session.phoneSharesDesk == sharingPhone)
     if !sharingPhone { session.listen(101_100_000) }
     await waitFor("Startup switched the wrong tuner") {

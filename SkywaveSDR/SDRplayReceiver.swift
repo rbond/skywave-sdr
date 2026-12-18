@@ -76,7 +76,7 @@ final class SDRplayReceiver: IQReceiverBackend, @unchecked Sendable {
 
 private final class SDRplayConnection: IQReceiverConnection, @unchecked Sendable {
     private enum Capture {
-        case radio, aircraft, television, sensors, balloon
+        case radio, wideCapture, aircraft, television, sensors, balloon
         case gps(biasT: Bool)
     }
     private let handle: OpaquePointer
@@ -104,6 +104,12 @@ private final class SDRplayConnection: IQReceiverConnection, @unchecked Sendable
         self.frequency = frequency
         self.sampleRate = sampleRate
         capture = .radio
+    }
+
+    func configureWideCapture(frequency: UInt32) throws -> IQSampleFormat {
+        try configure(frequency: frequency, sampleRate: RadioSnapshot.rspWideCaptureRate)
+        capture = .wideCapture
+        return .signed16
     }
 
     func configureBroadcastTV(frequency: UInt32, sampleRate: UInt32) throws {
@@ -174,6 +180,7 @@ private final class SDRplayConnection: IQReceiverConnection, @unchecked Sendable
         let started: Int32
         switch capture {
         case .radio: started = sky_rsp_start(handle, frequency, sampleRate * decimation, antenna.rawValue, decimation)
+        case .wideCapture: started = sky_rsp_start_wide_capture(handle, frequency, antenna.rawValue)
         case .aircraft: started = sky_rsp_start_aircraft(handle, frequency, sampleRate, antenna.rawValue)
         case .television: started = sky_rsp_start_tv(handle, frequency, sampleRate, antenna.rawValue)
         case .sensors: started = sky_rsp_start_sensors(handle, frequency, antenna.rawValue)
@@ -183,7 +190,9 @@ private final class SDRplayConnection: IQReceiverConnection, @unchecked Sendable
         if started == Int32(SKY_RSP_CANCELLED) { return }
         try SDRplayReceiver.check(started, action: "start streaming")
         defer { sky_rsp_finish(handle) }
-        let count = 65_536
+        // Leave enough samples for the narrow 8192-point analysis after resampling.
+        let count: Int
+        if case .wideCapture = capture { count = 65_536 * 4 } else { count = 65_536 }
         let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: count)
         defer { buffer.deallocate() }
         while true {

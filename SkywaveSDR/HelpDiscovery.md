@@ -81,7 +81,7 @@ Skywave saves squelch for each receiver and listening mode. **Explore** uses the
 Squelch works in all analog RTL-SDR and SDRplay listening modes, including NOAA Weather and single sideband. The Mac and Skywave Remote hear the same squelched audio. You can adjust it in **Signal Controls** on supported versions of Skywave Remote. HD Radio and dedicated digital modes have no listening squelch. External radios keep their own hardware settings.
 
 # waterfall | Freeze and inspect the waterfall
-@keywords: where is freeze button resume zoom detect signals live spectrum detections list boxes right click marker history identify signal here
+@keywords: where is freeze button resume zoom fit wide capture rtl sdrplay detect signals live spectrum detections list boxes right click marker history identify signal here
 @related: desk, live, detection, signalID, idAnalysis, glossary
 
 In **Receiver Desk**, select **Live Spectrum & Waterfall**. Frequency runs across the display. Each new row adds another moment in time. A line that stays in one place can reveal a persistent signal even when audio is weak.
@@ -90,6 +90,13 @@ In **Receiver Desk**, select **Live Spectrum & Waterfall**. Frequency runs acros
 Look at the right end of the waterfall toolbar beside the waveform button. **Freeze** holds this picture for inspection. **Resume** returns to the moving display. Receiver audio and live detection can continue while the picture is frozen.
 
 Use the magnifiers to zoom and **Fit** to restore the available span. Zoom only changes the display. Change the monitored frequencies in **Signal Discovery → Explorer**.
+
+## See more stations in Studio | listen
+Choose **Spectrum → Wide Capture** for the selected SDR and leave tuner bandwidth on **Automatic**. Turn it on before playing a station. Changing capture during playback restarts reception, clears replay history and requires HD Radio to lock again. The setting lasts until you quit Skywave.
+
+With **Fit** at 94.9 MHz, SDRplay shows 89.9–99.9 MHz. Signals near the amber edges can be weaker. RTL-SDR shows 93.62–96.18 MHz. Narrow services open at their own band limits. Zoom out to see surrounding frequencies.
+
+Hover over a live waterfall trace to preview the frequency. Click to tune and start a fresh waterfall. Only measured frequencies within the current service are selectable. Detection uses the narrower decoder input. To inspect a detection box, choose **Freeze** first.
 
 ## Inspect without tuning | listen
 Right-click a trace and choose **Identify Signal Here**. The waveform button inspects the dial frequency. With **Detect Signals** on, select a marked detection or open the numbered list and pick a live or recent entry.

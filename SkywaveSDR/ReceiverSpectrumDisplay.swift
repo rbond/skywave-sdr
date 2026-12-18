@@ -61,6 +61,36 @@ struct ReceiverSpectrumTrace {
     }
 }
 
+/// The Desk's second trace is parallel to the decoder trace. Discovery, Signal ID
+/// and Remote all need the decoder's original sample rate and bin coordinates.
+struct WideCaptureDeskTrace {
+    private(set) var trace = ReceiverSpectrumTrace()
+    private(set) var rows = [[Float]]()
+
+    mutating func receive(_ next: RadioSnapshot, after previous: RadioSnapshot, smoothing: SpectrumSmoothing) {
+        guard next.receiving, next.wideCaptureRate > 0, !next.wideSpectrum.isEmpty,
+              next.mode.supportsWideCapture else {
+            if !rows.isEmpty { self = Self() }
+            return
+        }
+        if previous.tuneEpoch != next.tuneEpoch || previous.tunedFrequency != next.tunedFrequency ||
+            previous.deskGainDevice != next.deskGainDevice || previous.mode != next.mode ||
+            previous.wideCaptureRate != next.wideCaptureRate ||
+            rows.first?.count != next.wideSpectrum.count {
+            self = Self()
+        }
+        guard rows.isEmpty || previous.frame != next.frame else { return }
+        trace.update(next.wideSpectrum, smoothing: smoothing)
+        rows.insert(next.wideSpectrum, at: 0)
+        if rows.count > 100 { rows.removeLast() }
+    }
+
+    mutating func resetSmoothing(_ smoothing: SpectrumSmoothing) {
+        trace = ReceiverSpectrumTrace()
+        if let latest = rows.first { trace.update(latest, smoothing: smoothing) }
+    }
+}
+
 struct ProcessCPUSample {
     let uptime: TimeInterval
     let cpuSeconds: TimeInterval

@@ -194,6 +194,11 @@ private final class RTLConnection: IQReceiverConnection, @unchecked Sendable {
         }
     }
 
+    func configureWideCapture(frequency: UInt32) throws -> IQSampleFormat {
+        try configure(frequency: frequency, sampleRate: RadioSnapshot.rtlWideCaptureRate)
+        return .unsigned8
+    }
+
     func configure(frequency: UInt32, sampleRate: UInt32) throws {
         guard setRate(handle, sampleRate) == 0, setGain(handle, 0) == 0,
               tune(handle, frequency) == 0, reset(handle) == 0 else {
