@@ -91,11 +91,7 @@ struct SkywaveApp: App {
                 CommandGroup(replacing: .appInfo) {
                     Button("About Skywave SDR", action: showAboutPanel)
                 }
-                CommandGroup(after: .toolbar) {
-                    Menu("Receiver Layout") {
-                        ReceiverDeskLayoutPicker().pickerStyle(.inline).labelsHidden()
-                    }
-                }
+                ReceiverDeskCommands()
                 CommandGroup(after: .windowArrangement) {
                     Button("Identify Song…") {
                         openWindow(id: "song-identification")
@@ -317,6 +313,7 @@ struct ReceiverView: View {
     let spaceWeatherAlerts: SpaceWeatherAlerts
     @ObservedObject var kenwood: KenwoodDeskModel
     let usesKenwood: Bool
+    let selectStudioReceiver: ((String) -> Void)?
     let receiverSelector: AnyView
     var compactReceiverSelector: AnyView = AnyView(EmptyView())
     var readOnlyRadioPanel: AnyView? = nil
@@ -329,14 +326,16 @@ struct ReceiverView: View {
     init(session: RadioSession, spaceWeatherAlerts: SpaceWeatherAlerts, kenwood: KenwoodDeskModel,
          usesKenwood: Bool, receiverSelector: AnyView, compactReceiverSelector: AnyView = AnyView(EmptyView()),
          readOnlyRadioPanel: AnyView? = nil, radioStatusBar: AnyView? = nil,
-         inspectedReceiverID: UInt32? = nil, radtelAPRS: RadtelAPRSManager = .shared,
-         ferrite: FerriteRadioHub? = nil, fleet: DiscoveryFleet? = nil) {
+         inspectedReceiverID: UInt32? = nil, radtelAPRS: RadtelAPRSManager? = nil,
+         ferrite: FerriteRadioHub? = nil, fleet: DiscoveryFleet? = nil,
+         selectStudioReceiver: ((String) -> Void)? = nil) {
+        self.selectStudioReceiver = selectStudioReceiver
         self.session = session; self.spaceWeatherAlerts = spaceWeatherAlerts; self.kenwood = kenwood
         self.usesKenwood = usesKenwood; self.receiverSelector = receiverSelector
         self.compactReceiverSelector = compactReceiverSelector; self.inspectedReceiverID = inspectedReceiverID
         self.readOnlyRadioPanel = readOnlyRadioPanel
         self.radioStatusBar = radioStatusBar
-        self.radtelAPRS = radtelAPRS
+        self.radtelAPRS = radtelAPRS ?? .shared
         self.ferrite = ferrite ?? .shared
         self._externalTelemetry = ObservedObject(wrappedValue: session.externalReceiverTelemetry)
         let fleet = fleet ?? .shared
@@ -414,6 +413,18 @@ struct ReceiverView: View {
     @State private var pinRemovalError: String?
     @State private var showingDetails = false
     @State private var inputError: String?
+    @AppStorage(StudioAppearance.preferenceKey) private var studioAppearance = StudioAppearance.system
+    @AppStorage(StudioDock.preferenceKey) private var studioDock = StudioDock.automatic
+    @AppStorage(StudioPreference.sidebar) private var studioSidebarVisible = true
+    @AppStorage(StudioPreference.width) private var studioSidebarWidth = 212.0
+    @AppStorage(StudioPreference.activity) private var studioActivityVisible = true
+    @AppStorage(StudioPreference.pins) private var studioPinsVisible = true
+    @AppStorage(StudioPreference.controls) private var studioControlsVisible = true
+    @AppStorage("ReceiverDeskPhysicalRadio") private var studioRadtelID = ""
+    @State private var studioSignalID = false
+    @State private var studioMaximized = false
+    @State private var studioActivityID: String?
+    @State private var studioAllPins = false
     @State private var timer = Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()
 
     private var hz: UInt32? {
@@ -516,40 +527,15 @@ struct ReceiverView: View {
                 Divider()
             }
             HStack(spacing: 0) {
-                sidebar
-                Divider()
-                VStack(alignment: .leading, spacing: 12) {
-                    receiverActivityPane
-                    if let readOnlyRadioPanel {
-                        ScrollView { readOnlyRadioPanel.frame(maxWidth: .infinity, alignment: .leading) }
-                    } else {
-                    LocationProfileControls(session: session)
-                    pinnedSection
-                    if usesKenwood {
-                        KenwoodDeskView(model: kenwood, session: session, sharedSignal: session.kenwoodDigitalSignal, signalControlsExpanded: $signalControlsExpanded, externalActivity: kenwoodDeskActivity, receiverSelector: compactReceiverSelector)
-                    } else if inspectingSDR {
-                        sdrActivityPanel
-                    } else {
-                        tuningControls
-                            .background {
-                                if layout == .studio {
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(StudioDeskColors.surface)
-                                        .padding(.horizontal, -8).padding(.vertical, -6)
-                                }
-                            }
-                        if !session.listeningBusy { stationDetails }
-                        spectrumPanel
-                    }
-                    }
+                if layout == .classic || studioSidebarVisible {
+                    sidebar.frame(width: layout == .classic ? 192 : min(242, max(192, studioSidebarWidth)))
+                    Divider()
                 }
-                .padding(18)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .background(layout == .studio ? StudioDeskColors.workArea : Color.clear)
+                deskContent
             }
             if layout == .studio {
                 Divider()
-                receiverSelectionBar(activity: activity)
+                studioActivityStrip
             }
             Divider()
             if readOnlyRadioPanel != nil {
@@ -562,8 +548,9 @@ struct ReceiverView: View {
             else if usesKenwood { kenwoodStatusBar }
             else { receiverStatusBar(activity: activity) }
         }
-        .frame(minWidth: 900, minHeight: signalControlsExpanded && (usesKenwood || (liveBandExpanded && spectrumDisplay == .live)) ? 750 : 680)
-        .preferredColorScheme(.dark)
+        .frame(minWidth: 900, minHeight: layout == .classic && signalControlsExpanded && (usesKenwood || (liveBandExpanded && spectrumDisplay == .live)) ? 750 : 680)
+        .environment(\.receiverDeskLayout, layout)
+        .preferredColorScheme(layout == .studio ? studioAppearance.scheme : .dark)
         .sheet(item: $pinToEdit) { station in
             PinnedStationEditor(session: session, station: station)
         }
@@ -699,6 +686,42 @@ struct ReceiverView: View {
         }
     }
 
+    // Keep each active handheld panel at a stable position even when its surrounding
+    // navigation, inspector, or radio selector changes. Teardown belongs to the window.
+    private var deskContent: some View {
+        VStack(alignment: .leading, spacing: layout == .studio ? 9 : 12) {
+            if layout == .classic { receiverActivityPane }
+            else { studioHeader }
+            if let readOnlyRadioPanel {
+                ScrollView { readOnlyRadioPanel.frame(maxWidth: .infinity, alignment: .leading) }
+            } else {
+                if layout == .classic {
+                    LocationProfileControls(session: session)
+                    pinnedSection
+                } else if usesKenwood || inspectingSDR {
+                    studioPins
+                }
+                if usesKenwood {
+                    KenwoodDeskView(model: kenwood, session: session, sharedSignal: session.kenwoodDigitalSignal,
+                                    signalControlsExpanded: $signalControlsExpanded,
+                                    externalActivity: kenwoodDeskActivity, receiverSelector: compactReceiverSelector)
+                } else if inspectingSDR {
+                    sdrActivityPanel
+                } else if layout == .studio {
+                    studioSDR
+                } else {
+                    tuningControls
+                    if !session.listeningBusy { stationDetails }
+                    spectrumPanel
+                }
+            }
+        }
+        .padding(.horizontal, layout == .studio ? 14 : 18)
+        .padding(.vertical, layout == .studio ? 10 : 18)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(layout == .studio ? StudioDeskColors.workArea : Color.clear)
+    }
+
     private var receiverActivityPane: some View {
         let banners = activityBanners
         return VStack(alignment: .leading, spacing: 4) {
@@ -712,22 +735,7 @@ struct ReceiverView: View {
                 ScrollView {
                     VStack(spacing: 6) {
                         ForEach(banners) { banner in
-                            switch banner {
-                            case .sdr(let band): scanBanner(band)
-                            case .aprs(let activity): usbAPRSBanner(activity)
-                            case .kenwoodBluetooth(let activity): kenwoodBluetoothBanner(activity)
-                            case .kenwood(let activity): kenwoodDigitalBanner(activity)
-                            case .external(let name): externalReceiverBanner(name)
-                            case .phone(let activity): phoneReceiverBanner(activity)
-                            case .desk(let activity): deskReceiverBanner(activity)
-                            case .deskKenwood: kenwoodDeskPlaybackBanner
-                            case .phoneKenwood(let use): phoneKenwoodBanner(use)
-                            case .kenwoodData(let use): kenwoodDataBanner(use)
-                            case .kenwoodGPS(let use): kenwoodGPSBanner(use)
-                            case .radtel(let receiver): RadtelAPRSActivityBanner(receiver: receiver)
-                            case .radtelAudio(let receiver): RadtelCableAudioActivityBanner(receiver: receiver)
-                            case .radtelGPS(let endpointID, let activity): radtelGPSBanner(endpointID: endpointID, activity: activity)
-                            }
+                            activityDetail(banner)
                         }
                     }
                 }
@@ -737,6 +745,25 @@ struct ReceiverView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private func activityDetail(_ banner: ActivityBanner) -> some View {
+        switch banner {
+        case .sdr(let band): scanBanner(band)
+        case .aprs(let activity): usbAPRSBanner(activity)
+        case .kenwoodBluetooth(let activity): kenwoodBluetoothBanner(activity)
+        case .kenwood(let activity): kenwoodDigitalBanner(activity)
+        case .external(let name): externalReceiverBanner(name)
+        case .phone(let activity): phoneReceiverBanner(activity)
+        case .desk(let activity): deskReceiverBanner(activity)
+        case .deskKenwood: kenwoodDeskPlaybackBanner
+        case .phoneKenwood(let use): phoneKenwoodBanner(use)
+        case .kenwoodData(let use): kenwoodDataBanner(use)
+        case .kenwoodGPS(let use): kenwoodGPSBanner(use)
+        case .radtel(let receiver): RadtelAPRSActivityBanner(receiver: receiver)
+        case .radtelAudio(let receiver): RadtelCableAudioActivityBanner(receiver: receiver)
+        case .radtelGPS(let endpointID, let activity): radtelGPSBanner(endpointID: endpointID, activity: activity)
+        }
     }
 
     private var kenwoodDeskPlaybackBanner: some View {
@@ -911,7 +938,7 @@ struct ReceiverView: View {
         return Button(pinned ? "Pinned" : "Add to Pinned", systemImage: pinned ? "pin.fill" : "pin") {
             guard let station, !session.isPinned(station) else { return }
             session.togglePin(station)
-            pinsExpanded = true
+            if layout == .studio { studioPinsVisible = true } else { pinsExpanded = true }
         }
         .disabled(station == nil || pinned)
         .help(pinned ? "This frequency and mode are already pinned" : "Save the entered frequency and selected mode")
@@ -1011,6 +1038,57 @@ struct ReceiverView: View {
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    private func toggleListening() {
+        guard !inspectingSDR, !session.listeningBusy else { return }
+        if state.running, let device = session.listeningReceiver {
+            if session.deskSession(for: device) != nil { session.stopDeskReceiver(device) }
+            else { radio.stop() }
+        }
+        else if let hz {
+            let mode = listeningMode(at: hz)
+            if let issue = session.receptionIssue(hz, mode: mode) {
+                inputError = issue
+                return
+            }
+            inputError = nil
+            session.clearReceiverRequestError()
+            rows.removeAll()
+            session.listen(hz, mode: mode)
+            explorer?.requestID = session.tuneRequest?.id
+        } else { showFrequencyError() }
+    }
+
+    private var modePicker: some View {
+        Picker("Mode", selection: Binding<ReceiverMode?>(get: { explorer == nil ? mode : nil }, set: { choice in
+            guard let value = choice else { beginExploring(); return }
+            endExploring()
+            if value == .shortwaveAM {
+                // Change dial and decoder together when switching from another band.
+                let dial = hz.flatMap { ReceiverMode.shortwaveRange.contains($0) ? $0 : nil } ?? 10_000_000
+                if let issue = session.receptionIssue(dial, mode: value) {
+                    inputError = issue
+                    return
+                }
+                frequency = frequencyText(dial)
+                radio.tune(dial, mode: value)
+                inputError = nil
+                session.clearReceiverRequestError()
+            } else {
+                radio.setMode(value)
+            }
+            mode = value
+            hdProgram = 0
+            radio.selectHDProgram(0)
+        })) {
+            Text("Explore").tag(nil as ReceiverMode?)
+                .disabled(hunt.overnight.running || state.replaying)
+            Divider()
+            ForEach(ReceiverMode.allCases.filter { $0 != .adsb && $0 != .ais }) { option in
+                Text(option.rawValue).tag(Optional(option))
+            }
+        }
+    }
+
     private var tuningControls: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .bottom, spacing: 10) {
@@ -1040,24 +1118,7 @@ struct ReceiverView: View {
                 Button("Tune") { tune() }.padding(.bottom, 3)
                 pinTuningButton.padding(.bottom, 3)
                 Spacer()
-                Button(state.running ? "Stop" : "Start") {
-                    if state.running, let device = session.listeningReceiver {
-                        if session.deskSession(for: device) != nil { session.stopDeskReceiver(device) }
-                        else { radio.stop() }
-                    }
-                    else if let hz {
-                        let mode = listeningMode(at: hz)
-                        if let issue = session.receptionIssue(hz, mode: mode) {
-                            inputError = issue
-                            return
-                        }
-                        inputError = nil
-                        session.clearReceiverRequestError()
-                        rows.removeAll()
-                        session.listen(hz, mode: mode)
-                        explorer?.requestID = session.tuneRequest?.id
-                    } else { showFrequencyError() }
-                }
+                Button(state.running ? "Stop" : "Start", action: toggleListening)
                 .buttonStyle(.borderedProminent)
                 .disabled(!state.running && state.devices.isEmpty)
                 .padding(.bottom, 3)
@@ -1065,34 +1126,7 @@ struct ReceiverView: View {
             .disabled(session.listeningBusy)
 
             HStack(spacing: 10) {
-                Picker("Mode", selection: Binding<ReceiverMode?>(get: { explorer == nil ? mode : nil }, set: { choice in
-                    guard let value = choice else { beginExploring(); return }
-                    endExploring()
-                    if value == .shortwaveAM {
-                        // Change dial and decoder together when switching from another band.
-                        let dial = hz.flatMap { ReceiverMode.shortwaveRange.contains($0) ? $0 : nil } ?? 10_000_000
-                        if let issue = session.receptionIssue(dial, mode: value) {
-                            inputError = issue
-                            return
-                        }
-                        frequency = frequencyText(dial)
-                        radio.tune(dial, mode: value)
-                        inputError = nil
-                        session.clearReceiverRequestError()
-                    } else {
-                        radio.setMode(value)
-                    }
-                    mode = value
-                    hdProgram = 0
-                    radio.selectHDProgram(0)
-                })) {
-                    Text("Explore").tag(nil as ReceiverMode?)
-                        .disabled(hunt.overnight.running || state.replaying)
-                    Divider()
-                    ForEach(ReceiverMode.allCases.filter { $0 != .adsb && $0 != .ais }) { option in
-                        Text(option.rawValue).tag(Optional(option))
-                    }
-                }
+                modePicker
                 .frame(width: 248)
                 .disabled(session.listeningBusy)
                 Spacer()
@@ -1561,7 +1595,7 @@ struct ReceiverView: View {
                 .font(.caption).foregroundStyle(.secondary)
             if let sweep = session.fullFMSpectrum {
                 SpectrumView(bins: sweep.bins)
-                    .frame(minHeight: 235, maxHeight: .infinity)
+                    .frame(minHeight: layout == .studio ? 75 : 235, maxHeight: .infinity)
                     .accessibilityLabel("Full FM spectrum snapshot, 88 to 108 MHz")
                 HStack {
                     Text("88 MHz")
@@ -1597,7 +1631,7 @@ struct ReceiverView: View {
             let levels = spectrumRange.limits(noiseFloor: spectrumTrace.noiseFloor, peak: bins.max())
             SpectrumView(bins: bins, tuningPosition: tuningPosition, passband: passband, levels: levels)
                 .overlay {
-                    if signalControlsExpanded, let passband, let tuningPosition, state.mode == .broadcastFM {
+                    if controlsShown, let passband, let tuningPosition, state.mode == .broadcastFM {
                         filterHandles(passband, center: tuningPosition)
                     }
                 }
@@ -1720,8 +1754,12 @@ struct ReceiverView: View {
         }
     }
 
+    private var controlsShown: Bool {
+        layout == .studio ? studioControlsVisible && !studioSignalID && !studioMaximized : signalControlsExpanded
+    }
+
     private func spectrumPassband(at tuningPosition: Double) -> ClosedRange<Double>? {
-        guard signalControlsExpanded, !session.listeningBusy, state.inputRate > 0,
+        guard controlsShown, !session.listeningBusy, state.inputRate > 0,
               let bandwidth = session.deskBandwidth(for: state.mode)
                 ?? state.mode.defaultDeskBandwidth(at: state.tunedFrequency) else { return nil }
         let rate = Double(state.inputRate)
@@ -1788,14 +1826,24 @@ struct ReceiverView: View {
 
     private func inspectDetection(_ signal: WaterfallSignal, detector: WaterfallDetector, live: Bool) {
         SignalIDDesk.shared.inspectDetection(session, signal: signal, measurements: detector.measurement(for: signal), live: live)
-        openWindow(id: "signal-id")
+        presentSignalID()
     }
 
     private func identifySignal(_ snapshot: RadioSnapshot, rows: [[Float]], frequency: Double) {
         SignalIDDesk.shared.inspect(session, snapshot: snapshot, rows: rows,
                                     frequency: frequency, frozen: frozenWaterfall != nil,
                                     capturedAt: frozenWaterfall?.capturedAt ?? .now)
-        openWindow(id: "signal-id")
+        presentSignalID()
+    }
+
+    private func presentSignalID() {
+        if layout == .studio && !usesKenwood && !inspectingSDR && readOnlyRadioPanel == nil {
+            studioMaximized = false
+            studioSignalID = true
+            studioControlsVisible = true
+        } else {
+            openWindow(id: "signal-id")
+        }
     }
 
     private func tuneWaterfall(x: CGFloat, y: CGFloat, viewport: WaterfallViewport) {
@@ -2178,13 +2226,14 @@ struct ReceiverView: View {
     }
 }
 struct SpectrumView: View {
+    @Environment(\.receiverDeskLayout) private var layout
     let bins: [Float]
     var tuningPosition: Double? = nil
     var passband: ClosedRange<Double>? = nil
     var levels = SpectrumLevelRange.standard
     var body: some View {
         Canvas { context, size in
-            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(white: 0.055)))
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(layout == .studio ? StudioDeskColors.scope : Color(white: 0.055)))
             if let passband {
                 let x = passband.lowerBound * size.width
                 let width = max(1, (passband.upperBound - passband.lowerBound) * size.width)
@@ -2196,12 +2245,13 @@ struct SpectrumView: View {
             func yPosition(_ db: Float) -> CGFloat {
                 CGFloat(min(1, max(0, (levels.upperBound - db) / span))) * size.height
             }
-            let step = span > 50 || size.height < 75 ? 20 : 10
+            let step = layout == .studio && size.height < 55 ? 40 : (span > 50 || size.height < 75 ? 20 : 10)
             let firstTick = Int((levels.lowerBound / Float(step)).rounded(.up)) * step
             for db in stride(from: firstTick, through: Int(levels.upperBound), by: step) {
                 let y = yPosition(Float(db))
                 var line = Path(); line.move(to: CGPoint(x: 0, y: y)); line.addLine(to: CGPoint(x: size.width, y: y))
                 context.stroke(line, with: .color(.white.opacity(0.12)), lineWidth: 1)
+                if layout == .studio && y + 13 > size.height { continue }
                 context.draw(Text("\(db)").font(.caption2).foregroundColor(.gray),
                              at: CGPoint(x: 18, y: min(y + 8, size.height - 8)))
             }
@@ -2219,11 +2269,20 @@ struct SpectrumView: View {
                 let point = CGPoint(x: CGFloat(i)/CGFloat(bins.count-1)*size.width, y: yPosition(db))
                 if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
             }
+            if layout == .studio {
+                var area = path
+                area.addLine(to: CGPoint(x: size.width, y: size.height))
+                area.addLine(to: CGPoint(x: 0, y: size.height))
+                area.closeSubpath()
+                context.fill(area, with: .linearGradient(Gradient(colors: [.cyan.opacity(0.34), .blue.opacity(0.05)]),
+                                                        startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
+            }
             context.stroke(path, with: .color(.cyan), lineWidth: 1.5)
         }.clipShape(RoundedRectangle(cornerRadius: 8))
     }
 }
 struct WaterfallView: View {
+    @Environment(\.receiverDeskLayout) private var layout
     let rows: [[Float]]
     var historyDepth = 100
     var horizontalRange: ClosedRange<Double> = 0...1
@@ -2231,7 +2290,7 @@ struct WaterfallView: View {
     var body: some View {
         let image = imageCache.image(rows: rows, historyDepth: historyDepth, horizontalRange: horizontalRange)
         Canvas { context, size in
-            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(white: 0.035)))
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(layout == .studio ? StudioDeskColors.scope : Color(white: 0.035)))
             if let image {
                 context.draw(Image(decorative: image, scale: 1).interpolation(.none), in: CGRect(origin: .zero, size: size))
             }
@@ -2356,5 +2415,512 @@ private struct PinnedStationEditor: View {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+}
+
+// MARK: - Studio receiver activity
+
+private extension ReceiverView {
+    var studioSelection: String {
+        if usesKenwood { return "kenwood" }
+        if readOnlyRadioPanel != nil { return "ferrite:" + studioRadtelID }
+        return "sdr:\(viewedReceiverID)"
+    }
+
+    private func radioTile(_ banner: ActivityBanner) -> StudioRadioTile {
+        func sdr(_ device: RadioDevice?) -> String? { device.map { "sdr:\($0.id)" } }
+        func handheld(_ radio: UUID) -> String {
+            ferrite.radios.first(where: { $0.id == radio })?.name ?? "Radtel"
+        }
+        switch banner {
+        case .sdr(let band):
+            let device = session.assignedReceiver(for: band)
+            let scan = scanPresentation(band)
+            return StudioRadioTile(device?.name ?? scan.title, scan.title, "waveform.path.ecg", sdr(device))
+        case .external(let name):
+            let device = session.externalReceiver(for: name)
+            return StudioRadioTile(device?.name ?? "SDR", name, "antenna.radiowaves.left.and.right", sdr(device))
+        case .desk(let row):
+            let status = row.failed ? "Stopped" : row.muted ? "Muted" : "Mac audio"
+            return StudioRadioTile(row.device.name, "\(status) · \(frequencyText(row.frequency)) MHz",
+                                   row.muted ? "speaker.slash" : "speaker.wave.2", sdr(row.device), active: row.receiving)
+        case .phone(let row):
+            return StudioRadioTile(row.device.name, "iPhone · \(frequencyText(row.frequency)) MHz",
+                                   "iphone", sdr(row.device), active: row.receiving)
+        case .aprs(let row):
+            return StudioRadioTile(row.receiverName, "APRS · \(row.packetCount) packets", "location",
+                                   row.kenwoodPortID != nil ? "kenwood" : nil, active: row.isConnected)
+        case .kenwoodBluetooth(let row):
+            return StudioRadioTile("TH-D74", "Bluetooth · \(row.packets) packets", "location", "kenwood", active: row.connected)
+        case .kenwood(let row):
+            return StudioRadioTile("TH-D74", row.title, "radio", "kenwood", active: row.receiving)
+        case .deskKenwood:
+            return StudioRadioTile("TH-D74", "Mac audio · \(kenwood.listeningBand.label)", "speaker.wave.2", "kenwood",
+                                   active: kenwood.receiving)
+        case .phoneKenwood(let use):
+            return StudioRadioTile("TH-D74", "iPhone · \(use.phase.rawValue)", "iphone", "kenwood")
+        case .kenwoodData(let use):
+            return StudioRadioTile("TH-D74", "Data · \(use.phase.rawValue)", "text.bubble", "kenwood")
+        case .kenwoodGPS(let use):
+            return StudioRadioTile("TH-D74", "GPS · \(use.phase.rawValue)", "location", "kenwood")
+        case .radtel(let receiver):
+            return StudioRadioTile(handheld(receiver.radioID), "APRS · \(receiver.status)", "location",
+                                   "ferrite:\(receiver.radioID.uuidString)")
+        case .radtelAudio(let audio):
+            return StudioRadioTile(handheld(audio.radioID), audio.recording ? "Recording" : "USB cable audio",
+                                   audio.recording ? "record.circle" : "speaker.wave.2",
+                                   "ferrite:\(audio.radioID.uuidString)", active: audio.active)
+        case .radtelGPS(_, let gps):
+            return StudioRadioTile("Radtel", gps.phase.rawValue, "location", nil)
+        }
+    }
+
+    var studioActivityStrip: some View {
+        let banners = activityBanners
+        return HStack(spacing: 10) {
+            receiverSelector
+                .controlSize(.small)
+                .frame(maxWidth: 320, alignment: .leading)
+            Divider().padding(.vertical, 7)
+            if studioActivityVisible {
+                if banners.isEmpty {
+                    Text("No active receiver sessions").font(.callout).foregroundStyle(.secondary)
+                    Spacer()
+                } else {
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 8) {
+                            ForEach(banners) { banner in
+                                let tile = radioTile(banner)
+                                StudioActivityButton(tile: tile, selected: tile.receiver == studioSelection) {
+                                    if let receiver = tile.receiver, let selectStudioReceiver {
+                                        selectStudioReceiver(receiver)
+                                    } else { studioActivityID = banner.id }
+                                } details: { studioActivityID = banner.id }
+                            }
+                        }.padding(.vertical, 4)
+                    }
+                    .scrollIndicators(.automatic)
+                }
+                StudioIconButton("Collapse receiver activity", "chevron.down") { studioActivityVisible = false }
+            } else {
+                Button("Receiver activity (\(banners.count))", systemImage: "chevron.up") {
+                    studioActivityVisible = true
+                }.buttonStyle(.plain)
+                Spacer()
+            }
+            if !banners.isEmpty {
+                Menu {
+                    ForEach(banners) { banner in
+                        let tile = radioTile(banner)
+                        Button("\(tile.title) · \(tile.detail)") { studioActivityID = banner.id }
+                    }
+                } label: {
+                    Label("All receiver activity", systemImage: "list.bullet").labelStyle(.iconOnly)
+                }
+                .menuStyle(.borderlessButton).fixedSize().help("All active receivers and actions")
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: studioActivityVisible ? StudioMetrics.stripHeight : 36)
+        .background(StudioDeskColors.surface)
+        .popover(isPresented: Binding(get: { studioActivityID != nil }, set: { if !$0 { studioActivityID = nil } }),
+                 arrowEdge: .top) {
+            if let current = banners.first(where: { $0.id == studioActivityID }) {
+                let tile = radioTile(current)
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        StudioSectionHeader(title: tile.title, symbol: tile.symbol)
+                        Spacer()
+                        if let receiver = tile.receiver, let selectStudioReceiver {
+                            Button("View receiver") { studioActivityID = nil; selectStudioReceiver(receiver) }
+                        }
+                        StudioIconButton("Close activity", "xmark") { studioActivityID = nil }
+                    }
+                    activityDetail(current)
+                }.padding(14).frame(width: 780)
+            } else {
+                Text("This activity has ended.").padding()
+            }
+        }
+    }
+}
+
+// MARK: - Studio workspace and tuning
+
+private extension ReceiverView {
+    var studioHeader: some View {
+        HStack(spacing: 9) {
+            StudioIconButton(studioSidebarVisible ? "Hide apps" : "Show apps", "sidebar.left") {
+                studioSidebarVisible.toggle()
+            }
+            if !studioSidebarVisible {
+                StudioIconButton("Search apps", "magnifyingglass") {
+                    studioSidebarVisible = true
+                    DispatchQueue.main.async { NotificationCenter.default.post(name: .studioFocusAppSearch, object: nil) }
+                }.keyboardShortcut("k", modifiers: .command)
+            }
+            if usesKenwood || readOnlyRadioPanel != nil {
+                StudioSectionHeader(title: usesKenwood ? "Kenwood TH-D74" : "Radtel · Ferrite", symbol: "radio")
+            } else {
+                Text(viewedReceiver?.name ?? "Receiver Desk").font(.headline).lineLimit(1)
+                if inspectingSDR {
+                    StudioStatus(label: "Inspecting", color: .orange)
+                } else {
+                    let label = state.replaying ? "Replay" : state.receiving ? "Live" : state.running ? "Starting" : "Idle"
+                    StudioStatus(label: label, color: state.replaying ? .orange : state.receiving ? .green : .secondary)
+                        .fixedSize()
+                }
+            }
+            Spacer(minLength: 4)
+            LocationProfileControls(session: session, compact: true).frame(maxWidth: 140)
+            Divider().frame(height: 18)
+            StudioIconButton("iPhone Remote", "iphone", active: !session.phoneReceiverActivities.isEmpty) {
+                openWindow(id: "iphone-remote")
+            }
+            if readOnlyRadioPanel == nil && !usesKenwood && !inspectingSDR {
+                StudioIconButton("Receiver details", "info.circle", active: showingDetails) { showingDetails.toggle() }
+                    .popover(isPresented: $showingDetails) { receiverDetails }
+                StudioIconButton(studioControlsVisible && !studioMaximized ? "Hide inspector" : "Show signal controls", "sidebar.right",
+                                 active: studioControlsVisible && !studioMaximized) {
+                    if studioMaximized { studioMaximized = false; studioControlsVisible = true }
+                    else { studioControlsVisible.toggle() }
+                    if studioControlsVisible { studioSignalID = false }
+                }
+                Button(action: toggleListening) {
+                    Label(state.running ? "Stop" : "Start", systemImage: "power")
+                        .font(.callout.weight(.semibold))
+                }.buttonStyle(.borderedProminent)
+                    .tint(state.running ? Color.red : StudioDeskColors.accent)
+                    .disabled(session.listeningBusy || (!state.running && state.devices.isEmpty))
+            }
+        }
+        .frame(height: 32)
+    }
+
+    func studioTunePin(_ pin: PinnedStation) {
+        guard canTunePreset(pin.frequency, mode: pin.mode) else { return }
+        if usesKenwood { tunePreset(pin.frequency, mode: pin.mode) }
+        else { session.listen(pin.frequency, mode: pin.mode) }
+    }
+
+    var studioPins: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Button { studioPinsVisible.toggle() } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "pin")
+                        Text("Pinned Stations")
+                        Image(systemName: studioPinsVisible ? "chevron.down" : "chevron.right").imageScale(.small)
+                    }
+                }
+                .buttonStyle(.plain).accessibilityValue(studioPinsVisible ? "Expanded" : "Collapsed")
+                Spacer()
+                studioStationList(compact: false)
+            }.font(.callout.weight(.medium))
+            if let message = pinRemovalError ?? session.pinError {
+                Text(message).foregroundStyle(.orange).font(.caption)
+            }
+            if studioPinsVisible {
+                if session.pinnedStations.isEmpty {
+                    Text("Pin a station from the tuner or a channel list.").foregroundStyle(.secondary).font(.callout)
+                } else {
+                    ScrollView(.horizontal) {
+                        LazyHStack(spacing: 8) {
+                            ForEach(session.pinnedStations) { station in
+                                StudioPinTile(station: station,
+                                    selected: presetIsSelected(station.frequency, mode: station.mode),
+                                    available: canTunePreset(station.frequency, mode: station.mode),
+                                    tune: { studioTunePin(station) },
+                                    edit: { pinToEdit = station },
+                                    remove: { pinToRemove = station; confirmingPinRemoval = true })
+                            }
+                        }
+                    }.frame(height: 48)
+                }
+            }
+        }
+    }
+
+    func studioStationList(compact: Bool) -> some View {
+        Button { studioAllPins = true } label: {
+            if compact {
+                Label("All pinned stations", systemImage: "list.bullet").labelStyle(.iconOnly)
+                    .frame(width: 26, height: 28).contentShape(Rectangle())
+            } else {
+                Text("All stations (\(session.pinnedStations.count))")
+            }
+        }
+        .foregroundStyle(StudioDeskColors.highlight).buttonStyle(.plain)
+        .help("Tune, edit or remove a pinned station")
+        .popover(isPresented: $studioAllPins) {
+            VStack(alignment: .leading, spacing: 10) {
+                StudioSectionHeader(title: "Pinned Stations", symbol: "pin")
+                if session.pinnedStations.isEmpty { Text("No pinned stations in this profile.").foregroundStyle(.secondary) }
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        ForEach(session.pinnedStations) { station in
+                            HStack {
+                                Text(station.name).lineLimit(1)
+                                Spacer()
+                                Text(station.frequencyLabel).monospacedDigit()
+                                Button("Tune") { studioAllPins = false; studioTunePin(station) }
+                                    .disabled(!canTunePreset(station.frequency, mode: station.mode))
+                                Button("Edit") { studioAllPins = false; pinToEdit = station }
+                                StudioIconButton("Remove \(station.name)", "trash") {
+                                    studioAllPins = false; pinToRemove = station; confirmingPinRemoval = true
+                                }
+                            }
+                        }
+                    }
+                }.frame(height: min(320, CGFloat(session.pinnedStations.count) * 38))
+            }.padding(16).frame(width: 490)
+        }
+    }
+
+    func studioTuning(compact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if session.listeningBusy {
+                            Text(foregroundActivityFrequency.map(frequencyText) ?? "—")
+                                .accessibilityLabel("Listening frequency in MHz")
+                        } else {
+                            TextField("Frequency in MHz", text: $frequency)
+                                .focused($frequencyFocused).labelsHidden()
+                                .accessibilityLabel("Frequency in MHz").textFieldStyle(.plain)
+                                .frame(width: frequency.count > 8 ? 230 : 183)
+                                .onSubmit { tune() }
+                                .help("Edit frequency, then press Return to tune.")
+                                .overlay(alignment: .bottom) {
+                                    if frequencyFocused { Rectangle().fill(StudioDeskColors.accent).frame(height: 1) }
+                                }
+                        }
+                        Text("MHz").font(.headline).foregroundStyle(StudioDeskColors.secondary).fixedSize()
+                        StudioIconButton("Tune", "arrow.turn.down.left", active: frequencyFocused) { tune() }
+                    }
+                    .font(.system(size: frequency.count > 8 ? 32 : 36, weight: .medium, design: .monospaced))
+                    HStack(spacing: 4) {
+                        modePicker.labelsHidden().frame(width: 144).controlSize(.small)
+                        StudioIconButton("Tune down", "chevron.left") { stepFrequency(direction: -1) }
+                        Picker("Tuning step", selection: Binding(get: { session.deskStep(for: mode) },
+                            set: { session.setDeskStep($0, for: mode) })) {
+                            ForEach(mode.deskSteps, id: \.self) { step in
+                                Text(step < 1000 ? "\(step) Hz" : ReceiverDeskControlsView.kilohertz(step)).tag(step)
+                            }
+                        }.labelsHidden().controlSize(.small).fixedSize()
+                        StudioIconButton("Tune up", "chevron.right") { stepFrequency(direction: 1) }
+                    }
+                }.fixedSize().disabled(session.listeningBusy)
+                Spacer(minLength: 0)
+                StudioStation(state: state, name: viewedReceiver?.name ?? "SDR")
+                    .frame(maxWidth: 285, alignment: .trailing)
+                if compact { studioStationList(compact: true) }
+                pinTuningButton.labelStyle(.iconOnly).buttonStyle(.borderless)
+                    .disabled(session.listeningBusy)
+            }
+            if !session.listeningBusy && (explorer != nil || mode == .hdRadio) {
+                stationDetails
+            } else if state.running && mode == .broadcastFM {
+                HStack(spacing: 10) {
+                    Text(state.stereoLocked && !forceMono ? "Stereo" : "Mono")
+                    Text(state.rds.receiving ? "RDS" : "Waiting for RDS")
+                    if let pi = state.rds.pi { Text(String(format: "PI %04X", pi)).monospaced() }
+                    Text(state.rds.text).lineLimit(1)
+                }.font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    var studioTransport: some View {
+        let pins = session.pinnedStations
+        let unavailable = pins.isEmpty || session.listeningBusy || state.devices.isEmpty
+        return HStack(spacing: 7) {
+            Button(state.replaying ? "Go Live" : "Replay", systemImage: state.replaying ? "forward.end" : "gobackward") {
+                if state.replaying { radio.goLive() } else { radio.startReplay() }
+            }.buttonStyle(.plain).font(.callout.weight(.medium))
+                .disabled(session.listeningBusy || session.muted || !state.running || state.replaySeconds == 0)
+            Text("\(state.replaySeconds)s").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            ProgressView(value: Double(min(60, max(0, state.replaySeconds))), total: 60)
+                .progressViewStyle(.linear).frame(minWidth: 22)
+                .accessibilityLabel("Replay history").accessibilityValue("\(state.replaySeconds) seconds")
+                .help("Available replay history for this tuning")
+            StudioIconButton("Previous pinned station", "backward.end.fill") { jumpPin(-1, pins) }
+                .disabled(unavailable)
+            StudioIconButton("Next pinned station", "forward.end.fill") { jumpPin(1, pins) }
+                .disabled(unavailable)
+            Divider().frame(height: 18)
+            StudioIconButton(session.muted ? "Unmute" : "Mute", session.muted ? "speaker.slash.fill" : "speaker.wave.2",
+                             active: session.muted) { session.muted.toggle() }
+            Slider(value: $session.volume, in: 0...1) { Text("Volume") }.labelsHidden().frame(maxWidth: 105)
+            Text("\(Int(session.volume * 100))%").monospacedDigit().font(.caption).frame(width: 35)
+            StudioIconButton("Song Identification", "music.note") { openWindow(id: "song-identification") }
+        }
+        .padding(.horizontal, 6)
+    }
+
+    func jumpPin(_ direction: Int, _ pins: [PinnedStation]) {
+        guard !pins.isEmpty else { return }
+        let current = pins.firstIndex { presetIsSelected($0.frequency, mode: $0.mode) } ?? (direction > 0 ? -1 : 0)
+        studioTunePin(pins[(current + direction + pins.count) % pins.count])
+    }
+}
+
+// MARK: - Studio spectrum and inspector
+
+private extension ReceiverView {
+    var studioSDR: some View {
+        GeometryReader { proxy in
+            let shown = studioControlsVisible && !studioMaximized
+            let below = studioDock.isBelow(width: proxy.size.width)
+            let dockHeight = min(230, max(166, proxy.size.height * 0.29))
+            let height = proxy.size.height - (shown && below ? dockHeight + 10 : 0)
+            let arrangement = below ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 14))
+            arrangement {
+                studioStage(height: height)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if shown {
+                    studioInspector(below: below)
+                        .frame(width: below ? nil : StudioMetrics.inspectorWidth, height: below ? dockHeight : nil)
+                }
+            }
+        }
+    }
+
+    func studioStage(height: CGFloat) -> some View {
+        // In short windows keep replay and volume fixed, with the full pin list at the dial.
+        let compact = height < 480
+        let minimum: CGFloat = spectrumDisplay == .fullFM ? 455 : (explorer != nil || mode == .hdRadio ? 350 : 285)
+        return VStack(alignment: .leading, spacing: compact ? 5 : 10) {
+            if height < minimum + (studioMaximized ? 0 : 38) {
+                ScrollView {
+                    studioStationAndScope(compact: compact).frame(minHeight: minimum)
+                }
+            } else {
+                studioStationAndScope(compact: compact)
+            }
+            if !studioMaximized { studioTransport }
+        }
+    }
+
+    func studioStationAndScope(compact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: compact ? 5 : 10) {
+            if !studioMaximized {
+                studioTuning(compact: compact)
+                if !compact {
+                    studioPins
+                } else if let message = pinRemovalError ?? session.pinError {
+                    Text(message).foregroundStyle(.orange).font(.caption)
+                }
+            }
+            studioScope
+        }
+    }
+
+    var studioScope: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 7) {
+                Menu {
+                    Picker("Display", selection: $spectrumDisplay) {
+                        ForEach(SpectrumDisplay.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    if spectrumDisplay == .live {
+                        Divider()
+                        Picker("Level range", selection: $spectrumRange) {
+                            ForEach(SpectrumLevelRange.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }
+                        Picker("Smoothing", selection: $spectrumSmoothing) {
+                            ForEach(SpectrumSmoothing.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }
+                        Button(liveBandExpanded ? "Collapse band" : "Show band") { liveBandExpanded.toggle() }
+                    }
+                } label: {
+                    Text(spectrumDisplay == .live ? "Spectrum" : "Full FM").font(.headline)
+                }.menuStyle(.borderlessButton).fixedSize()
+                if spectrumDisplay == .live {
+                    WaterfallDetectionControls(enabled: $hunt.enabled, sensitivity: $hunt.sensitivity,
+                        detector: Binding(get: { detector }, set: { detector = $0; hunt.stream.detector = $0 }),
+                        locked: hunt.overnight.running) { signal in
+                            inspectDetection(signal, detector: detector, live: true)
+                        }
+                    if mode == .shortwaveAM {
+                        StudioIconButton("Shortwave Guide", "book") { openWindow(id: "shortwave-guide") }
+                    }
+                    Spacer(minLength: 0)
+                    if state.running, let peak = spectrumTrace.bins.max() {
+                        Text(String(format: "Peak %.1f dBFS", peak))
+                            .monospacedDigit().font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                } else {
+                    Button("Live band") { spectrumDisplay = .live }
+                    Spacer()
+                    Button("Refresh", systemImage: "arrow.clockwise", action: session.refreshFullFMSpectrum)
+                        .disabled(session.scanning)
+                }
+                StudioIconButton(studioMaximized ? "Exit expanded view" : "Expand spectrum",
+                                 studioMaximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
+                    studioMaximized.toggle()
+                    liveBandExpanded = true
+                }
+            }
+            .controlSize(.small)
+            if spectrumDisplay == .fullFM { fullFMSpectrumPanel }
+            else if liveBandExpanded {
+                signalDisplays(compact: true)
+                    .controlSize(.small)
+            } else {
+                Spacer()
+                Button("Show spectrum and waterfall") { liveBandExpanded = true }
+                    .frame(maxWidth: .infinity)
+                Spacer()
+            }
+            HStack(spacing: 8) {
+                Button("Signal ID", systemImage: "scope") { inspectStudioDial() }
+                    .buttonStyle(.plain).foregroundStyle(StudioDeskColors.highlight)
+                    .disabled(session.listeningBusy || (frozenWaterfall == nil && (!state.receiving || rows.isEmpty)))
+                    .help("Inspect the tuned frequency or right-click any waterfall trace")
+                Spacer(minLength: 0)
+                SpectrumReadouts(frequencyLabel: nil, noiseFloor: state.running ? spectrumTrace.noiseFloor : nil,
+                                 rfOverload: state.running ? state.rfOverload : nil, cpuCores: cpuMeter.cores)
+            }.font(.caption)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .studioPanel(padding: 10)
+    }
+
+    func inspectStudioDial() {
+        let source = frozenWaterfall?.snapshot ?? state
+        let live = explorer == nil && hunt.enabled && !hunt.stream.rows.isEmpty ? hunt.stream.rows : rows
+        identifySignal(source, rows: frozenWaterfall?.rows ?? live, frequency: Double(source.tunedFrequency))
+    }
+
+    func studioInspector(below: Bool) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                if studioSignalID {
+                    StudioIconButton("Back to Signal Controls", "chevron.left") { studioSignalID = false }
+                }
+                StudioSectionHeader(title: studioSignalID ? "Signal ID" : "Signal Controls",
+                                    symbol: studioSignalID ? "scope" : "slider.horizontal.3")
+                Spacer()
+                StudioDockMenu(below: below)
+                StudioIconButton("Close inspector", "xmark") {
+                    studioControlsVisible = false
+                    studioSignalID = false
+                }
+            }.padding(.horizontal, 12).padding(.vertical, 6)
+            Divider()
+            if studioSignalID {
+                StudioSignalSummary(session: session, docked: below) { value, mode in
+                    guard canTunePreset(value, mode: mode), session.receptionIssue(value, mode: mode) == nil else { return }
+                    tunePreset(value, mode: mode)
+                }
+            } else {
+                signalControls(docked: below)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .studioPanel(padding: 0)
     }
 }

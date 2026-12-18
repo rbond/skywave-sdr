@@ -12,14 +12,110 @@ struct ReceiverUSBPowerIndicator: View {
 
 struct ReceiverDeskControlsView: View {
     @ObservedObject var session: RadioSession
-    let state: RadioSnapshot
+    // Plot frames and audio diagnostics change continuously. Only pass the values
+    // displayed by the inspector so it can skip updates between control changes.
+    private struct ControlStatus: Equatable {
+        let running: Bool
+        let tunerBandwidthSupported: Bool
+        let deskGainDevice: UInt32?
+        let rtlTunerGains: [Int]
+        let rfOverload: Bool
+        let filterError: String?
+        let gainError: String?
+        let squelchOpen: Bool?
+    }
+    private let state: ControlStatus
     let mode: ReceiverMode
     let frequency: UInt32
     let docked: Bool
 
+    init(session: RadioSession, state: RadioSnapshot, mode: ReceiverMode, frequency: UInt32, docked: Bool) {
+        self.session = session
+        self.state = ControlStatus(running: state.running, tunerBandwidthSupported: state.tunerBandwidthSupported,
+                                   deskGainDevice: state.deskGainDevice, rtlTunerGains: state.rtlTunerGains,
+                                   rfOverload: state.rfOverload, filterError: state.filterError, gainError: state.gainError,
+                                   squelchOpen: state.running && state.mode == mode ? state.squelchOpen : nil)
+        self.mode = mode
+        self.frequency = frequency
+        self.docked = docked
+    }
+
     @State private var showingHelp = false
+    @Environment(\.receiverDeskLayout) private var layout
+    @AppStorage("StudioReceiverExpanded") private var showReceiver = true
+    @AppStorage("StudioChannelExpanded") private var showChannel = true
+    @AppStorage("StudioAudioExpanded") private var showAudio = true
+    @AppStorage("StudioHardwareExpanded") private var showHardware = false
 
     var body: some View {
+        Group {
+            if layout == .studio { studio }
+            else { classic }
+        }
+        .sheet(isPresented: $showingHelp) { SignalControlsHelpView() }
+    }
+
+    private var studio: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 18, alignment: .topLeading),
+                                         count: docked ? 2 : 1), alignment: .leading, spacing: 14) {
+                    studioGroup("Receiver", "antenna.radiowaves.left.and.right", $showReceiver) {
+                        receiverControls.disabled(session.listeningBusy)
+                    }
+                    studioGroup("Channel", "slider.horizontal.3", $showChannel) {
+                        channelControls.disabled(session.listeningBusy)
+                    }
+                    studioGroup("Audio", "waveform", $showAudio) {
+                        ListeningFilterControls(settings: signalBinding(\.audio), voice: mode.supportsVoiceCleanup,
+                                                blankerSupported: mode.supportsListeningFilters)
+                            .disabled(session.listeningBusy || !mode.supportsListeningFilters)
+                        if !mode.supportsListeningFilters {
+                            Text("This decoder uses fixed filters.").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    studioGroup("Hardware", "cpu", $showHardware) {
+                        hardwareControls.disabled(session.listeningBusy || !mode.supportsListeningFilters)
+                    }
+                }
+                .padding(14)
+            }
+            if let error = state.filterError {
+                Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+            }
+            Divider()
+            HStack {
+                Button("Reset Filters", systemImage: "arrow.counterclockwise") {
+                    session.setDeskSignalSettings(ReceiverSignalSettings())
+                    session.setDeskBandwidth(nil, for: mode)
+                }.disabled(session.listeningBusy)
+                Spacer()
+                StudioIconButton("About Signal Controls", "questionmark.circle") { showingHelp = true }
+            }.buttonStyle(.plain).padding(.horizontal, 14).padding(.vertical, 4)
+        }
+        .font(.callout)
+        .controlSize(.small)
+        .accessibilityLabel("Signal Controls")
+    }
+
+    private func studioGroup<Content: View>(_ name: String, _ symbol: String, _ expanded: Binding<Bool>,
+                                             @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button { expanded.wrappedValue.toggle() } label: {
+                HStack {
+                    Label(name, systemImage: symbol).font(.headline)
+                    Spacer()
+                    Image(systemName: expanded.wrappedValue ? "chevron.down" : "chevron.right")
+                        .font(.caption).foregroundStyle(.secondary)
+                }.contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).accessibilityValue(expanded.wrappedValue ? "Expanded" : "Collapsed")
+            if expanded.wrappedValue { content() }
+            Divider()
+        }
+    }
+
+    private var classic: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Group {
@@ -59,12 +155,11 @@ struct ReceiverDeskControlsView: View {
         .font(.callout)
         .background(.quaternary.opacity(0.28), in: RoundedRectangle(cornerRadius: 8))
         .accessibilityLabel("Signal Controls")
-        .sheet(isPresented: $showingHelp) { SignalControlsHelpView() }
     }
 
     private var hardwareControls: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Receiver Filters").font(.headline)
+            if layout == .classic { Text("Receiver Filters").font(.headline) }
             if let receiver = session.listeningReceiver {
                 let rsp = receiver.family == .sdrplay
                 let choices = mode.hardwareBandwidths(sdrplay: rsp)
@@ -104,7 +199,7 @@ struct ReceiverDeskControlsView: View {
 
     private var receiverControls: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text("Receiver").font(.headline)
+            if layout == .classic { Text("Receiver").font(.headline) }
             if let receiver = session.listeningReceiver {
                 switch receiver.family {
                 case .rtlSDR: rtlControls(receiver)
@@ -173,7 +268,7 @@ struct ReceiverDeskControlsView: View {
 
     private var channelControls: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text("Channel Filter").font(.headline)
+            if layout == .classic { Text("Channel Filter").font(.headline) }
             if let range = mode.deskFilterRange, let preset = mode.defaultDeskBandwidth(at: frequency) {
                 let setting = session.deskBandwidth(for: mode)
                 LabeledContent("Width") {
@@ -192,7 +287,7 @@ struct ReceiverDeskControlsView: View {
                 Text("This mode uses a fixed decoder filter.").foregroundStyle(.secondary)
             }
             if mode.supportsListeningFilters {
-                ReceiverSquelchView(session: session, device: session.listeningReceiver, mode: mode, state: state)
+                ReceiverSquelchView(session: session, device: session.listeningReceiver, mode: mode, squelchOpen: state.squelchOpen)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -235,7 +330,7 @@ struct ReceiverSquelchView: View {
     @ObservedObject var session: RadioSession
     let device: RadioDevice?
     let mode: ReceiverMode
-    var state: RadioSnapshot? = nil
+    var squelchOpen: Bool? = nil
 
     private var settings: Binding<ReceiverSquelchSettings> {
         Binding(get: {
@@ -250,10 +345,10 @@ struct ReceiverSquelchView: View {
             .disabled(device == nil)
             .overlay(alignment: .topTrailing) {
                 HStack(spacing: 4) {
-                    if let state, state.running, state.mode == mode, settings.wrappedValue.mode != .off {
-                        Text(state.squelchOpen ? "Open" : "Closed")
+                    if let squelchOpen, settings.wrappedValue.mode != .off {
+                        Text(squelchOpen ? "Open" : "Closed")
                             .font(.caption.weight(.medium))
-                            .foregroundStyle(state.squelchOpen ? Color.green : Color.secondary)
+                            .foregroundStyle(squelchOpen ? Color.green : Color.secondary)
                     }
                     SkywaveHelpButton(.squelch, status: mode.rawValue, compact: true)
                 }

@@ -21,12 +21,13 @@ import SwiftUI
     }
 }
 
-/// All controls live inside the existing Radtel content pane. The outer Desk,
-/// sidebar, activity area, saved splits and the other receivers are untouched.
+/// Keep drafts, review sheets and cancellation with the Link across layout changes.
 @MainActor struct RadtelCableAudioView: View {
     @ObservedObject var model: RadtelCableAudio
     @ObservedObject var session: FerriteRadioSession
     @ObservedObject private var tuning: FerriteTuningModel
+    private let aprs: RadtelAPRS?
+    @Environment(\.receiverDeskLayout) private var layout
     @Environment(\.openWindow) private var openWindow
     @Environment(\.scenePhase) private var scenePhase
     @State private var slot = 0
@@ -37,11 +38,40 @@ import SwiftUI
     @State private var reviewSheet = false
     @State private var diagnostics = false
     @State private var showsSquelch = false
-    init(model: RadtelCableAudio, session: FerriteRadioSession) {
-        self.model = model; self.session = session
+    init(model: RadtelCableAudio, session: FerriteRadioSession, aprs: RadtelAPRS? = nil) {
+        self.model = model; self.session = session; self.aprs = aprs
         _tuning = ObservedObject(wrappedValue: session.tuning)
     }
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if layout == .studio {
+                StudioRadtelWorkspace(model: model, session: session, tuning: tuning, aprs: aprs,
+                    slot: slot, frequency: frequencyDraft, mode: modeDraft, inputError: inputError,
+                    choose: choose, review: prepare, squelch: openSquelch, diagnostics: { diagnostics = true })
+            } else {
+                classicWorkspace
+            }
+        }
+        .onAppear { fill() }
+        .onChange(of: session.state) { _, _ in if !edited { fill() } }
+        .onChange(of: tuning.review?.id) { _, id in if id != nil { reviewSheet = true } }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { session.invalidateTuning(); tuning.cancelReview(); reviewSheet = false } }
+        .onDisappear { tuning.cancelReview() }
+        .sheet(isPresented: $reviewSheet, onDismiss: { tuning.cancelReview() }) { tuningReview }
+        .sheet(isPresented: $showsSquelch) { FerriteSquelchView(session: session, slot: slot) }
+        .sheet(isPresented: $diagnostics) {
+            RadioDiagnosticsView(targets: model.hub.diagnosticTargets,
+                initialID: "ferrite:\(model.link?.endpoint.id ?? session.endpoint.id)", showsDone: true)
+        }
+    }
+    private var frequencyDraft: Binding<String> {
+        Binding(get: { frequency }, set: { frequency = $0; edited = true; changed() })
+    }
+    private var modeDraft: Binding<FerriteReceiveMode?> {
+        Binding(get: { mode }, set: { mode = $0; edited = true; changed() })
+    }
+    private func openSquelch() { tuning.cancelReview(); showsSquelch = true }
+    private var classicWorkspace: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Label("Radtel · Ferrite", systemImage: "antenna.radiowaves.left.and.right").font(.headline)
@@ -102,12 +132,12 @@ import SwiftUI
                 HStack(alignment: .bottom, spacing: 10) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Frequency · MHz").font(.caption)
-                        TextField("MHz", text: Binding(get: { frequency }, set: { frequency = $0; edited = true; changed() })).textFieldStyle(.roundedBorder)
+                        TextField("MHz", text: frequencyDraft).textFieldStyle(.roundedBorder)
                             .onSubmit { prepare() }
                     }.frame(minWidth: 110, maxWidth: .infinity)
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Mode").font(.caption)
-                        Picker("Mode", selection: Binding(get: { mode }, set: { mode = $0; edited = true; changed() })) {
+                        Picker("Mode", selection: modeDraft) {
                             if mode == nil { Text("Select mode…").tag(Optional<FerriteReceiveMode>.none) }
                             ForEach(FerriteReceiveMode.allCases) { Text($0.label).tag(Optional($0)) }
                         }.labelsHidden().frame(width: 110)
@@ -121,23 +151,12 @@ import SwiftUI
             }
             Divider()
             HStack {
-                Button("Squelch…") { tuning.cancelReview(); showsSquelch = true }
+                Button("Squelch…", action: openSquelch)
                     .disabled(tuning.busy || model.starting || model.stopping || session.phase != .live)
                 Text("Radio squelch · selected VFO band").font(.caption).foregroundStyle(.secondary)
             }
             audioControls
             audioPlots
-        }
-        .onAppear { fill() }
-        .onChange(of: session.state) { _, _ in if !edited { fill() } }
-        .onChange(of: tuning.review?.id) { _, id in if id != nil { reviewSheet = true } }
-        .onChange(of: scenePhase) { _, phase in if phase != .active { session.invalidateTuning(); tuning.cancelReview(); reviewSheet = false } }
-        .onDisappear { tuning.cancelReview() }
-        .sheet(isPresented: $reviewSheet, onDismiss: { tuning.cancelReview() }) { tuningReview }
-        .sheet(isPresented: $showsSquelch) { FerriteSquelchView(session: session, slot: slot) }
-        .sheet(isPresented: $diagnostics) {
-            RadioDiagnosticsView(targets: model.hub.diagnosticTargets,
-                initialID: "ferrite:\(model.link?.endpoint.id ?? session.endpoint.id)", showsDone: true)
         }
     }
     private func choose(_ value: Int) { guard !tuning.applying else { return }; changed(); slot = value; fill() }

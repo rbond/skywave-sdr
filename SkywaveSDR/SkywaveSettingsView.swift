@@ -19,6 +19,7 @@ struct SkywaveSettingsView: View {
                         .font(.title2.weight(.medium))
                     ReceiverDeskLayoutPicker()
                         .pickerStyle(.segmented)
+                    StudioAppearanceSettings()
                     Text("Changes the Receiver Desk on this Mac. Your connected radios keep running.")
                         .font(.callout).foregroundStyle(.secondary)
                 }

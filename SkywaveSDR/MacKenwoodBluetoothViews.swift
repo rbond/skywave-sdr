@@ -17,41 +17,37 @@ import SwiftUI
 @MainActor struct MacKenwoodBluetoothConnectionControls: View {
     @ObservedObject var service: MacKenwoodBluetoothAPRS
     @ObservedObject private var link: BBLinkAPRSSession
+    @Environment(\.receiverDeskLayout) private var layout
     var isLocalMap: Bool
+    private let below: Bool
     @State private var allowTransmit = false
     @State private var showSetup = false
     @State private var showTools = false
-    init(service: MacKenwoodBluetoothAPRS, isLocalMap: Bool = false) {
-        self.service = service; link = service.link; self.isLocalMap = isLocalMap
+    init(service: MacKenwoodBluetoothAPRS, isLocalMap: Bool = false, below: Bool = false) {
+        self.service = service; link = service.link; self.isLocalMap = isLocalMap; self.below = below
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Kenwood Bluetooth").font(.headline)
-            if service.active {
-                LabeledContent("Bluetooth", value: link.radioConnected ? "Connected" : "Connecting")
-                LabeledContent("Radio", value: link.adapterName)
-                if isLocalMap {
-                    Toggle("Enable APRS transmit", isOn: Binding(get: { link.transmitEnabled }, set: { link.setBeaconAccess($0) }))
-                        .disabled(link.configuringRadio || link.sending || service.ending || link.stopping)
+            if below && layout == .studio && !isLocalMap {
+                HStack(alignment: .top, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 6) { connection }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Divider()
+                    VStack(alignment: .leading, spacing: 6) { settings }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 8) { tools }
                 }
-                Button(service.ending || link.stopping ? "Disconnecting…" : "Disconnect Kenwood Bluetooth") { service.stop() }
-                    .disabled(service.ending || link.stopping)
+                .controlSize(.small)
             } else {
-                if isLocalMap { Toggle("Enable APRS transmit", isOn: $allowTransmit) }
-                Button(link.scanning ? "Stop Scan" : "Refresh Paired Kenwoods") {
-                    if link.scanning { service.stop(reason: "Scan stopped. Scan again when ready.") }
-                    else { service.scan() }
+                connection
+                if layout == .studio && !isLocalMap {
+                    Divider()
+                    settings
                 }
-                ForEach(link.devices.prefix(8)) { device in
-                    Button("Connect \(device.name)") { service.connect(device, allowTransmit: isLocalMap && allowTransmit) }
-                        .disabled(service.blocker(for: device) != nil)
-                }
+                if !isLocalMap { tools }
             }
             if !isLocalMap {
-                Button("APRS Setup…", systemImage: "slider.horizontal.3") { showSetup = true }
-                    .disabled(service.ending || link.stopping || link.sending)
-                Button("APRS Tools…", systemImage: "tray.full") { showTools = true }
                 Text("Enable APRS transmit in Kenwood APRS Map’s connection controls.").font(.caption).foregroundStyle(.secondary)
             }
             if let issue = service.connectionIssue {
@@ -69,6 +65,52 @@ import SwiftUI
         .sheet(isPresented: $showTools) {
             APRSDirectToolsView(link: link, onDiagnostics: { MacDiagnosticsContext.shared.selectTarget("kenwood-bluetooth") })
         }
+    }
+
+    @ViewBuilder private var connection: some View {
+        if !isLocalMap && layout == .studio {
+            StudioSectionHeader(title: "Connection", symbol: "antenna.radiowaves.left.and.right")
+        } else {
+            Text("Kenwood Bluetooth").font(.headline)
+        }
+        if service.active {
+            if !below { LabeledContent("Bluetooth", value: link.radioConnected ? "Connected" : "Connecting") }
+            LabeledContent("Radio", value: link.adapterName)
+            if isLocalMap {
+                Toggle("Enable APRS transmit", isOn: Binding(get: { link.transmitEnabled }, set: { link.setBeaconAccess($0) }))
+                    .disabled(link.configuringRadio || link.sending || service.ending || link.stopping)
+            }
+            Button(service.ending || link.stopping ? "Disconnecting…" : "Disconnect Kenwood Bluetooth") { service.stop() }
+                .disabled(service.ending || link.stopping)
+        } else {
+            if isLocalMap { Toggle("Enable APRS transmit", isOn: $allowTransmit) }
+            Button(link.scanning ? "Stop Scan" : "Refresh Paired Kenwoods") {
+                if link.scanning { service.stop(reason: "Scan stopped. Scan again when ready.") }
+                else { service.scan() }
+            }
+            ForEach(link.devices.prefix(8)) { device in
+                Button("Connect \(device.name)") { service.connect(device, allowTransmit: isLocalMap && allowTransmit) }
+                    .disabled(service.blocker(for: device) != nil)
+            }
+        }
+    }
+
+    @ViewBuilder private var settings: some View {
+        StudioSectionHeader(title: "Packet setup", symbol: "radio")
+        if !below { LabeledContent("Access", value: link.transmitEnabled ? "Send enabled" : "Receive only") }
+        if let settings = link.packetSettings {
+            LabeledContent("Packet band", value: settings.band == 0 ? "A" : "B")
+            LabeledContent("Data rate", value: "\(settings.bitsPerSecond) bps")
+            LabeledContent("Last read", value: settings.readAt.formatted(date: .omitted, time: .standard))
+        } else if below {
+            Text("No settings read").foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var tools: some View {
+        Button("APRS Setup…", systemImage: "slider.horizontal.3") { showSetup = true }
+            .disabled(service.ending || link.stopping || link.sending)
+        Button("APRS Tools…", systemImage: "tray.full") { showTools = true }
     }
 }
 
@@ -98,7 +140,7 @@ import SwiftUI
     }
 }
 
-/// Occupies the existing Kenwood content area; USB's spectrum and control layout are untouched.
+/// Both layouts use the same app-owned packet link and connection controls.
 @MainActor struct MacKenwoodBluetoothDeskContent: View {
     let session: RadioSession
     @ObservedObject var service: MacKenwoodBluetoothAPRS
@@ -106,35 +148,58 @@ import SwiftUI
     var receiverSelector: AnyView
     var connectionSelector: AnyView
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.receiverDeskLayout) private var layout
     init(session: RadioSession, service: MacKenwoodBluetoothAPRS, receiverSelector: AnyView, connectionSelector: AnyView) {
         self.session = session
         self.service = service; link = service.link; self.receiverSelector = receiverSelector; self.connectionSelector = connectionSelector
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .bottom, spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("FREQUENCY · LAST READ").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                    Text(link.packetSettings.map { PacketRadioSettings.mhz($0.selected.frequency) } ?? "—")
-                        .font(.system(size: 32, weight: .medium, design: .monospaced))
-                        .frame(width: 224, alignment: .leading)
+            if layout == .studio {
+                StudioKenwoodHeader(title: "APRS", phase: service.activity?.phase ?? (link.scanning ? "Scanning" : "Stopped"),
+                                    connected: service.activity?.connected == true, packets: true) {
+                    connectionSelector
                 }
-                Text("MHz").foregroundStyle(.secondary).padding(.bottom, 6)
-                Spacer()
-                connectionSelector.padding(.bottom, 3)
-                Button("Open APRS Map") {
-                    session.selectKenwoodAPRSForDisplay(preferred: .kenwoodBluetooth)
-                    openWindow(id: "kenwood-aprs")
-                }.buttonStyle(.borderedProminent).padding(.bottom, 3)
+            } else {
+                classicHeader
             }
-            HStack { Text("KISS packet radio · \(link.transmitEnabled ? "Reviewed beacons enabled" : "Receive only")").foregroundStyle(.secondary); Spacer(); receiverSelector }
-            HStack(alignment: .top, spacing: 12) {
-                MacKenwoodBluetoothStatusView(link: link).padding(16)
-                ScrollView { MacKenwoodBluetoothConnectionControls(service: service).padding(12) }
-                    .frame(width: 255)
-                    .background(.quaternary.opacity(0.28), in: RoundedRectangle(cornerRadius: 8))
-            }.frame(maxHeight: .infinity)
+            KenwoodWorkspace(title: "Packet Controls") {
+                if layout == .studio {
+                    StudioKenwoodPackets(link: link, openMap: openMap)
+                } else {
+                    MacKenwoodBluetoothStatusView(link: link).padding(16)
+                }
+            } inspector: { below in
+                VStack(alignment: .leading, spacing: 10) {
+                    MacKenwoodBluetoothConnectionControls(service: service, below: below)
+                    if layout == .studio {
+                        Divider()
+                        Button("Receiver Setup", systemImage: "gearshape") { openWindow(id: "receiver-setup") }
+                    }
+                }
+            }
         }
+    }
+
+    private func openMap() {
+        session.selectKenwoodAPRSForDisplay(preferred: .kenwoodBluetooth)
+        openWindow(id: "kenwood-aprs")
+    }
+
+    @ViewBuilder private var classicHeader: some View {
+        HStack(alignment: .bottom, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("FREQUENCY · LAST READ").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text(link.packetSettings.map { PacketRadioSettings.mhz($0.selected.frequency) } ?? "—")
+                    .font(.system(size: 32, weight: .medium, design: .monospaced))
+                    .frame(width: 224, alignment: .leading)
+            }
+            Text("MHz").foregroundStyle(.secondary).padding(.bottom, 6)
+            Spacer()
+            connectionSelector.padding(.bottom, 3)
+            Button("Open APRS Map", action: openMap).buttonStyle(.borderedProminent).padding(.bottom, 3)
+        }
+        HStack { Text("KISS packet radio · \(link.transmitEnabled ? "Reviewed beacons enabled" : "Receive only")").foregroundStyle(.secondary); Spacer(); receiverSelector }
     }
 }
 

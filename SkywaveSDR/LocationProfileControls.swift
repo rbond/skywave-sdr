@@ -3,8 +3,40 @@ import SwiftUI
 struct LocationProfileControls: View {
     @ObservedObject var session: RadioSession
     @State private var edit: ProfileEdit?
+    var compact = false
 
     var body: some View {
+        Group {
+            if compact {
+                Menu {
+                    Picker("Location Profile", selection: Binding(get: { session.activeProfileID }, set: session.selectProfile)) {
+                        ForEach(session.locationProfiles) { profile in
+                            Text(profile.name).tag(profile.id)
+                        }
+                    }.pickerStyle(.inline)
+                    Divider()
+                    Button("New Profile…") { edit = .create }
+                    if let profile = session.activeProfile {
+                        Button("Rename Current Profile…") { edit = .rename(profile) }
+                    }
+                } label: {
+                    Label(session.activeProfile?.name ?? "Location", systemImage: "mappin.and.ellipse")
+                        .lineLimit(1)
+                }
+                .menuStyle(.borderlessButton).fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel("Location profile")
+                .accessibilityValue(session.activeProfile?.name ?? "No selection")
+            } else { regular }
+        }
+        .controlSize(.small)
+        .disabled(session.activeBand == .pins || session.locationProfiles.isEmpty)
+        .help(session.activeBand == .pins ? "Stop scanning pins before changing profiles." : "Choose which location’s pins to show.")
+        .sheet(item: $edit) { edit in
+            LocationProfileEditor(edit: edit, session: session)
+        }
+    }
+
+    private var regular: some View {
         HStack(spacing: 10) {
             Picker("Location Profile", selection: Binding(get: { session.activeProfileID }, set: session.selectProfile)) {
                 ForEach(session.locationProfiles) { profile in
@@ -22,12 +54,7 @@ struct LocationProfileControls: View {
             .fixedSize()
             Spacer()
         }
-        .controlSize(.small)
-        .disabled(session.activeBand == .pins || session.locationProfiles.isEmpty)
-        .help(session.activeBand == .pins ? "Stop scanning pins before changing profiles." : "Choose which location’s pins to show.")
-        .sheet(item: $edit) { edit in
-            LocationProfileEditor(edit: edit, session: session)
-        }
+
     }
 }
 

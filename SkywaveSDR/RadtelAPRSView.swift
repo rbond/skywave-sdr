@@ -292,6 +292,7 @@ import SwiftUI
     var radioID: UUID?
     @ObservedObject var aprs: RadtelAPRSManager = .shared
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.receiverDeskLayout) private var layout
     @State private var cableAudio: RadtelCableAudio?
     @State private var scopedAudioManager: RadtelAudioManager?
     var audioManager: RadtelAudioManager? = nil
@@ -302,20 +303,29 @@ import SwiftUI
             .sorted { $0.endpoint.kind == .usbSerial && $1.endpoint.kind != .usbSerial }.first
     }
     var body: some View {
+        let receiver = selectedID.flatMap { aprs.receiver(for: $0) }
+        let link = controlLink
+        let audio = cableAudio.flatMap { $0.radioID == selectedID ? $0 : nil }
         VStack(alignment: .leading, spacing: 14) {
-            if let id = radioID ?? hub.radios.first?.id, let receiver = aprs.receiver(for: id) {
+            if let receiver, layout == .classic || audio == nil || link == nil {
                 RadtelDeskAPRSCard(receiver: receiver)
             }
-            if let audio = cableAudio, audio.radioID == selectedID, let link = controlLink {
-                RadtelCableAudioView(model: audio, session: link).id(link.id)
+            if let audio, let link {
+                RadtelCableAudioView(model: audio, session: link, aprs: receiver).id(link.id)
             } else {
-            FerriteRadioPanel(hub: hub, radioID: radioID, allowsSetup: false, allowsTuning: true,
-                openSetup: { openWindow(id: "receiver-setup") }, openAPRS: { id in
-                    UserDefaults.standard.set(id.uuidString, forKey: "radtelAPRSRadioID")
-                    openWindow(id: "radtel-aprs")
-                })
-            Text("USB cable audio is available after opening this radio's USB Link in Receiver Setup. Bluetooth Link supplies state/tuning; it does not carry audio.")
-                .font(.caption).foregroundStyle(.secondary)
+                FerriteRadioPanel(hub: hub, radioID: radioID, allowsSetup: false, allowsTuning: true,
+                    openSetup: { openWindow(id: "receiver-setup") }, openAPRS: { id in
+                        UserDefaults.standard.set(id.uuidString, forKey: "radtelAPRSRadioID")
+                        openWindow(id: "radtel-aprs")
+                    })
+                    .padding(layout == .studio ? 12 : 0)
+                    .background {
+                        if layout == .studio {
+                            RoundedRectangle(cornerRadius: StudioMetrics.radius).fill(StudioDeskColors.surface)
+                        }
+                    }
+                Text("USB cable audio is available after opening this radio's USB Link in Receiver Setup. Bluetooth Link supplies state/tuning; it does not carry audio.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
         .task(id: selectedID) {
