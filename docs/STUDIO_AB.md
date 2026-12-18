@@ -19,6 +19,25 @@ Use **View → Receiver Layout** with a map open. The Desk and the three maps fo
 
 Compare a compact window and a full-size window. In Studio try both Light and Dark. With one SDR tracking and a second playing audio, check the audio and receiver assignments after each layout change. A new target can age out normally when its transmissions stop.
 
+### Wave 1 detail screens
+
+Start in **Local APRS Map**. For each comparison, use **Done** to return to the map, change **View → Receiver Layout**, then reopen the same detail. This works even when a sheet prevents access to the View menu.
+
+| Open | What to check |
+| --- | --- |
+| **Load Sample Packets → Inspect Reception** | The preview should be labeled as a sample. Read the source, destination and path entries. Expand **Reading the path** in Studio. Sample packets are separate from saved history. |
+| **Packets → Inspect Reception** during reception | Pick a relayed packet. Compare the used entries and matching copies. A wrapped packet has a separate embedded origin. The view describes that copy even if more packets arrive. |
+| **APRS Tools → History** | Inspect a saved packet, then close the inspector. Check the input, saved counts and reception status. Export and Clear are separate actions. No history needs to be cleared for this comparison. |
+| **APRS Tools → Stations** | Search, filter and open a station. Compare the map and packet details, open the inspector and return. Check that Watchlist opens without enabling alerts. |
+| **APRS Tools → Messages** and **Health** | The SDR inbox remains receive-only. Verify the receiver and session counts in Health. With an existing USB KISS connection, check the draft controls and saved contacts. Cancel any message or beacon review without sending. |
+| **Telemetry** and **Bulletins** in APRS Tools | Open a retained report, inspect its packet and return to the list. These views can be empty when the selected input has no stored reports. |
+| **Symbol Reference** and **Offline Maps** on the map | Search for a symbol, change tables, and check its preview. Open the offline manager and return without changing map mode or starting a download. |
+| **Diagnostics & Support** | Check the radio selection and open the report preview. This is a separate Mac window, so the same Studio choice applies wherever it is opened. |
+
+On **Live Aircraft Map**, inspect a track and open **Signal Controls**. On **Live Ship Map**, select a vessel and scroll through its details. Use the antenna guide on each map. If you choose a radio that is already playing audio and Skywave asks to interrupt it, select **Cancel** and check that playback continues.
+
+The dedicated Kenwood, Radtel and APRS-IS map windows retain their existing layouts. macOS continues to provide standard alerts, file dialogs and permission prompts. Studio on Mac does not change the iPhone Remote layout.
+
 ## Find the controls
 
 | Task | Where to look in Studio |
@@ -60,6 +79,7 @@ The development builds use their own Xcode output under `.build/Studio/`. The A/
 | --- | --- |
 | [Navigation](../Tests/StudioNavigationCheck/) and [native menu](../Tests/ReceiverDeskMenuCheck/) | Window identifiers, edition filtering, search, favorite order and persistence, both layout choices and four reversible panel preferences. |
 | [Wave 1 map windows](../Tests/StudioMapCheck/) | Hidden Mac windows with simulated aircraft, vessels and APRS packets. Checks include map identity, camera position, receiver ownership and tuning, compact sizes, light and dark appearance, selected vessel, retained packets and stopping on close. These checks do not use a physical receiver or transmit packets. |
+| [Wave 1 detail screens](../Tests/StudioMapCheck/Details.swift) | The test presents production views in individual hidden hosts while an APRS simulation runs. It compares Classic, Studio Dark and Studio Light for the inspector and all four Tools tabs. Other fixtures cover sample and third-party packets, station details, Watchlist, data tools, offline maps, symbols, message review and diagnostics. The hands-on checks above cover actual clicks, nested presentation and keyboard focus. |
 | [Wide Capture](../Tests/WideCaptureDSPCheck/) and [receiver tests](../Tests/SignalControlsCheck/) | Synthetic local and distant signals in all 19 listening modes on both SDR types. Checks cover frequency placement, decoder isolation, manual and automatic filters, scan restoration and fallback. The Desk harness exercises the frequency selection code and renders the two tunings without sending a mouse event. |
 | [Simulated Desk](../Tests/ReceiverDeskLayoutCheck/) | 100 switches per Mac configuration, 20 during replay. Includes a phone-owned stream, APRS, FM scan, Discovery, pinned tuning, real Settings picker, explicit close, light and dark modes, right and bottom inspectors, hidden panels and widths from 900 to 1440 pt. Local Signal ID inspected a signal 20 kHz away without retuning. |
 | [Kenwood](../Tests/KenwoodSpectrumCheck/) | Simulated USB input, silence, audio and FFT updates, Bluetooth packet filtering and ownership through switches. |

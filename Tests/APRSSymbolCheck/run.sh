@@ -1,7 +1,14 @@
 #!/bin/zsh
 set -euo pipefail
 cd "${0:A:h}/../.."
-export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
+derived="${SKYWAVE_DERIVED_DATA:-.build/Studio/derived}"
+objects="$derived/Build/Intermediates.noindex/SkywaveSDR.build/Debug/SkywaveSDR.build/Objects-normal/arm64/SkywaveSDR.LinkFileList"
+resources="$derived/Build/Products/Debug/SkywaveSDR.app/Contents/Resources"
+if [[ ! -f "$objects" || ! -f "$resources/Assets.car" ]]; then
+  print -u2 "Build the arm64 SkywaveSDR Debug target in $derived first."
+  exit 1
+fi
 task_output=.build/aprs-symbol-check
 task_bundle="$task_output/APRSSymbolCheck.app"
 mkdir -p "$task_bundle/Contents/MacOS" "$task_bundle/Contents/Resources" .build/aprs-symbols-module-cache
@@ -16,13 +23,14 @@ cat > "$task_bundle/Contents/Info.plist" <<'PLIST'
 <key>LSUIElement</key><true/>
 </dict></plist>
 PLIST
-xcrun actool Shared/APRSSymbolAssets.xcassets --compile "$task_bundle/Contents/Resources" \
-  --platform macosx --minimum-deployment-target 14.0 --target-device mac --output-format human-readable-text
-cp Shared/APRSSymbolNames.json Shared/APRSSymbols-CREDITS.txt "$task_bundle/Contents/Resources/"
-xcrun swiftc -parse-as-library -swift-version 6 -target arm64-apple-macos14.0 \
+# Exercise the same symbol catalog, navigation and detail views as the app.
+cp "$resources/Assets.car" "$resources/APRSSymbolNames.json" "$resources/APRSSymbols-CREDITS.txt" "$task_bundle/Contents/Resources/"
+xcrun swiftc -parse-as-library -swift-version 6 \
   -module-cache-path .build/aprs-symbols-module-cache \
-  Shared/APRSPacket.swift Shared/APRSMapFilter.swift Shared/APRSMapFilterControls.swift \
-  Shared/APRSMapCamera.swift Shared/APRSMapNavigation.swift \
-  Shared/APRSSymbol.swift Shared/APRSStationMapIcon.swift Shared/APRSSymbolReferenceView.swift \
-  Tests/APRSSymbolCheck/main.swift -o "$task_bundle/Contents/MacOS/APRSSymbolCheck"
+  -I "$derived/Build/Products/Debug" \
+  -import-objc-header SkywaveSDR/SkywaveSDR-Bridging-Header.h \
+  Tests/APRSSymbolCheck/main.swift \
+  -Xlinker -filelist -Xlinker "$objects" \
+  -Xlinker -e -Xlinker _aprs_symbol_check_main \
+  -lsqlite3 -lz -o "$task_bundle/Contents/MacOS/APRSSymbolCheck"
 "$task_bundle/Contents/MacOS/APRSSymbolCheck"

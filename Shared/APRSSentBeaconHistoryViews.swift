@@ -70,6 +70,7 @@ private extension APRSOfflineMapItem {
 }
 
 @MainActor struct APRSSentBeaconHistoryView: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject private var store: APRSSentBeaconHistoryPresentation
     @Environment(\.dismiss) private var dismiss
     @State private var callsign: String
@@ -157,11 +158,14 @@ private extension APRSOfflineMapItem {
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle("Sent RF Beacon History")
+            .studioDetailPage("Sent RF Beacon History", symbol: "clock.arrow.circlepath",
+                              subtitle: "\(matching.count) matching attempts · \(store.sourceLabel)", onDone: { dismiss() })
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .toolbar {
+                if !studio { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            }
         }
         #if os(macOS)
         .frame(minWidth: 620, idealWidth: 700, minHeight: 640, idealHeight: 800)

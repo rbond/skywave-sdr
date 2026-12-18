@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Presentation only. Each source keeps its own connection, review and sender.
 @MainActor struct APRSMessagesLayout<Connection: View, Conversations: View, Compose: View, Settings: View>: View {
+    @Environment(\.studioMapDetail) private var studio
     let showsCompose: Bool
     private let connection: Connection
     private let conversations: Conversations
@@ -20,7 +21,7 @@ import SwiftUI
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: studio ? 12 : 16) {
             section("Connection and station", systemImage: "antenna.radiowaves.left.and.right") { connection }
             section("Conversations", systemImage: "bubble.left.and.bubble.right") { conversations }
             if showsCompose { section("Compose", systemImage: "square.and.pencil") { compose } }
@@ -39,7 +40,18 @@ import SwiftUI
         GroupBox {
             VStack(alignment: .leading, spacing: 10, content: content)
                 .frame(maxWidth: .infinity, alignment: .leading)
-        } label: { Label(title, systemImage: systemImage).font(.headline) }
+        } label: {
+            #if os(macOS)
+            if studio {
+                Label(title, systemImage: systemImage).font(.headline)
+                    .foregroundStyle(StudioDeskColors.highlight).padding(.bottom, 3)
+            } else {
+                Label(title, systemImage: systemImage).font(.headline)
+            }
+            #else
+            Label(title, systemImage: systemImage).font(.headline)
+            #endif
+        }
     }
 }
 
@@ -145,7 +157,8 @@ import SwiftUI
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle("Review Message")
+            .studioDetailPage("Review Message", symbol: "paperplane",
+                subtitle: "Check the message and route before sending")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif

@@ -75,7 +75,7 @@ private final class MapRadio: ScanRadio, @unchecked Sendable {
     }
 }
 
-private struct Failure: Error, CustomStringConvertible {
+struct Failure: Error, CustomStringConvertible {
     let description: String
     init(_ text: String) { description = text }
 }
@@ -97,7 +97,7 @@ private struct Failure: Error, CustomStringConvertible {
     return nil
 }
 
-@MainActor private func capture(_ host: NSView, to url: URL) throws {
+@MainActor func capture(_ host: NSView, to url: URL) throws {
     host.layoutSubtreeIfNeeded()
     guard let image = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { throw Failure("No bitmap") }
     host.cacheDisplay(in: host.bounds, to: image)
@@ -110,13 +110,15 @@ private struct Failure: Error, CustomStringConvertible {
     let prefs = UserDefaults(suiteName: suite)!
     defer { prefs.removePersistentDomain(forName: suite) }
     prefs.set(APRSInputSource.sdr.rawValue, forKey: MacAPRSWindowKind.local.inputKey)
-    let root = URL.applicationSupportDirectory.appendingPathComponent(suite)
+    let root = URL(fileURLWithPath: CommandLine.arguments[2]).appendingPathComponent(suite)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let maps = APRSOfflineMapStore(directory: root.appendingPathComponent("maps"), preferences: prefs)
     let radio = MapRadio()
     let serial = APRSSerialInput(discover: { [] }, connect: { _,_,_ in throw Failure("Unexpected serial request") })
     let session = RadioSession(radio: radio, preferences: prefs, pinDatabaseURL: root.appendingPathComponent("pins.sqlite"),
         transmissionFolder: root.appendingPathComponent("clips"),
-        kenwoodRemoteAPRS: KenwoodRemoteAPRS(serial: serial, preferences: prefs))
+        kenwoodRemoteAPRS: KenwoodRemoteAPRS(serial: serial,
+            inbox: APRSMessageInbox(historyURL: nil, preferences: prefs, preferenceKey: "studioCheckUSB"), preferences: prefs))
     let device = radio.device
     session.updateReceiverSelection([device]); session.selectReceiver(device.id)
     let view: AnyView
@@ -146,7 +148,8 @@ private struct Failure: Error, CustomStringConvertible {
     try await waitFor("\(name) did not start") { radio.running && session.snapshot(for: band).receiving }
     let original = (radio.epoch, radio.frequency, radio.mode, radio.starts, radio.stops)
     let regular = NSSize(width: 1280, height: 860)
-    let host = NSHostingView(rootView: view.defaultAppStorage(prefs).background(Color(nsColor: .windowBackgroundColor)))
+    let host = NSHostingView(rootView: view.defaultAppStorage(prefs).environment(\.aprsOfflineStore, maps)
+        .background(Color(nsColor: .windowBackgroundColor)))
     let window = NSWindow(contentRect: NSRect(origin: .zero, size: regular), styleMask: .titled, backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     window.contentView = host
@@ -221,6 +224,14 @@ private struct Failure: Error, CustomStringConvertible {
             throw Failure("APRS session history lost on \(label)")
         }
     }
+    if band == .aprs {
+        try await checkMapDetails(session: session, preferences: prefs, maps: maps, output: output)
+        guard mapView(host) === map, radio.running, radio.discoveries == discoveries,
+              session.assignedReceiver(for: band) == device,
+              (radio.epoch, radio.frequency, radio.mode, radio.starts, radio.stops) == original else {
+            throw Failure("The detail windows changed the APRS session")
+        }
+    }
     if band == .ais {
         // Select a simulated ship in MapKit, then let the bound SwiftUI
         // inspector and camera update without mouse events or a visible window.
@@ -253,8 +264,11 @@ func studioMapCheckMain() -> Int32 {
         Task { @MainActor in
             do {
                 let output = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
-                guard URL.applicationSupportDirectory.resolvingSymlinksInPath().path.hasPrefix(output.resolvingSymlinksInPath().path + "/")
-                else { throw Failure("Application Support must be isolated in the test output") }
+                guard Bundle.main.bundleIdentifier == "com.skywave.check.studio-maps",
+                      URL(fileURLWithPath: CommandLine.arguments[2]).resolvingSymlinksInPath()
+                        .deletingLastPathComponent().path == output.resolvingSymlinksInPath().path,
+                      ProcessInfo.processInfo.environment["SKYWAVE_TEST_LOG_DIRECTORY"] != nil
+                else { throw Failure("Map checks require a test bundle, scratch data and isolated logs") }
                 _ = NSApplication.shared
                 NSApp.setActivationPolicy(.prohibited); NSApp.finishLaunching()
                 guard NSImage(named: "APRSSymbolPrimary") != nil,

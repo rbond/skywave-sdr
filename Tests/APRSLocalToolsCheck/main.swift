@@ -69,6 +69,10 @@ private func packetAudio(_ packet: APRSOutboundPacket) -> [Float] {
                 }
                 let suite = "LocalAPRSQA.\(UUID())", prefs = UserDefaults(suiteName: suite)!
                 defer { prefs.removePersistentDomain(forName: suite) }
+                let folder = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                defer { try? FileManager.default.removeItem(at: folder) }
+                let maps = APRSOfflineMapStore(directory: folder.appendingPathComponent("maps"), preferences: prefs)
                 let library = APRSMessageLibrary(preferences: prefs)
                 try library.saveContact(name: "Trail team", callsign: "N0PEER", favorite: true)
                 try library.saveQuickMessage(title: "Local tools", text: "Local tools QA")
@@ -131,7 +135,8 @@ private func packetAudio(_ packet: APRSOutboundPacket) -> [Float] {
                 let serial = APRSSerialInput(discover: { [port] }, connect: { _, _, _ in radio },
                     verify: { _, _ in TestKenwoodTransport.packetSettings(mode: .kiss) }, maximumReconnects: 0)
                 serial.refreshPorts()
-                let bridge = KenwoodRemoteAPRS(serial: serial, inbox: APRSMessageInbox(historyURL: nil), preferences: prefs, watchlist: watchlist)
+                let bridge = KenwoodRemoteAPRS(serial: serial, inbox: APRSMessageInbox(historyURL: nil,
+                    preferences: prefs, preferenceKey: "localCheckUSB"), preferences: prefs, watchlist: watchlist)
                 bridge.start(portID: port.id, source: .kiss, baud: 9600, allowTransmit: true, acknowledge: true)
                 try await wait { serial.isConnected }
                 let beacon = try APRSOutboundPacket.beacon(from: "N0PEER", path: "", latitude: 39.7, longitude: -105, symbol: "[", comment: "USB QA")
@@ -154,7 +159,7 @@ private func packetAudio(_ packet: APRSOutboundPacket) -> [Float] {
                 check(radio.packetWrites.isEmpty, "Browsing and receiving a beacon do not transmit on USB")
 
                 @MainActor func render<V: View>(_ view: V, _ name: String, width: CGFloat = 760, height: CGFloat = 760) async throws {
-                    let host = NSHostingView(rootView: view.defaultAppStorage(prefs))
+                    let host = NSHostingView(rootView: view.defaultAppStorage(prefs).environment(\.aprsOfflineStore, maps))
                     let window = NSWindow(contentRect: .init(x: 0, y: 0, width: width, height: height), styleMask: [.titled], backing: .buffered, defer: false)
                     window.isReleasedWhenClosed = false; window.contentView = host; window.alphaValue = 0; window.orderFront(nil)
                     try await Task.sleep(for: .milliseconds(350))
@@ -179,7 +184,9 @@ private func packetAudio(_ packet: APRSOutboundPacket) -> [Float] {
                 for family in [ReceiverFamily.rtlSDR, .sdrplay] {
                     let initialWatchAlerts = watchAlerts.count
                     let rf = LocalSDR(family)
-                    let session = RadioSession(radio: rf, preferences: prefs, kenwoodRemoteAPRS: bridge)
+                    let session = RadioSession(radio: rf, preferences: prefs,
+                        pinDatabaseURL: folder.appendingPathComponent("pins.sqlite"),
+                        transmissionFolder: folder.appendingPathComponent("clips"), kenwoodRemoteAPRS: bridge)
                     check(session.sdrAPRSTools.watchlist === bridge.tools.watchlist && session.kenwoodBluetoothAPRS.link.watchlist === watchlist,
                         "App-owned Bluetooth, USB and SDR share one device watchlist")
                     let previous = session.sdrAPRSTools.packetCount
@@ -204,11 +211,15 @@ private func packetAudio(_ packet: APRSOutboundPacket) -> [Float] {
                     let starts = rf.starts
                     for panel in APRSDirectTool.allCases {
                         try await render(APRSLocalToolsView(session: session, source: .sdr, panel: panel, library: library), "\(family)-\(panel.rawValue)")
+                        try await render(APRSLocalToolsView(session: session, source: .sdr, panel: panel, library: library, window: .local)
+                            .studioMapWindow(true), "\(family)-studio-\(panel.rawValue)", width: 660, height: 640)
                     }
                     check(rf.starts == starts && serial.isConnected && radio.packetWrites.isEmpty, "Tools do not start another receiver, interrupt USB or submit RF")
                     for panel in APRSDirectTool.allCases {
                         try await render(APRSLocalToolsView(session: session, source: .kiss, panel: panel, library: library), "usb-\(panel.rawValue)")
                     }
+                    check(rf.starts == starts && serial.isConnected && radio.packetWrites.isEmpty,
+                          "Classic and Studio tools preserve independent USB and SDR streams")
                     prefs.set(APRSInputSource.sdr.rawValue, forKey: "aprsInputSource")
                     let telemetryPacket = APRSOutboundPacket(source: try APRSAddress("N0SENS-7"), path: [], body: "T#123,120,060,000,000,000,11110000")
                     let bulletinPacket = APRSOutboundPacket(source: try APRSAddress("N0BULL"), path: [], body: ":BLN1     :Decoder bulletin QA")

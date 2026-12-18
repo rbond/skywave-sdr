@@ -122,6 +122,7 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
 
 @MainActor struct APRSDirectHistoryView<Source: APRSStationToolsSource>: View {
     @ObservedObject var link: Source
+    @Environment(\.studioMapDetail) private var studio
     @State private var export = false
     @State private var csv = false
     @State private var exportDocument = APRSExportDocument(text: "")
@@ -132,27 +133,47 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
     var body: some View {
         Form {
             Section("Saved on this device") {
-                LabeledContent("Stations", value: "\(link.history.stations.count)")
-                LabeledContent("Packets received", value: "\(link.packetCount)")
+                if studio {
+                    #if os(macOS)
+                    HStack(spacing: 16) {
+                        StudioMapMetric(title: "stations", value: link.history.stations.count, symbol: "antenna.radiowaves.left.and.right")
+                        StudioMapMetric(title: "packets received", value: link.packetCount, symbol: "waveform")
+                        Spacer(minLength: 0)
+                        if let date = link.lastPacketAt {
+                            Text("Last heard \(date.formatted())").font(.callout).foregroundStyle(StudioDeskColors.secondary)
+                        }
+                    }
+                    #endif
+                } else {
+                    LabeledContent("Stations", value: "\(link.history.stations.count)")
+                    LabeledContent("Packets received", value: "\(link.packetCount)")
+                }
                 Text("History survives disconnects and app restarts. The archive keeps the latest 400 packets, up to 500 stations and 32 position reports per station. Counts can include earlier connections and frequencies.")
                     .font(.caption).foregroundStyle(.secondary)
                 if let scope = link.historyScopeDescription { Text(scope).font(.caption).foregroundStyle(.secondary) }
-                if let date = link.lastPacketAt { LabeledContent("Last heard", value: date.formatted()) }
-                Button("Export Recent Packets…") { beginExport(csv: false) }.disabled(link.history.recent.isEmpty)
-                Button("Export Stations as CSV…") { beginExport(csv: true) }.disabled(link.history.stations.isEmpty)
-                Button("Clear Saved Station History", role: .destructive) { clear = true }
-                    .disabled(link.history.recent.isEmpty && link.history.stations.isEmpty)
+                if studio {
+                    HStack { archiveActions }.controlSize(.small)
+                } else {
+                    if let date = link.lastPacketAt { LabeledContent("Last heard", value: date.formatted()) }
+                    archiveActions
+                }
                 if let error = link.storageError { Text(error).foregroundStyle(.orange) }
                 if let exportError { Text(exportError).foregroundStyle(.orange) }
                 if let exportNotice { Text(exportNotice).font(.caption).foregroundStyle(.secondary) }
             }
             Section("Latest packets") {
+                if studio && link.history.recent.isEmpty {
+                    Text("No saved packets for this input.").foregroundStyle(.secondary)
+                }
                 ForEach(APRSPacketGroup.grouped(link.history.recent).prefix(80)) { group in
                     let packet = group.packet
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 8) {
                             APRSActivitySymbol(symbol: APRSActivitySymbolSource.symbol(for: packet), packet: true)
-                            Text(packet.source).bold(); Spacer(); Text(packet.time, style: .time).font(.caption)
+                            Text(packet.source).bold()
+                            if studio { APRSReceptionBadge(header: .init(packet: packet)) }
+                            Spacer()
+                            Text(packet.time, style: .time).font(.caption)
                         }
                         APRSReceiveSourceLabel(source: packet.receivedVia)
                         if group.copies > 1 { Text("\(group.copies) matching copies · \(group.sourceLabels.joined(separator: ", "))").font(.caption).foregroundStyle(.secondary) }
@@ -166,6 +187,7 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
         }
         // Standalone sheets must scroll on macOS too; automatic Form uses a column layout.
         .formStyle(.grouped)
+        .studioDetailList(studio)
         .fileExporter(isPresented: $export, document: exportDocument,
                       contentType: csv ? .commaSeparatedText : .plainText, defaultFilename: csv ? "Skywave-APRS-stations" : "Skywave-APRS-packets") { result in
             switch result {
@@ -186,6 +208,14 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
         .sheet(item: $reception) { APRSReceptionInspectorView(record: $0) }
     }
 
+    @ViewBuilder private var archiveActions: some View {
+        Button("Export Recent Packets…") { beginExport(csv: false) }.disabled(link.history.recent.isEmpty)
+        Button("Export Stations as CSV…") { beginExport(csv: true) }.disabled(link.history.stations.isEmpty)
+        if studio { Spacer(minLength: 8) }
+        Button("Clear Saved Station History", role: .destructive) { clear = true }
+            .disabled(link.history.recent.isEmpty && link.history.stations.isEmpty)
+    }
+
     private func beginExport(csv: Bool) {
         self.csv = csv
         // Freeze the selected archive while the native save picker is open and reception continues.
@@ -198,6 +228,7 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
 
 @MainActor struct APRSDirectStationsView<Source: APRSStationToolsSource>: View {
     @ObservedObject var link: Source
+    @Environment(\.studioMapDetail) private var studio
     var initialStationID: String? = nil
     var canCompose = true
     var compose: (String) -> Void
@@ -205,17 +236,43 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
     @State private var search = ""
     @State private var selected: APRSStationHistory.Station?
     @StateObject private var location = APRSObserverLocation()
-    var body: some View {
-        VStack {
+
+    private var stationControls: some View {
+        let actions = studio ? AnyLayout(HStackLayout(spacing: 10)) : AnyLayout(VStackLayout())
+        return VStack {
             HStack {
+                if studio { Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true) }
                 TextField("Find callsign or object", text: $search).textFieldStyle(.roundedBorder)
                 Picker("Show", selection: $filter) { ForEach(APRSStationFilter.allCases) { Text($0.rawValue).tag($0) } }
                     .fixedSize()
-            }.padding(.horizontal)
-            HStack { Button("Use My Location") { location.request() }; Text(location.status).font(.caption).foregroundStyle(.secondary); Spacer() }.padding(.horizontal)
-            HStack { APRSWatchlistButton(watchlist: link.watchlist); Spacer() }.padding(.horizontal)
+            }
+            actions {
+                HStack {
+                    Button("Use My Location") { location.request() }
+                    Text(location.status).font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                }
+                HStack {
+                    APRSWatchlistButton(watchlist: link.watchlist)
+                    if !studio { Spacer() }
+                }
+            }
+        }
+        .studioDetailPanel(studio)
+        .padding(.horizontal, studio ? 14 : nil).padding(.top, studio ? 8 : 0)
+    }
+
+    var body: some View {
+        VStack {
+            stationControls
             TimelineView(.periodic(from: .now, by: 15)) { timeline in
                 let stations = link.stations(filter: filter, search: search, at: timeline.date)
+                #if os(macOS)
+                if studio {
+                    StudioMapListHeader(title: "Stations", count: stations.count, symbol: "antenna.radiowaves.left.and.right")
+                        .padding(.horizontal, 16).padding(.top, 4)
+                }
+                #endif
                 List(stations) { station in
                     HStack(alignment: .top) {
                         Button { selected = station } label: {
@@ -223,8 +280,14 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
                                 HStack(spacing: 8) {
                                     APRSActivitySymbol(symbol: station.positionSymbol)
                                     Text(station.id).font(.headline)
+                                    if studio {
+                                        Spacer()
+                                        Text(station.packet.time, style: .relative).font(.caption).foregroundStyle(.secondary)
+                                    }
                                 }
-                                Text(station.packet.time, style: .relative).font(.caption).foregroundStyle(.secondary)
+                                if !studio {
+                                    Text(station.packet.time, style: .relative).font(.caption).foregroundStyle(.secondary)
+                                }
                                 if let origin = location.position, let position = station.position {
                                     Text(String(format: "%.1f mi · %.0f° bearing", origin.distance(to: position) / 1_609.344, origin.bearing(to: position))).font(.caption)
                                 }
@@ -236,7 +299,10 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
                             Image(systemName: link.favorites.contains(station.id) ? "star.fill" : "star")
                         }.buttonStyle(.borderless).accessibilityLabel("Favorite \(station.id)")
                     }
-                }.overlay {
+                    .padding(.vertical, studio ? 4 : 0)
+                }
+                .studioDetailList(studio)
+                .overlay {
                     if stations.isEmpty { ContentUnavailableView("No Matching Stations", systemImage: "antenna.radiowaves.left.and.right", description: Text("Try another filter or keep listening.")) }
                 }
             }
@@ -263,6 +329,7 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
 
 @MainActor struct APRSDirectStationDetail<Source: APRSStationToolsSource>: View {
     @ObservedObject var link: Source
+    @Environment(\.studioMapDetail) private var studio
     let station: APRSStationHistory.Station
     var origin: APRSPosition?
     var canCompose = true
@@ -273,6 +340,21 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
     @Environment(\.dismiss) private var dismiss
     private var current: APRSStationHistory.Station { link.history.stations[station.id] ?? station }
     var body: some View {
+        VStack(spacing: 0) {
+            if studio {
+                StudioDetailHeader(title: station.id, symbol: "mappin.and.ellipse",
+                                   subtitle: current.packet.receivedVia?.receptionLabel ?? "Station details") { dismiss() }
+            }
+            stationDetails.studioDetailList(studio)
+        }
+        .navigationTitle(studio ? "" : station.id)
+        .toolbar {
+            if !studio { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .sheet(item: $reception) { APRSReceptionInspectorView(record: $0) }
+    }
+
+    private var stationDetails: some View {
         Form {
             if let position = current.position {
                 Section {
@@ -287,6 +369,9 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
                             }
                         }
                     }.frame(height: 240)
+                    #if os(macOS)
+                    .studioMapCanvas(studio)
+                    #endif
                     Text(String(format: "%.5f, %.5f", position.latitude, position.longitude)).font(.caption.monospaced())
                     if let date = current.positionAt { Text("Position reported \(date.formatted())").font(.caption) }
                     if let origin { Text(String(format: "%.1f mi away · bearing %.0f°", origin.distance(to: position) / 1_609.344, origin.bearing(to: position))) }
@@ -296,7 +381,7 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
             Section("Station") {
                 APRSMapSymbolSummary(symbol: current.positionSymbol)
                 LabeledContent("Last heard", value: current.packet.time.formatted())
-                APRSReceiveSourceLabel(source: current.packet.receivedVia)
+                if !studio || current.packet.receivedVia == nil { APRSReceiveSourceLabel(source: current.packet.receivedVia) }
                 if let date = current.lastRFHeardAt { LabeledContent("Last RF reception", value: date.formatted()) }
                 if let date = current.lastInternetHeardAt { LabeledContent("Last Internet reception", value: date.formatted()) }
                 if !current.weatherSummary.isEmpty { Text(current.weatherSummary) }
@@ -315,9 +400,6 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
                     .font(.caption.monospaced()).textSelection(.enabled)
             }
         }
-        .navigationTitle(station.id)
-        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-        .sheet(item: $reception) { APRSReceptionInspectorView(record: $0) }
     }
 }
 

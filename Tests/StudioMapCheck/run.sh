@@ -11,12 +11,11 @@ fi
 out="${SKYWAVE_MAP_CHECK_OUTPUT:-.build/Studio/tests/studio-maps}"
 out="${out:a}"
 mkdir -p "$out/module-cache" "$out/logs"
-scratch=$(mktemp -d "$out/home.XXXXXX")
+scratch=$(mktemp -d "$out/fixture.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 bundle="$scratch/StudioMapCheck.app/Contents"
 resources="$derived/Build/Products/Debug/SkywaveSDR.app/Contents/Resources"
-mkdir -p "$scratch/Library/Application Support" "$scratch/Library/Preferences" "$scratch/tmp" \
-    "$bundle/MacOS" "$bundle/Resources"
+mkdir -p "$bundle/MacOS" "$bundle/Resources"
 # APRS uses NSImage(named:) and the main bundle's symbol catalog. Package
 # just the test executable with its own ID and copies of those resources.
 cat > "$bundle/Info.plist" <<'PLIST'
@@ -32,9 +31,9 @@ cp "$resources/Assets.car" "$resources/APRSSymbolNames.json" "$resources/APRSSym
 xcrun swiftc -parse-as-library -module-cache-path "$out/module-cache" \
     -I "$derived/Build/Products/Debug" \
     -import-objc-header SkywaveSDR/SkywaveSDR-Bridging-Header.h \
-    Tests/StudioMapCheck/main.swift \
+    Tests/StudioMapCheck/main.swift Tests/StudioMapCheck/Details.swift \
     -Xlinker -filelist -Xlinker "$objects" \
     -Xlinker -e -Xlinker _studio_map_check_main \
     -lsqlite3 -lz -o "$bundle/MacOS/StudioMapCheck"
-HOME="$scratch" CFFIXED_USER_HOME="$scratch" TMPDIR="$scratch/tmp/" SKYWAVE_TEST_LOG_DIRECTORY="$out/logs" \
-    "$bundle/MacOS/StudioMapCheck" "$out" | tee "$out/maps.log"
+SKYWAVE_TEST_LOG_DIRECTORY="$out/logs" \
+    "$bundle/MacOS/StudioMapCheck" "$out" "$scratch" | tee "$out/maps.log"

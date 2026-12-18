@@ -9,6 +9,7 @@ private struct StudioMapWindow: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(\.receiverDeskLayout, studio ? .studio : .classic)
+            .environment(\.studioMapDetail, studio)
             .background(studio ? StudioDeskColors.workArea : Color.clear)
             .preferredColorScheme(studio ? appearance.scheme : nil)
     }
@@ -20,16 +21,41 @@ extension View {
     }
 
     func studioMapPanel(_ studio: Bool, padding: CGFloat = 10) -> some View {
-        let shape = RoundedRectangle(cornerRadius: StudioMetrics.radius, style: .continuous)
-        return self.padding(studio ? padding : 0)
-            .background { if studio { shape.fill(StudioDeskColors.surface) } }
-            .overlay { if studio { shape.strokeBorder(StudioDeskColors.border).allowsHitTesting(false) } }
+        studioDetailPanel(studio, padding: padding)
     }
 
     func studioMapCanvas(_ studio: Bool) -> some View {
         let shape = RoundedRectangle(cornerRadius: studio ? 10 : 0, style: .continuous)
         return self.clipShape(shape)
             .overlay { if studio { shape.strokeBorder(StudioDeskColors.border).allowsHitTesting(false) } }
+    }
+
+    func mapSelectionBackground(_ studio: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 8)
+        return background {
+            if studio {
+                shape.fill(StudioDeskColors.accent.opacity(0.08))
+                    .overlay { shape.strokeBorder(StudioDeskColors.accent.opacity(0.24)) }
+            } else {
+                shape.fill(.quaternary.opacity(0.25))
+            }
+        }
+    }
+}
+
+struct MapSelectionTitle: View {
+    let title: String
+    let symbol: String
+    @Environment(\.studioMapDetail) private var studio
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if studio {
+                Image(systemName: symbol).foregroundStyle(StudioDeskColors.highlight)
+                    .accessibilityHidden(true)
+            }
+            Text(title).font(.headline).textSelection(.enabled)
+        }
     }
 }
 
@@ -90,6 +116,7 @@ struct StudioMapGuide<Content: View>: View {
                     content().font(.callout).fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(16).frame(width: 410)
+                .studioDetailCanvas(true)
             }
     }
 }

@@ -19,6 +19,7 @@ import SwiftUI
     @State private var recipient = ""
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.studioMapDetail) private var studio
 
     init(session: RadioSession, source: APRSInputSource, panel: APRSDirectTool = .history,
          initialStationID: String? = nil, initialRecipient: String = "", library: APRSMessageLibrary? = nil,
@@ -50,25 +51,30 @@ import SwiftUI
         guard let _ = sender else { return "Start the intended KISS USB connection with Enable APRS transmit selected to send." }
         return APRSOutboundPacket.stationProblem(callsign: callsign, path: path)
     }
+
+    private var inputTitle: String { source == .sdr ? "SDR APRS · Receive only" : source.label }
+    private var receptionStatus: String {
+        if otherWindowOwnsSerial { return "USB service in the other APRS window" }
+        return store.isReceiving ? "Current reception + saved history" : "Saved history · reception stopped"
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                HStack {
-                    Text(source == .sdr ? "SDR APRS · Receive only" : source.label).font(.caption.bold())
-                    Spacer()
-                    Text(otherWindowOwnsSerial ? "USB service in the other APRS window" : store.isReceiving ? "Current reception + saved history" : "Saved history · reception stopped")
-                        .font(.caption).foregroundStyle(.secondary)
-                }.padding(.horizontal).padding(.top)
-                Picker("APRS tools", selection: $panel) {
-                    ForEach(APRSDirectTool.allCases) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented).padding()
-                Button("Diagnostics & Support…", systemImage: "stethoscope") {
-                    MacDiagnosticsContext.shared.selectTarget(radtel?.endpointID.map { "ferrite:\($0)" } ?? (source == .sdr
-                        ? session.assignedReceiver(for: .aprs).map { "sdr:\($0.id)" }
-                        : "kenwood-usb"))
-                    openWindow(id: "radio-diagnostics")
-                }.padding(.bottom, 8)
-                APRSDataToolsButtons(link: store).padding(.bottom, 8)
+                if studio {
+                    StudioDetailHeader(title: "APRS Tools", symbol: "tray.full", subtitle: inputTitle) { dismiss() }
+                    studioTabs
+                } else {
+                    HStack {
+                        Text(inputTitle).font(.caption.bold())
+                        Spacer()
+                        Text(receptionStatus).font(.caption).foregroundStyle(.secondary)
+                    }.padding(.horizontal).padding(.top)
+                    Picker("APRS tools", selection: $panel) {
+                        ForEach(APRSDirectTool.allCases) { Text($0.rawValue).tag($0) }
+                    }.pickerStyle(.segmented).padding()
+                }
+                toolActions
                 if otherWindowOwnsSerial {
                     ContentUnavailableView("USB packet service in use", systemImage: "cable.connector",
                         description: Text("Open the other APRS window to manage its USB history, stations and messages."))
@@ -99,7 +105,7 @@ import SwiftUI
                                         (serial.isKenwoodSession || UserDefaults.standard.string(forKey: MacAPRSSelection.kissRadioKey) == MacAPRSRadioSource.kenwood.rawValue))),
                                 sourceSettings: AnyView(notificationSettings))
                             }
-                        }.padding()
+                        }.padding(.all, studio ? 14 : nil)
                     }
                     }
                 case .health:
@@ -108,12 +114,59 @@ import SwiftUI
                 }
                 }
             }
-            .navigationTitle("APRS Tools")
+            .studioDetailCanvas(studio)
+            .navigationTitle(studio ? "" : "APRS Tools")
             .formStyle(.grouped)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .toolbar {
+                if !studio { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            }
             .onAppear { recipient = initialRecipient }
         }
         .frame(minWidth: 660, idealWidth: 720, minHeight: 640)
+    }
+
+    private var studioTabs: some View {
+        HStack(spacing: 4) {
+            ForEach(APRSDirectTool.allCases) { tool in
+                let selected = panel == tool
+                Button {
+                    panel = tool
+                } label: {
+                    Label(tool.rawValue, systemImage: tool.studioSymbol)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(selected ? StudioDeskColors.highlight : StudioDeskColors.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 30)
+                        .background(selected ? StudioDeskColors.accent.opacity(0.15) : .clear,
+                                    in: RoundedRectangle(cornerRadius: 8))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .studioDetailPanel(studio, padding: 4)
+        .padding(.horizontal, 14).padding(.vertical, 10)
+    }
+
+    // Keep the data tools mounted so their sheets survive changes of layout.
+    private var toolActions: some View {
+        let layout = studio ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(spacing: 0))
+        return layout {
+            if studio {
+                StudioStatus(label: receptionStatus, color: store.isReceiving && !otherWindowOwnsSerial ? .green : .secondary)
+                    .foregroundStyle(StudioDeskColors.secondary)
+                Spacer(minLength: 0)
+            }
+            Button("Diagnostics & Support…", systemImage: "stethoscope") {
+                MacDiagnosticsContext.shared.selectTarget(radtel?.endpointID.map { "ferrite:\($0)" } ?? (source == .sdr
+                    ? session.assignedReceiver(for: .aprs).map { "sdr:\($0.id)" }
+                    : "kenwood-usb"))
+                openWindow(id: "radio-diagnostics")
+            }.padding(.bottom, studio ? 0 : 8)
+            APRSDataToolsButtons(link: store).padding(.bottom, studio ? 0 : 8)
+        }
+        .padding(.horizontal, studio ? 14 : 0)
+        .padding(.bottom, studio ? 6 : 0)
     }
 
     private var notificationSettings: some View {
@@ -135,10 +188,21 @@ import SwiftUI
                     Section("Packet setup summary") { APRSSetupSummaryView { serial.packetSetupSummary(callsign: callsign, path: path) } }
                 }
                 Section("Current reception") {
-                    LabeledContent("Input", value: source.label)
-                    LabeledContent("Session", value: store.isReceiving ? "Active" : "Stopped")
-                    LabeledContent("Packets this session", value: "\(store.sessionPacketCount)")
-                    LabeledContent("Packets in the last minute", value: "\(store.packetsPerMinute(at: timeline.date))")
+                    if studio {
+                        HStack(spacing: 16) {
+                            StudioStatus(label: store.isReceiving ? "Active" : "Stopped",
+                                         color: store.isReceiving ? .green : .secondary)
+                            Text(source.label).font(.callout).foregroundStyle(StudioDeskColors.secondary)
+                            Spacer(minLength: 0)
+                            StudioMapMetric(title: "packets this session", value: store.sessionPacketCount, symbol: "waveform")
+                            StudioMapMetric(title: "in the last minute", value: store.packetsPerMinute(at: timeline.date), symbol: "clock")
+                        }
+                    } else {
+                        LabeledContent("Input", value: source.label)
+                        LabeledContent("Session", value: store.isReceiving ? "Active" : "Stopped")
+                        LabeledContent("Packets this session", value: "\(store.sessionPacketCount)")
+                        LabeledContent("Packets in the last minute", value: "\(store.packetsPerMinute(at: timeline.date))")
+                    }
                     if let date = store.lastLivePacketAt { LabeledContent("Last session packet", value: date.formatted()) }
                     Text("Saved station history does not verify live reception. A quiet channel can be normal; wait for a known nearby beacon before concluding reception has failed.")
                         .font(.caption).foregroundStyle(.secondary)
@@ -172,6 +236,18 @@ import SwiftUI
                     }
                 }
             }
+            .studioDetailList(studio)
+        }
+    }
+}
+
+private extension APRSDirectTool {
+    var studioSymbol: String {
+        switch self {
+        case .history: "clock.arrow.circlepath"
+        case .stations: "antenna.radiowaves.left.and.right"
+        case .messages: "bubble.left.and.bubble.right"
+        case .health: "waveform.path.ecg"
         }
     }
 }

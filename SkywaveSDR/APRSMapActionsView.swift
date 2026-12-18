@@ -22,6 +22,7 @@ struct APRSMapActionsView: View {
 
 /// The same selected-station actions for every local APRS radio transport.
 struct MacAPRSStationSelectionView: View {
+    @Environment(\.studioMapDetail) private var studio
     let station: APRSStationHistory.Station
     let isFavorite: Bool
     var actionsEnabled = true
@@ -33,7 +34,8 @@ struct MacAPRSStationSelectionView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(station.packet.station).font(.headline)
+            if studio { MapSelectionTitle(title: station.packet.station, symbol: "mappin.and.ellipse") }
+            else { Text(station.packet.station).font(.headline) }
             APRSMapSymbolSummary(symbol: station.positionSymbol)
             APRSMapPositionSummary(positionAt: station.positionAt, lastPacketAt: station.packet.time,
                 receivedVia: station.positionReceivedVia)
@@ -51,7 +53,7 @@ struct MacAPRSStationSelectionView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
-        .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
+        .mapSelectionBackground(studio)
     }
 
     private var actionStrip: some View {

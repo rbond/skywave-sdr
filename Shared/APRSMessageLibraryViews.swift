@@ -164,7 +164,8 @@ private struct QuickEditRequest: Identifiable {
                     }
                 }.listStyle(.inset)
             }
-            .navigationTitle("Contacts & Quick Messages")
+            .studioDetailPage("Contacts & Quick Messages", symbol: "person.2",
+                subtitle: "\(library.contacts.count) contacts · \(library.quickMessages.count) quick messages on this Mac")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
                 ToolbarItem(placement: .primaryAction) {
@@ -213,7 +214,8 @@ private struct QuickEditRequest: Identifiable {
                 if let error { Text(error).foregroundStyle(.orange) }
                 if contact != nil { Button("Delete Contact…", role: .destructive) { deleting = true } }
             }
-            .navigationTitle(contact == nil ? "Add APRS Contact" : "Edit APRS Contact")
+            .studioDetailPage(contact == nil ? "Add APRS Contact" : "Edit APRS Contact",
+                symbol: "person.crop.circle", subtitle: "APRS contacts on this Mac")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -262,7 +264,8 @@ private struct QuickEditRequest: Identifiable {
                 if let error { Text(error).foregroundStyle(.orange) }
                 if message != nil { Button("Delete Quick Message…", role: .destructive) { deleting = true } }
             }
-            .navigationTitle(message == nil ? "Add Quick Message" : "Edit Quick Message")
+            .studioDetailPage(message == nil ? "Add Quick Message" : "Edit Quick Message",
+                symbol: "text.bubble", subtitle: "Reusable text for APRS drafts")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {

@@ -34,6 +34,7 @@ struct APRSBeaconPacketPreview: View {
 }
 
 @MainActor struct MacAPRSBeaconReviewView: View {
+    @Environment(\.studioMapDetail) private var studio
     var radioLabel: String
     var radioDetail: String
     var packet: APRSOutboundPacket
@@ -48,11 +49,16 @@ struct APRSBeaconPacketPreview: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Review Beacon").font(.title2)
-            Text(radioLabel).font(.headline)
+            if studio {
+                StudioDetailHeader(title: "Review Beacon", symbol: "location.circle", subtitle: radioLabel)
+            } else {
+                Text("Review Beacon").font(.title2)
+                Text(radioLabel).font(.headline)
+            }
             if let route { APRSTransmitRouteView(route: route) }
             Text(radioDetail).font(.caption).foregroundStyle(.secondary)
             Text(packet.tnc2).font(.body.monospaced()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                .studioDetailPanel(studio)
             if let position {
                 TimelineView(.periodic(from: .now, by: 1)) { timeline in Text(position.summary(at: timeline.date)).font(.caption) }
             } else { Text("Manual / saved position · GPS freshness is not known.").font(.caption).foregroundStyle(.secondary) }
@@ -71,7 +77,7 @@ struct APRSBeaconPacketPreview: View {
                     .disabled(!confirmed || expired || !canTransmit())
             }
             Button("Cancel", action: cancel)
-        }.padding(24).frame(width: 520)
+        }.padding(24).frame(width: 520).studioDetailCanvas(studio)
     }
 }
 #endif

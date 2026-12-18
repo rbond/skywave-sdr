@@ -30,6 +30,7 @@ import SwiftUI
 }
 
 @MainActor struct APRSWatchlistView: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var watchlist: APRSWatchlist
     @ObservedObject var library: APRSMessageLibrary
     @State private var callsign = ""
@@ -112,8 +113,12 @@ import SwiftUI
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle("Station Watchlist")
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .studioDetailPage("Station Watchlist", symbol: "bell.badge",
+                subtitle: "\(watchlist.settings.callsigns.count) watched · Alerts \(watchlist.settings.enabled ? "on" : "off")",
+                onDone: { dismiss() })
+            .toolbar {
+                if !studio { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            }
             .confirmationDialog("Replace the unreadable watchlist?", isPresented: $reset, titleVisibility: .visible) {
                 Button("Reset Watchlist with Alerts Off", role: .destructive) {
                     do { try watchlist.resetUnreadable(); error = nil } catch { self.error = error.localizedDescription }

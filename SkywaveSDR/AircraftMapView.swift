@@ -54,10 +54,17 @@ struct AircraftMapView: View {
                     }
                     .popover(isPresented: $showingSignalControls, arrowEdge: .bottom) {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text(receiver.name).font(.subheadline).foregroundStyle(.secondary)
+                            if studio {
+                                StudioSectionHeader(title: receiver.name, symbol: "antenna.radiowaves.left.and.right")
+                                    .foregroundStyle(StudioDeskColors.highlight)
+                            } else {
+                                Text(receiver.name).font(.subheadline).foregroundStyle(.secondary)
+                            }
                             AircraftSignalControls(session: session, receiver: receiver)
+                                .studioMapPanel(studio)
                         }
-                        .frame(width: 500).padding()
+                        .frame(width: studio ? 550 : 500).padding()
+                        .studioDetailCanvas(studio)
                     }
                 }
                 Button("Fit Aircraft", systemImage: "arrow.up.left.and.arrow.down.right") {
@@ -157,7 +164,7 @@ struct AircraftMapView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Aircraft Details").font(.caption).foregroundStyle(.secondary)
-                    Text(track.title).font(.headline).textSelection(.enabled)
+                    MapSelectionTitle(title: track.title, symbol: "airplane")
                 }
                 Spacer()
                 Button {
@@ -210,7 +217,7 @@ struct AircraftMapView: View {
             }
         }
         .padding(11)
-        .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
+        .mapSelectionBackground(studio)
     }
 
     private func detailRow(_ label: String, _ value: String) -> some View {

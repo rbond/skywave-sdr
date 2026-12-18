@@ -1,6 +1,12 @@
 import MapKit
 import SwiftUI
 
+// The map and its nested sheets must use the same set of downloads. A test
+// host can supply an empty store without opening the user's package directory.
+extension EnvironmentValues {
+    @Entry var aprsOfflineStore: APRSOfflineMapStore? = nil
+}
+
 /// A basemap-only switch. The caller continues to own filtered station display,
 /// reception, source selection, history and every radio transmit permission.
 @MainActor struct APRSOfflineMapContainer<Online: View>: View {
@@ -10,7 +16,22 @@ import SwiftUI
     var onUserGesture: () -> Void = {}
     var onVisibleRegionChange: (MKCoordinateRegion) -> Void = { _ in }
     @ViewBuilder let online: () -> Online
-    @ObservedObject private var store = APRSOfflineMapStore.shared
+    @Environment(\.aprsOfflineStore) private var store
+
+    var body: some View {
+        APRSBasemap(store: store ?? .shared, camera: $camera, selection: $selection, items: items,
+                    onUserGesture: onUserGesture, onVisibleRegionChange: onVisibleRegionChange, online: online)
+    }
+}
+
+@MainActor private struct APRSBasemap<Online: View>: View {
+    @ObservedObject var store: APRSOfflineMapStore
+    @Binding var camera: MapCameraPosition
+    @Binding var selection: String?
+    let items: [APRSOfflineMapItem]
+    let onUserGesture: () -> Void
+    let onVisibleRegionChange: (MKCoordinateRegion) -> Void
+    let online: () -> Online
     @State private var visibleRegion: MKCoordinateRegion?
 
     var body: some View {
@@ -45,6 +66,7 @@ import SwiftUI
 }
 
 @MainActor struct APRSOfflineMapsButton: View {
+    @Environment(\.aprsOfflineStore) private var store
     @Binding var camera: MapCameraPosition
     var initialRegion: MKCoordinateRegion?
     var onShowArea: () -> Void = {}
@@ -53,7 +75,7 @@ import SwiftUI
     var body: some View {
         Button("Offline Maps", systemImage: "arrow.down.circle") { showing = true }
             .sheet(isPresented: $showing) {
-                APRSOfflineMapsView(initialRegion: initialRegion ?? camera.region) { region in
+                APRSOfflineMapsView(store: store, initialRegion: initialRegion ?? camera.region) { region in
                     onShowArea()
                     camera = .region(region)
                 }
@@ -64,6 +86,7 @@ import SwiftUI
 @MainActor struct APRSOfflineMapsView: View {
     @ObservedObject private var store: APRSOfflineMapStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.studioMapDetail) private var studio
     @State private var previewCamera: MapCameraPosition
     @State private var previewRegion: MKCoordinateRegion?
     @State private var selectedBounds: APRSOfflineBounds?
@@ -113,6 +136,11 @@ import SwiftUI
         catch { return error.localizedDescription }
     }
 
+    private var mapStatus: String {
+        let mode = store.useOfflineMaps ? "Downloaded maps selected" : "Online map selected"
+        return "\(mode) · \(store.packages.count) saved \(store.packages.count == 1 ? "area" : "areas")"
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -134,6 +162,9 @@ import SwiftUI
                     .mapStyle(.standard(pointsOfInterest: .excludingAll))
                     .onMapCameraChange(frequency: .onEnd) { context in previewRegion = context.region }
                     .frame(height: 220)
+                    #if os(macOS)
+                    .studioMapCanvas(studio)
+                    #endif
                     Button("Use Visible Area", systemImage: "viewfinder") { useVisibleArea() }
                         .disabled(previewRegion == nil || store.downloadProgress != nil)
                     TextField("Map name", text: $name)
@@ -156,8 +187,18 @@ import SwiftUI
                         Button("Use These Coordinates") { useCoordinates() }
                     }
                     if let plan {
-                        LabeledContent("Tiles", value: "\(plan.tiles.count)")
-                        LabeledContent("Estimated download", value: Self.bytes(plan.estimatedBytes))
+                        if studio {
+                            HStack {
+                                Label("\(plan.tiles.count) tiles", systemImage: "square.grid.3x3")
+                                Spacer()
+                                Label("Estimated download · \(Self.bytes(plan.estimatedBytes))", systemImage: "arrow.down.circle")
+                            }
+                            .font(.callout.monospacedDigit())
+                            .studioDetailPanel(studio)
+                        } else {
+                            LabeledContent("Tiles", value: "\(plan.tiles.count)")
+                            LabeledContent("Estimated download", value: Self.bytes(plan.estimatedBytes))
+                        }
                         Text("Actual size varies. Each download is limited to 3,000 tiles and 50 MB; choose a smaller area or lower detail if needed.")
                             .font(.caption).foregroundStyle(.secondary)
                     } else if let planIssue {
@@ -213,8 +254,11 @@ import SwiftUI
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle(purpose == .hdWeather ? "HD Weather/Traffic Offline Maps" : "Offline APRS Maps")
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .studioDetailPage(purpose == .hdWeather ? "HD Weather/Traffic Offline Maps" : "Offline APRS Maps",
+                symbol: "map", subtitle: mapStatus) { dismiss() }
+            .toolbar {
+                if !studio { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            }
             .alert("Delete Downloaded Map?", isPresented: Binding(get: { pendingDeleteID != nil }, set: { if !$0 { pendingDeleteID = nil } })) {
                 Button("Delete", role: .destructive) {
                     if let id = pendingDeleteID { perform { try store.remove(id: id) } }

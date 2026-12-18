@@ -1,9 +1,22 @@
 import AppKit
 import MapKit
 import SwiftUI
+@testable import SkywaveSDR
 
-@main struct APRSSymbolCheck {
-    @MainActor static func main() throws {
+@_cdecl("aprs_symbol_check_main") func aprsSymbolCheckMain() -> Int32 {
+    MainActor.assumeIsolated {
+        do {
+            try APRSSymbolCheck.run()
+            return 0
+        } catch {
+            print("FAIL \(error)")
+            return 1
+        }
+    }
+}
+
+private enum APRSSymbolCheck {
+    @MainActor static func run() throws {
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.prohibited)
         NSApp.finishLaunching()
@@ -128,6 +141,9 @@ import SwiftUI
                         scheme: scheme, width: 320, height: 440)
             try capture(APRSSymbolControlsPreview().environment(\.dynamicTypeSize, .accessibility3),
                         name: "controls-320-accessibility-" + suffix, scheme: scheme, width: 320, height: 620)
+            try capture(APRSSymbolReferenceView().environment(\.studioMapDetail, true),
+                        name: "reference-studio-" + suffix, scheme: scheme,
+                        width: scheme == .light ? 620 : 460, height: scheme == .light ? 760 : 520)
         }
         try capture(APRSSymbolReferenceView(), name: "reference-native", scheme: .light, width: 620, height: 760)
         print("PASS: \(checks) APRS symbol assertions: both complete tables, canonical codes, overlay glyphs, bundled names/notices, actual native images, and honest legacy fallback. Native iPhone interaction remains a device check.")

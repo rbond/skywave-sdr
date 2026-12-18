@@ -114,7 +114,9 @@ import SwiftUI
                             .disabled(!confirmed || timeline.date >= review.expiresAt || ContinuousClock.now >= review.deadline || navigation.preview?.id != review.id)
                     }
                 }
-            }.formStyle(.grouped).navigationTitle("Review Movement Beaconing")
+            }.formStyle(.grouped)
+                .studioDetailPage("Review Movement Beaconing", symbol: "location",
+                                  subtitle: "Automatic position reports · \(review.radioLabel)")
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { navigation.cancelPreview() } } }
         }
         #if os(macOS)

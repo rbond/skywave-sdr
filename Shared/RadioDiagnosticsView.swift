@@ -74,7 +74,8 @@ struct DiagnosticReportDocument: FileDocument {
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle("Diagnostics & Support")
+            .studioDetailPage("Diagnostics & Support", symbol: "stethoscope",
+                subtitle: target?.title ?? "No connection selected")
             .toolbar {
                 if showsDone { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             }
@@ -142,7 +143,8 @@ struct DiagnosticReportDocument: FileDocument {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }.padding()
             }
-            .navigationTitle("Support Report Preview")
+            .studioDetailPage("Support Report Preview", symbol: "doc.text.magnifyingglass",
+                subtitle: "Review the contents before exporting")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) { Button("Export…") { exportError = nil; exporting = true } }

@@ -5,6 +5,7 @@ import SwiftUI
 /// Camera-only actions shared by the Mac APRS maps and both basemap modes.
 /// Location belongs to this map; no packet service or station setting is used.
 @MainActor struct APRSMacMapControls: View {
+    @Environment(\.studioMapDetail) private var studio
     @Binding private var camera: MapCameraPosition
     @Binding private var navigation: APRSMapNavigation
     private let visibleRegion: MKCoordinateRegion?
@@ -55,7 +56,11 @@ import SwiftUI
         .accessibilityElement(children: .contain)
         .popover(isPresented: $showLocationProblem) {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Mac Location Unavailable").font(.headline)
+                if studio {
+                    StudioSectionHeader(title: "Mac Location Unavailable", symbol: "location.slash")
+                } else {
+                    Text("Mac Location Unavailable").font(.headline)
+                }
                 Text(location.problem ?? "A recent Mac location is unavailable. Try again when Location Services is available.")
                     .fixedSize(horizontal: false, vertical: true)
                 HStack {
@@ -63,7 +68,7 @@ import SwiftUI
                     Spacer()
                     Button("Try Again", action: centerOnLocation)
                 }
-            }.padding().frame(width: 260)
+            }.padding().frame(width: studio ? 290 : 260).studioDetailCanvas(studio)
         }
         .onChange(of: location.problem) { _, problem in
             if problem != nil { showLocationProblem = true }

@@ -244,7 +244,7 @@ struct AISMapView: View {
     private func details(_ vessel: AISVessel) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Text(vessel.title).font(.headline).textSelection(.enabled)
+                MapSelectionTitle(title: vessel.title, symbol: "ferry.fill")
                 Spacer()
                 Button { selected = nil } label: {
                     Label("Close vessel details", systemImage: "xmark.circle").labelStyle(.iconOnly)
@@ -266,7 +266,7 @@ struct AISMapView: View {
             row("Last heard", vessel.lastSeen.formatted(date: .omitted, time: .standard))
         }
         .padding(10)
-        .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
+        .mapSelectionBackground(studio)
     }
 
     private func row(_ label: String, _ value: String) -> some View {

@@ -195,7 +195,6 @@ private struct LocalAPRSMapView: View {
             }
         }
         .frame(minWidth: 800, minHeight: 680)
-        .studioMapWindow(studio)
         .onAppear {
             internetOverlay.setEnabled(overlayVisible)
             if !window.accepts(inputSource) { inputSource = window.initialInput() }
@@ -323,6 +322,9 @@ private struct LocalAPRSMapView: View {
                                  apply: { await performKenwoodSetup(apply: true) }, guidedMode: setupTarget)
             }
         }
+        // The environment belongs outside the presentations, so sheet content
+        // (including sheets opened from Tools) inherits the map's layout.
+        .studioMapWindow(studio)
     }
 
     // Keep the same source controls, map and activity views mounted across

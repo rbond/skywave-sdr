@@ -15,6 +15,7 @@ import SwiftUI
 }
 
 @MainActor struct MacRadioDiagnosticsView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
     let session: RadioSession
     @StateObject private var hardware: KenwoodSetupHardware
     @ObservedObject private var context = MacDiagnosticsContext.shared
@@ -83,6 +84,7 @@ import SwiftUI
             FerriteMacDiscovery.refresh()
         })
             .id(context.requestRevision)
+            .studioMapWindow(layout == .studio)
     }
 
     private func usbSnapshot(portID: String?) -> RadioDiagnosticSnapshot {

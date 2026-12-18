@@ -29,6 +29,7 @@ struct ServiceReceiverChoice {
 }
 
 struct ServiceReceiverPicker: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var session: RadioSession
     @Binding var choice: ServiceReceiverChoice
     let assigned: RadioDevice?
@@ -71,10 +72,21 @@ struct ServiceReceiverPicker: View {
         }
         .sheet(item: $choice.interruption, onDismiss: startConfirmedReception) { request in
             VStack(alignment: .leading, spacing: 12) {
-                Label("Interrupt live listening?", systemImage: "radio")
-                    .font(.headline)
-                Text("This service will use \(request.receiverName), which is currently playing in Receiver Desk.")
-                    .fixedSize(horizontal: false, vertical: true)
+                if studio {
+                    Label("Interrupt live listening?", systemImage: "radio").font(.title3.bold())
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(request.receiverName).font(.headline).foregroundStyle(StudioDeskColors.highlight)
+                        Text("Continuing will stop playback on this receiver in Receiver Desk.")
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .studioDetailPanel(studio)
+                } else {
+                    Label("Interrupt live listening?", systemImage: "radio")
+                        .font(.headline)
+                    Text("This service will use \(request.receiverName), which is currently playing in Receiver Desk.")
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 HStack {
                     Spacer()
                     Button("Cancel", role: .cancel) { choice.interruption = nil }
@@ -89,6 +101,7 @@ struct ServiceReceiverPicker: View {
             }
             .padding(20)
             .frame(width: 390)
+            .studioDetailCanvas(studio)
         }
     }
 
