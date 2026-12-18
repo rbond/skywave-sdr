@@ -981,11 +981,11 @@ struct ReceiverView: View {
                         if let external { externalReceiverOpenButton(external.name) }
                     } else {
                         Text(snapshot.running ? "Receiving in Receiver Desk" : "No active session on this receiver.")
-                        Button("Use in Receiver Desk") { session.selectReceiver(viewedReceiverID) }
-                            .disabled(session.scanning || (radio.snapshot().running && !session.phoneSharesDesk))
-                        if session.scanning || (radio.snapshot().running && !session.phoneSharesDesk) {
-                            Text("Stop the active SDR sessions before changing the desk's tuning receiver.")
-                                .font(.callout).foregroundStyle(.secondary)
+                        if let receiver = viewedReceiver {
+                            let issue = session.deskSelectionIssue(receiver)
+                            Button("Use in Receiver Desk") { session.selectDeskReceiver(receiver.id) }
+                                .disabled(issue != nil)
+                            if let issue { Text(issue).font(.callout).foregroundStyle(.secondary) }
                         }
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)

@@ -265,6 +265,8 @@ The **USB receiver** picker in Receiver Setup can inspect either SDR or the Kenw
 
 Receiver Desk's **Listening receiver** pickers keep independent tuning and playback sessions for RTL-SDR, SDRplay and Kenwood. Start one, select another and tune/start it; returning restores that receiver's controls, frequency, mode, volume and mute without restarting the others. The **Receiver activity** pane above the tuning controls shows each stream's own status and Stop button. It uses a single compact line when idle, grows with active sessions up to three rows, and scrolls for additional activity. The receiver selector header keeps a compact, fixed height when Kenwood starts or stops. Decoder-owned receivers remain available for inspection, with tuning managed by their owning window.
 
+With **Live Aircraft Map** tracking on SDRplay, select a free RTL-SDR in **Receiver Desk** to tune and start listening. The map keeps its 1090 MHz receiver. Selecting SDRplay again shows its tracking status. Stop tracking in Live Aircraft Map to use that tuner for listening again. Both Classic and Studio support this workflow.
+
 Receiver discovery retains radios owned by active Skywave sessions, including SDRplay while GNSS Lab captures raw I/Q. Refreshing a feature's receiver list cannot move that assignment to the other SDR or prevent APRS from using the free RTL-SDR.
 
 Stopping an external decoder such as Cockpit Weather refreshes receiver discovery after capture cleanup, so an SDRplay omitted while busy returns to the receiver lists. **Receiver Setup → Check Again** and **Receiver Desk → Receiver Details → Refresh** can also refresh discovery while other receivers continue listening.

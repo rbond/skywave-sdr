@@ -139,7 +139,11 @@ final class RadioSession: ObservableObject {
     @Published var deskReceiverSessions: [String: DeskReceiverSession] = [:]
     @Published var phoneReceiverAudiences: [String: [PhoneReceiverAudience]] = [:]
     let independentRadioFactory: (@MainActor (Bool) -> any ScanRadio)?
-    private let backgroundRadio: (any ScanRadio)?
+    private let spareRadio: (any ScanRadio)?
+    // ADS-B can borrow the selected Desk engine. If the Desk moves away, keep
+    // that exact engine in the background role until its original task finishes.
+    private var parkedAircraftRadio: (any ScanRadio)?
+    private var backgroundRadio: (any ScanRadio)? { parkedAircraftRadio ?? spareRadio }
     private let preferences: UserDefaults
     private let sdrplayRecovery: SDRplayRecoveryPolicy
     private static let activeProfileKey = "ActiveLocationProfile"
@@ -172,7 +176,7 @@ final class RadioSession: ObservableObject {
         self.independentRadioFactory = independentRadioFactory ?? (radio as? ReceiverRadio).map { source in
             { monitor in source.independentReceiver(monitorAudio: monitor) }
         }
-        self.backgroundRadio = backgroundRadio ?? (radio as? ReceiverRadio)?.independentReceiver()
+        self.spareRadio = backgroundRadio ?? (radio as? ReceiverRadio)?.independentReceiver()
         self.preferences = preferences
         self.aprsIS = aprsIS ?? MacAPRSISService(preferences: preferences)
         let watchlist = kenwoodRemoteAPRS?.tools.watchlist ?? kenwoodBluetoothAPRS?.link.watchlist ?? APRSWatchlist(preferences: preferences)
@@ -320,18 +324,16 @@ final class RadioSession: ObservableObject {
     @Published var muted=false { didSet { radio.setAudio(volume:Float(volume),muted:muted); updateDeskAudioState() } }
     @Published var channelVolume = 0.25 { didSet { backgroundRadio?.setAudio(volume: Float(channelVolume), muted: channelMuted) } }
     @Published var channelMuted = false { didSet { backgroundRadio?.setAudio(volume: Float(channelVolume), muted: channelMuted) } }
-    @Published private var primaryScanning = false {
-        didSet { if !scanning { restoreDeskPlayback = true } }
-    }
+    @Published private var primaryScanning = false
     private struct ConcurrentReception {
         let band: ScanBand
         let receiver: RadioDevice
         let usesSpareReceiver: Bool
     }
-    @Published private var concurrentReception: ConcurrentReception? {
-        didSet { if !scanning { restoreDeskPlayback = true } }
-    }
+    @Published private var concurrentReception: ConcurrentReception?
     private var concurrentTask: Task<Void, Never>?
+    // Only opening the Desk can reclaim playback after it closes. Finishing
+    // an unrelated decoder must not turn a phone-only stream back into Mac audio.
     private var restoreDeskPlayback = true
     var keepsDeskPlayback: Bool { restoreDeskPlayback }
     @Published private(set) var backgroundScanReceiver: RadioDevice?
@@ -670,7 +672,7 @@ final class RadioSession: ObservableObject {
     }
 
     func selectReceiver(_ id: UInt32) {
-        if !deskReceiverSessions.isEmpty { _ = selectDeskReceiver(id); return }
+        if scanning || !deskReceiverSessions.isEmpty { _ = selectDeskReceiver(id); return }
         guard let device = receiverDevices.first(where: { $0.id == id }), prepareDeskSelection(device) else { return }
         selectedDevice = id
         selectedReceiverIdentity = device
@@ -680,26 +682,55 @@ final class RadioSession: ObservableObject {
         applyDeskSettings()
     }
 
-    /// Selecting another free Desk radio retains the previous radio's USB stream,
-    /// playback and dial. Scans/decoders keep their assigned engine roles.
+    /// The picker may inspect any busy receiver. Only an unreserved receiver
+    /// can become the editable Desk, and a live service must keep its engine.
+    func deskSelectionIssue(_ device: RadioDevice) -> String? {
+        if let owner = externalReceiverReservations.first(where: { $0.device.physicalIdentity == device.physicalIdentity }) {
+            return "This receiver is in use by \(owner.name)."
+        }
+        if receiverActivities.contains(where: { assignedReceiver(for: $0)?.physicalIdentity == device.physicalIdentity }) {
+            return "This receiver is assigned to a scan or decoder."
+        }
+        if phoneSession(for: device)?.closing == true || deskSession(for: device)?.closing == true {
+            return "Waiting for the previous session on this receiver to close."
+        }
+        // The aircraft task captures its own radio and tuning at start. Other
+        // foreground scans can still depend on the Desk's current radio.
+        if scanning && (receiverActivities != [.aircraft] || !externalReceiverReservations.isEmpty) {
+            return "The current receiver assignment must finish before the Desk can switch."
+        }
+        if device.id != selectedDevice, deskSession(for: device) == nil, phoneSession(for: device) == nil,
+           independentRadioFactory == nil, listeningBusy || radio.snapshot().running || phoneSharesDesk {
+            return "Independent receiver routing is unavailable."
+        }
+        return nil
+    }
+
     @discardableResult func selectDeskReceiver(_ id: UInt32) -> Bool {
-        guard !scanning, let device = receiverDevices.first(where: { $0.id == id }),
-              !externalReceiverReservations.contains(where: { $0.device.id == id }),
-              !receiverActivities.contains(where: { assignedReceiver(for: $0)?.id == id }),
-              phoneSession(for: device)?.closing != true, deskSession(for: device)?.closing != true else { return false }
+        guard let device = receiverDevices.first(where: { $0.id == id }),
+              deskSelectionIssue(device) == nil else { return false }
         if id == selectedDevice { return true }
         let target = deskSession(for: device)
         let engine: any ScanRadio
         if let phone = phoneSession(for: device) { engine = phone.radio }
         else if let target, target.device.id == id { engine = target.radio }
-        else if radio.snapshot().running {
-            guard let factory = independentRadioFactory else { return false }
-            engine = factory(true)
-        } else if phoneSharesDesk || deskReceiverSessions.values.contains(where: { $0.isUsing(radio) }) {
+        else if listeningBusy || radio.snapshot().running || phoneSharesDesk ||
+                    deskReceiverSessions.values.contains(where: { $0.isUsing(radio) }) {
             guard let factory = independentRadioFactory else { return false }
             engine = factory(true)
         } else { engine = radio }
-        if let current = listeningReceiver, radio.snapshot().running {
+        if listeningBusy {
+            // Resolve the destination first. Even during startup (before the
+            // first sample), never reuse the engine reserved for 1090 MHz.
+            guard let current = assignedReceiver(for: .aircraft),
+                  (engine as AnyObject) !== (radio as AnyObject) else { return false }
+            parkedAircraftRadio = radio
+            if activeBand == .aircraft {
+                backgroundScanReceiver = current
+            } else {
+                concurrentReception = ConcurrentReception(band: .aircraft, receiver: current, usesSpareReceiver: true)
+            }
+        } else if let current = listeningReceiver, radio.snapshot().running {
             if !phoneSharesDesk || deskSession(for: current) != nil {
                 deskReceiverSessions[current.physicalIdentity] = DeskReceiverSession(device: current, radio: radio, volume: volume, muted: muted, antenna: selectedAntenna)
             } else {
@@ -779,7 +810,6 @@ final class RadioSession: ObservableObject {
                                                                           compatible: compatible) else { return false }
         let saved = radio.settings()
         let foreground = device.id == listeningReceiver?.id
-        if !scanning { restoreDeskPlayback = true }
         externalReceiverLeases.append(.init(name: name, device: device,
                                                   usesListeningReceiver: foreground, frequency: frequency))
         externalReceiverRestores[name] = { [radio] in
@@ -1225,17 +1255,15 @@ final class RadioSession: ObservableObject {
     func receiverDeskClosed() {
         restoreDeskPlayback = false
         for route in deskReceiverSessions.values where !route.isUsing(radio) {
+            // Its saved listening route may temporarily be running ADS-B.
+            if let parkedAircraftRadio, route.isUsing(parkedAircraftRadio) { continue }
             if phoneSession(for: route.device)?.owners.isEmpty == false {
                 route.radio.setAudio(volume: 0, muted: true); route.radio.setMonitoringAudio(false)
             } else { route.radio.stop() }
         }
         deskReceiverSessions.removeAll()
         if phoneSharesDesk { radio.setAudio(volume: 0, muted: true); return }
-        if listeningBusy {
-            restoreDeskPlayback = false
-        } else {
-            radio.stop()
-        }
+        if !listeningBusy { radio.stop() }
     }
 
     func listen(_ frequency: UInt32, mode: ReceiverMode = .broadcastFM) {
@@ -1551,6 +1579,14 @@ final class RadioSession: ObservableObject {
         let changingListeningAntenna = backgroundDevice == nil && antenna.map { $0 != previousAntenna } == true
         let reopen = changingListeningAntenna && saved.running
         let listeningID = listeningReceiver?.id ?? selectedDevice
+        // A parked engine may resume its *previous* playback, never a new
+        // playback request inferred from the aircraft stream being active.
+        let previousDesk = band == .aircraft && backgroundDevice == nil ? listeningReceiver : nil
+        func shouldRestorePlayback() -> Bool {
+            guard saved.running, restoreDeskPlayback else { return false }
+            guard let previousDesk, parkedAircraftRadio != nil else { return true }
+            return deskSession(for: previousDesk)?.isUsing(radio) == true
+        }
         if let concurrentDevice {
             concurrentReception = ConcurrentReception(band: band, receiver: concurrentDevice,
                                                        usesSpareReceiver: backgroundDevice != nil)
@@ -1576,9 +1612,10 @@ final class RadioSession: ObservableObject {
                 if backgroundDevice == nil { radio.suspendDeskControls(false) }
                 let failedSDRplayFT = band == .ftDigital && ftReceptionPhase == .failed
                     && (backgroundDevice?.family ?? listeningReceiver?.family) == .sdrplay
-                if backgroundDevice == nil, saved.running, restoreDeskPlayback, !radio.snapshot().running, !failedSDRplayFT {
+                if backgroundDevice == nil, shouldRestorePlayback(), !radio.snapshot().running, !failedSDRplayFT {
                     radio.start(device: listeningID, frequency: saved.frequency)
                 }
+                if band == .aircraft { parkedAircraftRadio = nil }
                 if concurrentDevice != nil {
                     concurrentReception = nil
                     concurrentTask = nil
@@ -1597,7 +1634,7 @@ final class RadioSession: ObservableObject {
             }
             if let antenna { radio.setAntenna(antenna) }
             await operation()
-            if backgroundDevice != nil || changingListeningAntenna || !saved.running || !restoreDeskPlayback {
+            if backgroundDevice != nil || changingListeningAntenna || !shouldRestorePlayback() {
                 radio.stop()
                 await radio.waitUntilStopped()
                 if backgroundDevice != nil { radio.setMonitoringAudio(false) }
