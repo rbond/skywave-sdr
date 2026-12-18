@@ -69,7 +69,11 @@ private enum SpectrumCheckError: Error { case stalled(String) }
         }
     }
     let churn = Task { @MainActor in
-        for _ in 0..<190 {
+        for tick in 0..<190 {
+            if tick.isMultiple(of: 20) {
+                let layout: ReceiverDeskLayout = tick.isMultiple(of: 40) ? .studio : .classic
+                prefs.set(layout.rawValue, forKey: ReceiverDeskLayout.preferenceKey)
+            }
             session.objectWillChange.send()
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -80,16 +84,19 @@ private enum SpectrumCheckError: Error { case stalled(String) }
     for _ in 0..<30 { input.emit([Float](repeating: 0, count: 2048)); try await Task.sleep(for: .milliseconds(20)) }
     let silentUpdates = updates - activeUpdates
     let finalLevel = model.audioState.level
+    let continuous = model.listening && model.listeningBand == .a
+        && input.lock.withLock { input.started && !input.stopped && input.deviceID == device.id }
+        && transport.lock.withLock { !transport.closed }
     churn.cancel()
     window.contentView = nil; window.close()
     observation.cancel()
     await model.stopAndWait()
     let report = "\(activeUpdates) audio/FFT publications in ~3 s, \(silentUpdates) silent publications in ~0.6 s"
     FileHandle.standardOutput.write(Data((report + "\n").utf8))
-    guard activeUpdates >= 15, silentUpdates >= 3, finalLevel == -120 else {
+    guard continuous, activeUpdates >= 15, silentUpdates >= 3, finalLevel == -120 else {
         throw SpectrumCheckError.stalled(report)
     }
-    print("PASS: real Kenwood Desk child refreshes under 20 ms SDR parent updates and advances silent audio; no hardware or playback")
+    print("PASS: Kenwood Desk keeps USB audio and control open through layout changes and 20 ms SDR updates, including silent audio")
 }
 
 @_cdecl("kenwood_spectrum_check_main")

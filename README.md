@@ -253,6 +253,8 @@ Spectrum bins show relative digital levels. The listening receiver determines th
 
 ## Getting started
 
+**Receiver layout (Mac preview)** — Choose **View → Receiver Layout → Studio** or **Settings → Appearance** to try the first Studio layout. The receiver selector moves below the workspace and the sidebar starts with Workspace expanded. Choose **Classic** in either place to restore the original layout. Classic is the default. Skywave remembers the choice on this Mac. Both layouts use the same running receivers, pins and signal settings. The [Classic baseline](docs/STUDIO_BASELINE.md) and [layout checks](Tests/ReceiverDeskLayoutCheck/) describe the comparison.
+
 **Skywave Help (Mac)** — Open **Help → Skywave Help** (⌘?) to browse Signal Discovery, Signal ID and the radio glossary offline, even with the receiver disconnected. Press **⌘F** to search for an action and Return to open the first result. Click **Help** or a question mark within a screen for the relevant topic and a snapshot of current conditions. **Open Full Guide** keeps the guide in its own window. Reading help leaves the radio, recordings and current observations alone. New library downloads and schedule updates still require internet access.
 
 Search for **Core ML** or choose **How it works** in **Training samples → Model check**. The classifier explainer includes a recorded AM modulation sweep and seven signal examples. Move from 48% to 50% to see how the lead over the second choice changes the decision. These are synthetic examples from SkywaveModulation v1.0. For an independent browser copy with the same experiment, run `zsh Tools/Help/export.sh SkywaveSDR "Skywave Help - Offline.html"`.

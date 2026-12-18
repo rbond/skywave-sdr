@@ -14,6 +14,15 @@ struct SkywaveSettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Label("Appearance", systemImage: "rectangle.3.group")
+                        .font(.title2.weight(.medium))
+                    ReceiverDeskLayoutPicker()
+                        .pickerStyle(.segmented)
+                    Text("Changes the Receiver Desk on this Mac. Your connected radios keep running.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                Divider()
                 openAIHeading
                 credentialForm
                 Text("Used only when you choose About This Song. OpenAI receives the matched title and artist, and API usage applies. The key stays in this Mac’s Keychain.")

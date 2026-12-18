@@ -4,6 +4,8 @@ import Darwin
 import SwiftUI
 @testable import SkywaveSDR
 
+private let outputDirectory = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().resolvingSymlinksInPath()
+
 @MainActor private final class AudioRadio: RadioByteTransport {
     var onEvent: ((RadioByteEvent) -> Void)?
     var frames: [FerriteFrame] = []
@@ -134,6 +136,103 @@ private final class NoRadio: ScanRadio,@unchecked Sendable {
     for _ in 0..<600 {if ready(){return};try await Task.sleep(for:.milliseconds(5))}
     preconditionFailure("Timed out: \(label)")
 }
+
+@MainActor private func audioDesk(_ rig: Rig, model: RadtelCableAudio, root: URL,
+                                  selector: AnyView = AnyView(Text("Radtel RT-950 Pro"))) -> ReceiverView {
+    let prefs = rig.prefs
+    prefs.set(true, forKey: "HasOpenedReceiverSetup")
+    let inbox = APRSMessageInbox(historyURL: nil, preferences: prefs, preferenceKey: "test.kenwood")
+    let desk = RadioSession(radio: NoRadio(), preferences: prefs, pinDatabaseURL: root.appendingPathComponent("pins.sqlite"),
+        transmissionFolder: root.appendingPathComponent("clips"),
+        kenwoodRemoteAPRS: KenwoodRemoteAPRS(inbox: inbox, preferences: prefs))
+    let fleet = DiscoveryFleet(root: root.appendingPathComponent("discovery"), preferences: prefs,
+        journal: SignalJournalStore(folder: root.appendingPathComponent("journal")))
+    let kenwood = KenwoodDeskModel(discover: { [] }, audioDevices: { [] }, permission: { false }, monitorAudio: false)
+    return ReceiverView(session: desk, spaceWeatherAlerts: SpaceWeatherAlerts(), kenwood: kenwood, usesKenwood: false,
+        receiverSelector: selector,
+        readOnlyRadioPanel: AnyView(RadtelCableAudioView(model: model, session: rig.session)),
+        radtelAPRS: RadtelAPRSManager(hub: rig.hub, preferences: prefs), ferrite: rig.hub, fleet: fleet)
+}
+
+@MainActor private func checkLayoutSwitch() async throws {
+    let rig = Rig()
+    defer { rig.close() }
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(rig.suite)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let model = RadtelCableAudio(radioID: rig.id, hub: rig.hub, monitor: false,
+                                 recordingRoot: outputDirectory.appendingPathComponent("layout-recordings"))
+    model.start()
+    try await wait("simulated cable audio") { !model.starting }
+    precondition(model.active && rig.session.cableAudioActive)
+
+    // Seed the shared review before mounting so the offscreen test does not open a modal sheet.
+    // A remount would call RadtelCableAudioView.onDisappear and cancel this exact review.
+    let tuning = rig.session.tuning
+    tuning.prepare(try FerriteTuneInput(slot: 0, mhz: "145.520", mode: .nfm))
+    try await wait("pending Band A review") { !tuning.busy }
+    guard let review = tuning.review else { preconditionFailure(tuning.result ?? "Missing tuning review") }
+    let originalState = rig.usb.state
+    let owner = rig.session.cableAudioOwner
+    let key = "ReceiverDeskLayout"
+    rig.prefs.set("classic", forKey: key)
+    // Observe actual selector placement independently of the stored preference.
+    var selectorY: CGFloat?
+    let selector = Text("Radtel RT-950 Pro").onGeometryChange(for: CGFloat.self) {
+        $0.frame(in: .global).midY
+    } action: { selectorY = $0 }
+    let view = audioDesk(rig, model: model, root: root, selector: AnyView(selector)).defaultAppStorage(rig.prefs)
+    let host = NSHostingView(rootView: view)
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 800),
+                          styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    defer { window.close() }
+    try await Task.sleep(for: .milliseconds(250))
+    host.layoutSubtreeIfNeeded()
+
+    model.startRecording()
+    var sequence: UInt16 = 0
+    for layout in ["classic", "studio", "classic"] {
+        rig.prefs.set(layout, forKey: key)
+        // Keep feeding the same Band B stream while SwiftUI processes each preference change.
+        for _ in 0..<16 {
+            rig.usb.block(sequence)
+            sequence += 1
+            try await Task.sleep(for: .milliseconds(16))
+        }
+        host.layoutSubtreeIfNeeded()
+        guard let selectorY else { preconditionFailure("Missing receiver selector") }
+        let position = selectorY / host.bounds.height
+        precondition(layout == "studio" ? position > 0.75 : position < 0.25,
+                     "Unexpected \(layout) selector position \(selectorY) in \(host.bounds)")
+        precondition(model.recording && model.source?.slot == 1 && model.sampleFrames == Int(sequence) * FerriteAudioBlock.samplesPerBlock,
+                     "Lost Band B audio while switching to \(layout)")
+        precondition(rig.usb.opens == 1 && rig.bt.opens == 1 && rig.usb.rates == [230_400] &&
+                     rig.session.cableAudioOwner == owner && rig.session.cableAudioActive,
+                     "Layout switch reopened the link or changed the audio owner")
+        precondition(tuning.review?.id == review.id && !tuning.applying && rig.usb.tuningWrites.isEmpty &&
+                     rig.bt.tuningWrites.isEmpty && rig.usb.state == originalState,
+                     "Layout switch changed the pending review or tuned the radio")
+    }
+    model.stopRecording()
+    try await wait("recording manifest") { !model.saving }
+    guard let saved = model.savedFolder else { preconditionFailure("Recording was not saved") }
+    let decoder = JSONDecoder()
+    decoder.dateDecodingStrategy = .iso8601
+    let manifest = try decoder.decode(RadtelAudioRecording.Manifest.self,
+        from: Data(contentsOf: saved.appendingPathComponent("recording.json")))
+    precondition(manifest.issue == nil && manifest.parts.count == 1 && model.missingSequences == 0 &&
+                 model.rejectedSequences == 0, "Recording split or lost blocks across layouts")
+    let part = manifest.parts[0]
+    let wav = try AVAudioFile(forReading: saved.appendingPathComponent(part.file))
+    precondition(part.source.slot == 1 && part.frames == Int(sequence) * FerriteAudioBlock.samplesPerBlock && wav.length == Int64(part.frames),
+                 "Saved Band B recording did not contain every frame")
+    window.contentView = nil
+    try await wait("review cancelled on actual dismissal") { tuning.review == nil }
+    await model.stopAndWait()
+    print("PASS Classic → Studio → Classic, one USB connection, unchanged tuning review, no retunes, \(wav.length) frames in one Band B WAV")
+}
+
 @MainActor private func render<V:View>(_ view:V,_ name:String,_ size:NSSize,_ prefs:UserDefaults) async throws {
     let host=NSHostingView(rootView:view.defaultAppStorage(prefs).preferredColorScheme(.dark));host.frame = .init(origin:.zero,size:size)
     let window=NSWindow(contentRect:host.frame,styleMask:[.titled],backing:.buffered,defer:false);window.isReleasedWhenClosed=false
@@ -141,15 +240,24 @@ private final class NoRadio: ScanRadio,@unchecked Sendable {
     try await Task.sleep(for:.milliseconds(250));window.setContentSize(size);host.layoutSubtreeIfNeeded()
     precondition(host.bounds.size==size,"Desk bounds changed")
     let bitmap=host.bitmapImageRepForCachingDisplay(in:host.bounds)!;host.cacheDisplay(in:host.bounds,to:bitmap)
-    try bitmap.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:".build/radtel-audio/\(name).png"));window.close()
+    try bitmap.representation(using:.png,properties:[:])!.write(to:outputDirectory.appendingPathComponent("\(name).png"));window.close()
 }
 
 @_cdecl("radtel_audio_check_main")func radtelAudioCheckMain()->Int32 {
     MainActor.assumeIsolated {
+        let layoutOnly = CommandLine.arguments.contains("--layout")
+        for url in [URL.applicationSupportDirectory, FileManager.default.temporaryDirectory] {
+            precondition(url.resolvingSymlinksInPath().path.hasPrefix(outputDirectory.path + "/"), "Use the isolated test runner")
+        }
         _=NSApplication.shared;NSApp.setActivationPolicy(.prohibited);NSApp.finishLaunching()
         var done=false
         Task { @MainActor in
             do {
+                if layoutOnly {
+                    try await checkLayoutSwitch()
+                    done = true
+                    return
+                }
                 var count=0
                 func check(_ b:@autoclosure()->Bool,_ label:String){count += 1;precondition(b(),label)}
                 check(FerriteAudioBlock.decode(255)==0 && FerriteAudioBlock.decode(128)==32124 && FerriteAudioBlock.decode(0) == -32124,"G.711 independent known samples")
@@ -158,7 +266,7 @@ private final class NoRadio: ScanRadio,@unchecked Sendable {
                 for p in invalid {
                     do {_=try FerriteAudioBlock(p);preconditionFailure("Malformed audio accepted")}catch{count += 1}
                 }
-                let folder=URL(fileURLWithPath:".build/radtel-audio/recordings-\(UUID())",isDirectory:true)
+                let folder=outputDirectory.appendingPathComponent("recordings-\(UUID())",isDirectory:true)
                 let rig=Rig();defer{rig.close()}
                 let model=RadtelCableAudio(radioID:rig.id,hub:rig.hub,monitor:false,recordingRoot:folder)
                 check(model.blocker==nil && !model.active && rig.usb.opens==1,"Audio construction opened or changed Link")
@@ -271,11 +379,9 @@ private final class NoRadio: ScanRadio,@unchecked Sendable {
 
                 let layout=Rig();defer{layout.close()}
                 let panelModel=RadtelCableAudio(radioID:layout.id,hub:layout.hub,monitor:false,recordingRoot:folder.appendingPathComponent("layout"))
-                layout.prefs.set(true,forKey:"HasOpenedReceiverSetup")
-                let desk=RadioSession(radio:NoRadio(),preferences:layout.prefs)
+                let desk=audioDesk(layout,model:panelModel,root:folder)
                 for (name,size) in [("desk-audio-compact",NSSize(width:900,height:680)),("desk-audio-wide",NSSize(width:1320,height:900))] {
-                    try await render(ReceiverView(session:desk,spaceWeatherAlerts:SpaceWeatherAlerts(),kenwood:KenwoodDeskModel(),usesKenwood:false,
-                        receiverSelector:AnyView(Text("Radtel RT-950 Pro")),readOnlyRadioPanel:AnyView(RadtelCableAudioView(model:panelModel,session:layout.session))),name,size,layout.prefs)
+                    try await render(desk,name,size,layout.prefs)
                 }
                 check(layout.usb.opens==1 && layout.usb.frames.filter{$0.type==86}.isEmpty,"Rendering opened audio or sent a tune")
                 try await render(FerriteSquelchView(session:layout.session,slot:1),"squelch-dialog",NSSize(width:460,height:610),layout.prefs)

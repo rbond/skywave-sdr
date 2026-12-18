@@ -2,20 +2,35 @@ import SwiftUI
 
 /// Navigation does not observe receiver samples, gain telemetry or live plot frames.
 struct ReceiverSidebar: View, Equatable {
+    var layout: ReceiverDeskLayout = .classic
     @Environment(\.openWindow) private var openWindow
     @State private var collapsedSidebarSections: Set<String> = []
-    static func == (lhs: Self, rhs: Self) -> Bool { true }
+    @State private var expandedStudioSections: Set<String> = ["WORKSPACE"]
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.layout == rhs.layout }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: layout == .studio ? 10 : 16) {
+                if layout == .studio {
+                    HStack(spacing: 7) {
+                        Image(systemName: "waveform")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(StudioDeskColors.highlight)
+                            .accessibilityHidden(true)
+                        Text("Skywave").font(.system(size: 17, weight: .semibold))
+                        Text("STUDIO").font(.system(size: 10, weight: .bold)).tracking(1)
+                            .foregroundStyle(StudioDeskColors.highlight)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .padding(.vertical, 6)
+                }
                 sidebarSection("WORKSPACE") {
                     Label("Receiver Desk", systemImage: "waveform")
                         .font(.headline)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(8)
-                        .background(.cyan.opacity(0.13), in: RoundedRectangle(cornerRadius: 7))
-                        .foregroundStyle(.cyan)
+                        .background(selectionColor.opacity(0.13), in: RoundedRectangle(cornerRadius: 7))
+                        .foregroundStyle(selectionColor)
                         .accessibilityAddTraits(.isSelected)
                         .padding(.bottom, 8)
                     shortcut("Receiver Setup", icon: "cable.connector", window: "receiver-setup")
@@ -121,16 +136,20 @@ struct ReceiverSidebar: View, Equatable {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(width: 192)
-        .background(.regularMaterial)
+        .background(layout == .studio ? AnyShapeStyle(StudioDeskColors.rail) : AnyShapeStyle(.regularMaterial))
+    }
+
+    private var selectionColor: Color {
+        layout == .studio ? StudioDeskColors.highlight : .cyan
     }
 
     private func sidebarSection<Content: View>(_ title: String, icon: String? = nil,
                                                @ViewBuilder content: () -> Content) -> some View {
-        let expanded = !collapsedSidebarSections.contains(title)
+        let expanded = layout == .studio ? expandedStudioSections.contains(title) : !collapsedSidebarSections.contains(title)
         return VStack(alignment: .leading, spacing: 4) {
             Button {
-                if expanded { collapsedSidebarSections.insert(title) }
-                else { collapsedSidebarSections.remove(title) }
+                if layout == .studio { expandedStudioSections.formSymmetricDifference([title]) }
+                else { collapsedSidebarSections.formSymmetricDifference([title]) }
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
@@ -141,7 +160,7 @@ struct ReceiverSidebar: View, Equatable {
                     else { Text(title).fontWeight(.semibold) }
                     Spacer(minLength: 0)
                 }
-                .font(.caption)
+                .font(layout == .studio ? .callout : .caption)
                 .foregroundStyle(.secondary)
                 .padding(.vertical, 3)
                 .contentShape(Rectangle())

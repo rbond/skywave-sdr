@@ -91,6 +91,11 @@ struct SkywaveApp: App {
                 CommandGroup(replacing: .appInfo) {
                     Button("About Skywave SDR", action: showAboutPanel)
                 }
+                CommandGroup(after: .toolbar) {
+                    Menu("Receiver Layout") {
+                        ReceiverDeskLayoutPicker().pickerStyle(.inline).labelsHidden()
+                    }
+                }
                 CommandGroup(after: .windowArrangement) {
                     Button("Identify Song…") {
                         openWindow(id: "song-identification")
@@ -325,7 +330,7 @@ struct ReceiverView: View {
          usesKenwood: Bool, receiverSelector: AnyView, compactReceiverSelector: AnyView = AnyView(EmptyView()),
          readOnlyRadioPanel: AnyView? = nil, radioStatusBar: AnyView? = nil,
          inspectedReceiverID: UInt32? = nil, radtelAPRS: RadtelAPRSManager = .shared,
-         ferrite: FerriteRadioHub? = nil) {
+         ferrite: FerriteRadioHub? = nil, fleet: DiscoveryFleet? = nil) {
         self.session = session; self.spaceWeatherAlerts = spaceWeatherAlerts; self.kenwood = kenwood
         self.usesKenwood = usesKenwood; self.receiverSelector = receiverSelector
         self.compactReceiverSelector = compactReceiverSelector; self.inspectedReceiverID = inspectedReceiverID
@@ -334,9 +339,12 @@ struct ReceiverView: View {
         self.radtelAPRS = radtelAPRS
         self.ferrite = ferrite ?? .shared
         self._externalTelemetry = ObservedObject(wrappedValue: session.externalReceiverTelemetry)
-        self._hunt = ObservedObject(wrappedValue: DiscoveryFleet.shared.hunt(for: session.listeningReceiver))
+        let fleet = fleet ?? .shared
+        self.fleet = fleet
+        self._hunt = ObservedObject(wrappedValue: fleet.hunt(for: session.listeningReceiver))
     }
     @Environment(\.openWindow) private var openWindow
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
     private var radio: any ScanRadio { session.radio }
     @State private var state = RadioSnapshot()
     @State private var inspectedState: RadioSnapshot?
@@ -347,6 +355,7 @@ struct ReceiverView: View {
     @State private var displayedTuning: ReceiverTuneReadout?
     @State private var rows: [[Float]] = []
     @State private var frozenWaterfall: FrozenWaterfall?
+    private let fleet: DiscoveryFleet
     @ObservedObject private var hunt: SignalHunt
     @State private var detector = WaterfallDetector()
     @State private var waterfallPin: PinnedStation?
@@ -499,15 +508,13 @@ struct ReceiverView: View {
 
     var body: some View {
         let activity = receiverBarActivity
+        // Only the selector moves. The desk, live panels and their lifecycle handlers
+        // retain identity across layout changes, including a pending handheld review.
         VStack(spacing: 0) {
-            if readOnlyRadioPanel != nil {
-                HStack(spacing: 10) {
-                    receiverSelector
-                    Spacer()
-                    Text("Radio state, tuning, cable audio & APRS").font(.caption).foregroundStyle(.secondary)
-                }.padding(.horizontal, 18).padding(.vertical, 10)
-            } else { receiverPickerBar(activity: activity) }
-            Divider()
+            if layout == .classic {
+                receiverSelectionBar(activity: activity)
+                Divider()
+            }
             HStack(spacing: 0) {
                 sidebar
                 Divider()
@@ -524,6 +531,13 @@ struct ReceiverView: View {
                         sdrActivityPanel
                     } else {
                         tuningControls
+                            .background {
+                                if layout == .studio {
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(StudioDeskColors.surface)
+                                        .padding(.horizontal, -8).padding(.vertical, -6)
+                                }
+                            }
                         if !session.listeningBusy { stationDetails }
                         spectrumPanel
                     }
@@ -531,6 +545,11 @@ struct ReceiverView: View {
                 }
                 .padding(18)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background(layout == .studio ? StudioDeskColors.workArea : Color.clear)
+            }
+            if layout == .studio {
+                Divider()
+                receiverSelectionBar(activity: activity)
             }
             Divider()
             if readOnlyRadioPanel != nil {
@@ -619,7 +638,7 @@ struct ReceiverView: View {
                 }
             }.id(aprsMessageRoute.event)
         }
-        .onDisappear { endExploring(); DiscoveryFleet.shared.stopAll("Receiver Desk closed") }
+        .onDisappear { endExploring(); fleet.stopAll("Receiver Desk closed") }
         .onChange(of: hunt.range) { _, _ in waterfallZoom = 1 }
         .onChange(of: usesKenwood) { _, _ in
             detector = WaterfallDetector()
@@ -665,7 +684,7 @@ struct ReceiverView: View {
                 rows.removeAll()
                 spectrumTrace = ReceiverSpectrumTrace()
             }
-            DiscoveryFleet.shared.pump(session)
+            fleet.pump(session)
             detector = hunt.stream.detector
             if !usesKenwood, next.running, next.frame != state.frame, !next.spectrum.isEmpty {
                 spectrumTrace.update(next.spectrum, smoothing: spectrumSmoothing)
@@ -813,7 +832,7 @@ struct ReceiverView: View {
         let program: UInt32
     }
 
-    private var sidebar: some View { ReceiverSidebar().equatable() }
+    private var sidebar: some View { ReceiverSidebar(layout: layout).equatable() }
 
     private var pinnedSection: some View {
         DisclosureGroup(isExpanded: $pinsExpanded) {
@@ -1927,6 +1946,18 @@ struct ReceiverView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(.regularMaterial)
+    }
+
+    @ViewBuilder private func receiverSelectionBar(activity: ReceiverBarActivity?) -> some View {
+        if readOnlyRadioPanel != nil {
+            HStack(spacing: 10) {
+                receiverSelector
+                Spacer()
+                Text("Radio state, tuning, cable audio & APRS").font(.caption).foregroundStyle(.secondary)
+            }.padding(.horizontal, 18).padding(.vertical, 10)
+        } else {
+            receiverPickerBar(activity: activity)
+        }
     }
 
     private func receiverPickerBar(activity: ReceiverBarActivity?) -> some View {
