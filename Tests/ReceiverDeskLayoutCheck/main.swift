@@ -365,6 +365,56 @@ private enum InspectorPlacement { case right, bottom, hidden }
     print("PASS  Wide Capture eligibility, AM, aviation, NOAA, USB, LSB, shortwave, decoder detail and High-Z clipping")
 }
 
+@MainActor private func checkStudioDial(_ host: NSView, value: String) throws -> NSTextField {
+    host.layoutSubtreeIfNeeded()
+    guard let field = find(host, matching: {
+        guard let field = $0 as? NSTextField else { return false }
+        return field.isEditable && field.stringValue == value
+    }) as? NSTextField else { throw Failure("Missing Studio dial for \(value)") }
+    let frame = field.convert(field.bounds, to: host)
+    let visible = frame.intersection(field.convert(field.visibleRect, to: host))
+    try check(frame.height >= 40 && visible.height >= frame.height - 1,
+              "Studio clipped \(value) MHz. Frame \(frame), visible \(visible)")
+    return field
+}
+
+@MainActor private func checkStudioSpectrumMenu(_ host: NSView, radio: LayoutRadio) async throws {
+    func spectrumMenu() throws -> NSMenu {
+        guard let button = find(host, matching: { $0.identifier?.rawValue == "StudioSpectrumMenu" }) as? NSPopUpButton,
+              let menu = button.menu, button.pullsDown, button.isEnabled else {
+            throw Failure("Missing Studio spectrum menu")
+        }
+        return menu
+    }
+    func select(_ title: String, _ value: String) async throws {
+        let menu = try spectrumMenu()
+        guard let child = menu.item(withTitle: title)?.submenu, let item = child.item(withTitle: value) else {
+            throw Failure("Missing \(title) option \(value)")
+        }
+        let frame = radio.frame
+        try await Task.sleep(for: .milliseconds(1150))
+        let refreshed = try spectrumMenu()
+        try check(radio.frame > frame && refreshed === menu && refreshed.item(withTitle: title)?.submenu === child &&
+                  child.item(withTitle: value) === item, "\(title) rebuilt or reception stalled during live updates")
+        child.performActionForItem(at: child.index(of: item))
+        try await Task.sleep(for: .milliseconds(250))
+        let updated = try spectrumMenu()
+        try check(updated.item(withTitle: title)?.submenu?.item(withTitle: value)?.state == .on,
+                  "Selecting \(title) → \(value) did not update its checkmark")
+    }
+    let epoch = radio.epoch
+    let menu = try spectrumMenu()
+    try check(menu.items.contains { $0.title.hasPrefix("Wide Capture") && $0.state == .on && $0.isEnabled },
+              "Wide Capture selection missing from the live Spectrum menu")
+    try await select("Level range", "50 dB")
+    try await select("Smoothing", "Smooth")
+    try await select("Display", "Full FM Spectrum")
+    try await select("Display", "Live Spectrum & Waterfall")
+    try check(radio.epoch == epoch && radio.starts == 1 && radio.stops == 0 && radio.wideCaptureEnabled,
+              "Changing a Spectrum display option interrupted reception")
+    print("PASS  Studio Display, Level range and Smoothing submenus persist across live frames and apply choices")
+}
+
 @MainActor private func checkWideCapture(folder: URL, output: URL) async throws {
     let suite = "StudioWideCapture-\(UUID())"
     let prefs = UserDefaults(suiteName: suite)!
@@ -401,11 +451,47 @@ private enum InspectorPlacement { case right, bottom, hidden }
         receiverSelector: AnyView(Text(device.name).background(SelectorMarker())),
         radtelAPRS: RadtelAPRSManager(hub: hub, preferences: prefs), ferrite: hub, fleet: fleet)
     let host = NSHostingView(rootView: view.defaultAppStorage(prefs))
-    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1320, height: 940),
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 680),
                           styleMask: .titled, backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     window.contentView = host
     defer { window.contentView = nil; window.close() }
+    // Open directly on SDRplay HD at minimum size, with the inspector below.
+    // A scroll or restored offset must never carry the dial behind the header.
+    try await Task.sleep(for: .milliseconds(250))
+    let field = try checkStudioDial(host, value: "94.900")
+    let dialY = field.convert(field.bounds, to: host).minY
+    let deadline = ContinuousClock.now + .seconds(4)
+    while find(host, matching: { $0 is SignalInspectionMenu.Surface && !$0.bounds.isEmpty }) == nil &&
+            ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(50))
+    }
+    try await Task.sleep(for: .milliseconds(250))
+    try capture(host, output, "studio-sdrplay-compact")
+    guard let waterfall = find(host, matching: { $0 is SignalInspectionMenu.Surface }),
+          let scroll = waterfall.enclosingScrollView, let document = scroll.documentView else {
+        throw Failure("Missing compact SDRplay plots")
+    }
+    let offset = document.bounds.height - scroll.contentView.bounds.height
+    try check(offset > 0, "Expected a compact plot that needs scrolling")
+    scroll.contentView.scroll(to: NSPoint(x: 0, y: offset))
+    scroll.reflectScrolledClipView(scroll.contentView)
+    try await Task.sleep(for: .milliseconds(100))
+    let beforeFocus = try checkStudioDial(host, value: "94.900")
+    try check(abs(beforeFocus.convert(beforeFocus.bounds, to: host).minY - dialY) <= 1,
+              "Scrolling the waterfall moved the SDRplay dial")
+    try capture(host, output, "studio-sdrplay-scrolled")
+    try check(window.makeFirstResponder(beforeFocus), "Studio frequency does not accept focus")
+    try await Task.sleep(for: .milliseconds(120))
+    let focused = try checkStudioDial(host, value: "94.900")
+    try check(abs(focused.convert(focused.bounds, to: host).minY - dialY) <= 1,
+              "Studio moved the SDRplay dial on focus")
+    window.makeFirstResponder(nil)
+    window.setContentSize(NSSize(width: 1320, height: 940))
+    try await Task.sleep(for: .milliseconds(250))
+    _ = try checkStudioDial(host, value: "94.900")
+    try check(radio.epoch == first.tuneEpoch, "Focusing the Studio dial retuned SDRplay")
+    print("PASS  Studio SDRplay frequency visible on opening, scrolling, focus and resize without retuning")
     try await Task.sleep(for: .seconds(6))
     try capture(host, output, "studio-wide-fm-949")
     // The hidden window has no event number. Confirm its measured surface
@@ -427,6 +513,7 @@ private enum InspectorPlacement { case right, bottom, hidden }
               "Retune left history or smoothing from the previous station")
     try await Task.sleep(for: .seconds(6))
     try capture(host, output, "studio-wide-fm-997")
+    try await checkStudioSpectrumMenu(host, radio: radio)
     prefs.set(ReceiverDeskLayout.classic.rawValue, forKey: ReceiverDeskLayout.preferenceKey)
     try await Task.sleep(for: .milliseconds(250))
     prefs.set(ReceiverDeskLayout.studio.rawValue, forKey: ReceiverDeskLayout.preferenceKey)

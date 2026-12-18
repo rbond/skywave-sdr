@@ -3039,32 +3039,30 @@ private extension ReceiverView {
     }
 
     func studioStage(height: CGFloat) -> some View {
-        // In short windows keep replay and volume fixed, with the full pin list at the dial.
+        // Keep the dial outside the scrolling plots. A restored scroll offset
+        // could otherwise hide part of the frequency until the editor got focus.
         let compact = height < 480
-        let minimum: CGFloat = spectrumDisplay == .fullFM ? 455 : (explorer != nil || mode == .hdRadio ? 350 : 285)
+        let minimumScopeHeight: CGFloat = spectrumDisplay == .fullFM ? 330 : 235
         return VStack(alignment: .leading, spacing: compact ? 5 : 10) {
-            if height < minimum + (studioMaximized ? 0 : 38) {
-                ScrollView {
-                    studioStationAndScope(compact: compact).frame(minHeight: minimum)
-                }
-            } else {
-                studioStationAndScope(compact: compact)
-            }
-            if !studioMaximized { studioTransport }
-        }
-    }
-
-    func studioStationAndScope(compact: Bool) -> some View {
-        VStack(alignment: .leading, spacing: compact ? 5 : 10) {
             if !studioMaximized {
                 studioTuning(compact: compact)
+                    .fixedSize(horizontal: false, vertical: true)
                 if !compact {
                     studioPins
                 } else if let message = pinRemovalError ?? session.pinError {
                     Text(message).foregroundStyle(.orange).font(.caption)
                 }
             }
-            studioScope
+            GeometryReader { space in
+                if space.size.height < minimumScopeHeight {
+                    ScrollView {
+                        studioScope.frame(minHeight: minimumScopeHeight)
+                    }
+                } else {
+                    studioScope
+                }
+            }
+            if !studioMaximized { studioTransport }
         }
     }
 
@@ -3086,35 +3084,119 @@ private extension ReceiverView {
         session.setWideCaptureEnabled(!session.wideCaptureEnabled)
     }
 
+    // The Desk publishes new frames while AppKit tracks the pointer. Keep
+    // the menu and each open submenu alive across those unrelated updates.
+    private struct StudioSpectrumMenu: NSViewRepresentable {
+        struct Options: Equatable {
+            let display: SpectrumDisplay
+            let range: SpectrumLevelRange
+            let smoothing: SpectrumSmoothing
+            let expanded: Bool
+            let receiver: String?
+            let wideTitle: String
+            let wide: Bool
+            let canSwitch: Bool
+        }
+
+        enum Choice {
+            case display(SpectrumDisplay), range(SpectrumLevelRange), smoothing(SpectrumSmoothing)
+            case wide(String, Bool), expand(Bool)
+        }
+
+        let options: Options
+        let choose: (Choice) -> Void
+
+        @MainActor final class Coordinator: NSObject {
+            var rendered: Options?
+            var choose: ((Choice) -> Void)?
+
+            @objc func selectItem(_ sender: NSMenuItem) {
+                if let choice = sender.representedObject as? Choice { choose?(choice) }
+            }
+
+            @discardableResult
+            func add(_ title: String, _ choice: Choice, to menu: NSMenu, checked: Bool = false) -> NSMenuItem {
+                let item = menu.addItem(withTitle: title, action: #selector(selectItem(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = choice
+                item.state = checked ? .on : .off
+                return item
+            }
+
+            func picker<T: CaseIterable & RawRepresentable & Equatable>(_ title: String, in menu: NSMenu,
+                    selected: T, choice: (T) -> Choice) where T.RawValue == String {
+                let child = NSMenu(title: title)
+                for value in T.allCases {
+                    add(value.rawValue, choice(value), to: child, checked: value == selected)
+                }
+                menu.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = child
+            }
+        }
+
+        func makeCoordinator() -> Coordinator { Coordinator() }
+
+        func makeNSView(context: Context) -> NSPopUpButton {
+            let button = NSPopUpButton(frame: .zero, pullsDown: true)
+            button.identifier = NSUserInterfaceItemIdentifier("StudioSpectrumMenu")
+            button.isBordered = false
+            button.controlSize = .small
+            button.font = .preferredFont(forTextStyle: .headline)
+            return button
+        }
+
+        func updateNSView(_ button: NSPopUpButton, context: Context) {
+            let coordinator = context.coordinator
+            coordinator.choose = choose
+            guard options != coordinator.rendered else { return }
+            coordinator.rendered = options
+            let title = options.display == .live ? "Spectrum" : "Full FM"
+            let menu = NSMenu(title: title)
+            menu.autoenablesItems = false
+            // A pull-down button uses the first item as its closed title.
+            menu.addItem(withTitle: title, action: nil, keyEquivalent: "")
+            coordinator.picker("Display", in: menu, selected: options.display, choice: Choice.display)
+            if options.display == .live {
+                menu.addItem(.separator())
+                if let receiver = options.receiver {
+                    let item = coordinator.add(options.wideTitle, .wide(receiver, !options.wide), to: menu, checked: options.wide)
+                    item.isEnabled = options.canSwitch
+                    item.toolTip = "Use Automatic hardware bandwidth. Changing the capture restarts reception."
+                    menu.addItem(.separator())
+                }
+                coordinator.picker("Level range", in: menu, selected: options.range, choice: Choice.range)
+                coordinator.picker("Smoothing", in: menu, selected: options.smoothing, choice: Choice.smoothing)
+                coordinator.add(options.expanded ? "Collapse band" : "Show band", .expand(!options.expanded), to: menu)
+            }
+            button.menu = menu
+            button.setAccessibilityLabel(title)
+            button.invalidateIntrinsicContentSize()
+        }
+    }
+
+    private var studioSpectrumMenu: some View {
+        let options = StudioSpectrumMenu.Options(display: spectrumDisplay, range: spectrumRange,
+            smoothing: spectrumSmoothing, expanded: liveBandExpanded,
+            receiver: mode.supportsWideCapture ? session.listeningReceiver?.physicalIdentity : nil,
+            wideTitle: wideCaptureTitle, wide: session.wideCaptureEnabled, canSwitch: canSwitchWideCapture)
+        return StudioSpectrumMenu(options: options) { choice in
+            switch choice {
+            case .display(let value): spectrumDisplay = value
+            case .range(let value): spectrumRange = value
+            case .smoothing(let value): spectrumSmoothing = value
+            case .expand(let value): liveBandExpanded = value
+            case .wide(let receiver, let enabled):
+                guard session.listeningReceiver?.physicalIdentity == receiver, canSwitchWideCapture,
+                      mode.supportsWideCapture, session.wideCaptureEnabled != enabled else { return }
+                if state.running { confirmingWideCapture = true }
+                else { switchWideCapture() }
+            }
+        }.fixedSize()
+    }
+
     var studioScope: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 7) {
-                Menu {
-                    Picker("Display", selection: $spectrumDisplay) {
-                        ForEach(SpectrumDisplay.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                    if spectrumDisplay == .live {
-                        Divider()
-                        if session.listeningReceiver != nil, mode.supportsWideCapture {
-                            Toggle(wideCaptureTitle, isOn: Binding(get: { session.wideCaptureEnabled }, set: { _ in
-                                if state.running { confirmingWideCapture = true }
-                                else { switchWideCapture() }
-                            }))
-                            .disabled(!canSwitchWideCapture)
-                            .help("Use Automatic hardware bandwidth. Changing the capture restarts reception.")
-                            Divider()
-                        }
-                        Picker("Level range", selection: $spectrumRange) {
-                            ForEach(SpectrumLevelRange.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                        }
-                        Picker("Smoothing", selection: $spectrumSmoothing) {
-                            ForEach(SpectrumSmoothing.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                        }
-                        Button(liveBandExpanded ? "Collapse band" : "Show band") { liveBandExpanded.toggle() }
-                    }
-                } label: {
-                    Text(spectrumDisplay == .live ? "Spectrum" : "Full FM").font(.headline)
-                }.menuStyle(.borderlessButton).fixedSize()
+                studioSpectrumMenu
                 if spectrumDisplay == .live {
                     WaterfallDetectionControls(enabled: $hunt.enabled, sensitivity: $hunt.sensitivity,
                         detector: Binding(get: { detector }, set: { detector = $0; hunt.stream.detector = $0 }),
