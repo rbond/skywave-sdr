@@ -2,6 +2,8 @@ import PDFKit
 import SwiftUI
 
 struct SpectrumChartView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
     enum Chart {
         case allocations
         case amateur
@@ -58,9 +60,14 @@ struct SpectrumChartView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Text(chart.credit)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                if studio {
+                    StudioToolHeading(title: chart == .allocations ? "U.S. Allocations" : "ARRL Band Chart",
+                                      symbol: "chart.bar.xaxis", subtitle: chart.credit)
+                } else {
+                    Text(chart.credit)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
                 Spacer()
                 HStack(spacing: 8) {
                     Button { pdfView.zoomOut(nil) } label: { Image(systemName: "minus.magnifyingglass") }
@@ -73,6 +80,7 @@ struct SpectrumChartView: View {
                         .help("Zoom in")
                 }
                 .disabled(document == nil)
+                .studioToolPanel(studio, padding: 5)
                 Link(destination: chart.sourceURL) {
                     Label("Source PDF", systemImage: "arrow.up.right")
                 }
@@ -85,6 +93,8 @@ struct SpectrumChartView: View {
 
             if let document {
                 PDFChartCanvas(pdfView: pdfView, document: document)
+                    .studioToolPanel(studio, padding: 1)
+                    .padding(studio ? 10 : 0)
             } else if loadFailed {
                 ContentUnavailableView {
                     Label("Chart Unavailable", systemImage: "doc.text.magnifyingglass")
@@ -104,6 +114,7 @@ struct SpectrumChartView: View {
             }
         }
         .frame(minWidth: 570, minHeight: 420)
+        .studioToolWindow()
         .task(id: loadAttempt) {
             guard document == nil else { return }
             do {

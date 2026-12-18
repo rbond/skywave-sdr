@@ -39,6 +39,8 @@ struct SignalDial {
 }
 
 struct SignalTuningView: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     @ObservedObject var session: RadioSession
     let entry: SignalReference
     let observed: Double
@@ -74,6 +76,10 @@ struct SignalTuningView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
+            if studio {
+                StudioSectionHeader(title: "Receiver tuning", symbol: "slider.horizontal.3")
+                    .foregroundStyle(StudioDeskColors.highlight)
+            }
             if choices.count == 2 {
                 HStack {
                     Picker("Interpret as", selection: Binding(get: { asRange ?? entry.knownRange }, set: {
@@ -130,6 +136,8 @@ struct SignalTuningView: View {
                 }
             }
         }
+        .frame(maxWidth: studio ? .infinity : nil, alignment: .leading)
+        .studioToolPanel(studio)
     }
 
     private var manual: some View {

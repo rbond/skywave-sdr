@@ -22,6 +22,8 @@ struct SignalJournalDraft: Identifiable {
 }
 
 struct SignalDiscoveryEditor: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     @ObservedObject var journal: SignalJournal
     @State var draft: SignalJournalDraft
     @State private var saving = false
@@ -39,38 +41,26 @@ struct SignalDiscoveryEditor: View {
     }
 
     var body: some View {
+        let title = draft.media == nil ? "Edit Discovery" : draft.entry.bookmark != nil ? "Save Bookmark" : "Save Discovery"
+        let date = SignalDiscovery.utc(draft.entry.observation.scheduleTime ?? draft.entry.date)
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label(draft.media == nil ? "Edit Discovery" : draft.entry.bookmark != nil ? "Save Bookmark" : "Save Discovery", systemImage: "book.closed")
-                    .font(.title2.bold())
+                if studio {
+                    StudioToolHeading(title: title, symbol: draft.entry.bookmark == nil ? "book.closed" : "bookmark",
+                                      subtitle: date)
+                } else {
+                    Label(title, systemImage: "book.closed").font(.title2.bold())
+                }
                 Spacer()
                 SkywaveHelpButton(.idSave, status: saveIssue)
             }
-            Text(SignalDiscovery.utc(draft.entry.observation.scheduleTime ?? draft.entry.date))
-                .foregroundStyle(.secondary)
-            TextField("Station or signal name", text: $draft.entry.title).textFieldStyle(.roundedBorder)
-            Picker("Identification", selection: $draft.entry.status) {
-                ForEach(SignalDiscovery.Status.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }.pickerStyle(.segmented)
-            if draft.entry.dxEligible {
-                Toggle("Include in DX logbook", isOn: Binding(
-                    get: { draft.entry.dx != nil },
-                    set: { draft.entry.dx = $0 ? DXReport() : nil }))
-                if let report = Binding($draft.entry.dx) {
-                    HStack {
-                        TextField("Transmitter country", text: report.country)
-                        TextField("Site (optional)", text: report.site)
-                    }.textFieldStyle(.roundedBorder)
-                    Picker("Readability", selection: report.quality) {
-                        ForEach(1...5, id: \.self) { Text("\($0)").tag($0) }
-                    }.pickerStyle(.segmented)
-                    Text("1 = unintelligible, 5 = perfectly clear. Verify the station and choose Confirmed to log it.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
+            if !studio { Text(date).foregroundStyle(.secondary) }
+            identification
             Text("Notes").font(.headline)
             TextEditor(text: $draft.entry.notes).font(.body).frame(height: 112)
-                .border(.secondary.opacity(0.3))
+                .scrollContentBackground(studio ? .hidden : .automatic)
+                .border(.secondary.opacity(studio ? 0 : 0.3))
+                .studioToolPanel(studio, padding: 6)
             if let media = draft.media {
                 Text(["Measurements", media.rows.isEmpty ? nil : "waterfall", media.clip == nil ? nil : "audio excerpt"]
                     .compactMap { $0 }.joined(separator: " · ") + " · Stored on this Mac")
@@ -92,11 +82,47 @@ struct SignalDiscoveryEditor: View {
                 }.keyboardShortcut(.defaultAction)
                     .disabled(saveIssue != nil)
             }
-        }.padding(20).frame(width: 475).disabled(saving).interactiveDismissDisabled(saving)
+        }.padding(20).frame(width: 475).studioDetailCanvas(studio)
+            .disabled(saving).interactiveDismissDisabled(saving)
+    }
+
+    private var identification: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if studio {
+                HStack {
+                    Text(draft.entry.observation.frequencyLabel).font(.headline.monospacedDigit())
+                        .foregroundStyle(StudioDeskColors.highlight)
+                    Spacer()
+                    Text(draft.entry.observation.mode).font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            TextField("Station or signal name", text: $draft.entry.title).textFieldStyle(.roundedBorder)
+            Picker("Identification", selection: $draft.entry.status) {
+                ForEach(SignalDiscovery.Status.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented)
+            if draft.entry.dxEligible {
+                Toggle("Include in DX logbook", isOn: Binding(
+                    get: { draft.entry.dx != nil },
+                    set: { draft.entry.dx = $0 ? DXReport() : nil }))
+                if let report = Binding($draft.entry.dx) {
+                    HStack {
+                        TextField("Transmitter country", text: report.country)
+                        TextField("Site (optional)", text: report.site)
+                    }.textFieldStyle(.roundedBorder)
+                    Picker("Readability", selection: report.quality) {
+                        ForEach(1...5, id: \.self) { Text("\($0)").tag($0) }
+                    }.pickerStyle(.segmented)
+                    Text("1 = unintelligible, 5 = perfectly clear. Verify the station and choose Confirmed to log it.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }.studioToolPanel(studio)
     }
 }
 
 struct SignalJournalView: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     @ObservedObject var journal: SignalJournal
     @ObservedObject var desk: SignalIDDesk
     @Environment(\.dismiss) private var dismiss
@@ -129,16 +155,25 @@ struct SignalJournalView: View {
 
     var body: some View {
         let records = filtered
+        let title = bookmarksOnly ? "Signal Bookmarks" : "Discovery Journal"
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label(bookmarksOnly ? "Signal Bookmarks" : "Discovery Journal", systemImage: "book.closed").font(.title2.bold())
+                if studio {
+                    StudioToolHeading(title: title, symbol: bookmarksOnly ? "bookmark" : "book.closed",
+                        subtitle: records.count == 1 ? "1 entry" : "\(records.count) entries")
+                } else {
+                    Label(title, systemImage: "book.closed").font(.title2.bold())
+                }
                 Spacer()
                 SkywaveHelpButton(.idJournal, status: journalHelp(hasResults: !records.isEmpty))
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             TextField("Find a signal, frequency, status or note", text: $search).textFieldStyle(.roundedBorder)
             HStack(spacing: 16) {
-                List(records, selection: $selected) { entry in row(entry).tag(entry.id) }.frame(width: 285)
+                List(records, selection: $selected) { entry in row(entry).tag(entry.id) }
+                    .scrollContentBackground(studio ? .hidden : .automatic)
+                    .studioToolPanel(studio, padding: 3)
+                    .frame(width: 285)
                 if let entry = records.first(where: { $0.id == selected }) ?? records.first {
                     detail(entry)
                 } else {
@@ -150,6 +185,7 @@ struct SignalJournalView: View {
             if !error.isEmpty { Text(error).foregroundStyle(.orange) }
         }
         .frame(width: 770, height: 460).padding(20)
+        .studioDetailCanvas(studio)
         .disabled(busy).interactiveDismissDisabled(busy)
         .sheet(item: $draft) { SignalDiscoveryEditor(journal: journal, draft: $0) }
         .alert("Delete this discovery and its saved media?", isPresented: Binding(
@@ -187,10 +223,22 @@ struct SignalJournalView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 9) {
                     Text(entry.title).font(.title2.bold())
-                    Text(entry.status.rawValue).foregroundStyle(.tint)
+                    if studio {
+                        StudioStatus(label: entry.status.rawValue, color: entry.status == .confirmed ? .green :
+                            entry.status == .possible ? .orange : .secondary)
+                    } else {
+                        Text(entry.status.rawValue).foregroundStyle(.tint)
+                    }
                     if let report = entry.confirmedDX { Text("DX · " + report.label).bold() }
-                    Text([target.frequencyLabel, entry.mode?.rawValue ?? target.mode, target.sourceLabel]
-                        .filter { !$0.isEmpty }.joined(separator: " · "))
+                    if studio {
+                        Text(target.frequencyLabel).font(.title3.bold().monospacedDigit())
+                            .foregroundStyle(StudioDeskColors.highlight)
+                        Text([entry.mode?.rawValue ?? target.mode, target.sourceLabel]
+                            .filter { !$0.isEmpty }.joined(separator: " · "))
+                    } else {
+                        Text([target.frequencyLabel, entry.mode?.rawValue ?? target.mode, target.sourceLabel]
+                            .filter { !$0.isEmpty }.joined(separator: " · "))
+                    }
                     if let setup = entry.setup { Text(setup.label).foregroundStyle(.secondary) }
                     if let bookmark = entry.bookmark {
                         HStack {
@@ -217,7 +265,7 @@ struct SignalJournalView: View {
                         Text(entry.suggestions.joined(separator: "\n")).foregroundStyle(.secondary)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
-            }
+            }.studioToolPanel(studio, padding: 12)
             HStack {
                 Button("Delete…", role: .destructive) { deleting = entry }
                 Button("Edit…") { draft = SignalJournalDraft(entry: entry, media: nil) }
@@ -264,6 +312,8 @@ struct SignalRecordingRequest: Identifiable {
 }
 
 struct SignalRecordingView: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     let request: SignalRecordingRequest
     @ObservedObject var desk: SignalIDDesk
     @Environment(\.dismiss) private var dismiss
@@ -288,12 +338,19 @@ struct SignalRecordingView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("Load Recording", systemImage: "waveform").font(.title2.bold())
+                if studio {
+                    StudioToolHeading(title: "Load Recording", symbol: "waveform.badge.plus",
+                        subtitle: request.reference == nil ? "Audio file" : "Library example")
+                } else {
+                    Label("Load Recording", systemImage: "waveform").font(.title2.bold())
+                }
                 Spacer()
                 SkywaveHelpButton(.idRecording, status: recordingHelp)
             }
-            Text(request.reference?.name ?? request.url.lastPathComponent).bold().lineLimit(2)
-            Text("Analyze up to 45 seconds and keep a 10-second audio preview. Add the original tuning if known.").foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: studio ? 6 : 12) {
+                Text(request.reference?.name ?? request.url.lastPathComponent).bold().lineLimit(2)
+                Text("Analyze up to 45 seconds and keep a 10-second audio preview. Add the original tuning if known.").foregroundStyle(.secondary)
+            }.studioToolPanel(studio)
             TextField("Original frequency in MHz (optional)", text: $mhz).textFieldStyle(.roundedBorder)
             if frequency == nil { Text("Enter 0.001 to 2000 MHz or leave blank.").foregroundStyle(.orange) }
             Picker("Mode", selection: $mode) {
@@ -317,6 +374,6 @@ struct SignalRecordingView: View {
                     Task { await desk.load(request.url, info: info, frequency: frequency) }
                 }.keyboardShortcut(.defaultAction).disabled(frequency == nil)
             }
-        }.padding(20).frame(width: 450)
+        }.padding(20).frame(width: 450).studioDetailCanvas(studio)
     }
 }

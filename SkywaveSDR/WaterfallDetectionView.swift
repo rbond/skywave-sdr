@@ -79,6 +79,7 @@ struct WaterfallMarkers: View {
 }
 
 struct WaterfallDetectionControls: View {
+    @Environment(\.receiverDeskLayout) private var layout
     @Binding var enabled: Bool
     @Binding var sensitivity: WaterfallDetector.Sensitivity
     @Binding var detector: WaterfallDetector
@@ -115,7 +116,7 @@ struct WaterfallDetectionControls: View {
                             showingList = false
                             openWindow(id: "signal-discovery")
                         }.padding(10)
-                    }.frame(width: 415)
+                    }.frame(width: 415).studioDetailCanvas(layout == .studio)
                 }
             }
         }
@@ -123,6 +124,8 @@ struct WaterfallDetectionControls: View {
 }
 
 struct WaterfallDetectionList: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     let enabled: Bool
     @Binding var sensitivity: WaterfallDetector.Sensitivity
     @Binding var detector: WaterfallDetector
@@ -132,7 +135,9 @@ struct WaterfallDetectionList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Signal detections").font(.headline)
+                if studio {
+                    StudioSectionHeader(title: "Signal detections", symbol: "waveform")
+                } else { Text("Signal detections").font(.headline) }
                 Spacer()
                 if let floor = detector.floor {
                     Text(String(format: "Noise floor  %.0f dBFS", floor)).monospacedDigit()
@@ -151,7 +156,7 @@ struct WaterfallDetectionList: View {
             Divider()
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 6) {
-                    Text("Live · \(detector.active.count)").font(.headline).foregroundStyle(.mint)
+                    Text("Live · \(detector.active.count)").font(.headline).foregroundStyle(studio ? StudioDeskColors.highlight : Color.mint)
                     ForEach(detector.active.sorted { $0.frequency < $1.frequency }) { entry($0) }
                     if detector.active.isEmpty { Text("No active signals").foregroundStyle(.secondary) }
                     Divider()
@@ -167,7 +172,9 @@ struct WaterfallDetectionList: View {
                     }
                 }.padding(.trailing, 6)
             }
-        }.padding(16).frame(width: 415, height: 398)
+        }
+        .padding(16).frame(width: 415, height: 398)
+        .studioDetailCanvas(studio)
     }
 
     private func entry(_ signal: WaterfallSignal) -> some View {
@@ -191,7 +198,8 @@ struct WaterfallDetectionList: View {
                 Image(systemName: "chevron.right").foregroundStyle(.secondary)
             }
             .font(.callout.monospacedDigit()).padding(7)
-            .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
+            .background(.quaternary.opacity(studio ? 0 : 0.55), in: RoundedRectangle(cornerRadius: 6))
+            .studioToolPanel(studio, padding: 0)
         }.buttonStyle(.plain)
     }
 }

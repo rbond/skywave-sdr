@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct DiscoveryPatrolEditor: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     @ObservedObject var hunt: SignalHunt
     @State var bands: [PatrolBand]
     @State private var testDuration: Bool?
@@ -28,13 +30,17 @@ struct DiscoveryPatrolEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Label("Band patrol", systemImage: "repeat").font(.title2.bold())
+                if studio {
+                    StudioToolHeading(title: "Band patrol", symbol: "repeat", subtitle: hunt.discoverySource.label)
+                } else {
+                    Label("Band patrol", systemImage: "repeat").font(.title2.bold())
+                }
                 Spacer()
                 SkywaveHelpButton(.patrol, status: planIssue ?? (shortwave
                     ? "This plan switches to Shortwave AM with hunting when started. Turn off the switch for a custom plan in the current mode."
                     : "This plan keeps the current mode while retuning the dial. The receiver checks each range when you start."))
             }
-            Text(hunt.discoverySource.label).foregroundStyle(.secondary)
+            if !studio { Text(hunt.discoverySource.label).foregroundStyle(.secondary) }
             Toggle("Switch to Shortwave AM and enable hunting when patrol starts", isOn: $shortwave)
                 .help("Turn off to keep the current receiver mode for a custom plan.")
             Text("Each range must fit one capture. Leave Dial blank for automatic centering. Windows use local 24-hour time and can cross midnight.").fixedSize(horizontal: false, vertical: true)
@@ -69,6 +75,7 @@ struct DiscoveryPatrolEditor: View {
                     }.padding(.vertical, 3)
                 }
             }.frame(height: 205)
+                .background(studio ? StudioDeskColors.surface : Color.clear, in: RoundedRectangle(cornerRadius: 8))
             HStack {
                 Button("Add range") { bands.append(PatrolBand(low: "", high: "")) }.disabled(bands.count >= 24)
                 Button("Five shortwave bands") { bands = PatrolBand.shortwave; testDuration = false; shortwave = true }
@@ -94,11 +101,13 @@ struct DiscoveryPatrolEditor: View {
                 }.keyboardShortcut(.defaultAction)
                     .disabled(planIssue != nil)
             }
-        }.frame(width: 684).padding(20)
+        }.frame(width: 684).padding(20).studioDetailCanvas(studio)
     }
 }
 
 struct PatrolReportView: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     let run: OvernightSession
     let notebook: DiscoveryNotebook
     let training: TrainingStore
@@ -115,7 +124,8 @@ struct PatrolReportView: View {
             }
         }
         if let highlights = run.highlights, !highlights.isEmpty {
-            Text("Morning highlights").font(.headline)
+            if studio { StudioSectionHeader(title: "Morning highlights", symbol: "sunrise") }
+            else { Text("Morning highlights").font(.headline) }
             ForEach(highlights) { item in
                 Button(item.label) { if let signal = run.signals[item.frequency] { select(signal) } }.buttonStyle(.link)
             }

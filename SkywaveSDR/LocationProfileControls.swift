@@ -70,6 +70,8 @@ private enum ProfileEdit: Identifiable {
 }
 
 private struct LocationProfileEditor: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     let edit: ProfileEdit
     let session: RadioSession
     @Environment(\.dismiss) private var dismiss
@@ -85,7 +87,10 @@ private struct LocationProfileEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(edit.profile == nil ? "New Location Profile" : "Rename Location Profile").font(.title2.bold())
+            let title = edit.profile == nil ? "New Location Profile" : "Rename Location Profile"
+            if studio {
+                StudioToolHeading(title: title, symbol: "mappin.and.ellipse", subtitle: "Pinned stations")
+            } else { Text(title).font(.title2.bold()) }
             TextField("Location name", text: $name, prompt: Text("e.g. Baltimore"))
                 .textFieldStyle(.roundedBorder)
                 .focused($editingName)
@@ -103,6 +108,7 @@ private struct LocationProfileEditor: View {
         }
         .padding(22)
         .frame(width: 390)
+        .studioDetailCanvas(studio)
         .onAppear { editingName = true }
     }
 

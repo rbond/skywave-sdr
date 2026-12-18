@@ -83,6 +83,8 @@ struct SkywaveHelpButton: View {
 }
 
 private struct QuickHelp: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     let context: HelpContext
     let close: () -> Void
     @State private var reader: HelpReader
@@ -97,6 +99,11 @@ private struct QuickHelp: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
+                if studio {
+                    Image(systemName: "questionmark.circle.fill")
+                        .foregroundStyle(StudioDeskColors.highlight)
+                        .accessibilityHidden(true)
+                }
                 HelpHistory(reader: reader)
                 HelpSearch(reader: reader)
                 Button(action: close) { Image(systemName: "xmark.circle.fill") }
@@ -121,7 +128,10 @@ private struct QuickHelp: View {
                     openWindow(id: SkywaveHelpGuide.windowID)
                 }
             }.padding(12)
-        }.frame(width: 422, height: 488)
+            .background(studio ? StudioDeskColors.surface : Color.clear)
+        }
+        .frame(width: studio ? 454 : 422, height: 488)
+        .studioDetailCanvas(studio)
     }
 }
 

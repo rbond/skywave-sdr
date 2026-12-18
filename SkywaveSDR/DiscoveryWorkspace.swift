@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct DiscoveryWorkspace: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
     @ObservedObject var session: RadioSession
     let fleet: DiscoveryFleet
     enum ViewMode: String, CaseIterable {
@@ -27,7 +29,13 @@ struct DiscoveryWorkspace: View {
         let hasRadios = !session.receiverDevices.isEmpty
         let visible = mode.available(hasRadios: hasRadios, retainedSessions: !devices.isEmpty)
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
+            HStack(spacing: studio ? 10 : 12) {
+                if studio {
+                    let count = session.receiverDevices.count
+                    StudioToolHeading(title: "Signal Discovery", symbol: "scope",
+                        subtitle: hasRadios ? "\(count) SDR\(count == 1 ? "" : "s") connected" : "No SDR connected")
+                        .fixedSize(horizontal: true, vertical: false)
+                }
                 Picker("View", selection: Binding(get: { visible }, set: { next in
                     morning = ""
                     mode = next
@@ -37,11 +45,13 @@ struct DiscoveryWorkspace: View {
                             Text(item.rawValue).tag(item)
                         }
                     }
-                }.labelsHidden().pickerStyle(.segmented).fixedSize()
-                Spacer()
+                }.labelsHidden().pickerStyle(.segmented).controlSize(studio ? .small : .regular).fixedSize()
+                Spacer(minLength: studio ? 0 : nil)
                 if !hasRadios {
-                    Label("No SDR connected", systemImage: "antenna.radiowaves.left.and.right.slash")
-                        .foregroundStyle(.secondary)
+                    if !studio {
+                        Label("No SDR connected", systemImage: "antenna.radiowaves.left.and.right.slash")
+                            .foregroundStyle(.secondary)
+                    }
                     Button(checking ? "Checking…" : "Check for SDRs", systemImage: "arrow.clockwise") {
                         checking = true
                     }.disabled(checking)
@@ -60,7 +70,12 @@ struct DiscoveryWorkspace: View {
                             .help("Show this radio in Receiver Desk to tune it or run live Signal ID")
                     }
                 }
-            }.padding(.horizontal, 14).frame(height: 46).background(.quaternary.opacity(0.35))
+            }
+            .padding(.horizontal, 14).frame(height: studio ? 54 : 46)
+            .background {
+                if studio { StudioDeskColors.surface }
+                else { Rectangle().fill(.quaternary.opacity(0.35)) }
+            }
             Divider()
             switch visible {
             case .receiver:
@@ -106,6 +121,7 @@ struct DiscoveryWorkspace: View {
         }
         .environmentObject(training)
         .environment(\.guidedTuning, GuidedTuning(session: session, fleet: fleet))
+        .studioToolWindow()
     }
 
     private var saved: some View {
@@ -117,6 +133,8 @@ struct DiscoveryWorkspace: View {
 }
 
 private struct DiscoveryReceiverList: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     @ObservedObject var session: RadioSession
     let fleet: DiscoveryFleet
     let devices: [RadioDevice]
@@ -129,7 +147,12 @@ private struct DiscoveryReceiverList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Label("All receivers", systemImage: "antenna.radiowaves.left.and.right").font(.title2.bold())
+                if studio {
+                    StudioToolHeading(title: "All receivers", symbol: "antenna.radiowaves.left.and.right",
+                        subtitle: "Set a common end time or manage each receiver separately.")
+                } else {
+                    Label("All receivers", systemImage: "antenna.radiowaves.left.and.right").font(.title2.bold())
+                }
                 Spacer()
                 SkywaveHelpButton(.receivers, status: helpStatus)
             }
@@ -144,6 +167,7 @@ private struct DiscoveryReceiverList: View {
                 Button("Stop all discovery") { confirm = true }
                 Spacer()
             }
+            .studioToolPanel(studio)
             if !message.isEmpty { Text(message).font(.callout).foregroundStyle(.secondary) }
             ScrollView {
                 VStack(spacing: 10) {
@@ -176,6 +200,8 @@ private struct DiscoveryReceiverList: View {
 }
 
 private struct DiscoveryReceiverRow: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     @ObservedObject var session: RadioSession
     let device: RadioDevice
     @ObservedObject var hunt: SignalHunt
@@ -193,6 +219,7 @@ private struct DiscoveryReceiverRow: View {
                     Circle().fill(monitor.running && !monitor.health.covered ? Color.orange :
                         hunt.enabled && hunt.detector.floor != nil ? Color.mint : .secondary).frame(width: 8, height: 8)
                     Text(device.discoveryLabel).font(.headline)
+                        .foregroundStyle(studio ? StudioDeskColors.highlight : Color.primary)
                     if hunt.isSelected(session) { Text("Receiver Desk").font(.caption).foregroundStyle(.secondary) }
                     Spacer()
                     if monitor.running, let run = monitor.report {
@@ -226,7 +253,17 @@ private struct DiscoveryReceiverRow: View {
                         Button("End & save") { hunt.endOvernight(reason: "Ended manually") }
                     }
                 }
-            }.padding(14).background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
+            }.padding(14).discoverySurface(studio, classicOpacity: 0.45, radius: 10)
         }
+    }
+}
+
+extension View {
+    /// Keep the same content, padding and hit targets as the window changes appearance.
+    func discoverySurface(_ studio: Bool, classicOpacity: Double, radius: CGFloat) -> some View {
+        studioToolPanel(studio, padding: 0)
+            .background {
+                if !studio { RoundedRectangle(cornerRadius: radius).fill(.quaternary.opacity(classicOpacity)) }
+            }
     }
 }

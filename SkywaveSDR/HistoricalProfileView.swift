@@ -33,6 +33,8 @@ struct HistoricalProfileRow: View {
 }
 
 struct HistoricalProfileView: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     let run: OvernightSession
     let notebook: DiscoveryNotebook
     let journal: SignalJournalStore
@@ -59,10 +61,15 @@ struct HistoricalProfileView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Label("Correct historical profile", systemImage: "antenna.radiowaves.left.and.right")
-                .font(.title2.bold())
+            if studio {
+                StudioToolHeading(title: "Correct historical profile", symbol: "antenna.radiowaves.left.and.right",
+                                  subtitle: run.receiver)
+            } else {
+                Label("Correct historical profile", systemImage: "antenna.radiowaves.left.and.right")
+                    .font(.title2.bold())
+            }
             VStack(alignment: .leading, spacing: 4) {
-                Text(run.receiver).font(.headline)
+                if !studio { Text(run.receiver).font(.headline) }
                 Text(run.start.formatted(date: .abbreviated, time: .standard) + " – " +
                      run.through.formatted(date: .abbreviated, time: .standard))
                     .foregroundStyle(.secondary).font(.callout)
@@ -84,6 +91,7 @@ struct HistoricalProfileView: View {
         .onChange(of: site) { _, _ in issue = "" }
         .textFieldStyle(.roundedBorder)
         .frame(width: 548, alignment: .leading).padding(20)
+        .studioDetailCanvas(studio)
         .interactiveDismissDisabled(working)
     }
 
@@ -109,7 +117,7 @@ struct HistoricalProfileView: View {
                         .frame(width: 198, alignment: .leading).fixedSize(horizontal: false, vertical: true)
                     replacement("Location", value: $site, key: \.site)
                 }
-            }
+            }.studioToolPanel(studio)
             if tooLong {
                 Text("Use up to 60 characters per label.").foregroundStyle(.orange)
             }
@@ -153,7 +161,7 @@ struct HistoricalProfileView: View {
                 count("Training samples", preview.samples)
                 count("Journal entries", preview.entries)
                 count("History windows", preview.windows)
-            }.padding(12).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 9))
+            }.padding(12).discoverySurface(studio, classicOpacity: 0.5, radius: 9)
             if preview.changes == 0 {
                 Text("These labels already match. No changes are needed.").foregroundStyle(.secondary)
             } else {
@@ -178,6 +186,7 @@ struct HistoricalProfileView: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title).font(.callout).foregroundStyle(.secondary)
             Text(value.formatted()).font(.title3.bold()).monospacedDigit()
+                .foregroundStyle(studio ? StudioDeskColors.highlight : Color.primary)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 

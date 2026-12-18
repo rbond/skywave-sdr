@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct CombinedMorningView: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     @ObservedObject var session: RadioSession
     let fleet: DiscoveryFleet
     @State private var history = [UUID: OvernightSession]()
@@ -57,7 +59,12 @@ struct CombinedMorningView: View {
             let summary = DiscoverySummary(runs, morning: day, receiver: filter)
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Label("Combined morning report", systemImage: "sunrise.fill").font(.title2.bold())
+                    if studio {
+                        StudioToolHeading(title: "Combined morning report", symbol: "sunrise.fill",
+                            subtitle: day.isEmpty ? "Overnight sessions" : day)
+                    } else {
+                        Label("Combined morning report", systemImage: "sunrise.fill").font(.title2.bold())
+                    }
                     Spacer()
                     SkywaveHelpButton(.combined, status: helpStatus(summary, filtered: filter != nil))
                     Button("Refresh", systemImage: "arrow.clockwise") { reload += 1 }
@@ -89,7 +96,7 @@ struct CombinedMorningView: View {
                             }
                         }.frame(maxWidth: 320)
                         TextField("Frequency, signal or receiver", text: $search).textFieldStyle(.roundedBorder)
-                    }
+                    }.studioToolPanel(studio)
                     Text("Sessions starting between local noon and the following noon. Coverage weights each receiver by its monitored and missing time.")
                         .font(.caption).foregroundStyle(.secondary)
                     summaryView(summary, unfinished: checkpoints.subtracting(live.map(\.id)))
@@ -122,7 +129,7 @@ struct CombinedMorningView: View {
                     metric("Distinct groups", "\(summary.frequencies)")
                     metric("Audio clips", "\(summary.clips)")
                     metric("Waterfalls", "\(summary.traces)")
-                }.padding(12).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+                }.padding(12).discoverySurface(studio, classicOpacity: 0.5, radius: 10)
                 TrainingContributionPanel(runs: summary.runs, store: fleet.journal.training,
                     contributions: $contributions, reload: reload)
                 ForEach(summary.runs) { run in
@@ -147,7 +154,7 @@ struct CombinedMorningView: View {
                         Text(run.start.formatted(date: .abbreviated, time: .shortened) + " – " + run.through.formatted(date: .omitted, time: .shortened) +
                              String(format: "   ·   %.1f%% covered", run.coverage) + "   ·   \(run.gapCount) gaps   ·   \(run.clips) clips   ·   \(run.traces) traces")
                             .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
-                    }.padding(10).background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
+                    }.padding(10).discoverySurface(studio, classicOpacity: 0.3, radius: 8)
                 }
                 Divider()
                 Text("Ranked by time observed · \(rows.count) results").font(.headline)
@@ -162,6 +169,8 @@ struct CombinedMorningView: View {
                     Text("Peak").frame(width: 77)
                     Text("Confidence").frame(width: 60)
                 }.font(.caption).foregroundStyle(.secondary)
+                    .padding(.vertical, studio ? 6 : 0)
+                    .background(studio ? StudioDeskColors.rail : Color.clear, in: RoundedRectangle(cornerRadius: 6))
                 LazyVStack(alignment: .leading, spacing: 9) {
                     ForEach(rows) { entry in
                         let signal = entry.signal
@@ -187,6 +196,7 @@ struct CombinedMorningView: View {
         VStack(alignment: .leading) {
             Text(name).font(.caption).foregroundStyle(.secondary)
             Text(value).font(.title3.bold().monospacedDigit())
+                .foregroundStyle(studio ? StudioDeskColors.highlight : Color.primary)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }

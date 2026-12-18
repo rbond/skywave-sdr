@@ -8,6 +8,16 @@ final class SignalIDBrowser: ObservableObject {
         case all = "All signals", unidentified = "Unidentified", matches = "Possible matches"
         case favorites = "Favorites", recent = "Recently viewed"
 
+        var symbol: String {
+            switch self {
+            case .all: "books.vertical"
+            case .unidentified: "questionmark.circle"
+            case .matches: "waveform.badge.magnifyingglass"
+            case .favorites: "star"
+            case .recent: "clock.arrow.circlepath"
+            }
+        }
+
         var helpTopic: SkywaveHelpTopic {
             switch self {
             case .all: .idLibrary
@@ -30,8 +40,8 @@ final class SignalIDBrowser: ObservableObject {
     @Published private(set) var inventory = SignalMediaInventory()
     @Published private(set) var mediaRevision = 0
     @Published private(set) var updatingOffline = false
-    @Published private(set) var favorites = Set(UserDefaults.standard.stringArray(forKey: "SignalID.favorites") ?? [])
-    @Published private(set) var recent = UserDefaults.standard.stringArray(forKey: "SignalID.recent") ?? []
+    @Published private(set) var favorites: Set<String>
+    @Published private(set) var recent: [String]
     @Published var images: [String: URL] = [:]
     @Published var sounds: [String: URL] = [:]
     @Published var failures: [String: String] = [:]
@@ -49,8 +59,14 @@ final class SignalIDBrowser: ObservableObject {
     private var playbackTimer: Task<Void, Never>?
     var signals: [SignalReference] { catalog?.signals ?? [] }
     let storage: SignalLibrary
+    private let preferences: UserDefaults
 
-    init(storage: SignalLibrary = .shared) { self.storage = storage }
+    init(storage: SignalLibrary = .shared, preferences: UserDefaults = .standard) {
+        self.storage = storage
+        self.preferences = preferences
+        favorites = Set(preferences.stringArray(forKey: "SignalID.favorites") ?? [])
+        recent = preferences.stringArray(forKey: "SignalID.recent") ?? []
+    }
 
     func refresh(initial: Bool) async {
         guard !refreshing, !updatingOffline else { return }
@@ -103,14 +119,14 @@ final class SignalIDBrowser: ObservableObject {
 
     func toggle(_ id: String) {
         if !favorites.insert(id).inserted { favorites.remove(id) }
-        UserDefaults.standard.set(Array(favorites), forKey: "SignalID.favorites")
+        preferences.set(Array(favorites), forKey: "SignalID.favorites")
     }
 
     func view(_ id: String) {
         recent.removeAll { $0 == id }
         recent.insert(id, at: 0)
         recent = Array(recent.prefix(30))
-        UserDefaults.standard.set(recent, forKey: "SignalID.recent")
+        preferences.set(recent, forKey: "SignalID.recent")
     }
 
     func media(_ entry: SignalReference, image: Bool) async {
@@ -156,13 +172,15 @@ final class SignalIDBrowser: ObservableObject {
 }
 
 struct SignalIDView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
     @ObservedObject var session: RadioSession
-    @StateObject private var library = SignalIDBrowser()
-    @ObservedObject private var desk = SignalIDDesk.shared
+    @StateObject private var library: SignalIDBrowser
+    @ObservedObject private var desk: SignalIDDesk
     @State private var zoom = 1.0
     @State private var showingOffline = false
     @StateObject private var offline = SignalOfflineManager()
-    @StateObject private var journal = SignalJournal()
+    @StateObject private var journal: SignalJournal
     @State private var showingJournal = false
     @State private var journalSelection: UUID?
     @State private var focusSignal = true
@@ -171,10 +189,20 @@ struct SignalIDView: View {
     @State private var schedule: ShortwaveSchedule?
     @Environment(\.openWindow) private var openWindow
 
-    @StateObject private var matcher = SignalMatcher()
+    @StateObject private var matcher: SignalMatcher
     @State private var showIndex = false
     @State private var showAllMatches = false
     private typealias Candidate = SignalCandidate
+
+    init(session: RadioSession, desk: SignalIDDesk? = nil, storage: SignalLibrary = .shared,
+         journalStore: SignalJournalStore = .shared, cache: URL = SignalPrintIndex.cacheFolder,
+         preferences: UserDefaults = .standard) {
+        self.session = session
+        self.desk = desk ?? .shared
+        _library = StateObject(wrappedValue: SignalIDBrowser(storage: storage, preferences: preferences))
+        _journal = StateObject(wrappedValue: SignalJournal(store: journalStore))
+        _matcher = StateObject(wrappedValue: SignalMatcher(cache: cache))
+    }
 
     private var comparisonID: String {
         "\(desk.observation?.id.uuidString ?? "")-\(matcher.revision)-\(busy)"
@@ -224,8 +252,11 @@ struct SignalIDView: View {
             header
             Divider()
             HSplitView {
-                ScrollView { filters(hasResults: !candidates.isEmpty) }.frame(minWidth: 165, idealWidth: 182, maxWidth: 235)
+                ScrollView { filters(hasResults: !candidates.isEmpty) }
+                    .frame(minWidth: 165, idealWidth: 182, maxWidth: 235)
+                    .background(studio ? StudioDeskColors.rail : Color.clear)
                 list(candidates).frame(minWidth: 215, idealWidth: 275, maxWidth: 370)
+                    .background(studio ? StudioDeskColors.surface : Color.clear)
                 inspector(candidates).frame(minWidth: 495, maxWidth: .infinity, maxHeight: .infinity)
             }
             Divider()
@@ -263,6 +294,7 @@ struct SignalIDView: View {
             if let id { library.view(id) }
         }
         .onDisappear { desk.clear(); library.stop(); offline.cancel(); matcher.stop() }
+        .studioToolWindow()
     }
 
     private var busy: Bool { desk.loading || desk.analyzing || desk.finishing }
@@ -292,10 +324,24 @@ struct SignalIDView: View {
         return nil
     }
 
+    private var sourceTitle: String {
+        if desk.loading { return "Loading audio" }
+        if desk.analyzing { return "Sampling RF" }
+        if desk.finishing || matcher.comparing { return "Comparing signals" }
+        guard let target = desk.observation else { return "Reference library" }
+        if target.savedID != nil { return "Saved discovery" }
+        if target.recording != nil { return "Recorded audio" }
+        return target.frozen ? "Frozen history" : "Receiver Desk"
+    }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 10) {
-                Label("Signal ID", systemImage: "waveform").font(.title2.bold())
+                if studio {
+                    StudioToolHeading(title: "Signal ID", symbol: "waveform", subtitle: sourceTitle)
+                } else {
+                    Label("Signal ID", systemImage: "waveform").font(.title2.bold())
+                }
                 if busy { ProgressView().controlSize(.small) }
                 Spacer()
                 Button("Use Current Dial", systemImage: "antenna.radiowaves.left.and.right") {
@@ -320,7 +366,12 @@ struct SignalIDView: View {
             }
             if let target = desk.observation {
                 HStack(spacing: 10) {
-                    Text(target.frequencyLabel).monospacedDigit().bold()
+                    if studio {
+                        Text(target.frequencyLabel).font(.title3.bold().monospacedDigit())
+                            .foregroundStyle(StudioDeskColors.highlight)
+                    } else {
+                        Text(target.frequencyLabel).monospacedDigit().bold()
+                    }
                     if let recording = target.recording {
                         Text(recording.mode.isEmpty ? "Audio" : recording.mode)
                         Text(recording.name).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
@@ -352,7 +403,9 @@ struct SignalIDView: View {
             if desk.loading { Text("Analyzing recording…").foregroundStyle(.secondary) }
             if !desk.notice.isEmpty { Text(desk.notice).font(.callout).foregroundStyle(.secondary).lineLimit(3) }
             if desk.analyzing || desk.measurements.seconds > 0 || desk.measurements.waterfallBinHz != nil { measurements }
-        }.padding(14)
+        }
+        .padding(.horizontal, 14).padding(.vertical, studio ? 10 : 14)
+        .background(studio ? StudioDeskColors.surface : Color.clear)
     }
 
     private func saveDiscovery(_ target: SignalObservation) {
@@ -384,6 +437,9 @@ struct SignalIDView: View {
             metric("Repeat", m.period, "s")
             if m.dropped > 0 { Text("Sample gaps").foregroundStyle(.orange) }
         }.font(.caption)
+            .frame(maxWidth: studio ? .infinity : nil, alignment: .leading)
+            .padding(.horizontal, studio ? 10 : 0).padding(.vertical, studio ? 6 : 0)
+            .background(studio ? StudioDeskColors.rail : Color.clear, in: RoundedRectangle(cornerRadius: 8))
     }
 
     private func metric(_ label: String, _ number: Double?, _ unit: String) -> some View {
@@ -424,9 +480,24 @@ struct SignalIDView: View {
                 Button {
                     library.reset(section)
                 } label: {
-                    Text(section.rawValue).frame(maxWidth: .infinity, alignment: .leading).padding(6)
-                        .background(library.section == section ? Color.accentColor.opacity(0.18) : .clear,
-                                    in: RoundedRectangle(cornerRadius: 6))
+                    if studio {
+                        let selected = library.section == section
+                        HStack(spacing: 7) {
+                            Image(systemName: section.symbol).frame(width: 16).accessibilityHidden(true)
+                            Text(section.rawValue).lineLimit(2)
+                        }
+                        .font(.callout.weight(selected ? .semibold : .regular))
+                        .foregroundStyle(selected ? StudioDeskColors.highlight : Color.primary)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(7)
+                        .background(selected ? StudioDeskColors.accent.opacity(0.14) : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 7))
+                        .contentShape(Rectangle())
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    } else {
+                        Text(section.rawValue).frame(maxWidth: .infinity, alignment: .leading).padding(6)
+                            .background(library.section == section ? Color.accentColor.opacity(0.18) : .clear,
+                                        in: RoundedRectangle(cornerRadius: 6))
+                    }
                 }.buttonStyle(.plain).disabled(section == .matches && desk.observation == nil)
             }
             Divider()
@@ -446,12 +517,24 @@ struct SignalIDView: View {
             Spacer()
             Link("Signal Identification Wiki", destination: URL(string: "https://www.sigidwiki.com/wiki/Signal_Identification_Guide")!)
                 .font(.caption)
-        }.padding(12).background(.quaternary.opacity(0.25))
+        }.padding(12).background(.quaternary.opacity(studio ? 0 : 0.25))
     }
 
     private func list(_ candidates: [Candidate]) -> some View {
         VStack(spacing: 6) {
-            TextField("Search name or MHz", text: $library.search).textFieldStyle(.roundedBorder).padding(10)
+            if studio {
+                HStack {
+                    Text(library.section.rawValue).font(.headline)
+                    Spacer()
+                    Text(candidates.count, format: .number).font(.callout.bold().monospacedDigit())
+                        .foregroundStyle(StudioDeskColors.highlight)
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(StudioDeskColors.accent.opacity(0.12), in: Capsule())
+                        .accessibilityLabel("\(candidates.count) results")
+                }.padding(.horizontal, 12).padding(.top, 12)
+            }
+            TextField("Search name or MHz", text: $library.search).textFieldStyle(.roundedBorder)
+                .padding(.horizontal, 10).padding(.vertical, studio ? 3 : 10)
             if library.section == .matches {
                 HStack {
                     Text(showAllMatches ? "All suggestions" : "Top five").bold()
@@ -480,10 +563,12 @@ struct SignalIDView: View {
                         Image(systemName: "questionmark.circle").foregroundStyle(.orange)
                             .help("Unidentified report").accessibilityLabel("Unidentified report")
                     }
-                }.padding(.vertical, 3).tag(item.id)
-            }.listStyle(.inset)
-            Text(candidates.count == 1 ? "1 result" : "\(candidates.count) results")
-                .font(.caption).foregroundStyle(.secondary).padding(.bottom, 7)
+                }.padding(.vertical, studio ? 6 : 3).tag(item.id)
+            }.listStyle(.inset).scrollContentBackground(studio ? .hidden : .automatic)
+            if !studio {
+                Text(candidates.count == 1 ? "1 result" : "\(candidates.count) results")
+                    .font(.caption).foregroundStyle(.secondary).padding(.bottom, 7)
+            }
         }
     }
 
@@ -496,7 +581,7 @@ struct SignalIDView: View {
                 if let item = displayed {
                     title(item)
                     actions(item.entry)
-                    comparison(item.entry)
+                    comparison(item.entry).studioToolPanel(studio)
                     Divider()
                     if !item.entry.details.isEmpty { Text(item.entry.details).textSelection(.enabled) }
                     attributes(item.entry)
@@ -513,7 +598,7 @@ struct SignalIDView: View {
                             description: Text("Compare a reference with a recording or the current dial."))
                     }
                 }
-            }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+            }.padding(studio ? 12 : 16).frame(maxWidth: .infinity, alignment: .leading)
         }
         .task(id: displayed?.id) {
             if let item = displayed, chosen != nil || library.section != .matches {
@@ -751,7 +836,9 @@ struct SignalIDView: View {
                 Text(offline.summary).lineLimit(1)
             } else if !library.error.isEmpty { Text(library.error).foregroundStyle(.orange).lineLimit(2) }
             else if let catalog = library.catalog {
-                Text("\(catalog.signals.count) entries • \(catalog.unknownCount) unidentified • \(library.inventory.files.count) files offline")
+                let entries = catalog.signals.count == 1 ? "1 entry" : "\(catalog.signals.count) entries"
+                let files = library.inventory.files.count == 1 ? "1 file" : "\(library.inventory.files.count) files"
+                Text("\(entries) • \(catalog.unknownCount) unidentified • \(files) offline")
                     .help("Catalog updated \(catalog.updated.formatted())")
             }
             Spacer()
@@ -776,5 +863,6 @@ struct SignalIDView: View {
                 showingOffline = true
             }.disabled(library.refreshing || !library.loading.isEmpty)
         }.font(.caption).padding(10)
+            .background(studio ? StudioDeskColors.surface : Color.clear)
     }
 }

@@ -2,6 +2,8 @@ import SwiftUI
 import Combine
 
 struct ShortwaveIntelligenceView: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     enum Section: String, CaseIterable {
         case bets = "Best bets", carriers = "Carriers", upcoming = "Next hour", map = "World map", history = "History", log = "DX logbook"
     }
@@ -198,13 +200,14 @@ struct ShortwaveIntelligenceView: View {
                 Button("Arrivals", systemImage: hunt.scheduleAlerts ? "bell.fill" : "bell.slash") { showAlerts = true }
                     .popover(isPresented: $showAlerts) { arrivals }
                 Button("Guide") { openWindow(id: "shortwave-guide") }
-            }
+            }.studioToolPanel(studio, padding: 8)
             Text(guidance).font(.callout).foregroundStyle(.secondary).lineLimit(2)
             if let chosen {
                 HStack(alignment: .top, spacing: 12) {
                     if section == .map {
                         ShortwaveWorldMap(picks: mapped, selected: chosen, live: Set(live.keys),
                                           listener: hunt.directory.location, now: refreshed, selection: $selection).equatable()
+                            .studioToolPanel(studio, padding: 4)
                     } else {
                         ScrollViewReader { proxy in
                             ScrollView {
@@ -225,10 +228,10 @@ struct ShortwaveIntelligenceView: View {
                             }.onAppear { if let selection { proxy.scrollTo(selection, anchor: .center) } }
                         }
                     }
-                    Divider()
+                    if !studio { Divider() }
                     ScrollView {
                         details(chosen, row: live[chosen.id])
-                    }.frame(width: 285)
+                    }.frame(width: 285).studioToolPanel(studio, padding: 12)
                 }
             } else {
                 ContentUnavailableView(refreshed == .distantPast ? "Checking schedule…" :
@@ -242,7 +245,12 @@ struct ShortwaveIntelligenceView: View {
     private var arrivals: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Station arrivals").font(.headline)
+                if studio {
+                    StudioToolHeading(title: "Station arrivals", symbol: "bell",
+                                      subtitle: hunt.scheduleAlerts ? "Alerts enabled" : "Alerts off")
+                } else {
+                    Text("Station arrivals").font(.headline)
+                }
                 Spacer()
                 SkywaveHelpButton(.arrivals, status: arrivalStatus)
             }
@@ -268,7 +276,7 @@ struct ShortwaveIntelligenceView: View {
                     }
                 }.frame(maxHeight: 135)
             }
-        }.padding().frame(width: 325)
+        }.padding().frame(width: studio ? 350 : 325).studioDetailCanvas(studio)
     }
 
     private var arrivalStatus: String? {
@@ -294,6 +302,7 @@ struct ShortwaveIntelligenceView: View {
         let issue = tuneIssue(dial)
         return VStack(alignment: .leading, spacing: 9) {
             Text(pick.khz).font(.title2.bold()).monospacedDigit()
+                .foregroundStyle(studio ? StudioDeskColors.highlight : Color.primary)
             Text(s.broadcaster).font(.headline)
             Text(s.timeLabel + " · " + s.languages.joined(separator: ", "))
             if let country = s.country { Label(country, systemImage: "mappin.and.ellipse") }
@@ -351,6 +360,8 @@ struct ShortwaveIntelligenceView: View {
 }
 
 struct ShortwaveHistoryPanel: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     let source: DiscoverySource?
     let history: ShortwaveHistory?
     @ObservedObject var journal: SignalJournal
@@ -384,8 +395,9 @@ struct ShortwaveHistoryPanel: View {
                                 Text(String(format: "%d logged · %.1f/5 readability", group.count, quality)).font(.caption)
                             }
                         }
-                    }
+                    }.scrollContentBackground(studio ? .hidden : .automatic)
                 }.frame(maxWidth: .infinity, alignment: .leading)
+                    .studioToolPanel(studio)
             }
         }
     }
@@ -404,12 +416,15 @@ struct ShortwaveHistoryPanel: View {
                     ProgressView(value: max(0, bin.mean), total: max(1, rows.first?.mean ?? 1)).tint(.cyan)
                     Text("\(bin.samples) samples · \(bin.days.count) UTC \(bin.days.count == 1 ? "day" : "days")").font(.caption).foregroundStyle(.secondary)
                 }.padding(.vertical, 3)
-            }
+            }.scrollContentBackground(studio ? .hidden : .automatic)
         }.frame(maxWidth: .infinity, alignment: .leading)
+            .studioToolPanel(studio)
     }
 }
 
 struct DXLogbookPanel: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     @ObservedObject var journal: SignalJournal
     let broadcasts: [ShortwaveBroadcast]
     @Binding var pendingOnly: Bool
@@ -451,7 +466,10 @@ struct DXLogbookPanel: View {
                     }
                     Button("Review") { review = entry }
                 }.padding(.vertical, 4)
-            }.overlay {
+            }
+            .scrollContentBackground(studio ? .hidden : .automatic)
+            .studioToolPanel(studio, padding: 4)
+            .overlay {
                 if entries.isEmpty {
                     ContentUnavailableView(pendingOnly ? "No matching journal entries" : "No matching DX entries",
                         systemImage: "book.closed", description: Text(!logSearch.isEmpty ? "Clear the search to see all entries in this list."

@@ -34,12 +34,18 @@ struct SignalRecommendation: Equatable {
 }
 
 struct SignalApplyView: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     @ObservedObject var session: RadioSession
     let suggestion: SignalRecommendation
     let busy: Bool
     var body: some View {
         let issue = suggestion.issue(session)
         VStack(alignment: .leading, spacing: 4) {
+            if studio {
+                Label("Recommended settings", systemImage: "dial.medium")
+                    .font(.callout.bold()).foregroundStyle(StudioDeskColors.highlight)
+            }
             HStack {
                 Text(suggestion.mode.rawValue).fontWeight(.medium)
                 Text(SignalReference.hz(Double(suggestion.frequency)))
@@ -52,7 +58,9 @@ struct SignalApplyView: View {
             }
             Text(issue ?? "Apply tunes the receiver and saves the filter width for this mode.")
                 .font(.caption).foregroundStyle(.secondary)
-        }.padding(10).background(.tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+        }
+        .frame(maxWidth: studio ? .infinity : nil, alignment: .leading)
+        .padding(10).background(.tint.opacity(studio ? 0.11 : 0.08), in: RoundedRectangle(cornerRadius: 8))
     }
 }
 
@@ -70,6 +78,8 @@ extension ShortwaveSchedule {
 }
 
 struct SignalStationView: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     @ObservedObject var session: RadioSession
     let schedule: ShortwaveSchedule?
     let frequency: Double
@@ -96,7 +106,12 @@ struct SignalStationView: View {
         let stations = schedule?.matches(hz: frequency, time: time, query: query) ?? []
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Label("Scheduled broadcasts", systemImage: "radio").font(.headline)
+                if studio {
+                    StudioSectionHeader(title: "Scheduled broadcasts", symbol: "radio")
+                        .foregroundStyle(StudioDeskColors.highlight)
+                } else {
+                    Label("Scheduled broadcasts", systemImage: "radio").font(.headline)
+                }
                 Spacer()
                 Button("Guide") { openWindow(id: "shortwave-guide") }
                 Button(refreshing ? "Updating…" : "Update HFCC") {
@@ -143,6 +158,8 @@ struct SignalStationView: View {
                 Text("Update HFCC to check possible stations. The schedule is cached for offline use.")
             }
             if !error.isEmpty { Text(error).foregroundStyle(.orange) }
-        }.font(.callout).padding(12).background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
+        }.font(.callout).padding(studio ? 0 : 12)
+            .background(.quaternary.opacity(studio ? 0 : 0.35), in: RoundedRectangle(cornerRadius: 10))
+            .studioToolPanel(studio, padding: 12)
     }
 }

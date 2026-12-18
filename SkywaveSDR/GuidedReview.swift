@@ -34,6 +34,8 @@ struct FamilyLesson: Identifiable {
 }
 
 struct TrainingReview: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     let store: TrainingStore
     let assessment: TrainingDataset.Item
     let schedule: ShortwaveSchedule?
@@ -44,7 +46,8 @@ struct TrainingReview: View {
     @State private var sound: NSSound?
     @State private var evidence: GuidedEvidence?
     @Binding private var showHints: Bool
-    @State private var message = ""
+    @State private var saveError: String?
+    @State private var reviewSaved = false
     @State private var mediaIssue = ""
     @State private var deleting = false
     @State private var skipping = false
@@ -76,9 +79,10 @@ struct TrainingReview: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: studio ? 6 : 8) {
             HStack {
                 Text(sample.entry.observation.frequencyLabel).font(.title3.bold().monospacedDigit())
+                    .foregroundStyle(studio ? StudioDeskColors.highlight : Color.primary)
                 Text(SignalDiscovery.utc(sample.entry.date)).foregroundStyle(.secondary).font(.callout)
                 Spacer()
                 if let sound {
@@ -125,6 +129,8 @@ struct TrainingReview: View {
                         }
                         GuidedComparison(rows: rows, family: lesson.id)
                         LessonPanel(lesson: lesson)
+                            .padding(studio ? 8 : 0)
+                            .background(StudioDeskColors.accent.opacity(studio ? 0.08 : 0), in: RoundedRectangle(cornerRadius: 7))
                     case .fine:
                         if let detail = sample.detail {
                             TrainingSpectrumView(detail: detail, observedHz: sample.entry.frequency)
@@ -191,7 +197,13 @@ struct TrainingReview: View {
             HStack {
                 Button("Delete…", role: .destructive) { deleting = true }
                 Spacer()
-                if !message.isEmpty { Text(message).font(.caption).lineLimit(2).help(message) }
+                if let saveError {
+                    Text(saveError).font(.caption).lineLimit(2).help(saveError)
+                } else if reviewSaved {
+                    Text("Review saved").font(.caption)
+                } else if studio && edited && !writing {
+                    Text("Unsaved edits").font(.caption).foregroundStyle(.secondary)
+                }
                 Button("Skip", systemImage: "forward.end") {
                     if edited { skipping = true } else { skip() }
                 }.help("Move on without changing this review. Restore skipped brings it back.")
@@ -199,7 +211,11 @@ struct TrainingReview: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(!edited || (sample.verdict != .pending && sample.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
             }
-        }.disabled(writing)
+        }
+        .disabled(writing)
+        .onChange(of: sample.notes) { _, _ in reviewSaved = false }
+        .onChange(of: sample.verdict) { _, _ in reviewSaved = false }
+        .onChange(of: sample.label) { _, _ in reviewSaved = false }
     }
 
     private func save(delete: Bool) {
@@ -208,14 +224,19 @@ struct TrainingReview: View {
             defer { writing = false }
             do {
                 if delete { try await store.remove(sample.id) }
-                else { try await store.review(sample); message = "Review saved" }
+                else {
+                    try await store.review(sample)
+                    saveError = nil
+                    reviewSaved = true
+                }
                 refresh()
-            } catch { message = error.localizedDescription }
+            } catch { saveError = error.localizedDescription }
         }
     }
 }
 
 struct GuidedEvidencePanel: View {
+    @Environment(\.receiverDeskLayout) private var layout
     let rows: [[Float]]
     let assessment: TrainingDataset.Item
     let evidence: GuidedEvidence?
@@ -235,7 +256,8 @@ struct GuidedEvidencePanel: View {
                         Text(evidence.model).fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 4)
                         SkywaveHelpButton(.classifier, compact: true)
-                    }.padding(7).background(Color.accentColor.opacity(0.09), in: RoundedRectangle(cornerRadius: 7))
+                    }.padding(7).background((layout == .studio ? StudioDeskColors.accent : Color.accentColor).opacity(0.09),
+                                           in: RoundedRectangle(cornerRadius: 7))
                 }
                 if showHints, let caution = evidence.caution {
                     Label(caution, systemImage: "exclamationmark.triangle")

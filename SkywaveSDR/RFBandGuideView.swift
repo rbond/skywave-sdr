@@ -135,6 +135,8 @@ struct RFBand: Identifiable {
 }
 
 struct RFBandGuideView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
     @State private var selected = RFBand.all[3]
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
     private let exampleColumns = Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: 2)
@@ -143,10 +145,15 @@ struct RFBandGuideView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("RF Band Guide").font(.title.bold())
-                    Text("Select a band to see its frequencies and examples.")
-                        .font(.callout).foregroundStyle(.secondary)
+                if studio {
+                    StudioToolHeading(title: "RF Band Guide", symbol: "chart.bar.xaxis",
+                                      subtitle: "Select a range to explore frequencies, wavelengths and uses")
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("RF Band Guide").font(.title.bold())
+                        Text("Select a band to see its frequencies and examples.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
                 Link(destination: reference) {
@@ -154,9 +161,12 @@ struct RFBandGuideView: View {
                 }
                 .font(.callout)
             }
-            Divider()
-            bandStrip("HF through UHF", unit: "MHz", range: 0.003...1, ticks: [0.003, 0.03, 0.3, 1])
-            bandStrip("Microwave and beyond", unit: "GHz", range: 1...1_000, ticks: [1, 2, 4, 10, 27, 40, 110, 300, 1_000])
+            if !studio { Divider() }
+            VStack(spacing: 10) {
+                bandStrip("HF through UHF", unit: "MHz", range: 0.003...1, ticks: [0.003, 0.03, 0.3, 1])
+                bandStrip("Microwave and beyond", unit: "GHz", range: 1...1_000, ticks: [1, 2, 4, 10, 27, 40, 110, 300, 1_000])
+            }
+            .studioToolPanel(studio)
             HStack(alignment: .top, spacing: 12) {
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: 6) {
@@ -165,14 +175,15 @@ struct RFBandGuideView: View {
                 }
                 .frame(width: 244)
                 .accessibilityLabel("Choose a band")
-                selectionDetails
+                selectionDetails.studioToolPanel(studio, padding: 0)
             }
             .frame(maxHeight: .infinity, alignment: .topLeading)
         }
-        .padding(18)
+        .padding(studio ? 14 : 18)
         .frame(minWidth: 720, minHeight: 450)
-        .background(Color(red: 21.0 / 255, green: 27.0 / 255, blue: 35.0 / 255))
-        .preferredColorScheme(.dark)
+        .background(studio ? StudioDeskColors.workArea : Color(red: 21.0 / 255, green: 27.0 / 255, blue: 35.0 / 255))
+        .preferredColorScheme(studio ? nil : .dark)
+        .studioToolWindow()
     }
 
     private func bandStrip(_ title: String, unit: String, range: ClosedRange<Double>, ticks: [Double]) -> some View {
@@ -242,7 +253,7 @@ struct RFBandGuideView: View {
             .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
             .background(active ? Color.cyan.opacity(0.17) : bandColor(band).opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
             .overlay {
-                RoundedRectangle(cornerRadius: 6).strokeBorder(active ? Color.cyan : Color.secondary.opacity(0.30))
+                RoundedRectangle(cornerRadius: 6).strokeBorder(active ? (studio ? StudioDeskColors.highlight : Color.cyan) : Color.secondary.opacity(0.30))
             }
             .contentShape(Rectangle())
         }
@@ -266,7 +277,7 @@ struct RFBandGuideView: View {
                         ForEach(selected.examples) { example in
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(example.title).font(.callout.weight(.semibold))
-                                Text(example.frequency).font(.caption.monospacedDigit()).foregroundStyle(.cyan)
+                                Text(example.frequency).font(.caption.monospacedDigit()).foregroundStyle(studio ? StudioDeskColors.highlight : Color.cyan)
                                 Text(example.use).font(.callout).foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
@@ -287,7 +298,7 @@ struct RFBandGuideView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(.quaternary.opacity(0.30), in: RoundedRectangle(cornerRadius: 8))
+        .background(.quaternary.opacity(studio ? 0 : 0.30), in: RoundedRectangle(cornerRadius: 8))
     }
 
     private func bandColor(_ band: RFBand) -> Color {

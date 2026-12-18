@@ -1,6 +1,15 @@
 import SwiftUI
 
+extension EnvironmentValues {
+    /// A caller with its own offline library can provide already indexed references.
+    /// By default the workspace reads the local signal library and HFCC cache.
+    @Entry var discoveryIndex: HuntIndex? = nil
+}
+
 struct SignalHuntView: View {
+    @Environment(\.discoveryIndex) private var discoveryIndex
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     @ObservedObject var session: RadioSession
     @ObservedObject var hunt: SignalHunt
     @ObservedObject private var desk = SignalIDDesk.shared
@@ -89,7 +98,13 @@ struct SignalHuntView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 14) {
-                Label("Signal Discovery", systemImage: "scope").font(.title2.bold())
+                if studio {
+                    let active = hunt.enabled && hunt.detector.floor != nil
+                    StudioStatus(label: !hunt.enabled ? "Detection off" : active ? "\(hunt.signals.count) live" : "Waiting for live SDR",
+                                 color: active ? .green : .secondary)
+                } else {
+                    Label("Signal Discovery", systemImage: "scope").font(.title2.bold())
+                }
                 Spacer()
                 Button {
                     section = .profiles
@@ -105,7 +120,8 @@ struct SignalHuntView: View {
                 })).disabled(hunt.overnight.running)
                     .help("Track persistent carriers and check the HFCC schedule on Shortwave AM. This does not retune.")
                 pageHelp.frame(width: 56, alignment: .trailing)
-            }.toggleStyle(.switch).controlSize(.small).padding(16)
+            }.toggleStyle(.switch).controlSize(.small)
+                .padding(.horizontal, 16).padding(.vertical, studio ? 10 : 16)
             HStack {
                 SignalHuntTabs(selection: $page)
                 Spacer(minLength: 12)
@@ -115,7 +131,7 @@ struct SignalHuntView: View {
                 } else {
                     Button("Signal ID", systemImage: "waveform") { openWindow(id: "signal-id") }
                 }
-            }.frame(height: 26).padding(.horizontal, 16).padding(.bottom, 12)
+            }.frame(height: 26).padding(.horizontal, 16).padding(.bottom, studio ? 10 : 12)
             Divider()
             if shortwave && page != .shortwave {
                 HStack {
@@ -150,8 +166,12 @@ struct SignalHuntView: View {
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider()
             HStack {
-                Circle().fill(hunt.enabled && hunt.detector.floor != nil ? Color.mint : .secondary).frame(width: 8, height: 8)
-                Text(!hunt.enabled ? "Detection off" : hunt.detector.floor == nil ? "Waiting for live SDR" : "\(hunt.signals.count) live")
+                if studio {
+                    Label(page.rawValue, systemImage: "scope").foregroundStyle(StudioDeskColors.highlight)
+                } else {
+                    Circle().fill(hunt.enabled && hunt.detector.floor != nil ? Color.mint : .secondary).frame(width: 8, height: 8)
+                    Text(!hunt.enabled ? "Detection off" : hunt.detector.floor == nil ? "Waiting for live SDR" : "\(hunt.signals.count) live")
+                }
                 if page == .live, hunt.liveHistory.rows.count > hunt.signals.count {
                     Text("· \(hunt.liveHistory.rows.count - hunt.signals.count) recent").foregroundStyle(.secondary)
                 }
@@ -166,11 +186,12 @@ struct SignalHuntView: View {
                 }
                 Spacer()
                 Text("\(hunt.index.references) references · \(hunt.watches.count) watched").foregroundStyle(.secondary)
-                Button("Reload local references", systemImage: "arrow.clockwise") { Task { await hunt.prepare() } }
+                Button("Reload local references", systemImage: "arrow.clockwise") { Task { await hunt.prepare(using: discoveryIndex) } }
                     .labelStyle(.iconOnly).help("Reload the local library and HFCC cache")
-            }.font(.callout).padding(12)
+            }.font(.callout).padding(.horizontal, 12).padding(.vertical, studio ? 8 : 12)
+                .background(studio ? StudioDeskColors.surface : Color.clear)
         }
-        .frame(minWidth: 850, minHeight: 550)
+        .frame(minWidth: 850, minHeight: studio ? 544 : 550)
         .sheet(item: $draft) { draft in
             SignalDiscoveryEditor(journal: SignalJournal(store: hunt.journalStore), draft: draft)
         }
@@ -186,7 +207,7 @@ struct SignalHuntView: View {
             Text(item.label + " will be excluded from discovery on this receiver at this location. Undo in Insights → Filters.")
         }
         .task {
-            await hunt.prepare()
+            await hunt.prepare(using: discoveryIndex)
             await hunt.loadDirectory(hunt.directory.location)
         }
     }
@@ -214,7 +235,10 @@ struct SignalHuntView: View {
                 List(signals, selection: $selection) { row in
                     LiveFrequencyRow(row: row, watched: hunt.watch(for: row.signal) != nil)
                 }.listStyle(.inset)
-            }.frame(minWidth: 305, idealWidth: 340, maxWidth: 415, maxHeight: .infinity, alignment: .topLeading)
+                    .scrollContentBackground(studio ? .hidden : .automatic)
+            }
+            .background(studio ? StudioDeskColors.surface : Color.clear)
+            .frame(minWidth: 305, idealWidth: 340, maxWidth: 415, maxHeight: .infinity, alignment: .topLeading)
             // Keep the same full-height pane when the last signal drops out.
             ScrollView {
                 if let current {
@@ -250,6 +274,7 @@ struct SignalHuntView: View {
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text(observed).font(.title.bold()).monospacedDigit()
+                    .foregroundStyle(studio ? StudioDeskColors.highlight : Color.primary)
                 Text(row.status.rawValue).foregroundStyle(row.status.color).font(.callout.weight(.medium))
                 Spacer()
                 Button(watched ? "Watching" : "Watch", systemImage: watched ? "star.fill" : "star") {
@@ -284,19 +309,19 @@ struct SignalHuntView: View {
                 }
                 Spacer()
                 Button("Bookmark", systemImage: "bookmark") { draft = hunt.bookmark(row, session: session) }
-            }
+            }.studioToolPanel(studio)
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text(row.isLive ? "Peak above noise" : "Last peak above noise").bold()
                     Spacer()
-                    Text(String(format: "%+.1f dB", signal.margin)).foregroundStyle(.mint).monospacedDigit()
+                    Text(String(format: "%+.1f dB", signal.margin)).foregroundStyle(studio ? StudioDeskColors.highlight : Color.mint).monospacedDigit()
                 }
                 HuntStrength(values: values).frame(height: 68)
                 Text(String(format: "Last %d samples · %.0f to %.0f dB above noise · %.0f dBFS",
                             values.count, values.min() ?? signal.margin, values.max() ?? signal.margin, signal.level)
                      + (row.isLive ? " now" : " at last detection"))
                     .font(.caption).foregroundStyle(.secondary)
-            }.padding(12).background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
+            }.padding(12).discoverySurface(studio, classicOpacity: 0.45, radius: 10)
             HStack {
                 Button("Tune") { hunt.tune(dial, session) }.disabled(hunt.overnight.running || busy || unavailable != nil)
                     .help(unavailable ?? (busy ? "Finish the current Signal ID operation first." : "Retune Receiver Desk to this signal."))
@@ -332,7 +357,12 @@ struct SignalHuntView: View {
     private var watchlist: some View {
         HStack(alignment: .top, spacing: 20) {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Watched frequencies").font(.headline)
+                if studio {
+                    StudioToolHeading(title: "Watched frequencies", symbol: "star",
+                        subtitle: "\(hunt.watches.count) saved for this receiver")
+                } else {
+                    Text("Watched frequencies").font(.headline)
+                }
                 HStack {
                     TextField("MHz", text: $frequency).frame(width: 105)
                     TextField("Name (optional)", text: $name)
@@ -355,11 +385,22 @@ struct SignalHuntView: View {
                             .labelStyle(.iconOnly).buttonStyle(.borderless)
                     }
                 }
-            }
-            Divider()
+                .scrollContentBackground(studio ? .hidden : .automatic)
+                .overlay {
+                    if studio && hunt.watches.isEmpty {
+                        ContentUnavailableView("No watched frequencies", systemImage: "star",
+                            description: Text("Enter a frequency above or choose Watch from a live signal."))
+                    }
+                }
+            }.studioToolPanel(studio, padding: 14)
+            if !studio { Divider() }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Monitoring").font(.headline)
+                    if studio {
+                        StudioSectionHeader(title: "Monitoring", symbol: "bell")
+                    } else {
+                        Text("Monitoring").font(.headline)
+                    }
                     Text("Keep Receiver Desk open and listening. Watches cover the current RF capture only. Alerts appear after a second of activity and repeat after a minute of absence.")
                     Toggle("Alert for scheduled shortwave broadcasts", isOn: $hunt.scheduleAlerts)
                     Toggle("Play a sound for alerts", isOn: $hunt.sound)
@@ -372,8 +413,8 @@ struct SignalHuntView: View {
                         .font(.callout).foregroundStyle(.secondary)
                     Text("Monitoring never retunes. Auto saves start off each time Skywave opens.").font(.callout).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading)
-            }.frame(width: 365)
-        }.padding(18)
+            }.studioToolPanel(studio, padding: 14).frame(width: studio ? 393 : 365)
+        }.padding(studio ? 14 : 18)
     }
 
     private var events: some View {
@@ -388,12 +429,12 @@ struct SignalHuntView: View {
                         Task {
                             defer { opening = false }
                             do {
-                                let records = try await SignalJournalStore.shared.list()
+                                let records = try await hunt.journalStore.list()
                                 guard let record = records.records.first(where: { $0.id == id }) else {
                                     hunt.issue = "This journal entry is no longer available."
                                     return
                                 }
-                                let media = try await SignalJournalStore.shared.media(id)
+                                let media = try await hunt.journalStore.media(id)
                                 guard !desk.analyzing && !desk.finishing && !desk.loading else { return }
                                 desk.reopen(record, media: media)
                                 openWindow(id: "signal-id")
@@ -402,7 +443,8 @@ struct SignalHuntView: View {
                     }.disabled(busy)
                 }
             }.padding(.vertical, 5)
-        }.overlay {
+        }.studioDetailList(studio)
+        .overlay {
             if hunt.report.events.isEmpty { ContentUnavailableView("No alerts or saves yet", systemImage: "bell") }
         }
     }
@@ -411,10 +453,18 @@ struct SignalHuntView: View {
 /// Keep the same hit targets while the live receiver updates the rest of the window.
 struct SignalHuntTabs<Page: CaseIterable & Hashable & RawRepresentable>: View
 where Page.RawValue == String, Page.AllCases == [Page] {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     @Binding var selection: Page
     var accessibilityName = "View"
     var itemWidth: CGFloat? = nil
     @FocusState private var focused: Page?
+
+    private func tabWidth(_ page: Page) -> CGFloat {
+        let width = itemWidth ?? (Page.allCases.count > 7 && page.rawValue.count < 10 ? 83 : 96)
+        // Reserve room for “Shortwave history” without widening every tab.
+        return studio && page.rawValue.count > 14 ? max(width, 126) : width
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -423,15 +473,17 @@ where Page.RawValue == String, Page.AllCases == [Page] {
                     selection = page
                 } label: {
                     Text(page.rawValue)
+                        .fontWeight(studio && selection == page ? .semibold : nil)
+                        .foregroundStyle(studio && selection == page ? StudioDeskColors.highlight : Color.primary)
                         .lineLimit(1)
-                        .frame(width: itemWidth ?? (Page.allCases.count > 7 && page.rawValue.count < 10 ? 83 : 96), height: 26)
+                        .frame(width: tabWidth(page), height: 26)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .background {
                     if selection == page {
                         RoundedRectangle(cornerRadius: 5)
-                            .fill(Color.primary.opacity(0.15))
+                            .fill(studio ? StudioDeskColors.accent.opacity(0.16) : Color.primary.opacity(0.15))
                             .padding(1)
                     }
                 }
@@ -440,7 +492,7 @@ where Page.RawValue == String, Page.AllCases == [Page] {
             }
         }
         .fixedSize()
-        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
+        .background(studio ? StudioDeskColors.rail : Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(accessibilityName)
         .onMoveCommand { direction in
@@ -516,6 +568,8 @@ private struct HuntStrength: View {
 }
 
 struct HuntHeatmap: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     let report: HuntReport
     var body: some View {
         let start = Date(timeIntervalSince1970: Double(HuntReport.hour(.now) * 3600))
@@ -565,6 +619,8 @@ struct HuntHeatmap: View {
                 }
                 Text("Peak").frame(width: 56)
             }.font(.caption.monospacedDigit())
+                .padding(.vertical, studio ? 6 : 0)
+                .background(studio ? StudioDeskColors.rail : Color.clear, in: RoundedRectangle(cornerRadius: 6))
             ScrollView {
                 LazyVStack(spacing: 8) {
                     ForEach(rows) { row in
@@ -581,6 +637,7 @@ struct HuntHeatmap: View {
                 if rows.isEmpty { ContentUnavailableView("No monitored activity yet", systemImage: "square.grid.3x3") }
             }
             Text("Sampled about once a second, grouped to 1 kHz. Empty cells can also mean the receiver was elsewhere or off.").font(.caption).foregroundStyle(.secondary)
-        }.padding(18)
+        }.studioToolPanel(studio, padding: 14)
+            .padding(studio ? 10 : 18)
     }
 }

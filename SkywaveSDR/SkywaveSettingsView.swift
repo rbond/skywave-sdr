@@ -20,7 +20,7 @@ struct SkywaveSettingsView: View {
                     ReceiverDeskLayoutPicker()
                         .pickerStyle(.segmented)
                     StudioAppearanceSettings()
-                    Text("Applies to Receiver Desk, Live Aircraft Map, Local APRS Map, Live Ship Map, their detail screens and Diagnostics & Support on this Mac. Your connected radios keep running.")
+                    Text("Applies to Receiver Desk, live aircraft, APRS and ship maps, Signal Discovery, Signal ID, scanning, spectrum tools and Diagnostics & Support on this Mac. Your connected radios keep running.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 Divider()

@@ -78,6 +78,8 @@ extension TrainingStore {
 }
 
 struct TrainingContributionPanel: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     let runs: [OvernightSession]
     let store: TrainingStore
     @EnvironmentObject private var training: DiscoveryTrainingPresentation
@@ -112,7 +114,12 @@ struct TrainingContributionPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
-                Text("Training contribution").font(.headline)
+                if studio {
+                    StudioSectionHeader(title: "Training contribution", symbol: "waveform.badge.plus")
+                        .foregroundStyle(StudioDeskColors.highlight)
+                } else {
+                    Text("Training contribution").font(.headline)
+                }
                 Text(saved).foregroundStyle(.secondary).monospacedDigit()
                     .help("Original saves recorded during these sessions. Deleting samples leaves this count unchanged.")
                 Spacer()
@@ -152,7 +159,8 @@ struct TrainingContributionPanel: View {
             }
             if !error.isEmpty { Text(error).font(.callout).foregroundStyle(.orange) }
         }
-        .padding(10).background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+        .padding(10).background(.quaternary.opacity(studio ? 0 : 0.35), in: RoundedRectangle(cornerRadius: 8))
+        .studioToolPanel(studio, padding: 0)
         .task(id: request) {
             let check = request
             guard !check.finished.isEmpty || check.revision > 0 || check.reload > 0 else {

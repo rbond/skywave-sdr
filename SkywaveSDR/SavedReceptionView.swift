@@ -89,6 +89,8 @@ struct SavedReception: Sendable {
 }
 
 struct SavedReceptionView: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     let fleet: DiscoveryFleet
     let section: SavedReceptionSection
     @StateObject private var journal: SignalJournal
@@ -134,7 +136,7 @@ struct SavedReceptionView: View {
                     if loading { ProgressView().controlSize(.small) }
                     Text(SignalDiscovery.utc(data.date)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     Button("Refresh", systemImage: "arrow.clockwise") { refresh += 1 }.disabled(loading)
-                }.frame(height: 26)
+                }.frame(height: 26).studioToolPanel(studio, padding: 8)
                 if !data.issue.isEmpty { Text(data.issue).foregroundStyle(.orange) }
                 switch section {
                 case .patterns:

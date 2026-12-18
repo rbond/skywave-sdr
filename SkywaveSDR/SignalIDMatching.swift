@@ -191,6 +191,8 @@ struct SignalCandidate: Identifiable {
 }
 
 struct SignalIndexView: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     @ObservedObject var matcher: SignalMatcher
     @ObservedObject var library: SignalIDBrowser
 
@@ -206,12 +208,28 @@ struct SignalIndexView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("Local fingerprints", systemImage: "waveform").font(.headline)
+                if studio {
+                    StudioToolHeading(title: "Local fingerprints", symbol: "waveform.badge.magnifyingglass")
+                } else {
+                    Label("Local fingerprints", systemImage: "waveform").font(.headline)
+                }
                 Spacer()
                 SkywaveHelpButton(.idFingerprints, status: indexHelp)
             }
-            Text("\(matcher.index.audio.count) recordings · \(matcher.index.images.count) waterfalls")
-                .monospacedDigit()
+            let audio = matcher.index.audio.count == 1 ? "1 recording" : "\(matcher.index.audio.count) recordings"
+            let images = matcher.index.images.count == 1 ? "1 waterfall" : "\(matcher.index.images.count) waterfalls"
+            if studio {
+                HStack {
+                    Label(audio, systemImage: "waveform")
+                    Spacer()
+                    Label(images, systemImage: "photo")
+                }
+                .font(.callout.weight(.medium).monospacedDigit())
+                .foregroundStyle(StudioDeskColors.highlight).studioToolPanel(studio)
+            } else {
+                Text("\(audio) · \(images)")
+                    .monospacedDigit()
+            }
             Text("Skywave compares the first 10 seconds of capture audio with up to 45 seconds per downloaded reference. Waterfall matching uses trace shape and timing. Similarity is a clue, not an identification.")
                 .foregroundStyle(.secondary)
             if matcher.indexing {
@@ -233,6 +251,7 @@ struct SignalIndexView: View {
                 }
             }
             Text("Indexing runs on this Mac and uses only local files.").font(.caption)
-        }.padding(16).frame(width: 330).fixedSize(horizontal: false, vertical: true)
+        }.padding(16).frame(width: studio ? 358 : 330).fixedSize(horizontal: false, vertical: true)
+            .studioDetailCanvas(studio)
     }
 }

@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct SignalTrainingLabView: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     let store: TrainingStore
     let data: TrainingDataset
     let runs: [OvernightSession]
@@ -22,6 +24,7 @@ struct SignalTrainingLabView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Label("Local model training", systemImage: "chart.xyaxis.line").font(.title3.bold())
+                    .foregroundStyle(studio ? StudioDeskColors.highlight : Color.primary)
                 Spacer()
                 Button("Review samples", systemImage: "checklist", action: review)
                     .disabled(loading || fitting || data.items.isEmpty)
@@ -52,11 +55,12 @@ struct SignalTrainingLabView: View {
                     if let plan {
                         SignalTrainingOverview(plan: plan)
                     } else { ProgressView("Checking confirmed waterfalls…") }
-                    Divider()
+                    if !studio { Divider() }
                     if !historyIssue.isEmpty {
                         Label(historyIssue, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                     } else if let history, !loading {
                         SignalTrainingHistoryView(history: history, plan: plan?.summary, selectedRun: $selectedRun)
+                            .frame(maxWidth: .infinity, alignment: .leading).studioToolPanel(studio, padding: 12)
                             .disabled(fitting)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(.trailing, 8)
@@ -117,15 +121,17 @@ struct SignalTrainingLabView: View {
 }
 
 struct SignalTrainingOverview: View {
+    @Environment(\.receiverDeskLayout) private var layout
     let plan: SignalTrainingPlan
     var body: some View {
         let summary = plan.summary
+        let studio = layout == .studio
         VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 22) {
-                metric("For training", summary.trainCount)
-                metric("For comparison", summary.testCount)
-                metric("Reception nights", summary.nights)
-                metric("Unreviewed", plan.unreviewed)
+            HStack(spacing: studio ? 8 : 22) {
+                TrainingMetric("For training", summary.trainCount)
+                TrainingMetric("For comparison", summary.testCount)
+                TrainingMetric("Reception nights", summary.nights)
+                TrainingMetric("Unreviewed", plan.unreviewed)
             }
             if summary.trainCount == 0 {
                 Text("Start with a signal you recognize. In Samples, choose Confirmed, select the Family and click Save review. Unreviewed captures and predictions never become training labels automatically.")
@@ -145,15 +151,8 @@ struct SignalTrainingOverview: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
-        .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
-    }
-
-    private func metric(_ label: String, _ count: Int) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(label).font(.callout).foregroundStyle(.secondary)
-            Text(count.formatted()).font(.title2.weight(.semibold)).monospacedDigit()
-        }.frame(maxWidth: .infinity, alignment: .leading)
+        .padding(studio ? 0 : 14).frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(studio ? 0 : 0.5), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func counts(_ families: [String: Int]) -> String {
@@ -244,6 +243,7 @@ struct SignalTrainingHistoryView: View {
 }
 
 struct SignalComparisonResults: View {
+    @Environment(\.receiverDeskLayout) private var layout
     let report: SignalTrainingReport
     var previous: SignalTrainingReport? = nil
     typealias Score = SignalClassifier.Benchmark.Test
@@ -262,6 +262,7 @@ struct SignalComparisonResults: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Text(result.bundled.name).bold()
+                            .foregroundStyle(layout == .studio ? StudioDeskColors.highlight : Color.primary)
                         if let previous {
                             if let change = report.change(in: result, from: previous) {
                                 if let points = change.accuracyPoints {
@@ -290,7 +291,9 @@ struct SignalComparisonResults: View {
                     if result.bundled.count > result.bundled.controls {
                         familyDetails(result)
                     }
-                }.padding(.vertical, 4)
+                }.padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(layout == .studio ? 8 : 0)
+                    .background(StudioDeskColors.accent.opacity(layout == .studio ? 0.06 : 0), in: RoundedRectangle(cornerRadius: 8))
             }
             Text("Accuracy counts Unknown as a missed target. The separate controls test whether the model declines noise and interference. A small test set can give misleading results.")
                 .foregroundStyle(.secondary).font(.callout)

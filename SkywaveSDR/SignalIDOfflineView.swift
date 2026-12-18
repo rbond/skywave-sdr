@@ -56,7 +56,13 @@ final class SignalOfflineManager: ObservableObject {
                 plan = result
                 phase = .ready
             } catch {
-                message = Task.isCancelled ? "Check stopped. Your local library is unchanged." : error.localizedDescription
+                if Task.isCancelled {
+                    message = "Check stopped. Your local library is unchanged."
+                } else if (error as? URLError)?.code == .notConnectedToInternet {
+                    message = "You’re offline. Your saved files are available. Reconnect to check for updates."
+                } else {
+                    message = error.localizedDescription
+                }
                 phase = .failed
             }
         }
@@ -97,12 +103,25 @@ final class SignalOfflineManager: ObservableObject {
 }
 
 struct SignalOfflineView: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     @ObservedObject var browser: SignalIDBrowser
     @ObservedObject var manager: SignalOfflineManager
     @Environment(\.dismiss) private var dismiss
 
     private func size(_ bytes: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+
+    private var downloadStatus: String {
+        switch manager.phase {
+        case .idle, .checking: "Checking for updates"
+        case .ready: "Check complete"
+        case .running: "Downloading"
+        case .paused: "Download paused"
+        case .done: "Download complete"
+        case .failed: "Check stopped"
+        }
     }
 
     private var downloadHelp: String? {
@@ -123,7 +142,11 @@ struct SignalOfflineView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Label("Offline Signal Library", systemImage: "arrow.down.circle").font(.title2.bold())
+                if studio {
+                    StudioToolHeading(title: "Offline Signal Library", symbol: "arrow.down.circle", subtitle: downloadStatus)
+                } else {
+                    Label("Offline Signal Library", systemImage: "arrow.down.circle").font(.title2.bold())
+                }
                 Spacer()
                 SkywaveHelpButton(.idOffline, status: downloadHelp)
             }
@@ -132,7 +155,8 @@ struct SignalOfflineView: View {
             Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 7) {
                 GridRow {
                     Text("On this Mac").foregroundStyle(.secondary)
-                    Text("\(browser.inventory.files.count) files • \(size(browser.inventory.bytes + browser.inventory.catalogBytes))")
+                    let count = browser.inventory.files.count
+                    Text("\(count) \(count == 1 ? "file" : "files") • \(size(browser.inventory.bytes + browser.inventory.catalogBytes))")
                 }
                 if let space = browser.inventory.availableBytes {
                     GridRow { Text("Available space").foregroundStyle(.secondary); Text(size(space)) }
@@ -160,7 +184,9 @@ struct SignalOfflineView: View {
                     }
                 }
             }
-            Divider()
+            .frame(maxWidth: studio ? .infinity : nil, alignment: .leading)
+            .studioToolPanel(studio, padding: 12)
+            if !studio { Divider() }
             progress
             if !manager.message.isEmpty {
                 Text(manager.message).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -191,6 +217,7 @@ struct SignalOfflineView: View {
             }
         }
         .padding(22).frame(width: 545)
+        .studioDetailCanvas(studio)
         .onAppear { if manager.phase == .idle { manager.check(browser) } }
     }
 

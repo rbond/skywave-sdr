@@ -2588,6 +2588,8 @@ func stationPinMenu(session: RadioSession, station: PinnedStation) -> some View 
 }
 
 private struct PinnedStationEditor: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
     let session: RadioSession
     let station: PinnedStation
     @Environment(\.dismiss) private var dismiss
@@ -2608,7 +2610,10 @@ private struct PinnedStationEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Edit Pinned Station").font(.title2.bold())
+            if studio {
+                StudioToolHeading(title: "Edit Pinned Station", symbol: "pin",
+                                  subtitle: session.activeProfile?.name ?? station.frequencyLabel)
+            } else { Text("Edit Pinned Station").font(.title2.bold()) }
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
                 GridRow {
                     Text("Name")
@@ -2627,6 +2632,7 @@ private struct PinnedStationEditor: View {
                 }
             }
             .textFieldStyle(.roundedBorder)
+            .studioToolPanel(studio, padding: 12)
             if let error {
                 Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
             }
@@ -2638,7 +2644,8 @@ private struct PinnedStationEditor: View {
             }
         }
         .padding(22)
-        .frame(width: 430)
+        .frame(width: studio ? 456 : 430)
+        .studioDetailCanvas(studio)
         .onAppear { editingName = true }
         .alert("Remove this pinned station?", isPresented: $confirmingRemoval) {
             Button("Remove Pin", role: .destructive, action: remove)

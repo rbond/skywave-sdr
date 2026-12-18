@@ -103,6 +103,8 @@ struct SavedActivity: Identifiable, Sendable {
 }
 
 struct SavedActivityView: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     let fleet: DiscoveryFleet
     let section: SavedActivitySection
     @State private var receivers = [SavedActivity]()
@@ -128,6 +130,7 @@ struct SavedActivityView: View {
                     .foregroundStyle(.secondary).font(.callout)
                 Button("Refresh", systemImage: "arrow.clockwise") { revision += 1 }.disabled(loading)
             }
+            .studioToolPanel(studio)
             if !issue.isEmpty { Text(issue).foregroundStyle(.orange) }
             if let current {
                 if !current.warning.isEmpty { Text(current.warning).foregroundStyle(.orange) }
@@ -141,7 +144,8 @@ struct SavedActivityView: View {
                                 .monospacedDigit().frame(width: 175, alignment: .leading)
                             if watch.name != SignalReference.hz(Double(watch.frequency)) { Text(watch.name) }
                         }.padding(.vertical, 5)
-                    }.overlay {
+                    }.studioDetailList(studio)
+                    .overlay {
                         if current.watches.isEmpty { ContentUnavailableView("No saved watches on this SDR", systemImage: "star") }
                     }
                 case .events:
@@ -171,6 +175,8 @@ struct SavedActivityView: View {
 }
 
 private struct SavedHuntEvents: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     let events: [HuntEvent]
     let journal: SignalJournalStore
     @ObservedObject private var desk = SignalIDDesk.shared
@@ -193,7 +199,8 @@ private struct SavedHuntEvents: View {
                             .disabled(busy || opening != nil)
                     }
                 }.padding(.vertical, 5)
-            }.overlay {
+            }.studioDetailList(studio)
+            .overlay {
                 if events.isEmpty { ContentUnavailableView("No alerts or saves in the last 24 UTC hours", systemImage: "bell") }
             }
         }

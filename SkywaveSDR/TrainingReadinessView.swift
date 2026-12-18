@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct TrainingReadinessView: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     let summary: TrainingReadiness
     let review: (TrainingFilter) -> Void
     @State private var dimension = TrainingReadiness.Dimension.receiver
@@ -10,17 +12,18 @@ struct TrainingReadinessView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                header
+                header.studioToolPanel(studio, padding: 12)
                 HStack(alignment: .top, spacing: 18) {
                     families.frame(width: 306)
                     Divider()
                     suggestions.frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(14)
-                .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
-                controls
-                Divider()
-                diversity
+                .background(.quaternary.opacity(studio ? 0 : 0.45), in: RoundedRectangle(cornerRadius: 10))
+                .studioToolPanel(studio, padding: 0)
+                controls.studioToolPanel(studio, padding: 12)
+                if !studio { Divider() }
+                diversity.studioToolPanel(studio, padding: 12)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.trailing, 10).padding(.bottom, 12)
@@ -32,8 +35,9 @@ struct TrainingReadinessView: View {
             HStack(spacing: 12) {
                 Label("CNN readiness", systemImage: "chart.bar").font(.title3.bold())
                 Text("\(summary.credited) / \(goal)").font(.title2.bold()).monospacedDigit()
+                    .foregroundStyle(studio ? StudioDeskColors.highlight : Color.primary)
                 ProgressView(value: Double(summary.credited), total: Double(goal))
-                    .tint(.mint).accessibilityLabel("Balanced coverage")
+                    .tint(studio ? StudioDeskColors.accent : .mint).accessibilityLabel("Balanced coverage")
                 Button("Review priorities (\(summary.priorities.count))", systemImage: "checklist") { review(.priority) }
                     .buttonStyle(.borderedProminent).disabled(summary.priorities.isEmpty)
             }
@@ -82,6 +86,7 @@ struct TrainingReadinessView: View {
                         GridRow {
                             Text(row.id)
                             Text(row.range).monospacedDigit().textSelection(.enabled)
+                                .foregroundStyle(studio ? StudioDeskColors.highlight : Color.primary)
                             Text(row.action).foregroundStyle(.secondary)
                         }.help("\(row.missing) more \(row.id) examples to reach the goal")
                     }

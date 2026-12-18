@@ -55,6 +55,8 @@ extension ShortwavePick {
 }
 
 struct ShortwaveOutlook: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     @ObservedObject var hunt: SignalHunt
     @ObservedObject var session: RadioSession
     let upcoming: [ShortwaveStart]
@@ -77,6 +79,7 @@ struct ShortwaveOutlook: View {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading) {
                         Text("\(s.frequency / 1000) kHz").bold()
+                            .foregroundStyle(studio ? StudioDeskColors.highlight : Color.primary)
                         Text(item.start, style: .relative).font(.caption)
                     }.frame(width: 100, alignment: .leading)
                     VStack(alignment: .leading) {
@@ -94,7 +97,10 @@ struct ShortwaveOutlook: View {
                         .disabled(issue != nil)
                         .help(issue ?? "Tune immediately, even before the scheduled start")
                 }.padding(.vertical, 3)
-            }.overlay {
+            }
+            .scrollContentBackground(studio ? .hidden : .automatic)
+            .studioToolPanel(studio, padding: 4)
+            .overlay {
                 if rows.isEmpty {
                     ContentUnavailableView("No upcoming matches", systemImage: "clock",
                         description: Text(!query.isEmpty ? "Clear the search to see all upcoming starts."
@@ -107,6 +113,8 @@ struct ShortwaveOutlook: View {
 }
 
 struct ShortwaveCarriers: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     @ObservedObject var hunt: SignalHunt
     @ObservedObject var session: RadioSession
     let picks: [ShortwavePick]
@@ -149,6 +157,7 @@ struct ShortwaveCarriers: View {
                     SignalTrailView(trail: row.trail).frame(width: 92, height: 49)
                     VStack(alignment: .leading) {
                         Text(SignalReference.hz(Double(hz))).bold()
+                            .foregroundStyle(studio ? StudioDeskColors.highlight : Color.primary)
                         Text(row.isLive ? String(format: "Live · %+.1f dB", signal.margin) : row.lastSeen)
                             .foregroundStyle(row.isLive ? Color.mint : .secondary)
                     }.frame(width: 130, alignment: .leading)
@@ -168,7 +177,10 @@ struct ShortwaveCarriers: View {
                         .disabled(issue != nil)
                         .help(issue ?? "Tune the measured carrier frequency in Shortwave AM")
                 }.padding(.vertical, 3)
-            }.overlay {
+            }
+            .scrollContentBackground(studio ? .hidden : .automatic)
+            .studioToolPanel(studio, padding: 4)
+            .overlay {
                 if rows.isEmpty {
                     ContentUnavailableView("No carriers in this category", systemImage: "waveform",
                         description: Text(filter == .all ? "Start Shortwave AM and enable detection. Check Best bets for matched carriers."

@@ -2,6 +2,8 @@ import Charts
 import SwiftUI
 
 struct PinnedScanView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
     @ObservedObject var session: RadioSession
     @State private var excluded: Set<PinnedStation.ID> = []
     @State private var priority: Set<PinnedStation.ID> = []
@@ -14,7 +16,12 @@ struct PinnedScanView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("Scan My Pins", systemImage: "pin.circle").font(.title2.bold())
+                if studio {
+                    StudioToolHeading(title: "Scan My Pins", symbol: "pin.circle",
+                        subtitle: "\(selected.count) of \(session.pinnedStations.count) selected · \(selected.filter { priority.contains($0.id) }.count) priority")
+                } else {
+                    Label("Scan My Pins", systemImage: "pin.circle").font(.title2.bold())
+                }
                 Spacer()
                 if let profile = session.activeProfile {
                     Label(profile.name, systemImage: "mappin.circle").foregroundStyle(.secondary)
@@ -22,27 +29,33 @@ struct PinnedScanView: View {
             }
             Text("Skywave pauses for active signals and checks priority stations twice per rotation. A continuous station can keep the scanner listening.")
                 .foregroundStyle(.secondary)
-            ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: running ? session.assignedReceiver : nil)
-            HStack {
-                Slider(value: $threshold, in: 6...35, step: 1) { Text("Signal threshold") }
-                    .frame(maxWidth: 310).disabled(running)
-                Text("\(Int(threshold)) dB").monospacedDigit()
-                Spacer()
-                Button(running ? "Stop Scan" : recordActivity ? "Start & Record" : "Start Scan") {
-                    if running { session.cancelScan() }
-                    else {
-                        let device = session.receiverForPinScan(selected, requestedID: receiverChoice.requestedID)
-                        receiverChoice.run(on: device, session: session) { id in
-                            session.scanPins(selected, priority: priority, threshold: Float(threshold),
-                                             recordActivity: recordActivity, receiverID: id)
+            VStack(alignment: .leading, spacing: studio ? 9 : 12) {
+                ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: running ? session.assignedReceiver : nil)
+                HStack {
+                    Slider(value: $threshold, in: 6...35, step: 1) { Text("Signal threshold") }
+                        .frame(maxWidth: 310).disabled(running)
+                    Text("\(Int(threshold)) dB").monospacedDigit()
+                    Spacer()
+                    Button(running ? "Stop Scan" : recordActivity ? "Start & Record" : "Start Scan") {
+                        if running { session.cancelScan() }
+                        else {
+                            let device = session.receiverForPinScan(selected, requestedID: receiverChoice.requestedID)
+                            receiverChoice.run(on: device, session: session) { id in
+                                session.scanPins(selected, priority: priority, threshold: Float(threshold),
+                                                 recordActivity: recordActivity, receiverID: id)
+                            }
                         }
                     }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!running && (session.scanning || selected.isEmpty))
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(!running && (session.scanning || selected.isEmpty))
+                ScanRecordingOption(inbox: session.transmissionInbox, enabled: $recordActivity, scanning: running)
+                if studio {
+                    StudioStatus(label: session.pinScanStatus, color: running ? .green : .secondary)
+                        .help(session.pinScanStatus)
+                } else { Text(session.pinScanStatus).font(.callout) }
             }
-            ScanRecordingOption(inbox: session.transmissionInbox, enabled: $recordActivity, scanning: running)
-            Text(session.pinScanStatus).font(.callout)
+            .studioToolPanel(studio, padding: 12)
             if session.pinnedStations.isEmpty {
                 ContentUnavailableView("No Pinned Stations", systemImage: "pin", description: Text("Pin stations from a scan or channel list to get started."))
             } else {
@@ -74,15 +87,18 @@ struct PinnedScanView: View {
                         .accessibilityAddTraits(priority.contains(station.id) ? .isSelected : [])
                     }
                 }
+                .studioDetailList(studio)
+                .studioToolPanel(studio, padding: 0)
             }
         }
-        .padding(20)
+        .padding(studio ? 14 : 20)
         .frame(minWidth: 580, minHeight: 420)
         .onChange(of: session.activeProfileID) { _, _ in
             excluded.removeAll()
             priority.removeAll()
         }
         .onDisappear { if running { session.cancelScan() } }
+        .studioToolWindow()
     }
 }
 
@@ -113,6 +129,8 @@ private struct ScanRecordingOption: View {
 }
 
 struct AntennaTestView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
     @ObservedObject var session: RadioSession
     @State private var receiverChoice = ServiceReceiverChoice()
     @State private var plan = AntennaPlan.fm
@@ -125,31 +143,50 @@ struct AntennaTestView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Label("Antenna A/B Test", systemImage: "antenna.radiowaves.left.and.right").font(.title2.bold())
+            if studio {
+                HStack {
+                    StudioToolHeading(title: "Antenna A/B Test", symbol: "antenna.radiowaves.left.and.right",
+                                      subtitle: "Compare signal margin on the same channels")
+                    Spacer()
+                    StudioMapMetric(title: session.antennaA.count == 1 ? "A reading" : "A readings",
+                                    value: session.antennaA.count, symbol: "a.circle")
+                    StudioMapMetric(title: session.antennaB.count == 1 ? "B reading" : "B readings",
+                                    value: session.antennaB.count, symbol: "b.circle")
+                }
+            } else {
+                Label("Antenna A/B Test", systemImage: "antenna.radiowaves.left.and.right").font(.title2.bold())
+            }
             Text("Measure antenna A, swap to antenna B, then repeat the same channels. Keep the same receiver and test location.")
                 .foregroundStyle(.secondary)
-            ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: session.antennaReceiver)
-            HStack {
-                Picker("Channel list", selection: $plan) {
-                    ForEach(AntennaPlan.allCases) { Text($0.rawValue).tag($0) }
+            VStack(alignment: .leading, spacing: studio ? 9 : 14) {
+                ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: session.antennaReceiver)
+                HStack {
+                    Picker("Channel list", selection: $plan) {
+                        ForEach(AntennaPlan.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    .frame(width: 245)
+                    .disabled(session.scanning || !rows.isEmpty)
+                    Button("Reset") { session.resetAntennaTest(); selection = nil }
+                        .disabled(session.scanning || rows.isEmpty)
+                    Spacer()
+                    if running {
+                        Button("Stop Test", action: session.cancelScan)
+                    } else {
+                        Button(hasA ? "Redo A" : "Run A") { measure(second: false) }
+                            .disabled(session.scanning || plan.targets(pins: session.pinnedStations).isEmpty)
+                        Button(hasB ? "Redo B" : "Run B") { measure(second: true) }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(session.scanning || !hasA)
+                    }
                 }
-                .frame(width: 245)
-                .disabled(session.scanning || !rows.isEmpty)
-                Button("Reset") { session.resetAntennaTest(); selection = nil }
-                    .disabled(session.scanning || rows.isEmpty)
-                Spacer()
-                if running {
-                    Button("Stop Test", action: session.cancelScan)
+                if studio {
+                    StudioScanProgress(running: running, progress: session.antennaProgress, status: session.antennaStatus)
                 } else {
-                    Button(hasA ? "Redo A" : "Run A") { measure(second: false) }
-                        .disabled(session.scanning || plan.targets(pins: session.pinnedStations).isEmpty)
-                    Button(hasB ? "Redo B" : "Run B") { measure(second: true) }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(session.scanning || !hasA)
+                    ProgressView(value: session.antennaProgress)
+                    Text(session.antennaStatus).font(.callout)
                 }
             }
-            ProgressView(value: session.antennaProgress)
-            Text(session.antennaStatus).font(.callout)
+            .studioToolPanel(studio, padding: 12)
             if let selected, hasA { comparisonChart(selected) }
             if hasA {
                 Table(rows, selection: $selection) {
@@ -166,14 +203,21 @@ struct AntennaTestView: View {
                         } else { Text("—") }
                     }.width(105)
                 }
-                .frame(minHeight: 180)
+                .frame(minHeight: studio ? 135 : 180)
+                .studioDetailList(studio)
+                .studioToolPanel(studio, padding: 0)
+            } else if studio {
+                ContentUnavailableView("Waiting for antenna A", systemImage: "chart.bar.xaxis",
+                    description: Text("Run A to establish the baseline for this channel list."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else { Spacer() }
             Text("Signal and noise are relative dBFS. Compare the same channel across both runs. Automatic gain and changing transmissions can affect readings.")
                 .font(.caption).foregroundStyle(.secondary)
         }
-        .padding(20)
+        .padding(studio ? 14 : 20)
         .frame(minWidth: 810, minHeight: 570)
         .onDisappear { if running { session.cancelScan() } }
+        .studioToolWindow()
     }
 
     private struct Bar: Identifiable {
@@ -201,7 +245,8 @@ struct AntennaTestView: View {
             .frame(height: 105)
         }
         .padding(10)
-        .background(.quaternary.opacity(0.22), in: RoundedRectangle(cornerRadius: 9))
+        .background(.quaternary.opacity(studio ? 0 : 0.22), in: RoundedRectangle(cornerRadius: 9))
+        .studioToolPanel(studio, padding: 0)
     }
 
     private func readingLabel(_ reading: RFReading?) -> String {

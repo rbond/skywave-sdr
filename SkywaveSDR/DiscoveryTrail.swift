@@ -29,6 +29,8 @@ struct DiscoveryTrail: Codable, Sendable {
 }
 
 struct SignalTrailView: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     let trail: DiscoveryTrail
     var body: some View {
         Canvas { context, size in
@@ -43,7 +45,7 @@ struct SignalTrailView: View {
                 }
             }
         }
-        .background(Color(red: 0.035, green: 0.065, blue: 0.11), in: RoundedRectangle(cornerRadius: 4))
+        .background(studio ? StudioDeskColors.scope : Color(red: 0.035, green: 0.065, blue: 0.11), in: RoundedRectangle(cornerRadius: 4))
         .clipShape(RoundedRectangle(cornerRadius: 4))
         .accessibilityLabel("Signal trail, \(trail.margins.compactMap { $0 }.count) detections in \(trail.margins.count) samples")
         .help("Newest at top · up to 60 samples · dark gaps mark missing detections")

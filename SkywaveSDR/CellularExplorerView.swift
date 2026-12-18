@@ -1,8 +1,15 @@
 import SwiftUI
 
 struct CellularExplorerView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
     @ObservedObject var session: RadioSession
-    @StateObject private var licenses = CellularLicenseDirectory()
+    @StateObject private var licenses: CellularLicenseDirectory
+
+    init(session: RadioSession, directory: CellularLicenseDirectory? = nil) {
+        self.session = session
+        _licenses = StateObject(wrappedValue: directory ?? CellularLicenseDirectory())
+    }
     @StateObject private var location = NearbyLocation()
     @State private var band = CellularBand.low600
     @State private var receiver = ServiceReceiverChoice()
@@ -27,21 +34,35 @@ struct CellularExplorerView: View {
         let segments = area?.downlinks(in: band) ?? []
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label("Cellular Explorer", systemImage: "cellularbars").font(.title2.bold())
-                    Text("Sweep U.S. cellular downlink frequencies and compare what your antenna hears with published licenses.")
-                        .foregroundStyle(.secondary)
+                if studio {
+                    HStack {
+                        StudioToolHeading(title: "Cellular Explorer", symbol: "cellularbars",
+                                          subtitle: "U.S. downlink spectrum and published licenses")
+                        Spacer()
+                        StudioStatus(label: sweeping ? "Sweeping" : "Idle", color: sweeping ? .green : .secondary)
+                        StudioMapMetric(title: sweeps.count == 1 ? "sweep" : "sweeps",
+                                        value: sweeps.count, symbol: "waveform")
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label("Cellular Explorer", systemImage: "cellularbars").font(.title2.bold())
+                        Text("Sweep U.S. cellular downlink frequencies and compare what your antenna hears with published licenses.")
+                            .foregroundStyle(.secondary)
+                    }
                 }
-                sweepControls
+                sweepControls.studioToolPanel(studio, padding: 12)
                 sweepCharts(latest: latest, sweeps: sweeps, segments: segments)
-                areaControls
+                    .studioToolPanel(studio, padding: 12)
+                areaControls.studioToolPanel(studio, padding: 12)
                 if let area {
                     licenseDetails(area, segments: segments, latest: latest)
+                        .studioToolPanel(studio, padding: 12)
                 }
             }
-            .padding(20)
+            .padding(studio ? 14 : 20)
         }
         .frame(minWidth: 730, minHeight: 550)
+        .studioToolWindow()
         .onAppear {
             if areaFIPS == nil { areaFIPS = licenses.saved.first?.county.fips }
             antenna = session.selectedAntenna == .highZ ? .a : session.selectedAntenna

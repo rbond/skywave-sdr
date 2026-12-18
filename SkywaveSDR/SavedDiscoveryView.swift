@@ -3,6 +3,8 @@ import SwiftUI
 /// A view across the Mac's library. There is intentionally no "offline"
 /// receiver to configure, claim a watchlist or become the target of a retune.
 struct SavedDiscoveryView: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     let fleet: DiscoveryFleet
     let showMorning: (String) -> Void
     @EnvironmentObject private var training: DiscoveryTrainingPresentation
@@ -53,7 +55,12 @@ struct SavedDiscoveryView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
-                Label("Saved discoveries", systemImage: "archivebox").font(.title2.bold())
+                if studio {
+                    StudioToolHeading(title: "Saved discoveries", symbol: "archivebox",
+                                      subtitle: "Across all receivers on this Mac")
+                } else {
+                    Label("Saved discoveries", systemImage: "archivebox").font(.title2.bold())
+                }
                 Spacer()
                 Button("Training samples…", systemImage: "waveform") {
                     training.request = .init()
@@ -66,7 +73,7 @@ struct SavedDiscoveryView: View {
                 SkywaveHelpButton(.savedDiscovery, compact: true)
             }
             HStack {
-                SignalHuntTabs(selection: $section, accessibilityName: "Saved views", itemWidth: 102)
+                SignalHuntTabs(selection: $section, accessibilityName: "Saved views", itemWidth: studio ? 100 : 102)
                     .font(.callout)
                 Spacer(minLength: 0)
                 if section != .sessions {
@@ -130,6 +137,8 @@ extension TrainingStore {
 }
 
 private struct SavedDiscoverySessions: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     let fleet: DiscoveryFleet
     let showMorning: (String) -> Void
     @EnvironmentObject private var training: DiscoveryTrainingPresentation
@@ -145,7 +154,15 @@ private struct SavedDiscoverySessions: View {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     if let counts {
-                        Text("\(counts.total) training \(counts.total == 1 ? "sample" : "samples") · \(counts.unreviewed) unreviewed").font(.headline).monospacedDigit()
+                        if studio {
+                            HStack(spacing: 18) {
+                                StudioMapMetric(title: counts.total == 1 ? "training sample" : "training samples",
+                                                value: counts.total, symbol: "waveform")
+                                StudioMapMetric(title: "unreviewed", value: counts.unreviewed, symbol: "tray")
+                            }
+                        } else {
+                            Text("\(counts.total) training \(counts.total == 1 ? "sample" : "samples") · \(counts.unreviewed) unreviewed").font(.headline).monospacedDigit()
+                        }
                     } else {
                         Text("Local training library").font(.headline)
                     }
@@ -156,9 +173,15 @@ private struct SavedDiscoverySessions: View {
                 Button("Shortwave Guide") { openWindow(id: "shortwave-guide") }
                 Button("Refresh", systemImage: "arrow.clockwise") { revision += 1 }.disabled(loading)
             }
+            .studioToolPanel(studio, padding: 12)
             if !warning.isEmpty { Text(warning).foregroundStyle(.orange) }
             HStack {
-                Text("Overnight sessions").font(.title3.bold())
+                if studio {
+                    StudioSectionHeader(title: "Overnight sessions", symbol: "moon.stars")
+                    Text(runs.count.formatted()).monospacedDigit().foregroundStyle(StudioDeskColors.highlight)
+                } else {
+                    Text("Overnight sessions").font(.title3.bold())
+                }
                 if loading { ProgressView().controlSize(.small) }
                 Spacer()
                 Text("Local start time · Newest first").font(.callout).foregroundStyle(.secondary)
@@ -185,6 +208,8 @@ private struct SavedDiscoverySessions: View {
                         .help("View all receivers for the morning of " + run.morning)
                 }.padding(.vertical, 7).buttonStyle(.bordered).controlSize(.small)
             }
+            .scrollContentBackground(studio ? .hidden : .automatic)
+            .studioToolPanel(studio, padding: 4)
             .overlay {
                 if !loading && runs.isEmpty {
                     ContentUnavailableView("No saved overnight sessions", systemImage: "moon.stars",

@@ -2,6 +2,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct TrainingQualityView: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     let store: TrainingStore
     let items: [TrainingDataset.Item]
     let session: OvernightSession?
@@ -26,27 +28,20 @@ struct TrainingQualityView: View {
         return "Export dataset writes the exportable examples from this selection to a local file. The original samples stay in the library."
     }
 
-    private func metric(_ name: String, _ count: Int, tint: Color = .primary) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(name).font(.callout).foregroundStyle(.secondary)
-            Text("\(count)").font(.title2.weight(.semibold)).monospacedDigit().foregroundStyle(tint)
-        }.frame(maxWidth: .infinity, alignment: .leading)
-    }
-
     var body: some View {
         let usable = items.filter { $0.waterfall != nil }
         let queue = TrainingDataset.reviewQueue(items)
         let labels = Dictionary(grouping: eligible, by: \.label)
         let notes = items.compactMap(\.warning)
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 14) {
-                metric("Samples", items.count)
-                metric("Usable waterfalls", usable.count)
-                metric("Unreviewed", items.filter { $0.sample.verdict == .pending }.count)
-                metric("Confirmed", items.filter { $0.sample.verdict == .accepted }.count)
-                metric("Rejected", items.filter { $0.sample.verdict == .rejected }.count)
-                metric("Exportable", eligible.count, tint: .mint)
-            }.padding(12).background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 9))
+            HStack(spacing: studio ? 8 : 14) {
+                TrainingMetric("Samples", items.count)
+                TrainingMetric("Usable waterfalls", usable.count)
+                TrainingMetric("Unreviewed", items.filter { $0.sample.verdict == .pending }.count)
+                TrainingMetric("Confirmed", items.filter { $0.sample.verdict == .accepted }.count)
+                TrainingMetric("Rejected", items.filter { $0.sample.verdict == .rejected }.count)
+                TrainingMetric("Exportable", eligible.count, highlighted: true)
+            }.padding(studio ? 0 : 12).background(.quaternary.opacity(studio ? 0 : 0.6), in: RoundedRectangle(cornerRadius: 9))
             HStack {
                 Text("Review queue").font(.headline)
                 Text("\(queue.count) groups").foregroundStyle(.secondary)
@@ -104,8 +99,9 @@ struct TrainingQualityView: View {
                         }
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(.trailing, 10)
+                    .studioToolPanel(studio)
             }
-            Divider()
+            if !studio { Divider() }
             HStack(alignment: .center, spacing: 14) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(labels.isEmpty ? "No confirmed examples ready for export" :
@@ -117,7 +113,7 @@ struct TrainingQualityView: View {
                 Spacer()
                 Button("Export dataset…", systemImage: "square.and.arrow.up") { export() }
                     .disabled(exporting || eligible.isEmpty)
-            }
+            }.studioToolPanel(studio)
         }
     }
 
@@ -133,7 +129,7 @@ struct TrainingQualityView: View {
                         Spacer()
                         Text("\(run.traces) journal traces").foregroundStyle(.secondary)
                         Text("\(samples[run.id]?.count ?? 0) samples").frame(width: 95, alignment: .trailing)
-                        Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right").foregroundStyle(studio ? StudioDeskColors.highlight : Color.secondary)
                     }.font(.callout).monospacedDigit().contentShape(Rectangle())
                 }.buttonStyle(.plain)
             }
@@ -178,5 +174,31 @@ struct TrainingQualityView: View {
                 message = "Saved \(count) examples to \(url.lastPathComponent)."
             } catch { message = error.localizedDescription }
         }
+    }
+}
+
+/// Keep the same count style in Dataset quality, Model check and Train & compare.
+struct TrainingMetric: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    let title: String
+    let count: Int
+    let highlighted: Bool
+
+    init(_ title: String, _ count: Int, highlighted: Bool = false) {
+        self.title = title
+        self.count = count
+        self.highlighted = highlighted
+    }
+
+    var body: some View {
+        let studio = layout == .studio
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.callout).foregroundStyle(.secondary)
+            Text(count.formatted()).font(.title2.weight(.semibold)).monospacedDigit()
+                .foregroundStyle(highlighted ? (studio ? StudioDeskColors.highlight : Color.mint) : Color.primary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .studioToolPanel(studio, padding: 9)
+        .accessibilityElement(children: .combine)
     }
 }

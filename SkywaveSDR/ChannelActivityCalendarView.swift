@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct ChannelActivityCalendarView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
     @ObservedObject var session: RadioSession
     @ObservedObject private var activity: ChannelActivityLog
     @ObservedObject private var inbox: TransmissionInbox
@@ -56,15 +58,15 @@ struct ChannelActivityCalendarView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: studio ? 10 : 16) {
             header
             if session.pinnedStations.isEmpty {
                 ContentUnavailableView("No Pinned Channels", systemImage: "pin",
                                        description: Text("Pin a frequency in Receiver Desk or a channel list, then run Scan My Pins to build its activity history."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                toolbar
-                heatmap
+                toolbar.studioToolPanel(studio)
+                heatmap.studioToolPanel(studio, padding: 0)
                 legend
                 if let issue = readError ?? activity.error {
                     Label(issue, systemImage: "exclamationmark.circle")
@@ -74,7 +76,7 @@ struct ChannelActivityCalendarView: View {
                 Spacer(minLength: 0)
             }
         }
-        .padding(22)
+        .padding(studio ? 14 : 22)
         .frame(minWidth: 870, minHeight: 560)
         .onChange(of: session.pinnedStations.map(\.id), initial: true) { _, ids in
             if station.map(ids.contains) != true {
@@ -94,21 +96,28 @@ struct ChannelActivityCalendarView: View {
                 }
                 .padding([.horizontal, .bottom], 20)
             }
+            .studioDetailCanvas(studio)
         }
+        .studioToolWindow()
     }
 
     private var header: some View {
         HStack(alignment: .top, spacing: 13) {
-            Image(systemName: "calendar")
-                .font(.title2.weight(.semibold))
-                .foregroundStyle(.cyan)
-                .frame(width: 48, height: 48)
-                .background(.cyan.opacity(0.13), in: RoundedRectangle(cornerRadius: 12))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Channel Activity Calendar").font(.title2.bold())
-                Text("See when a pinned channel is active based on what your receiver checked.")
-                    .foregroundStyle(.secondary)
+            if studio {
+                StudioToolHeading(title: "Channel Activity Calendar", symbol: "calendar",
+                                  subtitle: "Hourly activity recorded while scanning your pins")
+            } else {
+                Image(systemName: "calendar")
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(.cyan)
+                    .frame(width: 48, height: 48)
+                    .background(.cyan.opacity(0.13), in: RoundedRectangle(cornerRadius: 12))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Channel Activity Calendar").font(.title2.bold())
+                    Text("See when a pinned channel is active based on what your receiver checked.")
+                        .foregroundStyle(.secondary)
+                }
             }
             Spacer()
             if session.activeBand == .pins {
@@ -185,7 +194,7 @@ struct ChannelActivityCalendarView: View {
             }
         }
         .padding(12)
-        .background(.quaternary.opacity(0.20), in: RoundedRectangle(cornerRadius: 10))
+        .background(.quaternary.opacity(studio ? 0 : 0.20), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func cell(_ hour: Hour) -> some View {
@@ -267,7 +276,8 @@ struct ChannelActivityCalendarView: View {
                 }
             }
             .padding(12)
-            .background(.quaternary.opacity(0.2), in: RoundedRectangle(cornerRadius: 8))
+            .background(.quaternary.opacity(studio ? 0 : 0.2), in: RoundedRectangle(cornerRadius: 8))
+            .studioToolPanel(studio, padding: 0)
         } else {
             Text("Select an hour for checked time, detected activity, and any saved clips. Only Scan My Pins contributes to this calendar.")
                 .font(.callout).foregroundStyle(.secondary)

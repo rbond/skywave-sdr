@@ -40,6 +40,7 @@ struct DiscoveryTrainingSheet: View {
 
 struct TrainingControls: View {
     @EnvironmentObject private var training: DiscoveryTrainingPresentation
+    @Environment(\.receiverDeskLayout) private var layout
     @ObservedObject private var collector: TrainingCollector
     let hunt: SignalHunt
 
@@ -54,8 +55,12 @@ struct TrainingControls: View {
                 training.request = .init(hunt: hunt)
             }
             Spacer()
-            Text(collector.enabled ? "On · \(collector.saved) saved" : "Off")
-                .foregroundStyle(collector.enabled ? Color.mint : .secondary).font(.caption)
+            let status = collector.enabled ? "On · \(collector.saved) saved" : "Off"
+            if layout == .studio {
+                StudioStatus(label: status, color: collector.enabled ? .green : .secondary)
+            } else {
+                Text(status).foregroundStyle(collector.enabled ? Color.mint : .secondary).font(.caption)
+            }
         }
     }
 }
@@ -91,21 +96,39 @@ enum TrainingFilter: String, CaseIterable {
 }
 
 struct TrainingLibrary: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     @ObservedObject var collector: TrainingCollector
     let store: TrainingStore
     let receiver: String
     let reports: DiscoveryReports
+    private let loadSchedule: @Sendable () async -> ShortwaveSchedule?
 
     private enum Scope: Hashable { case all, session(UUID), manual }
-    private enum Page { case samples, readiness, quality, model, train }
+    private enum Page: String, CaseIterable {
+        case samples = "Samples", readiness = "Readiness", quality = "Dataset quality"
+        case model = "Model check", train = "Train & compare"
+
+        var symbol: String {
+            switch self {
+            case .samples: "waveform"
+            case .readiness: "chart.bar"
+            case .quality: "checklist"
+            case .model: "cpu"
+            case .train: "chart.xyaxis.line"
+            }
+        }
+    }
     private let reviewOnly: Bool
 
     init(collector: TrainingCollector, store: TrainingStore, receiver: String, reports: DiscoveryReports,
-         initialRun: UUID? = nil, reviewOnly: Bool = false) {
+         initialRun: UUID? = nil, reviewOnly: Bool = false,
+         loadSchedule: @escaping @Sendable () async -> ShortwaveSchedule? = { await ShortwaveSchedule.cached() }) {
         self.collector = collector
         self.store = store
         self.receiver = receiver
         self.reports = reports
+        self.loadSchedule = loadSchedule
         self.reviewOnly = reviewOnly || initialRun != nil
         _filter = State(initialValue: initialRun == nil ? .guided : .all)
         _scope = State(initialValue: initialRun.map(Scope.session) ?? .all)
@@ -149,7 +172,7 @@ struct TrainingLibrary: View {
         loading = true
         var warnings = [String]()
         if fullRefresh {
-            schedule = await ShortwaveSchedule.cached()
+            schedule = await loadSchedule()
             guard !Task.isCancelled else { return }
         }
         do {
@@ -191,14 +214,33 @@ struct TrainingLibrary: View {
         return nil
     }
 
+    private var libraryStatus: String {
+        "\((data.items.count + data.unreadable).formatted()) / \(TrainingStore.maximumSamples.formatted()) · " +
+            String(format: "%.1f MiB / %d GiB", Double(data.bytes) / 1_048_576, TrainingStore.maximumBytes / 1_073_741_824)
+    }
+
+    @ViewBuilder private var pagePicker: some View {
+        if studio {
+            StudioToolTabs("Training", selection: $page, items: Page.allCases,
+                           title: { $0.rawValue }, symbol: { $0.symbol })
+        } else {
+            Picker("View", selection: $page) {
+                ForEach(Page.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented).controlSize(.small).labelsHidden()
+        }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: studio ? 8 : 10) {
             HStack(spacing: 12) {
-                Text("Training samples").font(.title2.bold())
-                Text("\((data.items.count + data.unreadable).formatted()) / \(TrainingStore.maximumSamples.formatted()) · " +
-                    String(format: "%.1f MiB / %d GiB", Double(data.bytes) / 1_048_576, TrainingStore.maximumBytes / 1_073_741_824))
-                    .monospacedDigit().foregroundStyle(.secondary)
-                    .help("All receivers share this library. Collection stops at either limit or at the free-space reserve.")
+                if studio {
+                    StudioToolHeading(title: "Training samples", symbol: "waveform.badge.plus", subtitle: libraryStatus)
+                        .help("All receivers share this library. Collection stops at either limit or at the free-space reserve.")
+                } else {
+                    Text("Training samples").font(.title2.bold())
+                    Text(libraryStatus).monospacedDigit().foregroundStyle(.secondary)
+                        .help("All receivers share this library. Collection stops at either limit or at the free-space reserve.")
+                }
                 Spacer()
                 if loading { ProgressView().controlSize(.small) }
                 Button("Open folder") { NSWorkspace.shared.open(store.root) }.disabled(data.items.isEmpty)
@@ -206,13 +248,7 @@ struct TrainingLibrary: View {
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).disabled(fitting)
             }
             HStack {
-                Picker("View", selection: $page) {
-                    Text("Samples").tag(Page.samples)
-                    Text("Readiness").tag(Page.readiness)
-                    Text("Dataset quality").tag(Page.quality)
-                    Text("Model check").tag(Page.model)
-                    Text("Train & compare").tag(Page.train)
-                }.pickerStyle(.segmented).controlSize(.small).labelsHidden().fixedSize().disabled(fitting)
+                pagePicker.fixedSize().disabled(fitting)
                 Spacer()
                 if page == .train || page == .readiness {
                     Text("All receivers and sessions").foregroundStyle(.secondary)
@@ -224,7 +260,7 @@ struct TrainingLibrary: View {
                       systemImage: "externaldrive.badge.exclamationmark").foregroundStyle(.orange).font(.callout)
             }
             if !issue.isEmpty { Text(issue).foregroundStyle(.orange) }
-            Divider()
+            if !studio { Divider() }
             switch page {
             case .readiness:
                 TrainingReadinessView(summary: readiness) { newFilter in
@@ -260,6 +296,7 @@ struct TrainingLibrary: View {
             }
         }
         .frame(width: 916, height: min(654, max(550, (NSScreen.main?.visibleFrame.height ?? 800) - 100))).padding(16)
+        .studioDetailCanvas(studio)
         .interactiveDismissDisabled(fitting)
         .task(id: revision) { await refresh() }
         .onChange(of: collector.saved) { _, _ in if !fitting { revision += 1 } }
@@ -359,7 +396,7 @@ struct TrainingLibrary: View {
         }
         let item = visible.first { $0.id == selected } ?? visible.first
         return VStack(alignment: .leading, spacing: 9) {
-            collectionControls
+            collectionControls.studioToolPanel(studio, padding: 8)
             if !reviewOnly && !collector.issue.isEmpty { Text(collector.issue).foregroundStyle(.orange) }
             HStack {
                 Picker("Show", selection: $filter) {
@@ -384,29 +421,21 @@ struct TrainingLibrary: View {
                 Text("One usable trace per session and frequency group without a confirmation. A decision applies only to that sample.")
                     .font(.callout).foregroundStyle(.secondary)
             }
-            HStack(spacing: 14) {
-                List(visible, selection: $selected) { row in
-                    let sample = row.sample
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(sample.entry.observation.frequencyLabel + " · " + sample.verdict.rawValue).bold().lineLimit(1)
-                        Text(sample.label.isEmpty ? row.measurements : sample.label).lineLimit(1)
-                            .font(.callout).foregroundStyle(.secondary)
-                        Text(SignalDiscovery.utc(sample.entry.date)).font(.caption).foregroundStyle(.secondary)
-                        if filter == .guided {
-                            Text(GuidedEvidence.reason(row)).font(.caption).lineLimit(2)
-                        } else if filter == .priority, let reason = readiness.reasons[row.id] {
-                            Text(reason).font(.caption).foregroundStyle(Color.accentColor)
+            HStack(spacing: studio ? 10 : 14) {
+                if !studio || !visible.isEmpty {
+                    List(visible, selection: $selected) { row in sampleRow(row).tag(row.id) }
+                        .scrollContentBackground(studio ? .hidden : .automatic)
+                        .frame(width: 268)
+                        .studioToolPanel(studio, padding: 2)
+                        .onChange(of: item?.id, initial: true) { _, id in
+                            if let id, selected != id { selected = id }
                         }
-                    }.tag(row.id)
-                }.frame(width: 268)
-                .onChange(of: item?.id, initial: true) { _, id in
-                    if let id, selected != id { selected = id }
                 }
                 if let item {
                     TrainingReview(store: store, assessment: item, schedule: schedule,
                                    showHints: showHints, refresh: { revision += 1 }) {
                         selected = navigation.skip(item.id, in: visible)
-                    }.id(item.id)
+                    }.id(item.id).studioToolPanel(studio, padding: 9)
                 } else if loading || waiting {
                     ProgressView("Reading training samples…").frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
@@ -418,10 +447,35 @@ struct TrainingLibrary: View {
                         if !rows.isEmpty {
                             Button("Show all samples") { filter = .all; search = ""; navigation = ReviewNavigation() }
                         }
-                    }
+                    }.studioToolPanel(studio)
                 }
             }.frame(maxHeight: .infinity)
         }
+    }
+
+    private func sampleRow(_ row: TrainingDataset.Item) -> some View {
+        let sample = row.sample
+        return VStack(alignment: .leading, spacing: 3) {
+            if studio {
+                HStack {
+                    Text(sample.entry.observation.frequencyLabel).bold().monospacedDigit()
+                    Spacer(minLength: 3)
+                    Text(sample.verdict.rawValue).font(.caption.weight(.medium))
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(.primary.opacity(0.08), in: Capsule())
+                }.lineLimit(1)
+            } else {
+                Text(sample.entry.observation.frequencyLabel + " · " + sample.verdict.rawValue).bold().lineLimit(1)
+            }
+            Text(sample.label.isEmpty ? row.measurements : sample.label).lineLimit(1)
+                .font(.callout).foregroundStyle(.secondary)
+            Text(SignalDiscovery.utc(sample.entry.date)).font(.caption).foregroundStyle(.secondary)
+            if filter == .guided {
+                Text(GuidedEvidence.reason(row)).font(.caption).lineLimit(2)
+            } else if filter == .priority, let reason = readiness.reasons[row.id] {
+                Text(reason).font(.caption).foregroundStyle(Color.accentColor)
+            }
+        }.padding(.vertical, studio ? 4 : 0)
     }
 }
 
@@ -454,6 +508,8 @@ extension TrainingDataset.Item {
 }
 
 private struct TrainingMediaOptions: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     @ObservedObject var collector: TrainingCollector
     @Environment(\.dismiss) private var dismiss
 
@@ -466,22 +522,29 @@ private struct TrainingMediaOptions: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Training media").font(.headline)
+                if studio {
+                    StudioToolHeading(title: "Training media", symbol: "slider.horizontal.3")
+                } else {
+                    Text("Training media").font(.headline)
+                }
                 Spacer()
                 SkywaveHelpButton(.samples)
                 Button("Done") { dismiss() }
             }
             Text("Waterfalls, measurements and setup names stay on this Mac. Each option applies to future samples on this receiver.")
-            Toggle("Fine spectrum", isOn: $collector.fineDetail)
-            Text("Keep a narrow spectrum plot from a temporary I/Q buffer.").foregroundStyle(.secondary)
-            Toggle("Dial audio (up to 3 s)", isOn: $collector.audio)
-            Toggle("Off-dial audio (up to 3 s)", isOn: $collector.candidateAudio)
-            Text("Save a clip from elsewhere in this SDR’s live span using temporary I/Q. The dial stays put. The current analog mode may not match the signal, so a clip can sound garbled.").foregroundStyle(.secondary)
-            Toggle("Raw I/Q (128 KiB max)", isOn: $collector.iq)
-            Text("Stores a separate copy from the full span. It may include other transmissions. Audio and fine spectrum work with this off.").foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 10) {
+                Toggle("Fine spectrum", isOn: $collector.fineDetail)
+                Text("Keep a narrow spectrum plot from a temporary I/Q buffer.").foregroundStyle(.secondary)
+                Toggle("Dial audio (up to 3 s)", isOn: $collector.audio)
+                Toggle("Off-dial audio (up to 3 s)", isOn: $collector.candidateAudio)
+                Text("Save a clip from elsewhere in this SDR’s live span using temporary I/Q. The dial stays put. The current analog mode may not match the signal, so a clip can sound garbled.").foregroundStyle(.secondary)
+                Toggle("Raw I/Q (128 KiB max)", isOn: $collector.iq)
+                Text("Stores a separate copy from the full span. It may include other transmissions. Audio and fine spectrum work with this off.").foregroundStyle(.secondary)
+            }.studioToolPanel(studio)
             Divider()
             Text("After 5 s of activity · One sample per minute per SDR and one per group every 30 min. The library limits and Overnight free-space reserve apply.").font(.caption)
             if !collector.enabled { Text("Turn on Collect while detecting to start saving samples.").foregroundStyle(.orange) }
-        }.frame(width: 370, alignment: .leading).fixedSize(horizontal: false, vertical: true).padding()
+        }.frame(width: studio ? 410 : 370, alignment: .leading).fixedSize(horizontal: false, vertical: true).padding()
+            .studioDetailCanvas(studio)
     }
 }

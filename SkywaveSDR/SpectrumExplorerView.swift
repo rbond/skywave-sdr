@@ -2,6 +2,8 @@ import SwiftUI
 import Combine
 
 struct SpectrumExplorerView: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     @ObservedObject var session: RadioSession
     @ObservedObject var hunt: SignalHunt
     @ObservedObject var monitor: OvernightMonitor
@@ -68,7 +70,12 @@ struct SpectrumExplorerView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    Label("Spectrum Explorer", systemImage: "waveform.path.ecg").font(.title2.bold())
+                    if studio {
+                        StudioToolHeading(title: "Spectrum Explorer", symbol: "waveform.path.ecg",
+                                          subtitle: hunt.range?.label ?? "Follow receiver service")
+                    } else {
+                        Label("Spectrum Explorer", systemImage: "waveform.path.ecg").font(.title2.bold())
+                    }
                     Spacer()
                     Button(monitor.running ? "View session" : "Duration & overnight settings", systemImage: "timer",
                            action: showOvernight)
@@ -79,19 +86,20 @@ struct SpectrumExplorerView: View {
                     .foregroundStyle(.secondary)
                 HStack(alignment: .top, spacing: 16) {
                     VStack(alignment: .leading, spacing: 12) {
-                        rangeControls
-                        locationControls
+                        rangeControls.studioToolPanel(studio, padding: 0)
+                        locationControls.studioToolPanel(studio, padding: 0)
                     }
                     VStack(alignment: .leading, spacing: 12) {
-                        detection
-                        audio
+                        detection.studioToolPanel(studio, padding: 0)
+                        audio.studioToolPanel(studio, padding: 0)
                         if hunt.enabled, let range = hunt.range, let error = range.issue(snapshot), error != issue {
                             Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                         }
                     }
                 }
-            }.padding(18)
+            }.padding(studio ? 14 : 18)
         }
+        .studioDetailCanvas(studio)
         .onAppear {
             snapshot = hunt.snapshot(session)
             if snapshot.running && snapshot.mode != .adsb && snapshot.mode != .ais && snapshot.mode != .hdRadio { mode = snapshot.mode }
@@ -110,7 +118,7 @@ struct SpectrumExplorerView: View {
     private var rangeControls: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Frequency range").font(.headline)
+                if studio { StudioSectionHeader(title: "Frequency range", symbol: "slider.horizontal.3").foregroundStyle(StudioDeskColors.highlight) } else { Text("Frequency range").font(.headline) }
                 if snapshot.receiving {
                     Text(snapshot.mode.rawValue + " · " + SignalReference.hz(Double(snapshot.tunedFrequency)))
                     let span = SpectrumRange.capture(snapshot)
@@ -118,7 +126,7 @@ struct SpectrumExplorerView: View {
                         .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 HStack {
-                    Text(hunt.range?.label ?? "Follow receiver service").foregroundStyle(.mint).monospacedDigit()
+                    Text(hunt.range?.label ?? "Follow receiver service").foregroundStyle(studio ? StudioDeskColors.highlight : Color.mint).monospacedDigit()
                     Spacer()
                     if hunt.range != nil { Button("Reset") { hunt.range = nil } }
                 }
@@ -169,7 +177,7 @@ struct SpectrumExplorerView: View {
         GroupBox {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text("Detection").font(.headline)
+                    if studio { StudioSectionHeader(title: "Detection", symbol: "scope").foregroundStyle(StudioDeskColors.highlight) } else { Text("Detection").font(.headline) }
                     Spacer()
                     SkywaveHelpButton(.detection, status: monitor.running
                         ? "Detection settings are locked for this timed session. Choose View session to check its progress."
@@ -212,7 +220,7 @@ struct SpectrumExplorerView: View {
     private var locationControls: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Listening location · optional").font(.headline)
+                if studio { StudioSectionHeader(title: "Listening location · optional", symbol: "mappin.and.ellipse").foregroundStyle(StudioDeskColors.highlight) } else { Text("Listening location · optional").font(.headline) }
                 HStack {
                     TextField("Latitude", text: $lat)
                     TextField("Longitude", text: $lon)
@@ -247,7 +255,7 @@ struct SpectrumExplorerView: View {
         GroupBox {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("Automatic saves").font(.headline)
+                    if studio { StudioSectionHeader(title: "Automatic saves", symbol: "waveform.badge.plus").foregroundStyle(StudioDeskColors.highlight) } else { Text("Automatic saves").font(.headline) }
                     Spacer()
                     SkywaveHelpButton(.watchlist, status: hunt.autoRecord ? "Watch recording is on. Only signals on the dial can supply audio." : "Automatic watch recording is off. Enable Record watched signals on the dial to save future clips.", compact: true)
                 }

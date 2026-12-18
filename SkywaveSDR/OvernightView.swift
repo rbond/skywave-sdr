@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct OvernightView: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     @ObservedObject var session: RadioSession
     @ObservedObject var hunt: SignalHunt
     @ObservedObject var monitor: OvernightMonitor
@@ -78,7 +80,12 @@ struct OvernightView: View {
                     Button("End session & save report") { hunt.endOvernight(reason: "Ended manually") }
                         .buttonStyle(.borderedProminent)
                 } else {
-                    Label("Overnight monitoring", systemImage: "moon.stars").font(.headline)
+                    if studio {
+                        StudioSectionHeader(title: "Overnight monitoring", symbol: "moon.stars")
+                            .foregroundStyle(StudioDeskColors.highlight)
+                    } else {
+                        Label("Overnight monitoring", systemImage: "moon.stars").font(.headline)
+                    }
                     if !monitor.patrolEnabled, let range = hunt.range { Text(range.label).font(.caption.monospacedDigit()).foregroundStyle(.mint) }
                     Picker("End", selection: $monitor.until) {
                         Text("Duration").tag(false)
@@ -142,7 +149,8 @@ struct OvernightView: View {
                             .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(.trailing, 6)
                 }
-            }.padding(16).frame(width: 322)
+            }.padding(studio ? 12 : 16).frame(width: 322)
+                .background(studio ? StudioDeskColors.surface : Color.clear)
             Divider()
             if let run = monitor.report {
                 VStack(spacing: 0) {
@@ -158,6 +166,7 @@ struct OvernightView: View {
                         }
                         Button("Reports", systemImage: "folder") { NSWorkspace.shared.open(monitor.archive.folder) }
                     }.padding(14)
+                        .background(studio ? StudioDeskColors.surface : Color.clear)
                     ScrollView {
                         OvernightDetails(run: run, session: session, hunt: hunt, contributions: $contributions)
                             .id(run.id).padding(.horizontal, 16).padding(.bottom, 16)
@@ -181,6 +190,8 @@ struct OvernightView: View {
 }
 
 private struct OvernightDetails: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     let run: OvernightSession
     @ObservedObject var session: RadioSession
     @ObservedObject var hunt: SignalHunt
@@ -211,6 +222,7 @@ private struct OvernightDetails: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(name).font(.caption).foregroundStyle(.secondary)
             Text(value).font(.headline.monospacedDigit())
+                .foregroundStyle(studio ? StudioDeskColors.highlight : Color.primary)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -225,7 +237,7 @@ private struct OvernightDetails: View {
                 stat("Active", OvernightSession.duration(run.busy))
                 stat("Quiet", OvernightSession.duration(run.covered - run.busy))
                 stat("Missing", OvernightSession.duration(run.expectedSeconds - run.covered))
-            }.padding(10).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+            }.padding(10).discoverySurface(studio, classicOpacity: 0.5, radius: 8)
             HistoricalProfileRow(run: run, notebook: hunt.notebook, journal: hunt.journalStore,
                                  setups: hunt.options.saved + [hunt.options.setup],
                                  pending: { hunt.overnight.hasPendingSaves(for: $0) }) { result in
@@ -237,7 +249,7 @@ private struct OvernightDetails: View {
             TrainingContributionPanel(runs: [run], store: hunt.journalStore.training,
                 contributions: $contributions, reload: profileRevision)
             PatrolReportView(run: run, notebook: hunt.notebook, training: hunt.journalStore.training) { selected = $0 }
-            if !run.buckets.isEmpty { OvernightPlot(run: run) }
+            if !run.buckets.isEmpty { OvernightPlot(run: run).studioToolPanel(studio) }
             if let bucket = run.quietest, let noise = bucket.noise {
                 Text("Lowest average floor " + String(format: "%.1f dBFS", noise) + " at " + bucket.start.formatted(date: .omitted, time: .standard))
             }
@@ -374,6 +386,8 @@ extension OvernightSession {
 }
 
 struct ReportFrequency: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     let run: OvernightSession
     let row: OvernightSignal
     let records: [SignalDiscovery]
@@ -403,7 +417,12 @@ struct ReportFrequency: View {
         }
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(SignalReference.hz(Double(row.frequency))).font(.title.bold()).monospacedDigit()
+                if studio {
+                    StudioToolHeading(title: SignalReference.hz(Double(row.frequency)), symbol: "waveform",
+                                      subtitle: run.receiver + " · " + run.mode.rawValue)
+                } else {
+                    Text(SignalReference.hz(Double(row.frequency))).font(.title.bold()).monospacedDigit()
+                }
                 Spacer()
                 SkywaveHelpButton(.reportDetail, status: tuneIssue ??
                     (watched ? "This frequency is already on the watchlist." : "Watch saves this frequency. Tune changes the receiver dial and mode."))
@@ -440,7 +459,7 @@ struct ReportFrequency: View {
                         ReportWaterfall(records: nearby, journal: hunt.journalStore)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
-            }
+            }.studioToolPanel(studio, padding: 12)
             if let tuneIssue { Text(tuneIssue).foregroundStyle(.secondary) }
             HStack {
                 Button(watched ? "Watching" : "Watch", systemImage: "star") {
@@ -453,11 +472,13 @@ struct ReportFrequency: View {
                     dismiss()
                 }.disabled(tuneIssue != nil)
             }
-        }.padding(20).frame(width: 560, height: 480)
+        }.padding(20).frame(width: 560, height: 480).studioDetailCanvas(studio)
     }
 }
 
 private struct ReportWaterfall: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     let records: [SignalDiscovery]
     let journal: SignalJournalStore
     @State private var selection: UUID?
@@ -487,6 +508,7 @@ private struct ReportWaterfall: View {
                 if let media, loaded == record.id, !media.rows.isEmpty {
                     WaterfallView(rows: media.rows, historyDepth: media.rows.count)
                         .id(record.id).frame(height: 92)
+                        .clipShape(RoundedRectangle(cornerRadius: studio ? 7 : 0))
                     HStack {
                         Text(SignalReference.hz(record.frequency + record.measurements.lower))
                         Spacer()

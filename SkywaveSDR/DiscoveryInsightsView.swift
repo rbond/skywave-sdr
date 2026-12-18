@@ -121,6 +121,8 @@ struct DiscoveryInsightsView: View {
 }
 
 struct ReceptionPredictions<Options: View>: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     let site: String
     let predictions: [DiscoveryPrediction]
     var watched = Set<UInt32>()
@@ -129,7 +131,11 @@ struct ReceptionPredictions<Options: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("Likely return times · " + site, systemImage: "clock.arrow.circlepath").font(.title3.bold())
+            if studio {
+                StudioToolHeading(title: "Likely return times", symbol: "clock.arrow.circlepath", subtitle: site)
+            } else {
+                Label("Likely return times · " + site, systemImage: "clock.arrow.circlepath").font(.title3.bold())
+            }
             Text("Based on at least three detections in the same half hour on two or more UTC dates at this location. These are estimates. Stations can share a frequency.")
                 .foregroundStyle(.secondary)
             options()
@@ -144,6 +150,8 @@ struct ReceptionPredictions<Options: View>: View {
                     Text("Days seen").frame(width: 95)
                     if watch != nil { Spacer().frame(width: 88) }
                 }.font(.caption).foregroundStyle(.secondary)
+                    .padding(.vertical, studio ? 6 : 0)
+                    .background(studio ? StudioDeskColors.rail : Color.clear, in: RoundedRectangle(cornerRadius: 6))
                 ScrollView {
                     LazyVStack(spacing: 10) {
                         ForEach(predictions) { item in
@@ -166,6 +174,8 @@ struct ReceptionPredictions<Options: View>: View {
 }
 
 private struct ReceptionProfiles: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     @ObservedObject var session: RadioSession
     @ObservedObject var hunt: SignalHunt
     @ObservedObject var monitor: OvernightMonitor
@@ -180,7 +190,12 @@ private struct ReceptionProfiles: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Label("Antenna and location", systemImage: "antenna.radiowaves.left.and.right").font(.title3.bold())
+                if studio {
+                    StudioToolHeading(title: "Antenna and location", symbol: "antenna.radiowaves.left.and.right",
+                                      subtitle: hunt.options.setup.label)
+                } else {
+                    Label("Antenna and location", systemImage: "antenna.radiowaves.left.and.right").font(.title3.bold())
+                }
                 Text("Choose a setup for this receiver. This labels observations without changing hardware or Receiver Desk presets.")
                     .foregroundStyle(.secondary)
                 if hunt.setupLocked { Text("Finish the timed session or recording to switch profiles.").foregroundStyle(.orange) }
@@ -194,7 +209,7 @@ private struct ReceptionProfiles: View {
                                 } label: {
                                     Label(item.label, systemImage: item == hunt.options.setup ? "checkmark.circle.fill" : "circle")
                                         .lineLimit(2).multilineTextAlignment(.leading)
-                                }.buttonStyle(.plain).foregroundStyle(item == hunt.options.setup ? Color.mint : .primary)
+                                }.buttonStyle(.plain).foregroundStyle(item == hunt.options.setup ? (studio ? StudioDeskColors.highlight : Color.mint) : Color.primary)
                                 Spacer()
                                 if item != DiscoverySetup() {
                                     Button("Remove", systemImage: "trash") { removing = item }
@@ -210,6 +225,7 @@ private struct ReceptionProfiles: View {
                             }
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
+                    if studio { Divider() }
                     VStack(alignment: .leading, spacing: 10) {
                         Text("New setup").font(.headline)
                         TextField("Location name", text: $site)
@@ -236,7 +252,7 @@ private struct ReceptionProfiles: View {
                             Text("Keep each name to 60 characters or fewer.").foregroundStyle(.orange)
                         }
                     }.textFieldStyle(.roundedBorder).frame(maxWidth: .infinity, alignment: .leading)
-                }.padding(14).background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
+                }.padding(14).discoverySurface(studio, classicOpacity: 0.4, radius: 10)
                     .disabled(hunt.setupLocked)
                 Text("Changing setups clears the Live list. Existing bookmarks and reception history keep their original labels.")
                     .font(.callout).foregroundStyle(.secondary)
@@ -256,6 +272,8 @@ private struct ReceptionProfiles: View {
 }
 
 private struct DiscoveryFilters: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     @ObservedObject var hunt: SignalHunt
     @ObservedObject var monitor: OvernightMonitor
     @State private var low = ""
@@ -274,7 +292,12 @@ private struct DiscoveryFilters: View {
         let duplicate = rules.exclusions.contains { $0.lower == range?.lower && $0.upper == range?.upper }
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Label("Frequency blacklist · " + hunt.options.setup.site, systemImage: "line.3.horizontal.decrease.circle").font(.title3.bold())
+                if studio {
+                    StudioToolHeading(title: "Frequency blacklist", symbol: "line.3.horizontal.decrease.circle",
+                                      subtitle: hunt.options.setup.site)
+                } else {
+                    Label("Frequency blacklist · " + hunt.options.setup.site, systemImage: "line.3.horizontal.decrease.circle").font(.title3.bold())
+                }
                 Text("Ignore individual frequencies or ranges on this receiver here. Exclusions also stop new watch alerts, recordings and report entries for these frequencies.")
                     .foregroundStyle(.secondary)
                 HStack {
@@ -285,7 +308,7 @@ private struct DiscoveryFilters: View {
                         change { $0.exclusions.append(range) }
                         low = ""; high = ""
                     }.disabled(range == nil || duplicate)
-                }.textFieldStyle(.roundedBorder)
+                }.textFieldStyle(.roundedBorder).studioToolPanel(studio)
                 if !low.isEmpty && range == nil { Text("Enter 0.001–2000 MHz in ascending order.").foregroundStyle(.orange) }
                 if duplicate { Text("This exclusion is already active. Choose Restore below to remove it.").foregroundStyle(.secondary) }
                 ForEach(rules.exclusions) { item in
@@ -296,7 +319,11 @@ private struct DiscoveryFilters: View {
                     }
                 }
                 Divider()
-                Label("Noise fingerprints · " + hunt.options.setup.antenna, systemImage: "waveform").font(.title3.bold())
+                if studio {
+                    StudioToolHeading(title: "Noise fingerprints", symbol: "waveform", subtitle: hunt.options.setup.antenna)
+                } else {
+                    Label("Noise fingerprints · " + hunt.options.setup.antenna, systemImage: "waveform").font(.title3.bold())
+                }
                 Toggle("Hide likely interference", isOn: Binding(get: { rules.suppressLearned },
                     set: { value in change { $0.suppressLearned = value } }))
                 Text("Steady narrow peaks can also be real stations. Skywave looks for 90% presence and low variation in two half-hour periods with at least 120 samples each. Only narrow peaks within 6 dB of the learned level are hidden. Watches, known references and schedule matches stay visible unless explicitly excluded.")
@@ -320,6 +347,8 @@ private struct DiscoveryFilters: View {
 }
 
 private struct DiscoveryBookmarks: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     @ObservedObject var session: RadioSession
     @ObservedObject var hunt: SignalHunt
     @StateObject private var journal: SignalJournal
@@ -357,7 +386,10 @@ private struct DiscoveryBookmarks: View {
                     }
                     Button("Review") { selection = entry }
                 }.padding(.vertical, 4)
-            }.overlay {
+            }
+            .scrollContentBackground(studio ? .hidden : .automatic)
+            .studioToolPanel(studio, padding: 4)
+            .overlay {
                 if records.isEmpty {
                     ContentUnavailableView("No matching bookmarks", systemImage: "bookmark",
                         description: Text(search.isEmpty ? "Select a Live or recently lost signal and choose Bookmark to save it with notes."
@@ -376,6 +408,8 @@ private struct DiscoveryBookmarks: View {
 }
 
 struct ReceptionComparison: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     let periods: [DiscoveryPeriod]
     @State private var first = ""
     @State private var second = ""
@@ -451,6 +485,6 @@ struct ReceptionComparison: View {
             let settings = item.settings.sorted().joined(separator: " / ")
             Text(settings).lineLimit(2).foregroundStyle(.secondary).help(settings)
         }.font(.callout).padding(10).frame(minWidth: 0, maxWidth: .infinity, alignment: .topLeading)
-            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+            .discoverySurface(studio, classicOpacity: 0.4, radius: 8)
     }
 }

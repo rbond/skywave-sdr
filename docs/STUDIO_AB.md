@@ -7,6 +7,39 @@
 3. Choose **View → Receiver Layout → Studio** in the same app and window. Repeat the same task. Return to Classic without closing the Desk. **Settings → Appearance** also switches the layout and remembers your choice on this Mac.
 4. For each layout, note the window size, radio and connection, what took extra steps, anything hard to read, and any interruption. To return to the installed version, finish recording, choose Classic, quit the test app and open the installed copy. Switching layouts does not undo changes to pins, profiles, radio settings or recordings.
 
+## Wave 2 signal tools
+
+Start with a window open and use **View → Receiver Layout** to go from Classic to Studio and back. Change **Settings → Appearance** to compare Studio Light and Dark. Keep the same window and receiver. When a sheet blocks the menu, close the sheet, switch layouts and reopen it. Avoid discarding unsaved edits.
+
+### Five-minute comparison
+
+1. With no receiver attached, try **Signal Discovery → Saved**. Open a session if you have one. Compare the report, the frequency details and the return to the saved list. An empty archive is expected on a new Mac.
+2. In **Signal ID**, find a reference, inspect its waterfall, open **Journal** and return to the same result. Check the filter, selection and inspector width. A first library download needs internet access.
+3. Open **RF Band Guide**. Choose a band and compare the examples in both Studio appearances. Open **U.S. Allocations**, zoom the PDF and switch layouts. Check that you keep your place.
+4. With an available receiver, play a station and open **Signal Discovery → Receiver → Explorer**. Compare the live capture limits without pressing Tune. Check that the dial and audio remain unchanged when changing layouts.
+5. With a second compatible SDR, select it explicitly in **Broadcast FM**. Start a scan and switch layouts. Check scan progress, result count, selected row and the first radio's audio. Stop the scan before closing the window.
+
+### Secondary screens
+
+| Route | What to compare |
+| --- | --- |
+| Discovery → Receiver | Select a detection in Live. Follow it into Signal ID. Inspect Watchlist, 24 hours, Alerts & saves and the contextual Help popovers. Check the same SDR stays selected. |
+| Discovery → Overnight | Open patrol settings, cancel the editor, and inspect a completed session. Compare the signal trace, individual frequency waterfall, reception review and historical profile. Avoid changing saved records during the comparison. |
+| Discovery → Insights | Check Profiles, Bookmarks, Patterns, Compare and Filters. Open a bookmarked signal in the journal. Check that filters and setup selections persist when changing layout. |
+| Discovery → Shortwave | Inspect Best bets, Carriers, Next hour, World map, History and DX logbook. Try the schedule, arrivals, tuning preview and log editor. The linked Shortwave Guide supports on-air and tuned-frequency searches. |
+| Discovery → All receivers, Saved and Combined report | Compare the receiver rows, saved session and activity filters, watchlist, alerts, reception records and combined report. Inspect a frequency and return. |
+| Training samples | Check Samples, Readiness, Dataset quality, Model check and Train & compare. Open a sample, reveal the guided hints, inspect the enlarged comparison and fine spectrum when available. Check media options and training history. Avoid starting collection or fitting a model solely for this comparison. |
+| Signal ID → Journal and library | Check saved entries, bookmarks, notes, DX fields, recording import, offline files, reference image indexing and suggested tuning. Cancel editors and any file dialogs. Inspecting a match should leave playback alone. |
+| Desk → waterfall detections | Compare active and recent signals, sensitivity and help. Inspect a row without tuning. Also try the pinned station and location profile editors, then cancel. |
+| Scan → Broadcast FM and Broadcast AM | Check receiver selection, thresholds, FM RDS wait, result tables and listening controls. If prompted to interrupt listening on a busy receiver, choose Cancel and confirm playback continues. |
+| Scan → Scan My Pins | Check the profile, selected count, priority markers and recording option. Open Transmission Inbox. In Activity Calendar select an hour with clips and check that the filtered inbox shows the matching channel and time. |
+| Scan → Antenna A/B Test | Check the channel list, run status, signal margins and the chart for the selected row. Keep the same receiver and location between measurements. |
+| Spectrum | Compare the RF band details, the two reference charts and Cellular Explorer. Check sweep controls, measured spectrum, saved areas and license detail. The ARRL chart requires internet access. |
+
+Use a small window as well as your usual size. Make sure Return, Escape, keyboard focus, scrolling and tab selection work in context. A deliberate tune, closing a scan window, or accepting a receiver interruption can stop current work. Changing the layout alone should leave it running.
+
+The Mac layout preference applies to these tools wherever you open them. System alerts, file dialogs and menus keep their macOS behavior. Separate destinations such as Receiver Setup, decoder apps and the full Help guide follow their own rollout schedules. iPhone Remote keeps its existing interface.
+
 ## Wave 1 map comparison
 
 Use **View → Receiver Layout** with a map open. The Desk and the three maps follow the same Mac setting. Studio uses the appearance selected in **Settings → Appearance**. Each window keeps its own receiver controls. Closing a map can stop reception, so leave the window open for the comparison.
@@ -80,6 +113,7 @@ The development builds use their own Xcode output under `.build/Studio/`. The A/
 | [Navigation](../Tests/StudioNavigationCheck/) and [native menu](../Tests/ReceiverDeskMenuCheck/) | Window identifiers, edition filtering, search, favorite order and persistence, both layout choices and four reversible panel preferences. |
 | [Wave 1 map windows](../Tests/StudioMapCheck/) | Hidden Mac windows with simulated aircraft, vessels and APRS packets. Checks include map identity, camera position, receiver ownership and tuning, compact sizes, light and dark appearance, selected vessel, retained packets and stopping on close. These checks do not use a physical receiver or transmit packets. |
 | [Wave 1 detail screens](../Tests/StudioMapCheck/Details.swift) | The test presents production views in individual hidden hosts while an APRS simulation runs. It compares Classic, Studio Dark and Studio Light for the inspector and all four Tools tabs. Other fixtures cover sample and third-party packets, station details, Watchlist, data tools, offline maps, symbols, message review and diagnostics. The hands-on checks above cover actual clicks, nested presentation and keyboard focus. |
+| [Wave 2 signal tools](../Tests/StudioToolCheck/) | Production Mac views in hidden windows with simulated reception, a second SDR for scanning, temporary journals, recordings, local references and training samples. Checks include appearance changes, nonempty detections, playback, ownership, scan progress, stopping on close and preservation of saved data. Sheets and popovers are rendered directly. Check their opening actions, focus and dismissal by hand. |
 | [Wide Capture](../Tests/WideCaptureDSPCheck/) and [receiver tests](../Tests/SignalControlsCheck/) | Synthetic local and distant signals in all 19 listening modes on both SDR types. Checks cover frequency placement, decoder isolation, manual and automatic filters, scan restoration and fallback. The Desk harness exercises the frequency selection code and renders the two tunings without sending a mouse event. |
 | [Simulated Desk](../Tests/ReceiverDeskLayoutCheck/) | 100 switches per Mac configuration, 20 during replay. Includes a phone-owned stream, APRS, FM scan, Discovery, pinned tuning, real Settings picker, explicit close, light and dark modes, right and bottom inspectors, hidden panels and widths from 900 to 1440 pt. Local Signal ID inspected a signal 20 kHz away without retuning. |
 | [Kenwood](../Tests/KenwoodSpectrumCheck/) | Simulated USB input, silence, audio and FFT updates, Bluetooth packet filtering and ownership through switches. |

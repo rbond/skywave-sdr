@@ -29,6 +29,8 @@ actor SignalModelRunner {
 }
 
 struct SignalModelView: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     let items: [TrainingDataset.Item]
     let loading: Bool
     var bundle: Bundle = .main
@@ -64,8 +66,13 @@ struct SignalModelView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("Waterfall classifier", systemImage: "waveform.path.ecg").font(.headline)
-                Text("Core ML · v\(SignalClassifier.version) · Experimental").font(.callout).foregroundStyle(.secondary)
+                let version = "Core ML · v\(SignalClassifier.version) · Experimental"
+                if studio {
+                    StudioToolHeading(title: "Waterfall classifier", symbol: "waveform.path.ecg", subtitle: version)
+                } else {
+                    Label("Waterfall classifier", systemImage: "waveform.path.ecg").font(.headline)
+                    Text(version).font(.callout).foregroundStyle(.secondary)
+                }
                 Spacer()
                 Picker("Test set", selection: $synthetic) {
                     Text("Your captures").tag(false)
@@ -84,13 +91,13 @@ struct SignalModelView: View {
             } else {
                 ProgressView("Checking waterfalls locally…").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            Divider()
+            if !studio { Divider() }
             HStack(spacing: 12) {
                 Text("Only the waterfall shape and frequency scale enter the model. It never changes your labels, tunes the receiver or uploads data. Unknown covers interference, unsupported resolution and inconclusive predictions.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 SkywaveHelpButton(.classifier, label: "How it works")
-            }
+            }.studioToolPanel(studio, padding: 8)
         }
         .task(id: loading) {
             results = nil
@@ -105,21 +112,14 @@ struct SignalModelView: View {
         }
     }
 
-    private func metric(_ title: String, _ value: Int, _ tint: Color = .primary) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title).foregroundStyle(.secondary).font(.callout)
-            Text("\(value)").font(.title2.weight(.semibold)).foregroundStyle(tint).monospacedDigit()
-        }.frame(maxWidth: .infinity, alignment: .leading)
-    }
-
     @ViewBuilder private func local(_ data: SignalModelEvaluation) -> some View {
         HStack {
-            metric("Targets compared", data.attempted)
-            metric("Correct", data.correct, .mint)
-            metric("Incorrect", data.incorrect)
-            metric("Unknown", data.unknown)
-            metric("Unsupported labels", data.unsupported)
-        }.padding(12).background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 9))
+            TrainingMetric("Targets compared", data.attempted)
+            TrainingMetric("Correct", data.correct, highlighted: true)
+            TrainingMetric("Incorrect", data.incorrect)
+            TrainingMetric("Unknown", data.unknown)
+            TrainingMetric("Unsupported labels", data.unsupported)
+        }.padding(studio ? 0 : 12).background(.quaternary.opacity(studio ? 0 : 0.6), in: RoundedRectangle(cornerRadius: 9))
         HStack {
             Text(data.attempted == 0 ? "No confirmed targets to compare" : "Results by confirmed family").font(.headline)
             Spacer()
@@ -140,6 +140,7 @@ struct SignalModelView: View {
                     }
                 }
             }.monospacedDigit()
+                .frame(maxWidth: .infinity, alignment: .leading).studioToolPanel(studio)
         }
         Text("Confirm only signals you recognize. Supported labels are AM, NFM, WFM, SSB (including USB or LSB), two-tone FSK and Carrier. Only exportable samples with supported labels count. Unknown stays in the total.")
             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -147,10 +148,10 @@ struct SignalModelView: View {
         Text("Noise / interference controls").font(.headline)
         if data.controls > 0 {
             HStack {
-                metric("Controls compared", data.controls)
-                metric("Correctly rejected", data.rejectedControls, .mint)
-                metric("False identifications", data.controls - data.rejectedControls)
-            }.padding(12).background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 9))
+                TrainingMetric("Controls compared", data.controls)
+                TrainingMetric("Correctly rejected", data.rejectedControls, highlighted: true)
+                TrainingMetric("False identifications", data.controls - data.rejectedControls)
+            }.padding(studio ? 0 : 12).background(.quaternary.opacity(studio ? 0 : 0.6), in: RoundedRectangle(cornerRadius: 9))
             Text("Unknown is correct for a control. A family prediction is a false identification. These results stay separate from signal accuracy.")
                 .font(.callout).foregroundStyle(.secondary)
         } else {
@@ -171,7 +172,7 @@ struct SignalModelView: View {
         if preview && data.preview > 0 {
             HStack {
                 ForEach(Array(SignalClassifier.families.dropLast()) + ["Unknown"], id: \.self) { family in
-                    metric(family, data.previews[family] ?? 0)
+                    TrainingMetric(family, data.previews[family] ?? 0)
                 }
             }
         }
@@ -200,6 +201,7 @@ struct SignalModelView: View {
                 }
             }
         }.monospacedDigit()
+            .frame(maxWidth: .infinity, alignment: .leading).studioToolPanel(studio)
         Text("Controls are noise and interference. Returning Unknown is the desired result for those examples.")
             .font(.caption).foregroundStyle(.secondary)
         Divider()
@@ -222,8 +224,9 @@ struct SignalModelView: View {
                             .overlay(RoundedRectangle(cornerRadius: 8)
                                 .stroke(family == example.family ? Color.mint : .clear, lineWidth: 2))
                         Text(guess).foregroundStyle(match ? Color.mint : .orange).font(.callout)
-                    }.contentShape(Rectangle())
+                    }.studioToolPanel(studio, padding: 6).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityLabel("\(example.family), predicted \(guess). Show test results.")
+                    .accessibilityAddTraits(family == example.family ? .isSelected : [])
             }
         }
         if let family {
@@ -233,7 +236,7 @@ struct SignalModelView: View {
                     let breakdown = counts.keys.sorted().map { "\($0) \(counts[$0] ?? 0)" }.joined(separator: " · ")
                     Text(test.name + "  →  " + breakdown).font(.caption.monospacedDigit())
                 }
-            }
+            }.frame(maxWidth: .infinity, alignment: .leading).studioToolPanel(studio)
         } else {
             Text("Top · generated family     Bottom · local Core ML prediction for the first held-out example in each class.")
                 .font(.caption).foregroundStyle(.secondary)

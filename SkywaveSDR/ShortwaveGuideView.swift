@@ -1,8 +1,11 @@
 import SwiftUI
 
 struct ShortwaveGuideView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
     @ObservedObject var session: RadioSession
     @State private var schedule: ShortwaveSchedule?
+    var loadSchedule: () async -> ShortwaveSchedule? = { await ShortwaveSchedule.cached() }
     @State private var refreshing = false
     @State private var error: String?
     @State private var language: String?
@@ -22,10 +25,15 @@ struct ShortwaveGuideView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
             HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label("Shortwave Guide", systemImage: "radio").font(.title2.bold())
-                    Text("Find international broadcasts by airtime, language, and target region.")
-                        .foregroundStyle(.secondary)
+                if studio {
+                    StudioToolHeading(title: "Shortwave Guide", symbol: "radio",
+                                      subtitle: "International broadcasts by airtime, language and region")
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label("Shortwave Guide", systemImage: "radio").font(.title2.bold())
+                        Text("Find international broadcasts by airtime, language, and target region.")
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
                 Link("HFCC", destination: ShortwaveSchedule.source)
@@ -56,9 +64,12 @@ struct ShortwaveGuideView: View {
                 Link("Zone map", destination: ShortwaveSchedule.zoneChart)
             }
             .font(.callout)
+            .studioToolPanel(studio)
             TimelineView(.periodic(from: .now, by: 5)) { context in
                 listings(at: context.date)
             }
+            .studioDetailList(studio)
+            .studioToolPanel(studio, padding: 0)
             HStack {
                 if refreshing { ProgressView().controlSize(.small) }
                 if let schedule {
@@ -74,8 +85,9 @@ struct ShortwaveGuideView: View {
         }
         .padding(18)
         .frame(minWidth: 850, minHeight: 495)
+        .studioToolWindow()
         .task {
-            schedule = await ShortwaveSchedule.cached()
+            schedule = await loadSchedule()
             if schedule?.season != ShortwaveSchedule.season(at: .now) ||
                 schedule.map({ Date().timeIntervalSince($0.downloaded) > 86_400 }) == true {
                 await refresh()
@@ -117,7 +129,7 @@ struct ShortwaveGuideView: View {
         }
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("\(rows.count) broadcasts").monospacedDigit()
+                Text("\(rows.count) \(rows.count == 1 ? "broadcast" : "broadcasts")").monospacedDigit()
                 Spacer()
                 if scope == .tuned, let tuned {
                     Text(String(format: "Tuned %.3f kHz", Double(tuned) / 1_000)).monospacedDigit()

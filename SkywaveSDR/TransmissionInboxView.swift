@@ -18,6 +18,8 @@ struct TransmissionInboxFilter: Identifiable {
 }
 
 struct TransmissionInboxView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
     @ObservedObject var inbox: TransmissionInbox
     var filter: TransmissionInboxFilter? = nil
     @State private var query = ""
@@ -47,17 +49,24 @@ struct TransmissionInboxView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Label("Transmission Inbox", systemImage: "waveform").font(.title2.bold())
-            Text(filter?.title ?? "Enable Record activity in Scan My Pins to save clips to this Mac. Clips include up to two seconds of pre-roll when the tuner has already been on that channel.")
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            if studio {
+                StudioToolHeading(title: "Transmission Inbox", symbol: "waveform",
+                                  subtitle: filter?.title ?? "Local clips from Scan My Pins · Up to 2 seconds of pre-roll")
+            } else {
+                Label("Transmission Inbox", systemImage: "waveform").font(.title2.bold())
+                Text(filter?.title ?? "Enable Record activity in Scan My Pins to save clips to this Mac. Clips include up to two seconds of pre-roll when the tuner has already been on that channel.")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 TextField("Search clips", text: $query)
                     .textFieldStyle(.roundedBorder)
                     .frame(maxWidth: 300)
                 Spacer()
-                Text("\(availableClips.count) clips").foregroundStyle(.secondary).monospacedDigit()
+                Text(availableClips.count == 1 ? "1 clip" : "\(availableClips.count) clips")
+                    .foregroundStyle(.secondary).monospacedDigit()
             }
+            .studioToolPanel(studio)
             if availableClips.isEmpty {
                 ContentUnavailableView("No Recorded Transmissions", systemImage: "tray",
                                        description: Text(filter == nil ? "Record an active pinned channel to see it here." :
@@ -76,6 +85,8 @@ struct TransmissionInboxView: View {
                     TableColumn("Duration") { Text(durationLabel($0.duration)).monospacedDigit() }.width(72)
                 }
                 .frame(minHeight: 200)
+                .studioDetailList(studio)
+                .studioToolPanel(studio, padding: 0)
             }
             HStack {
                 if let clip = selectedClip {
@@ -95,14 +106,16 @@ struct TransmissionInboxView: View {
                     Spacer()
                 }
             }
+            .studioToolPanel(studio)
             if let error = playbackError ?? inbox.error {
                 Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
             }
             Text("Continuous signals are saved in \(TransmissionCapture.maximumSeconds)-second clips. The inbox keeps up to 64 clips or 256 MiB.")
                 .font(.caption).foregroundStyle(.secondary)
         }
-        .padding(20)
+        .padding(studio ? 14 : 20)
         .frame(minWidth: 680, minHeight: 440)
+        .studioToolWindow()
         .task { await inbox.reload() }
         .onReceive(Timer.publish(every: 0.4, on: .main, in: .common).autoconnect()) { _ in
             if let player, !player.isPlaying { stopPlayback() }

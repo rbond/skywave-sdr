@@ -96,6 +96,8 @@ enum GuidedExample: Identifiable, Sendable {
 }
 
 struct GuidedComparison: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     let rows: [[Float]]
     let family: String
     var library: SignalLibrary = .shared
@@ -124,12 +126,19 @@ struct GuidedComparison: View {
             .sheet(isPresented: $enlarged) {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack {
-                        Text("Compare waterfalls").font(.title2.bold())
+                        if studio {
+                            StudioToolHeading(title: "Compare waterfalls", symbol: "rectangle.split.2x1",
+                                              subtitle: family)
+                        } else {
+                            Text("Compare waterfalls").font(.title2.bold())
+                        }
                         Spacer()
                         Button("Done") { enlarged = false }.keyboardShortcut(.cancelAction)
                     }
                     comparison(height: 290, large: true)
+                        .studioToolPanel(studio)
                 }.frame(width: 800).padding(18)
+                    .studioDetailCanvas(studio)
             }
     }
 
@@ -137,6 +146,7 @@ struct GuidedComparison: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 12) {
                 Text("Your capture").bold().frame(maxWidth: .infinity, alignment: .leading)
+                    .foregroundStyle(studio ? StudioDeskColors.highlight : Color.primary)
                 HStack(spacing: 6) {
                     if let current, choices.count > 1 {
                         Text("Example").bold()
@@ -157,6 +167,7 @@ struct GuidedComparison: View {
                             .accessibilityLabel("Your captured waterfall")
                     }
                 }.frame(maxWidth: .infinity).frame(height: height)
+                    .clipShape(RoundedRectangle(cornerRadius: studio ? 8 : 0))
                 Group {
                     switch current {
                     case .wiki(let entry, let image):
@@ -174,6 +185,7 @@ struct GuidedComparison: View {
                         }
                     }
                 }.frame(maxWidth: .infinity).frame(height: height)
+                    .clipShape(RoundedRectangle(cornerRadius: studio ? 8 : 0))
                     .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
             }
             HStack(spacing: 10) {

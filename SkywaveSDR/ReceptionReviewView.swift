@@ -16,10 +16,13 @@ struct ReceptionReviewButton: View {
 }
 
 struct ReceptionReviewView: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     let run: OvernightSession
     let notebook: DiscoveryNotebook
     let training: TrainingStore
     @State var selection: UInt32?
+    var loadSchedule: @Sendable () async -> ShortwaveSchedule? = { await ShortwaveSchedule.cached() }
     @State private var data: ReceptionReview?
     @State private var band: UUID?
     @State private var search = ""
@@ -39,7 +42,7 @@ struct ReceptionReviewView: View {
             samples = inventory.samples.filter { $0.runID == run.id }
             if inventory.unreadable > 0 { warnings.append("Some local samples could not be read.") }
         } catch { warnings.append(error.localizedDescription) }
-        let guide = await ShortwaveSchedule.cached()
+        let guide = await loadSchedule()
         guard !Task.isCancelled else { return }
         let result = await Task.detached(priority: .userInitiated) { [run, windows = notebook.windows, samples] in
             ReceptionReview(run: run, windows: windows, training: samples, guide: guide)
@@ -70,14 +73,19 @@ struct ReceptionReviewView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Reception history").font(.title2.bold())
+                if studio {
+                    StudioToolHeading(title: "Reception history", symbol: "clock.arrow.circlepath",
+                                      subtitle: run.receiver + " · " + run.mode.rawValue)
+                } else {
+                    Text("Reception history").font(.title2.bold())
+                }
                 Spacer()
                 SkywaveHelpButton(.reception, status: helpStatus)
                 Button("Recheck HFCC", systemImage: "arrow.clockwise") { reload += 1 }
                     .disabled(loading).help("Reload the local schedule and check it against saved detections.")
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            Text(run.receiver + " · " + run.mode.rawValue + " · " + run.start.formatted() + " – " + run.through.formatted())
+            Text((studio ? "" : run.receiver + " · " + run.mode.rawValue + " · ") + run.start.formatted() + " – " + run.through.formatted())
                 .font(.callout).foregroundStyle(.secondary)
             if let data {
                 if !issue.isEmpty { Text(issue).foregroundStyle(.orange) }
@@ -97,7 +105,7 @@ struct ReceptionReviewView: View {
             } else {
                 ProgressView("Checking saved reception…").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-        }.padding(18).frame(width: 784, height: 570)
+        }.padding(18).frame(width: 784, height: 570).studioDetailCanvas(studio)
         .task(id: reload) { await load() }
     }
 
@@ -139,7 +147,8 @@ struct ReceptionReviewView: View {
                                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }.monospacedDigit().tag(row.frequency)
                     }
-                }.frame(width: 246)
+                }.scrollContentBackground(studio ? .hidden : .automatic)
+                    .frame(width: 246).studioToolPanel(studio, padding: 4)
                 if let selected {
                     ReceptionDetail(row: selected, data: data, training: training)
                         .id(selected.frequency)
@@ -190,6 +199,8 @@ private struct BandActivityChart: View {
 }
 
 private struct ReceptionDetail: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     let row: OvernightSignal
     let data: ReceptionReview
     let training: TrainingStore
@@ -205,6 +216,7 @@ private struct ReceptionDetail: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text(SignalReference.hz(Double(row.frequency)) + String(format: " · %+.1f dB peak", row.peak) +
                      " · " + row.confidence + " activity confidence").font(.headline)
+                    .foregroundStyle(studio ? StudioDeskColors.highlight : Color.primary)
                 if let matches = data.candidates[row.frequency] {
                     ForEach(matches.indices, id: \.self) { i in
                         let station = matches[i]
@@ -260,7 +272,8 @@ private struct ReceptionDetail: View {
                 }.font(.caption.monospacedDigit())
             }
             if !issue.isEmpty { Text(issue).foregroundStyle(.orange) }
-        }.task(id: record.id) {
+        }.studioToolPanel(studio, padding: 8)
+        .task(id: record.id) {
             waterfall = []
             issue = ""
             do {

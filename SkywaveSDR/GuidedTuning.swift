@@ -49,6 +49,8 @@ extension EnvironmentValues {
 }
 
 struct GuidedTuneButton: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    private var studio: Bool { layout == .studio }
     @Environment(\.guidedTuning) private var tuning
     let entry: SignalDiscovery
     let stopAudio: () -> Void
@@ -66,11 +68,16 @@ struct GuidedTuneButton: View {
             if let tuning, let original = entry.mode {
                 let selected = mode ?? (original == .hdRadio ? .broadcastFM : original)
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Listen now · " + entry.observation.frequencyLabel).font(.headline)
-                    Text(entry.receiver)
+                    if studio {
+                        StudioToolHeading(title: "Listen now · " + entry.observation.frequencyLabel,
+                                          symbol: "radio", subtitle: entry.receiver)
+                    } else {
+                        Text("Listen now · " + entry.observation.frequencyLabel).font(.headline)
+                        Text(entry.receiver)
+                    }
                     Picker("Mode", selection: Binding(get: { selected }, set: { mode = $0 })) {
                         ForEach(GuidedTuning.listeningModes) { Text($0.rawValue).tag($0) }
-                    }
+                    }.studioToolPanel(studio)
                     Text("Tuning can start or move this receiver. A different transmission may be on the air now. This leaves your review unchanged.")
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     TimelineView(.periodic(from: .now, by: 1)) { _ in
@@ -90,7 +97,7 @@ struct GuidedTuneButton: View {
                             }
                         }
                     }
-                }.frame(width: 340).padding()
+                }.frame(width: 340).padding().studioDetailCanvas(studio)
             }
         }
     }
