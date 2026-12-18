@@ -11,6 +11,7 @@ private final class LayoutRadio: ScanRadio, @unchecked Sendable {
     var mode = ReceiverMode.broadcastFM
     var running = false
     var replaying = false
+    var rds = RDSInfo()
     var frame = 0
     var epoch = 0
     var starts = 0
@@ -48,7 +49,7 @@ private final class LayoutRadio: ScanRadio, @unchecked Sendable {
             return Float(max(floor, signal))
         } : []
         return RadioSnapshot(devices: devices, status: running ? "Receiving" : "Stopped", running: running,
-            spectrum: bins, frame: frame, replaySeconds: 15, replaying: replaying,
+            spectrum: bins, frame: frame, replaySeconds: 15, replaying: replaying, rds: rds,
             tunedFrequency: frequency, tuneEpoch: epoch, mode: mode, deskGainDevice: deviceID)
     }
 }
@@ -158,6 +159,156 @@ private enum InspectorPlacement { case right, bottom, hidden }
 }
 
 #if !LAYOUT_BASELINE
+@MainActor private func checkWaterfallViewport() throws {
+    func view(_ mode: ReceiverMode, _ frequency: UInt32, zoom: Double = 1,
+              receiver: ClosedRange<UInt32>? = ReceiverFamily.rtlSDR.frequencyRange,
+              custom: SpectrumRange? = nil, explore: ClosedRange<UInt32>? = nil) throws -> WaterfallViewport {
+        guard let result = WaterfallViewport(frequency: frequency, offset: mode.tunerOffset, rate: mode.radioRate,
+            mode: mode, bins: 8192, zoom: zoom, customRange: custom, exploreRange: explore, receiverRange: receiver)
+        else { throw Failure("Missing waterfall for \(mode) at \(frequency), zoom \(zoom)") }
+        return result
+    }
+
+    for mode in [ReceiverMode.broadcastFM, .hdRadio] {
+        let dial: UInt32 = 99_500_000
+        let fit = try view(mode, dial)
+        let legacy = try view(mode, dial, zoom: 0, receiver: nil)
+        try check(fit.isFit && fit.visible == fit.capture && fit.span == Double(mode.radioRate)
+                  && legacy.visible == fit.visible && legacy.maximumSpan == fit.span,
+                  "\(mode) Fit or non-Desk capture bounds changed")
+        var full = fit
+        for _ in 0..<8 where full.span < full.maximumSpan {
+            full = try view(mode, dial, zoom: full.zoomFactor(multiplier: 2))
+        }
+        try check(full.visible == 88_000_000...108_000_000 && full.isOverview && !full.isFit
+                  && full.maximumSpan == full.span && full.zoomFactor(multiplier: 2) == 0,
+                  "\(mode) Zoom Out did not reach the full FM band")
+        let plotWidth = full.plot.upperBound - full.plot.lowerBound
+        try check(full.sampled == fit.capture && full.available == fit.available && full.normalized == 0...1
+                  && abs(plotWidth * full.span - fit.span) < 0.001
+                  && full.frequency(at: full.plot.lowerBound) == fit.capture.lowerBound
+                  && full.frequency(at: full.plot.upperBound) == fit.capture.upperBound,
+                  "\(mode) overview stretched the sampled bins")
+        let x = full.position(of: Double(dial))
+        try check(abs(x - 0.575) < 1e-9 && full.columnPosition(at: x) == 0.5
+                  && full.columnPosition(at: 0.1) == nil && full.columnPosition(at: 0.9) == nil,
+                  "\(mode) overview click did not map to the measured bins")
+        let detail = try view(mode, dial, zoom: 4)
+        let closest = try view(mode, dial, zoom: 1e9)
+        try check(detail.normalized == 0.375...0.625 && detail.plot == 0...1
+                  && detail.columnPosition(at: 0) == 0 && detail.columnPosition(at: 1) == nil
+                  && closest.span == 4 * Double(mode.radioRate) / 8192 && closest.span == closest.minimumSpan,
+                  "\(mode) close zoom lost input bins, screen bounds or four-bin minimum")
+        try check(full.zoomFactor(multiplier: 0.01) == 1 && detail.zoomFactor(multiplier: 8) == 1,
+                  "\(mode) zoom skipped Fit when crossing the capture width")
+
+        let lower = try view(mode, 88_000_000, zoom: 0)
+        let upper = try view(mode, 108_000_000, zoom: 0)
+        try check(lower.normalized == 0.5...1 && lower.plot.lowerBound == 0 && lower.columnPosition(at: 0) == 0
+                  && upper.normalized == 0...0.5 && upper.plot.upperBound == 1 && upper.columnPosition(at: 1) == nil
+                  && lower.available.lowerBound == 88_000_000 && upper.available.upperBound == 108_000_000,
+                  "\(mode) band endpoints used bins outside the service")
+    }
+
+    let amateur = try view(.amateurFM, 146_520_000, zoom: 0)
+    try check(amateur.visible == 144_000_000...148_000_000 && amateur.isOverview
+              && amateur.sampled == amateur.capture, "2 m overview lost the band or the actual capture")
+    let gmrs = try view(.gmrsFM, 462_562_500, zoom: 0)
+    try check(gmrs.visible == 461_666_500...463_714_500 && gmrs.visible == gmrs.capture
+              && gmrs.available == 462_540_000...462_735_000 && gmrs.position(of: 462_562_500) == 0.4375
+              && gmrs.columnPosition(at: 0.4375) == 0.4375 && gmrs.columnPosition(at: 0.25) == nil,
+              "GMRS overview lost the 128 kHz offset or allowed tuning outside the channel group")
+    let am = try view(.broadcastAM, 600_000, zoom: 0)
+    try check(am.visible == 500_000...1_752_000 && am.available == 535_000...1_705_000
+              && am.normalized.lowerBound > 0 && am.plot == 0...1 && am.columnPosition(at: 0) == nil,
+              "AM overview exceeded the RTL tuning limit or enabled out-of-band clicks")
+
+    guard let custom = SpectrumRange("99.6", "99.8") else { throw Failure("Invalid custom waterfall range") }
+    let customFit = try view(.broadcastFM, 99_500_000, custom: custom)
+    let customDetail = try view(.broadcastFM, 99_500_000, zoom: 4, custom: custom)
+    let customWide = try view(.broadcastFM, 99_500_000, zoom: 0, custom: custom)
+    try check(customFit.visible == custom.hz && customDetail.visible == 99_675_000...99_725_000
+              && customWide.available == custom.hz && customWide.columnPosition(at: customWide.position(of: 99_500_000)) == nil
+              && customWide.columnPosition(at: customWide.position(of: 99_700_000)) != nil,
+              "Custom waterfall lost its own center or allowed tuning outside the selected interval")
+    let explore = try view(.broadcastFM, 99_500_000, zoom: 0, custom: custom, explore: 98_000_000...99_900_000)
+    try check(explore.visible == 98_476_000...99_900_000 && explore.maximumSpan == explore.fitSpan && explore.isFit,
+              "Explore must stay inside its own range and the live capture")
+    print("PASS  Waterfall zoom, FM and HD band edges, hardware limits, measured clicks, custom range and Explore")
+}
+
+@MainActor private func checkPinnedFM(folder: URL, output: URL) async throws {
+    let suite = "StudioPinnedFM-\(UUID())"
+    let prefs = UserDefaults(suiteName: suite)!
+    defer { prefs.removePersistentDomain(forName: suite) }
+    prefs.set(true, forKey: "HasOpenedReceiverSetup")
+    prefs.set(ReceiverDeskLayout.studio.rawValue, forKey: ReceiverDeskLayout.preferenceKey)
+    prefs.set(StudioAppearance.dark.rawValue, forKey: StudioAppearance.preferenceKey)
+    prefs.set(false, forKey: StudioPreference.pins)
+    let rtl = RadioDevice(id: 0, name: "RTL-SDR Blog V4", identity: "layout-fm")
+    let radio = LayoutRadio([rtl])
+    radio.rds = RDSInfo(station: "WJAZ", text: "Jazz at Noon", groups: 24, receiving: true)
+    let session = RadioSession(radio: radio, preferences: prefs, pinDatabaseURL: folder.appendingPathComponent("fm.sqlite"),
+                               transmissionFolder: folder.appendingPathComponent("fm-clips"))
+    session.updateReceiverSelection([rtl])
+    session.selectReceiver(rtl.id)
+    let fm = PinnedStation(frequency: 94_900_000, mode: .broadcastFM, name: "Local Jazz")
+    let hd = PinnedStation(frequency: fm.frequency, mode: .hdRadio, name: "Jazz HD")
+    session.togglePin(fm)
+    session.listen(94_900_000, mode: .broadcastFM)
+    let live = radio.snapshot()
+    func label(_ state: RadioSnapshot, _ pins: [PinnedStation]) -> String? {
+        StudioStation(state: state, name: rtl.name, pins: pins).pinnedName
+    }
+    try check(label(live, session.pinnedStations) == fm.name, "Manual FM tuning must show the saved name alongside RDS")
+    try check(label(live, [hd, fm]) == fm.name && label(live, [hd]) == hd.name, "FM must prefer an exact mode over HD")
+    var alternate = live
+    alternate.mode = .hdRadio
+    try check(label(alternate, [fm, hd]) == hd.name && label(alternate, [fm]) == fm.name, "HD must prefer its own pin over FM")
+    alternate.mode = .amateurFM
+    let same = PinnedStation(frequency: fm.frequency, mode: .hdRadio, name: fm.name)
+    try check(label(alternate, [fm, hd]) == nil && label(alternate, [fm, same]) == fm.name,
+              "Only a unique name can be used across modes")
+    alternate = live
+    alternate.running = false
+    try check(label(alternate, [fm]) == nil, "Stopped receivers must not retain a pin name")
+    try check(StudioStation(state: alternate, name: rtl.name, pins: [fm], idleDial: fm).pinnedName == fm.name,
+              "The idle Desk should match its displayed dial without starting playback")
+    alternate = live
+    alternate.tunedFrequency += 200_000
+    try check(label(alternate, [fm]) == nil, "Changing the dial must clear the old name")
+
+    let hub = FerriteRadioHub(defaults: prefs)
+    let fleet = DiscoveryFleet(root: folder.appendingPathComponent("fm-discovery"), preferences: prefs,
+                               journal: SignalJournalStore(folder: folder.appendingPathComponent("fm-journal")))
+    let view = ReceiverView(session: session, spaceWeatherAlerts: SpaceWeatherAlerts(),
+        kenwood: KenwoodDeskModel(discover: { [] }, audioDevices: { [] }), usesKenwood: false,
+        receiverSelector: AnyView(Text(rtl.name).background(SelectorMarker())),
+        radtelAPRS: RadtelAPRSManager(hub: hub, preferences: prefs), ferrite: hub, fleet: fleet)
+    let host = NSHostingView(rootView: view.defaultAppStorage(prefs))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1320, height: 940),
+                          styleMask: .titled, backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    defer { window.contentView = nil; window.close() }
+    try await Task.sleep(for: .milliseconds(300))
+    try session.editPin(fm.id, name: "Sunday Jazz", frequencyMHz: fm.frequencyMHz, mode: fm.mode)
+    try await Task.sleep(for: .milliseconds(500))
+    let geometry = DeskGeometry(host)
+    try check(label(radio.snapshot(), session.pinnedStations) == "Sunday Jazz" && !prefs.bool(forKey: StudioPreference.pins)
+              && (geometry.selectorY ?? 0) > geometry.size.height - 125, "The edited name must be available with Studio pins collapsed")
+    try capture(host, output, "studio-pinned-fm")
+    let original = session.activeProfileID
+    try session.createProfile(name: "Away")
+    try check(label(radio.snapshot(), session.pinnedStations) == nil, "The previous profile's pin must disappear")
+    session.selectProfile(original)
+    try check(label(radio.snapshot(), session.pinnedStations) == "Sunday Jazz", "Switching back must restore the edited pin")
+    try session.removePin(fm.id)
+    try check(label(radio.snapshot(), session.pinnedStations) == nil && radio.starts == 1 && radio.stops == 0
+              && radio.frequency == fm.frequency && radio.epoch == live.tuneEpoch, "Editing or removing a pin changed playback")
+    print("PASS  Studio shows saved names on manual tuning, handles FM and HD overlap and follows pin edits and removal")
+}
+
 // Exercise the actual compact inspector without opening the full Signal ID window
 // or downloading a reference library. Both shared stores belong to this test process.
 @MainActor private func checkSignalID(session: RadioSession, radio: LayoutRadio, prefs: UserDefaults,
@@ -205,6 +356,9 @@ private enum InspectorPlacement { case right, bottom, hidden }
 #endif
 
 @MainActor private func run() async throws {
+    #if !LAYOUT_BASELINE
+    try checkWaterfallViewport()
+    #endif
     let output = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
     let folder = URL.applicationSupportDirectory.resolvingSymlinksInPath()
     try check(folder.path.hasPrefix(output.resolvingSymlinksInPath().path + "/"),
@@ -408,6 +562,9 @@ private enum InspectorPlacement { case right, bottom, hidden }
     try check(phone.running && phone.commands == phoneCommands && route.owners == [owner] && scanner.running
               && session.usbAPRSActivity == aprs, "Closing the desk disrupted an independent receiver")
     print("PASS  Desk closure stopped Mac playback and discovery, preserving phone, APRS and scan")
+    #if !LAYOUT_BASELINE
+    try await checkPinnedFM(folder: folder, output: output)
+    #endif
 }
 
 @_cdecl("receiver_desk_layout_check_main")

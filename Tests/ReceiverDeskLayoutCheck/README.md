@@ -44,6 +44,9 @@ The same open desk then changes size and Studio preferences. The selector report
 | `studio-narrow.png` | 900 × 680 | Light with the right inspector moved below to fit |
 | `studio-hidden.png` | 900 × 680 | Dark with apps, Signal Controls and activity collapsed |
 | `studio-restored.png` | 1440 × 960 | Dark with apps and activity restored and automatic docking on the right |
+| `studio-pinned-fm.png` | 1320 × 940 | Manually tuned FM with an edited saved name, decoded station identification and the pins list collapsed |
+
+The FM check covers matching by frequency, mode precedence, profile changes and pin removal during playback. Viewport checks cover the full FM and HD overview, band edges, receiver limits, custom ranges, Explore, zoom limits and click mapping inside and outside the captured range.
 
 The test also hosts the compact Signal ID inspector separately and captures `studio-signal-id.png`. It supplies one simulated signal in the temporary reference library and checks that inspecting 146.540 MHz leaves the dial at 146.520 MHz. This exercises local matching and display without downloading a catalog or selecting the waterfall menu.
 

@@ -19,4 +19,6 @@ The aircraft check starts 1090 MHz ADS-B on the selected SDRplay before choosing
 
 For a physical check, start Live Aircraft Map on SDRplay, select the RTL-SDR in Receiver Desk, start a local FM station, then change frequency. Open **Signal Controls** next to **Fit Aircraft**, change LNA and switch to manual IF gain. Check that the map still receives aircraft and that returning to SDRplay shows the same gain. Adjust IF reduction in the Desk and confirm the map reflects the new value. Reset gain, stop tracking and confirm the RTL-SDR station stays on. Repeat with the layouts reversed.
 
+The picker regression simulates USB discovery omitting a busy SDRplay. The test delays the fresh inventory after **Stop Tracking**, verifies the SDRplay remains selectable and tunes it while RTL-SDR playback continues. A separate case confirms the picker drops a physically disconnected receiver after discovery completes.
+
 Receiver inventory preservation and independent per-receiver snapshots are separately exercised by `Tests/ScanCheck/main.swift` with `--iphone-receivers`. Throughput smoothing and exact byte totals over authenticated TLS are checked by `Tests/RemoteCheck/main.swift`.

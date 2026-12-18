@@ -393,6 +393,7 @@ final class RadioSession: ObservableObject {
     @Published var results: [FMScanResult] = []
     @Published private(set) var selectedDevice: UInt32 = 0
     @Published private(set) var availableReceivers: [RadioDevice] = []
+    private var pendingReceiverDiscovery: [UUID: RadioDevice] = [:]
     private var hasSelectedReceiver = false
     private var selectedReceiverIdentity: RadioDevice?
 
@@ -419,6 +420,7 @@ final class RadioSession: ObservableObject {
         if let concurrentReception { active.append(concurrentReception.receiver) }
         if (primaryScanning && backgroundScanReceiver == nil) || radio.snapshot().running,
            let selectedReceiverIdentity { active.append(selectedReceiverIdentity) }
+        active += pendingReceiverDiscovery.values
         for device in active where !devices.contains(where: { $0.id == device.id }) { devices.append(device) }
         return devices.sorted { $0.id < $1.id }
     }
@@ -656,6 +658,22 @@ final class RadioSession: ObservableObject {
     /// run while another physical receiver continues its existing activity.
     func refreshReceiverDiscovery() {
         radio.discover()
+    }
+
+    private func rediscoverReleasedReceiver(_ device: RadioDevice) {
+        // Discovery on the current Desk engine may have omitted a busy SDR.
+        // Keep it selectable (without reserving it) until a fresh result can
+        // confirm that it is still attached. Never wait on the Desk's stream.
+        let request = UUID()
+        pendingReceiverDiscovery[request] = device
+        let desk = radio
+        desk.discover()
+        Task { [weak self] in
+            await desk.waitUntilDiscoveryFinished()
+            guard let self else { return }
+            pendingReceiverDiscovery[request] = nil
+            updateReceiverSelection(radio.snapshot().devices)
+        }
     }
 
     func updateReceiverSelection(_ devices: [RadioDevice]) {
@@ -1656,7 +1674,15 @@ final class RadioSession: ObservableObject {
                 if backgroundDevice == nil, shouldRestorePlayback(), !radio.snapshot().running, !failedSDRplayFT {
                     radio.start(device: listeningID, frequency: saved.frequency)
                 }
-                if band == .aircraft { parkedAircraftRadio = nil }
+                if band == .aircraft {
+                    // This task has drained the old USB handle before reaching
+                    // cleanup. A restored listening route still owns its SDR.
+                    if backgroundDevice != nil || parkedAircraftRadio != nil,
+                       let released = backgroundDevice ?? previousDesk, !radio.snapshot().running {
+                        rediscoverReleasedReceiver(released)
+                    }
+                    parkedAircraftRadio = nil
+                }
                 if concurrentDevice != nil {
                     concurrentReception = nil
                     concurrentTask = nil

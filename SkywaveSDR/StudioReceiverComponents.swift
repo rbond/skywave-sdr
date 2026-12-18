@@ -2,26 +2,47 @@ import SwiftUI
 
 struct StudioStation: View {
     @ObservedObject private var songs = SongIdentificationStore.shared
-    @Environment(\.openWindow) private var openWindow
     private let receiving: Bool
     private let frequency: UInt32
     private let epoch: Int
     private let station: String
     private let detail: String
+    let pinnedName: String?
 
-    init(state: RadioSnapshot, name: String) {
+    init(state: RadioSnapshot, name: String, pins: [PinnedStation], idleDial: PinnedStation? = nil) {
         receiving = state.receiving
         frequency = state.tunedFrequency
         epoch = state.tuneEpoch
+        // Read actual tuning, including phone and waterfall changes. An unsubmitted
+        // frequency field or the last tile clicked is not the playing station.
+        pinnedName = state.running
+            ? Self.match(pins, frequency: state.tunedFrequency, mode: state.mode)
+            : idleDial.flatMap { Self.match(pins, frequency: $0.frequency, mode: $0.mode) }
         if !state.running {
-            station = "Receiver stopped"
-            detail = "Tune to start listening"
+            station = pinnedName == nil ? "Receiver stopped" : ""
+            detail = pinnedName == nil ? "Tune to start listening" : "Receiver stopped"
         } else {
-            if state.mode == .broadcastFM && !state.rds.station.isEmpty { station = state.rds.station }
-            else if state.mode == .hdRadio && !state.hd.station.isEmpty { station = state.hd.station }
-            else { station = name }
+            let decoded: String
+            switch state.mode {
+            case .broadcastFM: decoded = state.rds.station
+            case .hdRadio: decoded = state.hd.station
+            default: decoded = ""
+            }
+            station = decoded.isEmpty ? (pinnedName == nil ? name : "") : decoded
             detail = state.replaying ? "Replay" : state.mode.rawValue
         }
+    }
+
+    private static func match(_ pins: [PinnedStation], frequency: UInt32, mode: ReceiverMode) -> String? {
+        guard frequency > 0 else { return nil }
+        var fallback: String?
+        var ambiguous = false
+        for pin in pins where pin.frequency == frequency {
+            if pin.mode == mode { return pin.name }
+            if let fallback, fallback != pin.name { ambiguous = true }
+            fallback = pin.name
+        }
+        return ambiguous ? nil : fallback
     }
 
     private var match: SongMatch? {
@@ -29,25 +50,22 @@ struct StudioStation: View {
               result.source.frequency == frequency, result.source.tuneEpoch == epoch else { return nil }
         return result.match
     }
-    private var title: String { match?.title ?? station }
-    private var subtitle: String { match?.artist ?? detail }
 
     var body: some View {
-        Button {
-            openWindow(id: "song-identification")
-        } label: {
-            HStack(spacing: 9) {
-                Image(systemName: match == nil ? "waveform" : "music.note")
-                    .font(.title2.weight(.medium)).foregroundStyle(StudioDeskColors.highlight)
-                    .frame(width: 40, height: 40)
-                    .background(StudioDeskColors.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.headline)
-                    Text(subtitle).font(.callout).foregroundStyle(.secondary)
-                }
-                .lineLimit(1)
-            }.contentShape(Rectangle())
-        }.buttonStyle(.plain).help("\(title) · \(subtitle)\nOpen Song Identification")
+        let title = pinnedName ?? station
+        let subtitle = pinnedName != nil && !station.isEmpty && station != pinnedName
+            ? "\(station) · \(detail)" : detail
+        let track = match.map { song in
+            [song.title, song.artist].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " — ")
+        }
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.headline)
+            Text(subtitle).font(.callout).foregroundStyle(.secondary)
+            if let track { Text(track).font(.caption).foregroundStyle(StudioDeskColors.highlight) }
+        }
+        .lineLimit(1)
+        .accessibilityElement(children: .combine)
+        .help([title, subtitle, track].compactMap { $0 }.joined(separator: "\n"))
     }
 }
 

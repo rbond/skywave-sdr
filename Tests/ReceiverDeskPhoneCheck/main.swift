@@ -7,6 +7,10 @@ import Vision
 // _receiver_desk_phone_check_main. No physical radios or visible windows are used.
 private final class BannerRadio: ScanRadio, @unchecked Sendable {
     var devices: [RadioDevice] = []
+    var discoverDevices: (() -> [RadioDevice])?
+    var delayDiscovery = false
+    private(set) var pendingDiscovery: [RadioDevice]?
+    private var discoveryWaiter: CheckedContinuation<Void, Never>?
     var frequency: UInt32 = 94_900_000
     var mode = ReceiverMode.broadcastFM
     var running = false
@@ -21,7 +25,22 @@ private final class BannerRadio: ScanRadio, @unchecked Sendable {
     var serviceGain: ReceiverGainSettings?
     var frame = 0
     var audioEpoch: Int?
-    func discover() {}
+    func discover() {
+        guard let found = discoverDevices?() else { return }
+        if delayDiscovery { pendingDiscovery = found } else { devices = found }
+    }
+    @MainActor func waitUntilDiscoveryFinished() async {
+        if pendingDiscovery != nil {
+            await withCheckedContinuation { discoveryWaiter = $0 }
+        }
+    }
+    @MainActor func finishDiscovery() {
+        devices = pendingDiscovery!
+        pendingDiscovery = nil
+        delayDiscovery = false
+        discoveryWaiter?.resume()
+        discoveryWaiter = nil
+    }
     func start(device: UInt32, frequency: UInt32) { starts += 1; deviceID = device; self.frequency = frequency; running = true }
     func stop() { stops += 1; running = false }
     func tune(_ frequency: UInt32) { tune(frequency, mode: nil) }
@@ -53,6 +72,18 @@ private final class BannerRadio: ScanRadio, @unchecked Sendable {
 @MainActor private final class AircraftDeskWindow: NSWindow {
     override var isKeyWindow: Bool { true }
     override var isMainWindow: Bool { true }
+}
+
+// Use the same live SDR list as ReceiverDeskHostView's lower-left picker,
+// without starting Kenwood or Ferrite hardware discovery in this test.
+@MainActor private struct AircraftDeskPicker: View {
+    @ObservedObject var session: RadioSession
+    let selection: ReceiverDeskSelection
+    var body: some View {
+        Picker("Listening receiver", selection: .constant(selection.device(in: session)?.id ?? session.selectedDevice)) {
+            ForEach(session.availableReceivers) { device in Text(device.name).tag(device.id) }
+        }.labelsHidden().frame(width: 150)
+    }
 }
 
 // SwiftUI checkboxes are drawn directly in the offscreen host. Locate their
@@ -130,9 +161,17 @@ private final class BannerRadio: ScanRadio, @unchecked Sendable {
         radios.append(radio)
         return radio
     }
-    let session = RadioSession(radio: makeRadio(), preferences: prefs, pinDatabaseURL: root.appendingPathComponent("pins.sqlite"),
+    let primary = makeRadio()
+    let session = RadioSession(radio: primary, preferences: prefs, pinDatabaseURL: root.appendingPathComponent("pins.sqlite"),
         transmissionFolder: root.appendingPathComponent("clips"), backgroundRadio: makeRadio(),
-        independentRadioFactory: { _ in makeRadio() })
+        independentRadioFactory: { _ in
+            // A new engine inherits the original inventory, then performs its
+            // own USB discovery. The driver may omit a busy SDRplay there.
+            let engine = makeRadio()
+            engine.devices = primary.snapshot().devices
+            engine.discoverDevices = { primary.running && primary.mode == .adsb ? [rtl] : [rtl, rsp] }
+            return engine
+        })
     session.updateReceiverSelection([rtl, rsp])
     session.selectReceiver(rsp.id)
     let listeningGain = ReceiverGainSettings(rspLNA: 1, rspAutomaticIF: false, rspIFReduction: 35)
@@ -145,10 +184,7 @@ private final class BannerRadio: ScanRadio, @unchecked Sendable {
     let alerts = SpaceWeatherAlerts()
     @MainActor func desk() -> some View {
         let receiver = selection.device(in: session)
-        let picker = Picker("Listening receiver", selection: .constant(receiver?.id ?? rsp.id)) {
-            Text(rsp.name).tag(rsp.id)
-            Text(rtl.name).tag(rtl.id)
-        }.labelsHidden().frame(width: 150)
+        let picker = AircraftDeskPicker(session: session, selection: selection)
         return ReceiverView(session: session, spaceWeatherAlerts: alerts, kenwood: kenwood, usesKenwood: false,
                      receiverSelector: AnyView(picker), compactReceiverSelector: AnyView(picker), inspectedReceiverID: receiver?.id,
                      fleet: fleet)
@@ -247,6 +283,13 @@ private final class BannerRadio: ScanRadio, @unchecked Sendable {
         window.contentView = nil; window.close()
         await waitFor("Closing the Desk did not end RTL-SDR playback") { !playback.running }
         verifyAircraft()
+    } else if !previousPlayback {
+        prefs.set("studio", forKey: "ReceiverDeskLayout")
+        host.rootView = desk()
+        await waitFor("Expected only the RTL in USB discovery, but both radios in the Studio picker") {
+            playback.devices == [rtl] && session.availableReceivers == [rtl, rsp] && dial(host) == "99.500"
+        }
+        playback.delayDiscovery = true
     }
     session.stopAircraftTracking()
     await waitFor("Aircraft monitoring did not stop") { session.assignedReceiver(for: .aircraft) == nil }
@@ -266,8 +309,36 @@ private final class BannerRadio: ScanRadio, @unchecked Sendable {
     }
     if !closeDuringTracking {
         if !previousPlayback {
-            // The RTL is now the listening radio. A new aircraft request uses the spare engine.
             let rtlEpoch = playback.epoch
+            await waitFor("ADS-B release did not refresh the active RTL Desk's inventory") {
+                playback.pendingDiscovery == [rtl, rsp]
+            }
+            // Force a Desk timer update while the active engine still reports its
+            // stale inventory. Neither the menu nor its selection guard may lose the RSP.
+            session.updateReceiverSelection(playback.snapshot().devices)
+            precondition(session.availableReceivers == [rtl, rsp] && session.receiverDevices == [rtl, rsp],
+                         "The released SDRplay disappeared while discovery was pending")
+            playback.finishDiscovery()
+            await waitFor("Studio lost the released SDRplay after discovery") {
+                session.availableReceivers == [rtl, rsp] && session.receiverDevices == [rtl, rsp]
+            }
+            precondition(selection.select(rsp.id, in: session) && session.selectedDevice == rsp.id && !session.listeningBusy)
+            host.rootView = desk()
+            session.listen(145_500_000, mode: .amateurFM)
+            await waitFor("Released SDRplay could not be selected and tuned from Studio") {
+                dial(host) == "145.500" && session.listeningReceiver == rsp && session.deskOwnsPlayback(rsp) &&
+                    session.snapshot(forReceiver: rsp.id)?.tunedFrequency == 145_500_000 &&
+                    session.snapshot(forReceiver: rsp.id)?.receiving == true
+            }
+            precondition(playback.running && playback.epoch == rtlEpoch && playback.frequency == 99_500_000 &&
+                         playback.starts == 1 && playback.stops == 0, "Restoring SDRplay access disturbed the RTL stream")
+            session.stopDeskReceiver(rsp)
+            await waitFor("Released SDRplay playback did not stop") { session.deskSession(for: rsp)?.closing == false }
+            precondition(selection.select(rtl.id, in: session) && (session.radio as? BannerRadio) === playback)
+            host.rootView = desk()
+            await waitFor("RTL playback was not retained") { dial(host) == "99.500" }
+
+            // The RTL is now the listening radio. A new aircraft request uses the spare engine.
             session.startAircraftTracking(receiverID: rsp.id, antenna: .b)
             await waitFor("Spare SDRplay did not resume the saved ADS-B gain") {
                 session.usesSpareReceiver(for: .aircraft) && session.snapshot(for: .aircraft).receiving &&
@@ -278,8 +349,18 @@ private final class BannerRadio: ScanRadio, @unchecked Sendable {
             session.setAircraftGain(manual, for: rsp)
             precondition(spare !== aircraft && spare.serviceGain == manual && spare.frequency == 1_090_000_000 &&
                          spare.running && spare.scanMuted && (spare.starts, spare.stops, spare.epoch) == spareBefore)
+            // A genuinely disconnected RSP must disappear once fresh discovery completes.
+            playback.discoverDevices = { [rtl] }
+            playback.discover()
+            playback.delayDiscovery = true
             session.stopAircraftTracking()
             await waitFor("Spare SDRplay gain was not cleared") { !session.scanning && spare.serviceGain == nil }
+            await waitFor("Spare release did not refresh the active Desk") { playback.pendingDiscovery == [rtl] }
+            playback.finishDiscovery()
+            await waitFor("Disconnected SDRplay remained in the Studio picker") {
+                session.availableReceivers == [rtl] && session.receiverDevices == [rtl]
+            }
+            precondition(!selection.select(rsp.id, in: session))
             precondition(!spare.running && playback.epoch == rtlEpoch && playback.serviceGain == nil)
             let reopened = RadioSession(radio: makeRadio(), preferences: prefs,
                 pinDatabaseURL: root.appendingPathComponent("verify.sqlite"), transmissionFolder: root.appendingPathComponent("verify-clips"))

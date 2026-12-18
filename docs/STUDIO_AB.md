@@ -24,6 +24,10 @@
 
 ## Hands-on checks still needed
 
+- [ ] Collapse the pins list and enter a pinned frequency manually. Check that the saved name and decoded station details appear together. Try FM and HD on the same frequency, then switch profiles. Use the music note beside volume to identify a song and the waveform beside Freeze to inspect a signal.
+- [ ] On FM, zoom out to 88–108 MHz. Confirm both plots stay aligned and audio continues. Check that clicking outside the measured range leaves tuning alone. Choose **Fit** and zoom in on a trace.
+- [ ] With SDRplay tracking and RTL-SDR playing FM, stop tracking in the map. Find SDRplay in the lower-left picker and tune it. Verify the RTL-SDR keeps playing.
+
 - [ ] Start tracking on SDRplay and listen on RTL-SDR. Change aircraft gain in the map, then in the Desk. Confirm the map stays on 1090 MHz, the message counter advances when signals are present, and RTL-SDR audio continues. After stopping tracking, verify the original listening gain returns.
 
 - [ ] On the same SDR at the same tuning, switch while listening and again during replay. Confirm uninterrupted audio, spectrum motion, waterfall history and receiver ownership. Compare responsiveness, CPU and memory at equal window sizes, with the same controls open, over several minutes.

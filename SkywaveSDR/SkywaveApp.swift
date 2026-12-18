@@ -1640,45 +1640,73 @@ struct ReceiverView: View {
         }
     }
 
-    private func signalDisplays(compact: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            let tuningPosition = state.running && state.inputRate > 0 && !state.spectrum.isEmpty
-                ? 0.5 - Double(state.tunerOffset) / Double(state.inputRate) : nil
-            let passband = tuningPosition.flatMap { spectrumPassband(at: $0) }
-            let bins = state.running ? spectrumTrace.bins : []
-            let levels = spectrumRange.limits(noiseFloor: spectrumTrace.noiseFloor, peak: bins.max())
-            SpectrumView(bins: bins, tuningPosition: tuningPosition, passband: passband, levels: levels)
+    private func deskSpectrum(viewport: WaterfallViewport?, compact: Bool) -> some View {
+        let span = viewport?.span ?? Double(state.inputRate)
+        let position = viewport?.position(of: Double(state.tunedFrequency)) ?? (0.5 - Double(state.tunerOffset) / max(1, span))
+        let tuned = state.receiving && (0...1).contains(position) ? position : nil
+        let passband = tuned.flatMap { spectrumPassband(at: $0, span: span) }
+        let detail = explorer != nil && !state.exploreSpectrum.isEmpty ? state.exploreSpectrum : state.activitySpectrum
+        let useDetail = span < Double(state.inputRate) / 2 && detail.count > spectrumTrace.bins.count
+        let bins = state.running ? (useDetail ? detail : spectrumTrace.bins) : []
+        let levels = spectrumRange.limits(noiseFloor: spectrumTrace.noiseFloor, peak: bins.max())
+        let broadcast = state.mode == .broadcastFM || state.mode == .hdRadio
+        let sweep = broadcast && viewport?.isOverview == true ? session.fullFMSpectrum : nil
+        return VStack(alignment: .leading, spacing: 5) {
+            SpectrumView(bins: bins, tuningPosition: tuned, passband: passband, levels: levels,
+                         viewport: viewport, sweep: sweep)
                 .overlay {
-                    if controlsShown, let passband, let tuningPosition, state.mode == .broadcastFM {
-                        filterHandles(passband, center: tuningPosition)
+                    if controlsShown, let passband, let tuned, state.mode == .broadcastFM {
+                        filterHandles(passband, center: tuned, span: span)
                     }
                 }
                 .frame(minHeight: compact ? 0 : 125, maxHeight: .infinity)
                 .accessibilityLabel("Live spectrum, relative dBFS")
             HStack {
                 if state.running, state.inputRate > 0, state.tunedFrequency > 0 {
-                    Text(String(format: "−%.3f MHz", Double(state.inputRate) / 2_000_000))
-                    Spacer()
-                    let tuned = "\(frequencyText(state.tunedFrequency)) MHz"
-                    Text(state.tunerOffset == 0 ? "\(tuned) center" : "\(tuned) tuned · −\(state.tunerOffset / 1_000) kHz from center")
-                        .monospacedDigit()
-                    Spacer()
-                    Text(String(format: "+%.3f MHz", Double(state.inputRate) / 2_000_000))
+                    if let viewport {
+                        Text(String(format: "%.3f MHz", viewport.visible.lowerBound / 1e6))
+                        Spacer()
+                        if viewport.isOverview {
+                            Text(String(format: "Live %.3f MHz", (viewport.sampled.upperBound - viewport.sampled.lowerBound) / 1e6))
+                                .foregroundStyle(StudioDeskColors.highlight)
+                            if let sweep {
+                                Text("Gray · FM sweep \(sweep.capturedAt.formatted(date: .omitted, time: .shortened))")
+                            } else if broadcast {
+                                Button("Full FM snapshot") { spectrumDisplay = .fullFM }
+                                    .help("View Full FM. Only Refresh starts a sweep and pauses listening.")
+                            }
+                        } else {
+                            Text("\(frequencyText(state.tunedFrequency)) MHz tuned")
+                        }
+                        Spacer()
+                        Text(String(format: "%.3f MHz", viewport.visible.upperBound / 1e6))
+                    } else {
+                        Text("\(frequencyText(state.tunedFrequency)) MHz tuned · \(Double(state.inputRate) / 1e6, specifier: "%.3f") MHz span")
+                    }
                 } else {
                     Text(state.devices.isEmpty ? "Connect a receiver and refresh the device list." : "Start the receiver to see the live signal.")
                 }
             }
-            .font(.caption).foregroundStyle(.secondary)
-            let waterfallReference = frozenWaterfall?.snapshot ?? state
-            let discoveryRows = explorer == nil && hunt.enabled && !hunt.stream.rows.isEmpty ? hunt.stream.rows : rows
-            let displayed = frozenWaterfall?.rows ?? discoveryRows
-            let viewport = WaterfallViewport(frequency: waterfallReference.tunedFrequency,
-                                             offset: waterfallReference.tunerOffset, rate: waterfallReference.inputRate,
-                                             mode: waterfallReference.mode, bins: displayed.first?.count ?? 0, zoom: waterfallZoom,
-                                             customRange: frozenWaterfall == nil
-                                                ? (hunt.enabled && hunt.range?.fits(waterfallReference) == true ? hunt.range : nil)
-                                                : frozenWaterfall?.range,
-                                             exploreRange: explorer == nil ? nil : tuningRange)
+            .font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+        }
+    }
+
+    private func signalDisplays(compact: Bool = false) -> some View {
+        let reference = frozenWaterfall?.snapshot ?? state
+        let discoveryRows = explorer == nil && hunt.enabled && !hunt.stream.rows.isEmpty ? hunt.stream.rows : rows
+        let displayed = frozenWaterfall?.rows ?? discoveryRows
+        let viewport = WaterfallViewport(frequency: reference.tunedFrequency,
+                                         offset: reference.tunerOffset, rate: reference.inputRate,
+                                         mode: reference.mode, bins: displayed.first?.count ?? 0, zoom: waterfallZoom,
+                                         customRange: frozenWaterfall == nil
+                                            ? (hunt.enabled && hunt.range?.fits(reference) == true ? hunt.range : nil)
+                                            : frozenWaterfall?.range,
+                                         exploreRange: explorer == nil ? nil : tuningRange, receiverRange: tuningRange)
+        // A frozen waterfall may belong to an earlier tuning. Never relabel a new live spectrum with its old coordinates.
+        let sameTuning = reference.tunedFrequency == state.tunedFrequency && reference.mode == state.mode
+            && reference.inputRate == state.inputRate && reference.tunerOffset == state.tunerOffset
+        return VStack(alignment: .leading, spacing: 5) {
+            deskSpectrum(viewport: sameTuning ? viewport : nil, compact: compact)
             HStack {
                 Text("Waterfall").font(.headline)
                 if frozenWaterfall != nil { Text("Frozen").font(.caption).foregroundStyle(.orange) }
@@ -1688,28 +1716,29 @@ struct ReceiverView: View {
                     StationPinButton(session: session, station: waterfallPin)
                 }
                 if let viewport {
-                    Text(String(format: "%.1f kHz", viewport.span / 1_000)).font(.caption.monospacedDigit())
+                    Text(viewport.span >= 1e6 ? String(format: "%.3f MHz", viewport.span / 1e6)
+                                              : String(format: "%.1f kHz", viewport.span / 1_000)).font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                     Button {
                         waterfallZoom = viewport.zoomFactor(multiplier: 2)
                     } label: {
                         Label("Zoom Out", systemImage: "minus.magnifyingglass").labelStyle(.iconOnly)
                     }
-                    .help("Zoom out within the service and captured range")
+                    .help("Zoom out on both plots. The band overview highlights the live capture and marks pinned frequencies.")
                     .disabled(viewport.span >= viewport.maximumSpan - 0.01)
                     Button {
                         waterfallZoom = viewport.zoomFactor(multiplier: 0.5)
                     } label: {
                         Label("Zoom In", systemImage: "plus.magnifyingglass").labelStyle(.iconOnly)
                     }
-                    .help("Zoom in around the tuned frequency")
+                    .help("Zoom in on the spectrum and waterfall")
                     .disabled(viewport.span <= viewport.minimumSpan + 0.01)
                     Button("Fit") { waterfallZoom = 1 }
-                        .help("Fit the available service range")
-                        .disabled(viewport.span >= viewport.maximumSpan - 0.01)
+                        .help("Return to the captured service range")
+                        .disabled(viewport.isFit)
                 }
                 Button {
-                    identifySignal(waterfallReference, rows: displayed, frequency: Double(waterfallReference.tunedFrequency))
+                    identifySignal(reference, rows: displayed, frequency: Double(reference.tunedFrequency))
                 } label: {
                     Label("Identify Signal", systemImage: "waveform").labelStyle(.iconOnly)
                 }
@@ -1733,12 +1762,22 @@ struct ReceiverView: View {
                 if let viewport {
                     let displayDetector = frozenWaterfall?.detections ?? detector
                     let marks = hunt.enabled ? WaterfallMark.layout(displayDetector, viewport: viewport, size: geometry.size, hints: frozenWaterfall?.hints ?? hunt.hints) : []
-                    WaterfallView(rows: displayed, horizontalRange: viewport.normalized)
+                    WaterfallView(rows: displayed, horizontalRange: viewport.normalized, plot: viewport.plot)
+                        .overlay {
+                            if viewport.isOverview {
+                                DeskBandGuide(viewport: viewport, pins: session.pinnedStations)
+                                    .allowsHitTesting(false)
+                            }
+                        }
                         .overlay { if !marks.isEmpty { WaterfallMarkers(marks: marks) } }
                         .overlay {
                             SignalInspectionMenu { x in
-                                identifySignal(waterfallReference, rows: displayed, frequency: viewport.frequency(at: x))
+                                let frequency = viewport.sampled.lowerBound + x * (viewport.sampled.upperBound - viewport.sampled.lowerBound)
+                                identifySignal(reference, rows: displayed, frequency: frequency)
                             }
+                            .frame(width: geometry.size.width * (viewport.plot.upperBound - viewport.plot.lowerBound))
+                            .position(x: geometry.size.width * (viewport.plot.lowerBound + viewport.plot.upperBound) / 2,
+                                      y: geometry.size.height / 2)
                         }
                         .contentShape(Rectangle())
                         .gesture(SpatialTapGesture().onEnded { tap in
@@ -1776,11 +1815,11 @@ struct ReceiverView: View {
         layout == .studio ? studioControlsVisible && !studioSignalID && !studioMaximized : signalControlsExpanded
     }
 
-    private func spectrumPassband(at tuningPosition: Double) -> ClosedRange<Double>? {
+    private func spectrumPassband(at tuningPosition: Double, span: Double) -> ClosedRange<Double>? {
         guard controlsShown, !session.listeningBusy, state.inputRate > 0,
               let bandwidth = session.deskBandwidth(for: state.mode)
                 ?? state.mode.defaultDeskBandwidth(at: state.tunedFrequency) else { return nil }
-        let rate = Double(state.inputRate)
+        let rate = span
         if let sideband = state.mode.sideband {
             let band = sideband.passband(width: bandwidth)
             return (tuningPosition + Double(band.lowerBound) / rate)...(tuningPosition + Double(band.upperBound) / rate)
@@ -1789,7 +1828,7 @@ struct ReceiverView: View {
         return (tuningPosition - halfWidth)...(tuningPosition + halfWidth)
     }
 
-    private func filterHandles(_ passband: ClosedRange<Double>, center: Double) -> some View {
+    private func filterHandles(_ passband: ClosedRange<Double>, center: Double, span: Double) -> some View {
         GeometryReader { geometry in
             ForEach([false, true], id: \.self) { upperEdge in
                 let edge = upperEdge ? passband.upperBound : passband.lowerBound
@@ -1800,7 +1839,7 @@ struct ReceiverView: View {
                     .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("receiverDeskSpectrum"))
                         .onChanged { value in
                             guard geometry.size.width > 0, let range = state.mode.deskFilterRange else { return }
-                            let width = abs(value.location.x / geometry.size.width - center) * Double(state.inputRate) * 2
+                            let width = abs(value.location.x / geometry.size.width - center) * span * 2
                             let rounded = Int((width / 5_000).rounded()) * 5_000
                             let bandwidth = max(range.lowerBound, min(range.upperBound, rounded))
                             if session.deskBandwidth(for: state.mode) != bandwidth {
@@ -1808,6 +1847,7 @@ struct ReceiverView: View {
                             }
                         })
                     .help("Drag to resize the FM channel filter.")
+                    .allowsHitTesting((0...1).contains(edge))
                     .accessibilityHidden(true)
             }
         }
@@ -1873,14 +1913,15 @@ struct ReceiverView: View {
         let bins = history[rowIndex]
         guard !bins.isEmpty else { return }
         let binWidth = Double(reference.inputRate) / Double(bins.count)
+        guard let columnX = viewport.columnPosition(at: x) else { return }
         let atClick = viewport.frequency(at: Double(x))
         let columns = WaterfallColumns(binCount: bins.count, normalized: viewport.normalized)
-        let column = min(columns.count - 1, Int(x * CGFloat(columns.count)))
+        let column = min(columns.count - 1, Int(columnX * CGFloat(columns.count)))
         let sourceBins = columns.bins(in: column)
         func center(of index: Int) -> Double {
             viewport.capture.lowerBound + (Double(index) + 0.5) * binWidth
         }
-        let peak = sourceBins.filter { viewport.visible.contains(center(of: $0)) }
+        let peak = sourceBins.filter { viewport.visible.contains(center(of: $0)) && viewport.available.contains(center(of: $0)) }
             .max { bins[$0] < bins[$1] }
         let estimated = peak.map { center(of: $0) } ?? atClick
         if let explorer {
@@ -2243,12 +2284,63 @@ struct ReceiverView: View {
         inputError = "Enter a frequency from \(lower.formatted()) to \(upper.formatted()) MHz for this receiver."
     }
 }
+// Pins give context beyond the receiver's live I/Q. No history is invented for
+// those frequencies, and clicks in the margins never select an edge FFT bin.
+private struct DeskBandGuide: View {
+    let viewport: WaterfallViewport
+    let pins: [PinnedStation]
+
+    var body: some View {
+        Canvas { context, size in
+            let left = viewport.plot.lowerBound * size.width
+            let right = viewport.plot.upperBound * size.width
+            for x in [left, right] {
+                context.fill(Path(CGRect(x: x, y: 0, width: 1, height: size.height)), with: .color(.cyan.opacity(0.8)))
+            }
+            let first = Int(ceil(viewport.visible.lowerBound / 1e6))
+            let last = Int(floor(viewport.visible.upperBound / 1e6))
+            for mhz in first..<max(first, last + 1) {
+                let x = viewport.position(of: Double(mhz) * 1e6) * size.width
+                if x < left || x > right {
+                    context.fill(Path(CGRect(x: x, y: 0, width: 1, height: size.height)), with: .color(.white.opacity(0.12)))
+                }
+            }
+            var labels: [CGRect] = []
+            for pin in pins {
+                let x = viewport.position(of: Double(pin.frequency)) * size.width
+                guard x >= 0, x <= size.width, x < left || x > right else { continue }
+                let marker = Path(CGRect(x: x - 1, y: 0, width: 2, height: size.height))
+                context.fill(marker, with: .color(.mint.opacity(0.45)))
+                let low = x < left ? 0 : right
+                let high = x < left ? left : size.width
+                let name = context.resolve(Text(pin.name).font(.caption.weight(.medium)).foregroundColor(.mint))
+                let nameWidth = name.measure(in: CGSize(width: 140, height: 16)).width
+                let width = min(max(nameWidth + 16, 76), high - low - 10)
+                guard width > 45 else { continue }
+                let origin = max(low + 5, min(high - width - 5, x - width / 2))
+                let slots = size.height > 115 ? [0, -37, 37] : [0]
+                let options = slots.map { CGRect(x: origin, y: size.height / 2 - 16 + CGFloat($0), width: width, height: 32) }
+                guard let rect = options.first(where: { candidate in !labels.contains { $0.intersects(candidate) } }) else { continue }
+                labels.append(rect.insetBy(dx: -3, dy: -1))
+                context.fill(Path(roundedRect: rect, cornerRadius: 5), with: .color(.black.opacity(0.75)))
+                let textWidth = min(width - 6, nameWidth)
+                context.draw(name, in: CGRect(x: rect.midX - textWidth / 2, y: rect.minY + 2, width: textWidth, height: 14))
+                context.draw(Text(pin.frequencyMHz).font(.caption2).foregroundColor(.white),
+                             at: CGPoint(x: rect.midX, y: rect.midY + 7))
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+}
+
 struct SpectrumView: View {
     @Environment(\.receiverDeskLayout) private var layout
     let bins: [Float]
     var tuningPosition: Double? = nil
     var passband: ClosedRange<Double>? = nil
     var levels = SpectrumLevelRange.standard
+    var viewport: WaterfallViewport? = nil
+    var sweep: FullFMSpectrum? = nil
     var body: some View {
         Canvas { context, size in
             context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(layout == .studio ? StudioDeskColors.scope : Color(white: 0.055)))
@@ -2281,16 +2373,39 @@ struct SpectrumView: View {
                 context.stroke(marker, with: .color(.white.opacity(0.5)),
                                style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
             }
+            if let viewport, let sweep {
+                var trace = Path()
+                var move = true
+                for (index, value) in sweep.bins.enumerated() {
+                    let frequency = Double(FullFMSpectrum.lowerHz) + Double(index * Int(FullFMSpectrum.binWidth))
+                    guard viewport.visible.contains(frequency), !viewport.capture.contains(frequency) else {
+                        move = true
+                        continue
+                    }
+                    let point = CGPoint(x: viewport.position(of: frequency) * size.width, y: yPosition(value))
+                    if move { trace.move(to: point) } else { trace.addLine(to: point) }
+                    move = false
+                }
+                context.stroke(trace, with: .color(.gray), lineWidth: 1)
+            }
             guard bins.count > 1 else { return }
+            let crop = viewport?.normalized ?? 0...1
+            let plot = viewport?.plot ?? 0...1
+            let width = (plot.upperBound - plot.lowerBound) * size.width
+            let left = plot.lowerBound * size.width
+            let lower = crop.lowerBound * Double(bins.count)
+            let upper = crop.upperBound * Double(bins.count)
+            context.clip(to: Path(CGRect(x: left, y: 0, width: width, height: size.height)))
             var path = Path()
-            for (i, db) in bins.enumerated() {
-                let point = CGPoint(x: CGFloat(i)/CGFloat(bins.count-1)*size.width, y: yPosition(db))
-                if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
+            for i in Int(lower)...Int(ceil(upper)) {
+                let point = CGPoint(x: left + width * (Double(i) - lower) / (upper - lower),
+                                    y: yPosition(bins[min(i, bins.count - 1)]))
+                if i == Int(lower) { path.move(to: point) } else { path.addLine(to: point) }
             }
             if layout == .studio {
                 var area = path
-                area.addLine(to: CGPoint(x: size.width, y: size.height))
-                area.addLine(to: CGPoint(x: 0, y: size.height))
+                area.addLine(to: CGPoint(x: left + width, y: size.height))
+                area.addLine(to: CGPoint(x: left, y: size.height))
                 area.closeSubpath()
                 context.fill(area, with: .linearGradient(Gradient(colors: [.cyan.opacity(0.34), .blue.opacity(0.05)]),
                                                         startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
@@ -2304,13 +2419,16 @@ struct WaterfallView: View {
     let rows: [[Float]]
     var historyDepth = 100
     var horizontalRange: ClosedRange<Double> = 0...1
+    var plot: ClosedRange<Double> = 0...1
     @State private var imageCache = WaterfallImageCache()
     var body: some View {
         let image = imageCache.image(rows: rows, historyDepth: historyDepth, horizontalRange: horizontalRange)
         Canvas { context, size in
             context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(layout == .studio ? StudioDeskColors.scope : Color(white: 0.035)))
             if let image {
-                context.draw(Image(decorative: image, scale: 1).interpolation(.none), in: CGRect(origin: .zero, size: size))
+                let rect = CGRect(x: plot.lowerBound * size.width, y: 0,
+                                  width: (plot.upperBound - plot.lowerBound) * size.width, height: size.height)
+                context.draw(Image(decorative: image, scale: 1).interpolation(.none), in: rect)
             }
         }.clipShape(RoundedRectangle(cornerRadius: 8))
     }
@@ -2731,7 +2849,8 @@ private extension ReceiverView {
                     }
                 }.fixedSize().disabled(session.listeningBusy)
                 Spacer(minLength: 0)
-                StudioStation(state: state, name: viewedReceiver?.name ?? "SDR")
+                StudioStation(state: state, name: viewedReceiver?.name ?? "SDR", pins: session.pinnedStations,
+                              idleDial: session.listeningBusy || state.running ? nil : tuningPin)
                     .frame(maxWidth: 285, alignment: .trailing)
                 if compact { studioStationList(compact: true) }
                 pinTuningButton.labelStyle(.iconOnly).buttonStyle(.borderless)

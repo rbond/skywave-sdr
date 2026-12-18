@@ -90,6 +90,7 @@ protocol RadioSource: Sendable {
     func snapshot() -> RadioSnapshot
 }
 protocol ScanRadio: RadioSource {
+    func waitUntilDiscoveryFinished() async
     func songAudioState() -> SongAudioState?
     func setSongAudioTap(_ receive: (@Sendable (SongAudioFrame) -> Void)?)
     func setAntenna(_ antenna: ReceiverAntenna)
@@ -117,6 +118,7 @@ protocol ScanRadio: RadioSource {
     func tune(_ frequency: UInt32, mode: ReceiverMode?)
 }
 extension ScanRadio {
+    func waitUntilDiscoveryFinished() async {}
     func setListeningSquelch(_ settings: [String: ReceiverSquelchSettings]) {}
     func songAudioState() -> SongAudioState? { nil }
     func setSongAudioTap(_ receive: (@Sendable (SongAudioFrame) -> Void)?) {}
@@ -378,6 +380,13 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
     }
     private func update(_ body: (inout RadioSnapshot) -> Void) { lock.lock(); defer { lock.unlock() }; body(&state) }
     func snapshot() -> RadioSnapshot { lock.lock(); defer { lock.unlock() }; return state }
+    func waitUntilDiscoveryFinished() async {
+        // Discovery runs independently of the acquisition queue, which can be
+        // occupied for the entire lifetime of a different receiver's stream.
+        await withCheckedContinuation { continuation in
+            discoveryQueue.async { continuation.resume() }
+        }
+    }
     func discover() {
         discoveryQueue.async { [self] in
             do {
