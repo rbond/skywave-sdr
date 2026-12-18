@@ -23,7 +23,7 @@ if [[ ! -f "$objects" ]]; then
 fi
 out="${SKYWAVE_DESK_CHECK_OUTPUT:-.build/Studio/tests/receiver-desk}"
 out="${out:a}"
-mkdir -p "$out/module-cache"
+mkdir -p "$out/module-cache" "$out/$mode-logs"
 xcrun swiftc -parse-as-library "${flags[@]}" -module-cache-path "$out/module-cache" \
     -I "$derived/Build/Products/Debug" \
     -import-objc-header SkywaveSDR/SkywaveSDR-Bridging-Header.h \
@@ -36,5 +36,6 @@ xcrun swiftc -parse-as-library "${flags[@]}" -module-cache-path "$out/module-cac
 scratch=$(mktemp -d "$out/$mode-home.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 mkdir -p "$scratch/Library/Application Support" "$scratch/Library/Preferences" "$scratch/tmp"
-HOME="$scratch" CFFIXED_USER_HOME="$scratch" TMPDIR="$scratch/tmp/" SKYWAVE_TEST_LOG_DIRECTORY="$scratch/logs" \
+HOME="$scratch" CFFIXED_USER_HOME="$scratch" TMPDIR="$scratch/tmp/" SKYWAVE_TEST_LOG_DIRECTORY="$out/$mode-logs" \
     "$out/$mode-check" "$out" | tee "$out/$mode.log"
+print "Desk screenshots and logs saved in $out"

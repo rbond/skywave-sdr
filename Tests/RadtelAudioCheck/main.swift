@@ -138,7 +138,8 @@ private final class NoRadio: ScanRadio,@unchecked Sendable {
 }
 
 @MainActor private func audioDesk(_ rig: Rig, model: RadtelCableAudio, root: URL,
-                                  selector: AnyView = AnyView(Text("Radtel RT-950 Pro"))) -> ReceiverView {
+                                  selector: AnyView = AnyView(Text("Radtel RT-950 Pro")),
+                                  useDeskPanel: Bool = false) -> ReceiverView {
     let prefs = rig.prefs
     prefs.set(true, forKey: "HasOpenedReceiverSetup")
     let inbox = APRSMessageInbox(historyURL: nil, preferences: prefs, preferenceKey: "test.kenwood")
@@ -148,10 +149,28 @@ private final class NoRadio: ScanRadio,@unchecked Sendable {
     let fleet = DiscoveryFleet(root: root.appendingPathComponent("discovery"), preferences: prefs,
         journal: SignalJournalStore(folder: root.appendingPathComponent("journal")))
     let kenwood = KenwoodDeskModel(discover: { [] }, audioDevices: { [] }, permission: { false }, monitorAudio: false)
+    let aprs = RadtelAPRSManager(hub: rig.hub, preferences: prefs)
+    let receiver = aprs.receiver(for: rig.id)
+    let panel = useDeskPanel
+        ? AnyView(RadtelDeskPanel(hub: rig.hub, radioID: rig.id, aprs: aprs))
+        : AnyView(RadtelCableAudioView(model: model, session: rig.session, aprs: receiver))
     return ReceiverView(session: desk, spaceWeatherAlerts: SpaceWeatherAlerts(), kenwood: kenwood, usesKenwood: false,
-        receiverSelector: selector,
-        readOnlyRadioPanel: AnyView(RadtelCableAudioView(model: model, session: rig.session)),
-        radtelAPRS: RadtelAPRSManager(hub: rig.hub, preferences: prefs), ferrite: rig.hub, fleet: fleet)
+        receiverSelector: selector, readOnlyRadioPanel: panel, radtelAPRS: aprs, ferrite: rig.hub, fleet: fleet)
+}
+
+@MainActor private func bandField(_ view: NSView, frequency: String) -> NSTextField? {
+    if let field = view as? NSTextField, field.stringValue == frequency { return field }
+    for child in view.subviews {
+        if let field = bandField(child, frequency: frequency) { return field }
+    }
+    return nil
+}
+
+@MainActor private func capture(_ host: NSView, _ name: String) throws {
+    host.layoutSubtreeIfNeeded()
+    let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
+    host.cacheDisplay(in: host.bounds, to: bitmap)
+    try bitmap.representation(using: .png, properties: [:])!.write(to: outputDirectory.appendingPathComponent(name + ".png"))
 }
 
 @MainActor private func checkLayoutSwitch() async throws {
@@ -180,10 +199,13 @@ private final class NoRadio: ScanRadio,@unchecked Sendable {
     let selector = Text("Radtel RT-950 Pro").onGeometryChange(for: CGFloat.self) {
         $0.frame(in: .global).midY
     } action: { selectorY = $0 }
-    let view = audioDesk(rig, model: model, root: root, selector: AnyView(selector)).defaultAppStorage(rig.prefs)
+    rig.prefs.set(StudioAppearance.dark.rawValue, forKey: StudioAppearance.preferenceKey)
+    let view = audioDesk(rig, model: model, root: root, selector: AnyView(selector))
+        .defaultAppStorage(rig.prefs).background(Color(nsColor: .windowBackgroundColor))
     let host = NSHostingView(rootView: view)
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 800),
                           styleMask: [.titled], backing: .buffered, defer: false)
+    window.appearance = NSAppearance(named: .darkAqua)
     window.isReleasedWhenClosed = false
     window.contentView = host
     defer { window.close() }
@@ -227,10 +249,61 @@ private final class NoRadio: ScanRadio,@unchecked Sendable {
     let wav = try AVAudioFile(forReading: saved.appendingPathComponent(part.file))
     precondition(part.source.slot == 1 && part.frames == Int(sequence) * FerriteAudioBlock.samplesPerBlock && wav.length == Int64(part.frames),
                  "Saved Band B recording did not contain every frame")
+    try capture(host, "radtel-classic")
+    let frequency = String(format: "%.6f", Double(rig.session.state!.slots[0].frequencyHz) / 1_000_000)
+    rig.prefs.set("studio", forKey: key)
+    for (dock, size, name) in [(StudioDock.right, NSSize(width: 1320, height: 900), "radtel-studio-usb"),
+                               (.bottom, NSSize(width: 1320, height: 900), "radtel-studio-bottom"),
+                               (.automatic, NSSize(width: 900, height: 680), "radtel-studio-compact")] {
+        window.setContentSize(size)
+        rig.prefs.set(dock.rawValue, forKey: StudioDock.preferenceKey)
+        for _ in 0..<16 {
+            rig.usb.block(sequence); sequence += 1
+            try await Task.sleep(for: .milliseconds(16))
+        }
+        try capture(host, name)
+        guard let field = bandField(host, frequency: frequency) else { preconditionFailure("Missing Band A field in \(name)") }
+        let position = field.convert(field.bounds, to: host).midX / host.bounds.width
+        precondition(host.bounds.size == size && (dock == .right ? position > 0.75 : position < 0.75),
+                     "Incorrect \(name) inspector at \(position) in \(host.bounds)")
+        precondition(tuning.review?.id == review.id && rig.session.cableAudioOwner == owner && model.source?.slot == 1
+                     && rig.usb.tuningWrites.isEmpty && rig.bt.tuningWrites.isEmpty, "Docking affected tuning or audio")
+    }
     window.contentView = nil
     try await wait("review cancelled on actual dismissal") { tuning.review == nil }
     await model.stopAndWait()
     print("PASS Classic → Studio → Classic, one USB connection, unchanged tuning review, no retunes, \(wav.length) frames in one Band B WAV")
+    // With USB deliberately closed, the production panel must present the already
+    // connected Bluetooth Link without starting a second transport or cable audio.
+    rig.hub.stop(rig.endpoint.id)
+    try await wait("USB closure") { rig.hub.sessions[rig.endpoint.id]?.active != true }
+    let bluetoothTuning = rig.hub.sessions[rig.ble.id]!.tuning
+    bluetoothTuning.prepare(try FerriteTuneInput(slot: 0, mhz: "145.530", mode: .fm))
+    try await wait("Bluetooth Band A review") { !bluetoothTuning.busy }
+    guard let bluetoothReview = bluetoothTuning.review else { preconditionFailure("No pending Bluetooth review") }
+    rig.prefs.set(StudioAppearance.light.rawValue, forKey: StudioAppearance.preferenceKey)
+    let bluetooth = audioDesk(rig, model: model, root: root, useDeskPanel: true)
+        .defaultAppStorage(rig.prefs).background(Color(nsColor: .windowBackgroundColor))
+    let bluetoothHost = NSHostingView(rootView: bluetooth)
+    window.appearance = NSAppearance(named: .aqua)
+    window.setContentSize(NSSize(width: 1320, height: 900))
+    window.contentView = bluetoothHost
+    try await Task.sleep(for: .milliseconds(450))
+    try capture(bluetoothHost, "radtel-studio-bluetooth")
+    // This path also moves the APRS card between the desk and the inspector.
+    for layout in ["classic", "studio"] {
+        rig.prefs.set(layout, forKey: key)
+        try await Task.sleep(for: .milliseconds(180))
+        bluetoothHost.layoutSubtreeIfNeeded()
+        precondition(bluetoothTuning.review?.id == bluetoothReview.id, "Rebuilding the desk discarded the Bluetooth review")
+    }
+    precondition(bandField(bluetoothHost, frequency: frequency) != nil &&
+                 rig.hub.sessions[rig.ble.id]?.phase == .live && rig.usb.opens == 1 && rig.bt.opens == 1 &&
+                 rig.bt.frames.allSatisfy { $0.type != 86 } && rig.bt.tuningWrites.isEmpty,
+                 "Bluetooth desk did not follow its live Link or sent an unexpected command")
+    window.contentView = nil
+    try await wait("Bluetooth review dismissed") { bluetoothTuning.review == nil }
+    print("PASS Studio right, bottom and narrow inspectors, Bluetooth-only Link and unchanged radio ownership")
 }
 
 @MainActor private func render<V:View>(_ view:V,_ name:String,_ size:NSSize,_ prefs:UserDefaults) async throws {
@@ -249,7 +322,8 @@ private final class NoRadio: ScanRadio,@unchecked Sendable {
         for url in [URL.applicationSupportDirectory, FileManager.default.temporaryDirectory] {
             precondition(url.resolvingSymlinksInPath().path.hasPrefix(outputDirectory.path + "/"), "Use the isolated test runner")
         }
-        _=NSApplication.shared;NSApp.setActivationPolicy(.prohibited);NSApp.finishLaunching()
+        _=NSApplication.shared;NSApp.appearance = NSAppearance(named: .darkAqua)
+        NSApp.setActivationPolicy(.prohibited);NSApp.finishLaunching()
         var done=false
         Task { @MainActor in
             do {

@@ -1,0 +1,56 @@
+# Classic and Studio on Mac
+
+## Start the comparison
+
+1. Finish any recordings and intentionally close your running Skywave app before opening the signed **Skywave Studio** test copy. Both use the same preferences, radio access and live data. Do not run them together.
+2. Choose **View → Receiver Layout → Classic** for a starting point. Classic is the default when the preference is missing or unrecognized. Note the selected radio, activity, frequency and audio state.
+3. Choose **View → Receiver Layout → Studio** in the same app and window. Repeat the same task. Return to Classic without closing the Desk. **Settings → Appearance** also switches the layout and remembers your choice on this Mac.
+4. For each layout, note the window size, radio and connection, what took extra steps, anything hard to read, and any interruption. To return to the installed version, finish recording, choose Classic, quit the test app and open the installed copy. Switching layouts does not undo changes to pins, profiles, radio settings or recordings.
+
+## Find the controls
+
+| Task | Where to look in Studio |
+| --- | --- |
+| Open an app | Press **⌘K**, search by name or category, use the arrow keys and press Return. Browse **All**, or star and reorder favorites. The full catalog has 62 destinations in 12 categories. The build without Broadcast TV has 61. Both keep separate APRS maps, setup, iPhone Remote, help and credits. |
+| Arrange the Desk | **View → Studio Panels** controls sidebar, pins, inspector and activity visibility. In **Settings → Appearance**, select System, Light or Dark, set the sidebar width, or choose Automatic, Right or Bottom. A narrow window moves the inspector below the plots. |
+| Select a receiver | Use the lower-left picker. Active receivers have tiles along the bottom. Select one to inspect it, or use its chevrons for status and available actions. The list menu can reach activity beyond the visible strip. Check the owner before using Stop. |
+| Listen on an SDR | Edit the MHz field and press Return, choose a mode and step, or tune a saved station. Use the pin icon to save. **All stations** offers Tune, Edit and confirmed removal. Short windows put this list beside the dial. The location menu selects a profile. Receiver details include Force Mono. |
+| Review a signal | Open the Spectrum menu for level range, smoothing and Full FM. A full-band refresh pauses reception during the sweep. Use Freeze, zoom and Fit on the waterfall. Right-click a trace for the Signal ID inspector. Reviewing an observation leaves tuning alone. **Tune here** is explicit. The compact comparison uses local references. Open **Full Signal ID** for the complete analysis tools. |
+| Adjust reception | The inspector groups Receiver, Channel, Audio and Hardware. Use the applicable gain, channel width, squelch, noise cleanup and filter controls. Hardware and decoder restrictions still apply. **Reset Filters** preserves squelch. |
+| Check audio | Replay and Go Live share the same audio buffer. The bar shows available history. The arrows move between saved stations. Mute, volume and Song Identification use the existing listening session. |
+| Kenwood TH-D74 | Stop USB listening before changing A/B. Check frequency, mode, step, radio squelch, read-back and battery. USB plots show the audio or Detect output. Bluetooth APRS shows packet activity, recent stations and connection controls. A packet connection does not provide SDR spectrum. |
+| Radtel RT-950 Pro | Select a known radio. Compare A/B/C state, Link freshness, battery, GNSS and APRS. Selecting a control band does not change which band sends audio. Review a tune and cancel it. USB Link provides audio plots and recording. Bluetooth alone does not. |
+
+## Hands-on checks still needed
+
+- [ ] On the same SDR at the same tuning, switch while listening and again during replay. Confirm uninterrupted audio, spectrum motion, waterfall history and receiver ownership. Compare responsiveness, CPU and memory at equal window sizes, with the same controls open, over several minutes.
+- [ ] Start scanning or Discovery and connect a paired iPhone. Confirm counters advance and the phone keeps audio and command ownership through both switches. Test an idle receiver, a busy receiver and the return to the original station.
+- [ ] On the Kenwood, check USB audio and replay, then separately Bluetooth APRS and last-read data. Confirm switching layout sends no tune or reconnect.
+- [ ] On the Radtel, record a short receive-only USB sample. Switch layouts with a different band selected for review. Cancel the review, stop and save recording, and listen for gaps. Check the Bluetooth-only view separately.
+- [ ] Check focus, keyboard access, VoiceOver and display scaling. Test closing the Desk, sleep and wake separately from switching. Use the [baseline checklist](STUDIO_BASELINE.md) for detailed expectations.
+
+## Validation record
+
+The development builds use their own Xcode output under `.build/Studio/`. The A/B copy uses the signed arm64 Debug configuration with Broadcast TV. The second compile uses `SKYWAVE_WITHOUT_ATSC` for compatibility. Neither build creates an installer or changes the saved Classic copy. The iPhone keeps its existing interface. The change is local to the Mac and leaves remote models, commands, pairing and connection handling unchanged.
+
+| Check | Coverage |
+| --- | --- |
+| [Navigation](../Tests/StudioNavigationCheck/) and [native menu](../Tests/ReceiverDeskMenuCheck/) | Window identifiers, edition filtering, search, favorite order and persistence, both layout choices and four reversible panel preferences. |
+| [Simulated Desk](../Tests/ReceiverDeskLayoutCheck/) | 100 switches per Mac configuration, 20 during replay. Includes a phone-owned stream, APRS, FM scan, Discovery, pinned tuning, real Settings picker, explicit close, light and dark modes, right and bottom inspectors, hidden panels and widths from 900 to 1440 pt. Local Signal ID inspected a signal 20 kHz away without retuning. |
+| [Kenwood](../Tests/KenwoodSpectrumCheck/) | Simulated USB input, silence, audio and FFT updates, Bluetooth packet filtering and ownership through switches. |
+| [Radtel](../Tests/RadtelAudioCheck/) | 301 cable-audio checks plus a recording spanning layout switches. All 9,216 Band B frames reached one WAV. Band A review survived USB and Bluetooth layout changes and canceled on dismissal. |
+| [Signal Controls](../Tests/SignalControlsCheck/), [audio](../Tests/SongAudioCheck/) and [replay](../Tests/AudioBufferCheck/) | Receiver isolation, stale commands, filters, squelch, replay, timers, automatic capture, background patrol, detection, identification and remote audio. |
+| [iPhone Remote](../Tests/RemoteCheck/) | SkywaveRemote and extension built for a generic iOS Simulator. Local TLS tests exercised pairing, wrong-key rejection, commands, audio, jitter and disconnect cleanup. |
+
+These tests use simulated hardware and isolated settings. Native screenshots use stand-in receiver selectors. The isolated Radtel audio source bypasses the shared activity list, so its USB screenshot shows an empty strip during playback. The captures do not validate hardware or audible continuity.
+
+### Performance sample
+
+One offscreen run at 1320 × 940 pt kept the same simulated radio sessions and Settings window open. Each CPU sample lasted five seconds and uses one core as 100%. Studio opens Signal Controls by default. Classic starts with them closed unless previously changed.
+
+| Signal Controls | Classic | Studio |
+| --- | ---: | ---: |
+| Closed | 33.3% | 29.9% |
+| Open | 65.1% | 55.3% |
+
+In this run, having the controls open cost more CPU in either layout. These short measurements cannot establish a speed advantage. The process peak rose to 266.1 MiB across both layouts and multiple screenshots. It includes earlier samples, so it cannot measure either layout's memory in isolation. Repeat with real receivers and audio during the hands-on test.
