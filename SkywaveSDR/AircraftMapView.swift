@@ -3,6 +3,9 @@ import MapKit
 import SwiftUI
 
 struct AircraftMapView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    @State private var showsAircraft = true
+    private var studio: Bool { layout == .studio }
     @State private var receiverChoice = ServiceReceiverChoice()
     @State private var antenna = ReceiverAntenna.a
     @ObservedObject var session: RadioSession
@@ -29,13 +32,22 @@ struct AircraftMapView: View {
     private var selectedTrack: AircraftTrack? { tracks.first { $0.id == selected } }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: studio ? 10 : 14) {
             HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label("Live Aircraft Map", systemImage: "airplane").font(.title2.bold())
-                    Text("1090 MHz · ADS-B from your antenna").foregroundStyle(.secondary)
+                if studio {
+                    StudioMapTitle(title: "Live Aircraft Map", symbol: "airplane", subtitle: "1090 MHz · ADS-B",
+                                   status: running ? "Tracking" : "Idle", active: running)
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label("Live Aircraft Map", systemImage: "airplane").font(.title2.bold())
+                        Text("1090 MHz · ADS-B from your antenna").foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
+                if studio {
+                    StudioIconButton(showsAircraft ? "Hide aircraft list" : "Show aircraft list",
+                                     "sidebar.right", active: showsAircraft) { showsAircraft.toggle() }
+                }
                 if let receiver = session.assignedReceiver(for: .aircraft) {
                     Button("Signal Controls", systemImage: "slider.horizontal.3") {
                         showingSignalControls.toggle()
@@ -70,36 +82,59 @@ struct AircraftMapView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(studio ? (running ? Color.red : StudioDeskColors.accent) : nil)
                 .disabled(!running && device == nil)
             }
-            HStack(spacing: 14) {
-                let assigned = session.assignedReceiver(for: .aircraft)
-                ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned)
-                if (assigned ?? device)?.family == .sdrplay {
-                    SDRplayAntennaPicker(antenna: $antenna).disabled(running)
+            VStack(alignment: .leading, spacing: studio ? 6 : 14) {
+                HStack(spacing: 14) {
+                    let assigned = session.assignedReceiver(for: .aircraft)
+                    ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned)
+                    if (assigned ?? device)?.family == .sdrplay {
+                        SDRplayAntennaPicker(antenna: $antenna).disabled(running)
+                    }
+                }
+                HStack {
+                    Text(session.aircraftStatus).font(.callout).foregroundStyle(.secondary)
+                    if studio {
+                        Spacer(minLength: 8)
+                        StudioMapGuide { AntennaGuideView(topic: .aircraft).contents }
+                    }
                 }
             }
-            Text(session.aircraftStatus).font(.callout).foregroundStyle(.secondary)
-            AntennaGuideView(topic: .aircraft)
-            HStack(spacing: 14) {
-                map
-                VStack(alignment: .leading, spacing: 10) {
-                    if let selectedTrack { aircraftDetails(selectedTrack) }
-                    aircraftList
+            .studioMapPanel(studio)
+            if !studio { AntennaGuideView(topic: .aircraft) }
+            HStack(spacing: studio ? 10 : 14) {
+                map.studioMapCanvas(studio)
+                if !studio || showsAircraft {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if let selectedTrack {
+                            if studio { StudioMapDetails { aircraftDetails(selectedTrack) } }
+                            else { aircraftDetails(selectedTrack) }
+                        }
+                        aircraftList
+                    }
+                    .frame(width: 294)
+                    .studioMapPanel(studio)
                 }
-                .frame(width: 294)
             }
-            HStack {
-                Text("\(tracks.count) heard · \(positioned.count) positioned · \(messageCount) messages")
-                    .font(.caption.monospacedDigit())
+            HStack(spacing: studio ? 16 : nil) {
+                if studio {
+                    StudioMapMetric(title: "heard", value: tracks.count, symbol: "airplane")
+                    StudioMapMetric(title: "mapped", value: positioned.count, symbol: "mappin.and.ellipse")
+                    StudioMapMetric(title: "messages", value: messageCount, symbol: "waveform")
+                } else {
+                    Text("\(tracks.count) heard · \(positioned.count) positioned · \(messageCount) messages")
+                        .font(.caption.monospacedDigit())
+                }
                 Spacer()
                 Text("Traffic is received locally. For hobby monitoring only.")
                     .font(.caption)
             }
             .foregroundStyle(.secondary)
         }
-        .padding(18)
+        .padding(studio ? 14 : 18)
         .frame(minWidth: 860, minHeight: 590)
+        .studioMapWindow(studio)
         .onAppear { antenna = session.selectedAntenna == .highZ ? .a : session.selectedAntenna }
         .onReceive(refresh) { _ in refreshTracks() }
         .onChange(of: running) { _, active in
@@ -247,7 +282,8 @@ struct AircraftMapView: View {
 
     private var aircraftList: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Aircraft Heard").font(.headline)
+            if studio { StudioMapListHeader(title: "Aircraft Heard", count: tracks.count, symbol: "airplane") }
+            else { Text("Aircraft Heard").font(.headline) }
             if tracks.isEmpty {
                 ContentUnavailableView("No Aircraft Yet", systemImage: "airplane.circle",
                                        description: Text("A 1090 MHz antenna with a clear view of the sky can help."))
@@ -271,6 +307,7 @@ struct AircraftMapView: View {
                     .tag(track.id)
                 }
                 .listStyle(.inset)
+                .scrollContentBackground(studio ? .hidden : .automatic)
             }
         }
     }

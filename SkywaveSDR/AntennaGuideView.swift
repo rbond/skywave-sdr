@@ -166,33 +166,37 @@ struct AntennaGuideView: View {
     let topic: AntennaGuideTopic
     @State private var expanded = false
 
-    var body: some View {
+    var contents: some View {
         let guide = topic.guide
-        DisclosureGroup(isExpanded: $expanded) {
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(guide.options) { option in
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(option.title).font(.subheadline.weight(.semibold))
-                        Text(option.detail).font(.callout).foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+        return VStack(alignment: .leading, spacing: 10) {
+            ForEach(guide.options) { option in
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(option.title).font(.subheadline.weight(.semibold))
+                    Text(option.detail).font(.callout).foregroundStyle(.secondary)
                 }
-                Label(guide.tip, systemImage: "lightbulb")
-                    .font(.callout)
-                    .fixedSize(horizontal: false, vertical: true)
-                if topic.usesSDR {
-                    Text("RTL-SDR Blog V4 uses a standard 50 Ω SMA input. Check the antenna cable’s connector and use the matching adapter if needed.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.top, 10)
-            .padding(.bottom, 2)
+            Label(guide.tip, systemImage: "lightbulb")
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+            if topic.usesSDR {
+                Text("RTL-SDR Blog V4 uses a standard 50 Ω SMA input. Check the antenna cable’s connector and use the matching adapter if needed.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            contents
+                .padding(.top, 10)
+                .padding(.bottom, 2)
         } label: {
             HStack(spacing: 10) {
                 Label("Antenna Guide", systemImage: "antenna.radiowaves.left.and.right")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
-                Text(guide.band).font(.caption).foregroundStyle(.secondary)
+                Text(topic.guide.band).font(.caption).foregroundStyle(.secondary)
             }
         }
         .padding(10)

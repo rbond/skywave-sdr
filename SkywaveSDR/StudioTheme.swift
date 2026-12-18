@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Resolve against the desk window, so a Studio override never changes utility windows.
+/// Resolve locally in each Studio window so other utility windows keep their appearance.
 enum StudioDeskColors {
     private static func pair(_ light: Int, _ dark: Int) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in

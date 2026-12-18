@@ -7,6 +7,18 @@
 3. Choose **View → Receiver Layout → Studio** in the same app and window. Repeat the same task. Return to Classic without closing the Desk. **Settings → Appearance** also switches the layout and remembers your choice on this Mac.
 4. For each layout, note the window size, radio and connection, what took extra steps, anything hard to read, and any interruption. To return to the installed version, finish recording, choose Classic, quit the test app and open the installed copy. Switching layouts does not undo changes to pins, profiles, radio settings or recordings.
 
+## Wave 1 map comparison
+
+Use **View → Receiver Layout** with a map open. The Desk and the three maps follow the same Mac setting. Studio uses the appearance selected in **Settings → Appearance**. Each window keeps its own receiver controls. Closing a map can stop reception, so leave the window open for the comparison.
+
+| Map | Try this in both layouts |
+| --- | --- |
+| Live Aircraft Map | Start tracking on SDRplay. Select an aircraft and pan the map. Switch layouts, then check the receiver, selected aircraft and camera. In Studio, hide and restore the aircraft list. Adjust gain in **Signal Controls** and watch for new messages. |
+| Local APRS Map | While idle, use **Load Sample Packets** for a receive-only preview. Select a station, filter the map and switch layouts. Check that the selected station, filters and activity panel are still there. **Other Maps** opens the separate APRS windows. For live testing, check that packets keep arriving without reconnecting or changing the input. |
+| Live Ship Map | With an SDR, check both AIS channel counts. Inspect a vessel with a long record, hide and restore the list, then switch layouts. Check that tuning and the selected vessel are preserved. If using Kenwood USB Detect, check the selected single channel instead. |
+
+Compare a compact window and a full-size window. In Studio try both Light and Dark. With one SDR tracking and a second playing audio, check the audio and receiver assignments after each layout change. A new target can age out normally when its transmissions stop.
+
 ## Find the controls
 
 | Task | Where to look in Studio |
@@ -47,6 +59,7 @@ The development builds use their own Xcode output under `.build/Studio/`. The A/
 | Check | Coverage |
 | --- | --- |
 | [Navigation](../Tests/StudioNavigationCheck/) and [native menu](../Tests/ReceiverDeskMenuCheck/) | Window identifiers, edition filtering, search, favorite order and persistence, both layout choices and four reversible panel preferences. |
+| [Wave 1 map windows](../Tests/StudioMapCheck/) | Hidden Mac windows with simulated aircraft, vessels and APRS packets. Checks include map identity, camera position, receiver ownership and tuning, compact sizes, light and dark appearance, selected vessel, retained packets and stopping on close. These checks do not use a physical receiver or transmit packets. |
 | [Wide Capture](../Tests/WideCaptureDSPCheck/) and [receiver tests](../Tests/SignalControlsCheck/) | Synthetic local and distant signals in all 19 listening modes on both SDR types. Checks cover frequency placement, decoder isolation, manual and automatic filters, scan restoration and fallback. The Desk harness exercises the frequency selection code and renders the two tunings without sending a mouse event. |
 | [Simulated Desk](../Tests/ReceiverDeskLayoutCheck/) | 100 switches per Mac configuration, 20 during replay. Includes a phone-owned stream, APRS, FM scan, Discovery, pinned tuning, real Settings picker, explicit close, light and dark modes, right and bottom inspectors, hidden panels and widths from 900 to 1440 pt. Local Signal ID inspected a signal 20 kHz away without retuning. |
 | [Kenwood](../Tests/KenwoodSpectrumCheck/) | Simulated USB input, silence, audio and FFT updates, Bluetooth packet filtering and ownership through switches. |

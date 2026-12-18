@@ -3,6 +3,10 @@ import MapKit
 import SwiftUI
 
 struct AISMapView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    @State private var showsVessels = true
+    @State private var compactSource = false
+    private var studio: Bool { layout == .studio }
     @AppStorage("aisReceiverSource") private var inputSource = DigitalReceiverSource.sdr
     @AppStorage("KenwoodDeskPort") private var kenwoodPortID = ""
     @AppStorage("KenwoodDeskAudio") private var kenwoodAudioID = ""
@@ -34,14 +38,23 @@ struct AISMapView: View {
     private var positioned: [AISVessel] { vessels.filter { $0.position != nil } }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: studio ? 10 : 14) {
             HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label("Live Ship Map", systemImage: "ferry").font(.title2.bold())
-                    Text(usesKenwood ? "AIS \(kenwoodChannel == 0 ? "A · 161.975" : "B · 162.025") MHz · single channel" : "AIS A · 161.975 MHz   |   AIS B · 162.025 MHz").font(.callout.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                let frequencies = usesKenwood ? "AIS \(kenwoodChannel == 0 ? "A · 161.975" : "B · 162.025") MHz · single channel" : "AIS A · 161.975 MHz   |   AIS B · 162.025 MHz"
+                if studio {
+                    StudioMapTitle(title: "Live Ship Map", symbol: "ferry.fill", subtitle: frequencies,
+                                   status: running ? "Tracking" : "Idle", active: running)
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label("Live Ship Map", systemImage: "ferry").font(.title2.bold())
+                        Text(frequencies).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
+                if studio {
+                    StudioIconButton(showsVessels ? "Hide vessel list" : "Show vessel list",
+                                     "sidebar.right", active: showsVessels) { showsVessels.toggle() }
+                }
                 Button("Fit Vessels", systemImage: "arrow.up.left.and.arrow.down.right") {
                     selected = nil
                     camera = .automatic
@@ -68,50 +81,55 @@ struct AISMapView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(studio ? (running ? Color.red : StudioDeskColors.accent) : nil)
                 .disabled(!running && !canStart)
             }
-            HStack(spacing: 14) {
-                Picker("Source", selection: $inputSource) {
-                    Text("SDR receiver").tag(DigitalReceiverSource.sdr)
-                    Text("Kenwood TH-D74 · USB Detect").tag(DigitalReceiverSource.kenwood)
-                }.fixedSize().disabled(running)
-                if usesKenwood {
-                    Picker("Channel", selection: $kenwoodChannel) {
-                        Text("AIS A · 161.975 MHz").tag(0)
-                        Text("AIS B · 162.025 MHz").tag(1)
-                    }.fixedSize().disabled(running)
-                } else {
-                    let assigned = session.assignedReceiver(for: .ais)
-                    ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned)
-                    if (assigned ?? device)?.family == .sdrplay {
-                        SDRplayAntennaPicker(antenna: $antenna).disabled(running)
+            sourceControls
+            if !studio {
+                DisclosureGroup {
+                    antennaGuideText.padding(.top, 7)
+                } label: {
+                    Label("Antenna and reception guide", systemImage: "antenna.radiowaves.left.and.right").font(.subheadline.weight(.semibold))
+                }
+                .font(.callout)
+                .padding(9)
+                .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
+            }
+            HStack(spacing: studio ? 10 : 14) {
+                map.studioMapCanvas(studio)
+                if !studio || showsVessels {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if let vessel = vessels.first(where: { $0.id == selected }) {
+                            if studio { StudioMapDetails { details(vessel) } }
+                            else { details(vessel) }
+                        }
+                        vesselList
                     }
+                    .frame(width: 290)
+                    .studioMapPanel(studio)
                 }
             }
-            if usesKenwood {
-                KenwoodDigitalControls(input: kenwoodInput, portID: $kenwoodPortID, audioID: $kenwoodAudioID, receiveMode: .fm, output: .detect)
-                Text("Single-channel AIS using Band B Detect output. Both SDRs remain available. Live radio compatibility still needs on-air verification. Detect signals may be audible from the handheld speaker; lower its volume if needed.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Text(status).font(.callout).foregroundStyle(.secondary)
-            antennaGuide
-            HStack(spacing: 14) {
-                map
-                VStack(alignment: .leading, spacing: 10) {
-                    if let vessel = vessels.first(where: { $0.id == selected }) { details(vessel) }
-                    vesselList
+            if studio {
+                HStack(spacing: 16) {
+                    StudioMapMetric(title: "vessels", value: vessels.count, symbol: "ferry.fill")
+                    StudioMapMetric(title: "mapped", value: positioned.count, symbol: "mappin.and.ellipse")
+                    Spacer()
+                    StudioMapMetric(title: "AIS A packets", value: counts[0], symbol: "waveform")
+                    StudioMapMetric(title: "AIS B packets", value: counts[1], symbol: "waveform")
                 }
-                .frame(width: 290)
+            } else {
+                HStack {
+                    Text("\(vessels.count) vessels · \(positioned.count) mapped")
+                    Spacer()
+                    Text("Channel A  \(counts[0])  ·  Channel B  \(counts[1]) valid packets")
+                }
+                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
-            HStack {
-                Text("\(vessels.count) vessels · \(positioned.count) mapped")
-                Spacer()
-                Text("Channel A  \(counts[0])  ·  Channel B  \(counts[1]) valid packets")
-            }
-            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
         }
-        .padding(18)
+        .padding(studio ? 14 : 18)
         .frame(minWidth: 850, minHeight: 580)
+        .studioMapWindow(studio)
+        .onGeometryChange(for: Bool.self) { $0.size.width < 990 } action: { compactSource = $0 }
         .onAppear { antenna = session.selectedAntenna == .highZ ? .a : session.selectedAntenna }
         .onReceive(refresh) { _ in refreshTracks() }
         .onChange(of: selected) { _, id in
@@ -123,20 +141,55 @@ struct AISMapView: View {
         .onChange(of: kenwoodInput.active) { _, active in if !active { kenwoodDecoder = nil } }
     }
 
-    private var antennaGuide: some View {
-        DisclosureGroup {
-            VStack(alignment: .leading, spacing: 5) {
-                Text("Use a vertically polarized marine VHF antenna rated for 156–163 MHz, or try your attic VHF antenna if it covers 162 MHz. A quarter-wave whip for AIS is about 46 cm (18 in).")
-                Text("Height and a clear path toward the water help. Position reports can arrive before the ship’s name or destination, which are broadcast less often.")
-                    .foregroundStyle(.secondary)
+    private var sourceControls: some View {
+        // Reflow the existing picker in place to preserve discovery and any
+        // pending interruption confirmation when the window gets narrower.
+        let arrangement = studio && compactSource && !usesKenwood
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: studio ? 10 : 14))
+        return VStack(alignment: .leading, spacing: studio ? 6 : 14) {
+            arrangement {
+                Picker("Source", selection: $inputSource) {
+                    Text("SDR receiver").tag(DigitalReceiverSource.sdr)
+                    Text("Kenwood TH-D74 · USB Detect").tag(DigitalReceiverSource.kenwood)
+                }.fixedSize().disabled(running)
+                if usesKenwood {
+                    Picker("Channel", selection: $kenwoodChannel) {
+                        Text("AIS A · 161.975 MHz").tag(0)
+                        Text("AIS B · 162.025 MHz").tag(1)
+                    }.fixedSize().disabled(running)
+                } else {
+                    let assigned = session.assignedReceiver(for: .ais)
+                    HStack(spacing: 14) {
+                        ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned)
+                        if (assigned ?? device)?.family == .sdrplay {
+                            SDRplayAntennaPicker(antenna: $antenna).disabled(running)
+                        }
+                    }
+                }
             }
-            .padding(.top, 7)
-        } label: {
-            Label("Antenna and reception guide", systemImage: "antenna.radiowaves.left.and.right").font(.subheadline.weight(.semibold))
+            if usesKenwood {
+                KenwoodDigitalControls(input: kenwoodInput, portID: $kenwoodPortID, audioID: $kenwoodAudioID, receiveMode: .fm, output: .detect)
+                Text("Single-channel AIS using Band B Detect output. Both SDRs remain available. Live radio compatibility still needs on-air verification. Detect signals may be audible from the handheld speaker; lower its volume if needed.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            HStack {
+                Text(status).font(.callout).foregroundStyle(.secondary)
+                if studio {
+                    Spacer(minLength: 8)
+                    StudioMapGuide { antennaGuideText }
+                }
+            }
         }
-        .font(.callout)
-        .padding(9)
-        .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
+        .studioMapPanel(studio)
+    }
+
+    private var antennaGuideText: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text("Use a vertically polarized marine VHF antenna rated for 156–163 MHz, or try your attic VHF antenna if it covers 162 MHz. A quarter-wave whip for AIS is about 46 cm (18 in).")
+            Text("Height and a clear path toward the water help. Position reports can arrive before the ship’s name or destination, which are broadcast less often.")
+                .foregroundStyle(.secondary)
+        }
     }
 
     private var map: some View {
@@ -167,7 +220,8 @@ struct AISMapView: View {
 
     private var vesselList: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text("Vessels Heard").font(.headline)
+            if studio { StudioMapListHeader(title: "Vessels Heard", count: vessels.count, symbol: "ferry.fill") }
+            else { Text("Vessels Heard").font(.headline) }
             if vessels.isEmpty {
                 ContentUnavailableView("No Vessels Yet", systemImage: "ferry",
                                        description: Text("Received vessels appear here by MMSI or ship name."))
@@ -180,6 +234,7 @@ struct AISMapView: View {
                     }
                     .tag(vessel.id)
                 }
+                .scrollContentBackground(studio ? .hidden : .automatic)
                 .clipShape(RoundedRectangle(cornerRadius: 7))
             }
         }
