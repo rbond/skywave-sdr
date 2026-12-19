@@ -157,7 +157,7 @@ struct VDLInboxView: View {
             HStack(spacing: 14) {
                 let assigned = session.externalReceiver(for: mode.name)
                 ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned)
-                if (assigned ?? device)?.family == .sdrplay {
+                if receiverChoice.showsSDRplayInput(in: session, assigned: assigned, candidate: device) {
                     SDRplayAntennaPicker(antenna: $antenna).disabled(receiver.active)
                 }
                 if mode == .acars {

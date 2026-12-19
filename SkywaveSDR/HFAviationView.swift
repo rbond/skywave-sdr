@@ -185,7 +185,8 @@ struct HFAviationView: View {
                     ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned) { device in
                         displayedChannel.map { session.receptionIssue($0.frequency, mode: .aviationHF, receiver: device, antenna: antenna) == nil } ?? true
                     }
-                    if (assigned ?? displayedChannel.flatMap(receiver(for:)))?.family == .sdrplay {
+                    if receiverChoice.showsSDRplayInput(in: session, assigned: assigned,
+                                                         candidate: displayedChannel.flatMap(receiver(for:))) {
                         SDRplayAntennaPicker(antenna: $antenna, supportsHighZ: true).disabled(active)
                     }
                     Spacer()

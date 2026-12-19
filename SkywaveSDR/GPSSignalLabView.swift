@@ -8,7 +8,7 @@ struct GPSSignalLabView: View {
     private var studio: Bool { layout == .studio }
 
     @Environment(\.openWindow) private var openWindow
-    @State private var receiverChoice = ServiceReceiverChoice()
+    @State private var receiverChoice: ServiceReceiverChoice
     @State private var antenna = ReceiverAntenna.a
     @State private var biasT = false
     @ObservedObject var session: RadioSession
@@ -53,9 +53,11 @@ struct GPSSignalLabView: View {
     }
 
     init(session: RadioSession, receiver: GPSSignalReceiver? = nil,
-         discoverPorts: @escaping () -> [SerialPacketPort] = { SerialPacketPort.discover() }) {
+         discoverPorts: @escaping () -> [SerialPacketPort] = { SerialPacketPort.discover() },
+         receiverChoice: ServiceReceiverChoice = ServiceReceiverChoice()) {
         self.discoverPorts = discoverPorts
         self.session = session
+        _receiverChoice = State(initialValue: receiverChoice)
         let input = receiver ?? GPSSignalReceiver()
         _receiver = StateObject(wrappedValue: input)
         _ferrite = ObservedObject(wrappedValue: input.radtelGPS.hub)
@@ -69,8 +71,10 @@ struct GPSSignalLabView: View {
     private func supports(_ device: RadioDevice) -> Bool {
         GPSSignalReceiver.supports(device, in: session, constellation: constellation)
     }
-    private var selectedReceiver: RadioDevice? {
-        session.externalReceiver(for: "GNSS Lab") ?? device
+    private var reservation: ExternalReceiverReservation? { session.externalReservation(for: "GNSS Lab") }
+    private var selectedReceiver: RadioDevice? { reservation?.device ?? device }
+    private var showsSDRplayInput: Bool {
+        receiverChoice.showsSDRplayInput(in: session, assigned: reservation?.device, candidate: device)
     }
     private var usesSDRplay: Bool { selectedReceiver?.family == .sdrplay }
     private var usesRTLWithBiasT: Bool {
@@ -108,20 +112,7 @@ struct GPSSignalLabView: View {
                     .fixedSize().disabled(receiver.busy)
                     Spacer()
                 }
-                if !usesRadio {
-                    HStack(spacing: 14) {
-                        ServiceReceiverPicker(session: session, choice: $receiverChoice,
-                                              assigned: session.externalReceiver(for: "GNSS Lab"),
-                                              compatible: supports)
-                        if usesSDRplay { SDRplayAntennaPicker(antenna: $antenna).disabled(receiver.busy) }
-                        if usesSDRplay || usesRTLWithBiasT {
-                            Toggle(usesSDRplay ? "Power active antenna (4.7 V)" : "Power active antenna (4.5 V)", isOn: $biasT)
-                                .disabled(receiver.busy || !canPowerAntenna)
-                                .help(usesSDRplay ? "Bias-T supplies power over the coax on Port B."
-                                                  : "Bias-T supplies power over the RTL-SDR Blog V4’s coax.")
-                        }
-                    }
-                }
+                if !usesRadio { receiverControls }
                 if usesKenwood {
                     kenwoodControls
                     if !receiver.busy, let blocker = kenwoodBlocker { Text(blocker).font(.callout).foregroundStyle(.orange) }
@@ -185,6 +176,41 @@ struct GPSSignalLabView: View {
         .onDisappear { receiver.stop() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in receiver.stop() }
         .studioToolWindow()
+    }
+
+    private var receiverControls: some View {
+        let assignment = reservation
+        let locked = receiver.busy || assignment != nil
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                ServiceReceiverPicker(session: session, choice: $receiverChoice,
+                                      assigned: assignment?.device, compatible: supports)
+                if assignment == nil, receiverChoice.requestedID == nil, let device {
+                    Label(device.name, systemImage: "cable.connector")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            if showsSDRplayInput || usesRTLWithBiasT {
+                HStack(spacing: 18) {
+                    if showsSDRplayInput {
+                        // Show the active port without copying a live session's power setting into the next run.
+                        SDRplayAntennaPicker(antenna: assignment?.activity?.antenna.map { .constant($0) } ?? $antenna)
+                            .pickerStyle(.segmented)
+                            .disabled(locked)
+                    }
+                    if usesSDRplay || usesRTLWithBiasT {
+                        Toggle(usesSDRplay ? "Power active antenna (4.7 V)" : "Power active antenna (4.5 V)",
+                               isOn: assignment?.activity?.biasT.map { .constant($0) } ?? $biasT)
+                            .disabled(locked || !canPowerAntenna)
+                            .help(usesSDRplay ? "Bias-T supplies power over the coax on Port B."
+                                              : "Bias-T supplies power over the RTL-SDR Blog V4’s coax.")
+                    } else {
+                        Text("SDRplay is unavailable. Choose an input for the next session.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
     }
 
     private var header: some View {
@@ -341,7 +367,8 @@ struct GPSSignalLabView: View {
     private var sdrplayGainControls: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("SDRplay Gain").font(.headline)
-            SDRplayGainControls(tunerFrequency: constellation.centerFrequency, antenna: antenna, gain: sdrGain)
+            SDRplayGainControls(tunerFrequency: constellation.centerFrequency,
+                                antenna: reservation?.activity?.antenna ?? antenna, gain: sdrGain)
                 .disabled(receiver.busy && receiver.source != .sdrplay)
             if receiver.busy, receiver.source == .sdrplay,
                session.externalReservation(for: "GNSS Lab")?.activity?.state == .receiving, let telemetry = receiver.inputTelemetry {
@@ -367,7 +394,7 @@ struct GPSSignalLabView: View {
             }
             Text(usesRadtel && receiver.source == nil ? "Ready to read native Radtel GPS through the selected Link."
                  : usesKenwood && receiver.source == nil ? (usesBluetooth ? "Ready to read GPS from the paired TH-D74 over Bluetooth." : "Ready to read GPS from the selected TH-D74 USB port.")
-                 : constellation == .glonass && device == nil && receiver.source == nil && !receiver.problem
+                 : constellation == .glonass && !showsSDRplayInput && receiver.source == nil && !receiver.problem
                  ? "Connect an SDRplay receiver for the full GLONASS L1 band, or open an I/Q recording."
                  : receiver.status)
                 .foregroundStyle(receiver.problem ? Color.orange : Color.secondary)
@@ -457,7 +484,7 @@ struct GPSSignalLabView: View {
                         Link("Pocket SDR", destination: url)
                     }
                     Spacer()
-                    if !usesSDRplay {
+                    if !showsSDRplayInput {
                         Slider(value: $gain, in: 10...49, step: 1) { Text("RF Gain") }
                             .frame(width: 180).disabled(receiver.busy)
                         Text("\(Int(gain)) dB").monospacedDigit()

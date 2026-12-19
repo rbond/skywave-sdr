@@ -157,7 +157,7 @@ struct UATWeatherView: View {
             HStack(spacing: 14) {
                 let assigned = session.externalReceiver(for: AviationDataMode.weather.name)
                 ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned)
-                if (assigned ?? device)?.family == .sdrplay {
+                if receiverChoice.showsSDRplayInput(in: session, assigned: assigned, candidate: device) {
                     SDRplayAntennaPicker(antenna: $antenna).disabled(receiver.active)
                 }
                 Spacer(minLength: 0)

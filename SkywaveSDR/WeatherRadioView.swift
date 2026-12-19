@@ -230,7 +230,7 @@ struct WeatherRadioView: View {
                     ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned) { device in
                         session.receptionIssue(channel.frequency, mode: .weather, receiver: device, antenna: antenna) == nil
                     }
-                    if (assigned ?? receiver)?.family == .sdrplay {
+                    if receiverChoice.showsSDRplayInput(in: session, assigned: assigned, candidate: receiver) {
                         SDRplayAntennaPicker(antenna: $antenna).pickerStyle(.menu).disabled(listening)
                     }
                     Spacer()

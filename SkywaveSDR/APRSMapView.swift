@@ -429,7 +429,7 @@ private struct LocalAPRSMapView: View {
                     let assigned = session.assignedReceiver(for: .aprs)
                     HStack(spacing: 14) {
                         ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned)
-                        if (assigned ?? device)?.family == .sdrplay {
+                        if receiverChoice.showsSDRplayInput(in: session, assigned: assigned, candidate: device) {
                             SDRplayAntennaPicker(antenna: $antenna).disabled(listening)
                         }
                     }

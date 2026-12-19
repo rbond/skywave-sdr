@@ -103,7 +103,8 @@ struct CellularExplorerView: View {
                     band.supports($0, antenna: antenna)
                 }
                 .disabled(sweeping)
-                if selectedReceiver?.family == .sdrplay {
+                if receiver.showsSDRplayInput(in: session, assigned: sweeping ? session.assignedReceiver : nil,
+                                              candidate: selectedReceiver) {
                     SDRplayAntennaPicker(antenna: $antenna).disabled(sweeping)
                 }
                 Spacer()

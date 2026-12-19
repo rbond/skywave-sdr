@@ -101,7 +101,7 @@ struct MeshtasticExplorerView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 ServiceReceiverPicker(session: session, choice: $choice, assigned: session.assignedReceiver(for: .meshtastic))
-                if (monitoring ? session.assignedReceiver(for: .meshtastic) : device)?.family == .sdrplay {
+                if choice.showsSDRplayInput(in: session, assigned: session.assignedReceiver(for: .meshtastic), candidate: device) {
                     SDRplayAntennaPicker(antenna: $antenna).disabled(monitoring)
                 }
                 Spacer()

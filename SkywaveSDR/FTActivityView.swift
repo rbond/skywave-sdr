@@ -90,12 +90,8 @@ struct FTActivityView: View {
 
     private var showsAntennaPicker: Bool {
         guard !usesKenwood else { return false }
-        if listening { return assignedReceiver?.family == .sdrplay }
-        if let id = receiverChoice.requestedID {
-            return session.availableReceivers.first { $0.id == id }?.family == .sdrplay
-        }
-        if let device { return device.family == .sdrplay }
-        return session.availableReceivers.contains { $0.family == .sdrplay }
+        return receiverChoice.showsSDRplayInput(in: session, assigned: assignedReceiver,
+                                                candidate: device, allowUnresolvedAuto: true)
     }
 
     private var markers: [FTActivityMapMarker] {

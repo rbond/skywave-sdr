@@ -90,8 +90,8 @@ struct RTTYView: View {
         VStack(alignment: .leading, spacing: studio ? 8 : 13) {
             HStack {
                 ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: session.assignedReceiver(for: .rtty))
-                if (listening ? session.assignedReceiver(for: .rtty) : device)?.family == .sdrplay ||
-                    session.availableReceivers.contains(where: { $0.family == .sdrplay }) {
+                if receiverChoice.showsSDRplayInput(in: session, assigned: session.assignedReceiver(for: .rtty),
+                                                   candidate: device, allowUnresolvedAuto: true) {
                     Picker("Input", selection: $antenna) {
                         ForEach(ReceiverAntenna.allCases, id: \.self) { Text($0.label).tag($0) }
                     }

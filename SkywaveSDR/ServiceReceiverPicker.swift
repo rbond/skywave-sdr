@@ -10,6 +10,20 @@ struct ServiceReceiverChoice {
     var requestedID: UInt32?
     var interruption: Interruption?
 
+    /// Input selection is a setup control. A named receiver can still be in the
+    /// picker while another service owns it, or before a channel is selected.
+    /// Keep start, gain and power decisions tied to the actual service route.
+    @MainActor func showsSDRplayInput(in session: RadioSession, assigned: RadioDevice?,
+                                     candidate: @autoclosure () -> RadioDevice?,
+                                     allowUnresolvedAuto: Bool = false) -> Bool {
+        if let assigned { return assigned.family == .sdrplay }
+        if let requestedID {
+            return session.availableReceivers.first { $0.id == requestedID }?.family == .sdrplay
+        }
+        if let device = candidate() { return device.family == .sdrplay }
+        return allowUnresolvedAuto && session.availableReceivers.contains { $0.family == .sdrplay }
+    }
+
     @MainActor mutating func tune(_ frequency: UInt32, mode: ReceiverMode, session: RadioSession,
                                   action: @escaping (UInt32?) -> Void) {
         let device = session.receiverForTuning(frequency, mode: mode, requestedID: requestedID)

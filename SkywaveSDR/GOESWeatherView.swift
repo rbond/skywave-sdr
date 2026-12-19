@@ -127,7 +127,10 @@ struct GOESWeatherView: View {
                 ServiceReceiverPicker(session: session, choice: $receiverChoice,
                                       assigned: session.externalReceiver(for: "GOES Satellite Weather"),
                                       compatible: { GOESWeatherReceiver.supports($0, in: session) })
-                if usesSDRplay { SDRplayAntennaPicker(antenna: $antenna).disabled(receiver.active) }
+                if receiverChoice.showsSDRplayInput(in: session, assigned: session.externalReceiver(for: "GOES Satellite Weather"),
+                                                    candidate: device) {
+                    SDRplayAntennaPicker(antenna: $antenna).disabled(receiver.active)
+                }
             }
 
             DisclosureGroup(isExpanded: $settingsExpanded) {

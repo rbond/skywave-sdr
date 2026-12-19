@@ -151,7 +151,7 @@ struct PersonalRadioView: View {
         )
         return HStack(spacing: 12) {
             ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned)
-            if device?.family == .sdrplay {
+            if receiverChoice.showsSDRplayInput(in: session, assigned: assigned, candidate: device) {
                 SDRplayAntennaPicker(antenna: Binding(get: { input }, set: { changeAntenna($0, on: busy ? nil : assigned) }))
                     .pickerStyle(.menu)
                     .help(busy ? "Choose the SDRplay input for the next GMRS or personal radio session."

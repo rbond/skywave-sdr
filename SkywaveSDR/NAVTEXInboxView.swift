@@ -143,8 +143,7 @@ struct NAVTEXInboxView: View {
                                   requestedID: receiverChoice.requestedID, antenna: antenna)
     }
     private var usesSDRplay: Bool {
-        let receiver = listening ? session.assignedReceiver(for: .navtex) : device
-        return receiver?.family == .sdrplay
+        receiverChoice.showsSDRplayInput(in: session, assigned: session.assignedReceiver(for: .navtex), candidate: device)
     }
     private var visible: [NAVTEXMessage] {
         let term = search.trimmingCharacters(in: .whitespacesAndNewlines)

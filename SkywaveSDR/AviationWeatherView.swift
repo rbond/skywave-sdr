@@ -237,7 +237,7 @@ struct AviationWeatherView: View {
                     ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assignedReceiver) { device in
                         broadcast.map { session.receptionIssue($0.frequency, mode: .aviationAM, receiver: device, antenna: antenna) == nil } ?? true
                     }
-                    if (assignedReceiver ?? receiver)?.family == .sdrplay {
+                    if receiverChoice.showsSDRplayInput(in: session, assigned: assignedReceiver, candidate: receiver) {
                         SDRplayAntennaPicker(antenna: $antenna).disabled(active)
                     }
                     Spacer()

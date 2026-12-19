@@ -57,11 +57,8 @@ struct WSPRView: View {
     }
     private var showsAntennaPicker: Bool {
         guard !usesKenwood else { return false }
-        if let assigned = session.assignedReceiver(for: .wspr) { return assigned.family == .sdrplay }
-        if let id = receiverChoice.requestedID {
-            return session.availableReceivers.first(where: { $0.id == id })?.family == .sdrplay
-        }
-        return receiver?.family == .sdrplay
+        return receiverChoice.showsSDRplayInput(in: session, assigned: session.assignedReceiver(for: .wspr),
+                                                candidate: receiver)
     }
     private var importBusy: Bool { importID != nil }
     private var origin: WSPRGrid? { WSPRGrid(receiverGrid.trimmingCharacters(in: .whitespacesAndNewlines)) }

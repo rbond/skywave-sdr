@@ -58,7 +58,7 @@ struct BalloonTrackerView: View {
                 HStack(spacing: 14) {
                     let assigned = session.externalReceiver(for: "Weather Balloon Tracker")
                     ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned, compatible: compatible)
-                    if (assigned ?? device)?.family == .sdrplay {
+                    if receiverChoice.showsSDRplayInput(in: session, assigned: assigned, candidate: device) {
                         SDRplayAntennaPicker(antenna: $antenna).disabled(receiver.busy)
                     }
                 }

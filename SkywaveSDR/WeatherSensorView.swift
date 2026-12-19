@@ -189,7 +189,7 @@ struct WeatherSensorView: View {
             HStack(spacing: 14) {
                 let assigned = session.externalReceiver(for: WeatherSensorReceiver.receiverOwner)
                 ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned)
-                if (assigned ?? device)?.family == .sdrplay {
+                if receiverChoice.showsSDRplayInput(in: session, assigned: assigned, candidate: device) {
                     SDRplayAntennaPicker(antenna: $antenna)
                         .pickerStyle(.menu)
                         .disabled(receiver.busy)
