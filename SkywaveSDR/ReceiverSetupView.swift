@@ -23,12 +23,15 @@ import SwiftUI
 }
 
 struct ReceiverSetupView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
+    private let refreshFerrite: @MainActor () -> Void
     @ObservedObject var session: RadioSession
     @ObservedObject private var externalTelemetry: ExternalReceiverTelemetry
     @StateObject private var kenwoodHardware: KenwoodSetupHardware
     @StateObject private var kenwoodSetup: KenwoodSetupModel
     @ObservedObject private var kenwoodUse = KenwoodUseMonitor.shared
-    @ObservedObject private var ferrite = FerriteRadioHub.shared
+    @ObservedObject private var ferrite: FerriteRadioHub
     @State private var configurationsPort: SerialPacketPort?
     @AppStorage("ReceiverSetupSource") private var source = ReceiverDeskSource.sdr
     @AppStorage("ReceiverSetupKenwoodPort") private var kenwoodPortID = ""
@@ -36,7 +39,10 @@ struct ReceiverSetupView: View {
     @State private var inspectedSDRID: UInt32?
     @State private var inspectingBluetooth = false
 
-    init(session: RadioSession, kenwoodHardware: KenwoodSetupHardware? = nil, kenwoodSetup: KenwoodSetupModel? = nil) {
+    init(session: RadioSession, kenwoodHardware: KenwoodSetupHardware? = nil, kenwoodSetup: KenwoodSetupModel? = nil,
+         ferrite: FerriteRadioHub? = nil, refreshFerrite: @escaping @MainActor () -> Void = { FerriteMacDiscovery.refresh() }) {
+        self.ferrite = ferrite ?? .shared
+        self.refreshFerrite = refreshFerrite
         self.session = session
         self._externalTelemetry = ObservedObject(wrappedValue: session.externalReceiverTelemetry)
         _kenwoodHardware = StateObject(wrappedValue: kenwoodHardware ?? KenwoodSetupHardware())
@@ -78,9 +84,14 @@ struct ReceiverSetupView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: studio ? 12 : 18) {
                 HStack {
-                    Label("Receiver Setup", systemImage: "cable.connector").font(.largeTitle.bold())
+                    if studio {
+                        StudioToolHeading(title: "Receiver Setup", symbol: "cable.connector",
+                                          subtitle: "Inspect a connection or open a radio feature.")
+                    } else {
+                        Label("Receiver Setup", systemImage: "cable.connector").font(.largeTitle.bold())
+                    }
                     Spacer()
                     Button("Diagnostics & Support…", systemImage: "stethoscope") {
                         MacDiagnosticsContext.shared.selectTarget(source == .radtel ? ferrite.diagnosticTargets.first?.id : usesKenwood
@@ -89,31 +100,38 @@ struct ReceiverSetupView: View {
                         openWindow(id: "radio-diagnostics")
                     }
                 }
-                Text("Connect your receiver and choose how you want to use it.")
-                    .foregroundStyle(.secondary)
-                receiverOverview
+                .studioToolPanel(studio, padding: 12)
+                if studio {
+                    studioInventory
+                } else {
+                    Text("Connect your receiver and choose how you want to use it.")
+                        .foregroundStyle(.secondary)
+                    receiverOverview
+                }
                 if source == .radtel {
-                    FerriteRadioPanel(hub: ferrite, refreshUSB: { FerriteMacDiscovery.refresh() }, openAPRS: { radioID in
+                    FerriteRadioPanel(hub: ferrite, refreshUSB: { refreshFerrite() }, openAPRS: { radioID in
                         UserDefaults.standard.set(radioID.uuidString, forKey: "radtelAPRSRadioID")
                         openWindow(id: "radtel-aprs")
                     })
                     RadtelSetupFeaturesView { openWindow(id: $0) }
                 } else {
-                    hardware
-                    if usesKenwood { kenwoodFeatures }
+                    hardware.groupBoxStyle(StudioRadioSectionStyle(studio: studio))
+                    if usesKenwood { kenwoodFeatures.groupBoxStyle(StudioRadioSectionStyle(studio: studio)) }
                     else {
-                        findStation
-                        sdrFeatures
+                        findStation.groupBoxStyle(StudioRadioSectionStyle(studio: studio))
+                        sdrFeatures.groupBoxStyle(StudioRadioSectionStyle(studio: studio))
                     }
                 }
                 RadioConnectionsSetupView(registry: session.registry)
                 DisclosureGroup("Try a demo without hardware", isExpanded: $showDemo) {
                     if showDemo { ReceiverDemoView() }
                 }
+                .studioToolPanel(studio, padding: 12)
                 ReceiverSupportView(radios: supportRadios)
                     .id(supportRadios)
+                    .studioToolPanel(studio, padding: 12)
             }
-            .padding(24)
+            .padding(studio ? 16 : 24)
         }
         .frame(minWidth: 690, minHeight: 590)
         .task {
@@ -122,7 +140,7 @@ struct ReceiverSetupView: View {
             receiver.devices = session.receiverDevices
             inspectedSDRID = session.selectedDevice
             refreshKenwood()
-            FerriteMacDiscovery.refresh()
+            refreshFerrite()
             if session.kenwoodBluetoothActivity != nil {
                 if usesKenwood { inspectingBluetooth = true }
             } else if source != .radtel && receiver.devices.isEmpty && kenwoodHardware.ports.isEmpty && !kenwoodHardware.bluetooth.isEmpty {
@@ -150,6 +168,61 @@ struct ReceiverSetupView: View {
                 else { lastDiscovery = .now }
             }
         }
+        .studioToolWindow()
+    }
+
+    private var studioInventory: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                StudioSectionHeader(title: "Receiver availability", symbol: "antenna.radiowaves.left.and.right")
+                Spacer()
+                receiverPicker.labelsHidden().frame(maxWidth: 330)
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 194), spacing: 8)], alignment: .leading, spacing: 8) {
+                ForEach(receiver.devices) { device in
+                    receiverTile("sdr:\(device.id)", title: device.name, symbol: "radio", detail: receiverRole(device))
+                }
+                ForEach(kenwoodHardware.ports) { port in
+                    receiverTile("kenwood:\(port.id)", title: port.name, symbol: "cable.connector",
+                                 detail: kenwoodUse.use(for: port.id).map { "\($0.owner.rawValue) · \($0.phase.rawValue)" } ?? "USB detected")
+                }
+                if kenwoodHardware.ports.isEmpty {
+                    receiverTile("kenwood:\(kenwoodPortID)", title: "Kenwood TH-D74", symbol: "cable.connector", detail: "USB not detected")
+                }
+                receiverTile("kenwood-bluetooth", title: "Kenwood Bluetooth", symbol: "antenna.radiowaves.left.and.right",
+                             detail: session.kenwoodBluetoothActivity?.phase ?? (kenwoodHardware.bluetooth.isEmpty ? "No paired radio found" : "Paired"))
+                receiverTile("ferrite", title: "Radtel RT-950 Pro", symbol: "dot.radiowaves.left.and.right", detail: "Ferrite · USB / Bluetooth")
+            }
+            .disabled(kenwoodSetup.isBusy || setupPort != nil)
+            Text("Selecting a receiver here keeps active sessions on their current radios.")
+                .font(.caption).foregroundStyle(StudioDeskColors.secondary)
+        }
+        .studioToolPanel(true, padding: 14)
+    }
+
+    private func receiverTile(_ id: String, title: String, symbol: String, detail: String) -> some View {
+        let selected = inspection.wrappedValue == id
+        return Button { inspection.wrappedValue = id } label: {
+            HStack(spacing: 9) {
+                Image(systemName: symbol).frame(width: 22)
+                    .foregroundStyle(selected ? StudioDeskColors.highlight : StudioDeskColors.secondary)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(.callout.weight(.semibold))
+                    Text(detail).font(.caption).foregroundStyle(StudioDeskColors.secondary)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                if selected { Image(systemName: "checkmark.circle.fill").foregroundStyle(StudioDeskColors.highlight) }
+            }
+            .padding(10).frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+            .background(selected ? StudioDeskColors.accent.opacity(0.13) : StudioDeskColors.workArea,
+                        in: RoundedRectangle(cornerRadius: 9))
+            .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(selected ? StudioDeskColors.accent : StudioDeskColors.border) }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help("Inspect \(title) · \(detail)")
     }
 
     private var receiverOverview: some View {
@@ -223,8 +296,10 @@ struct ReceiverSetupView: View {
         }
     }
 
-    private var receiverPicker: some View {
-        Picker("Receiver", selection: Binding(
+    // The inventory and picker inspect the same connection. Tuning still requires
+    // an explicit action and the availability checks in prepareInspectedReceiver().
+    private var inspection: Binding<String> {
+        Binding(
             get: { source == .radtel ? "ferrite" : usesKenwood ? (inspectingBluetooth ? "kenwood-bluetooth" : "kenwood:\(kenwoodPortID)") : "sdr:\(inspectedSDR?.id ?? session.selectedDevice)" },
             set: { value in
                 if value == "ferrite" { source = .radtel }
@@ -237,7 +312,11 @@ struct ReceiverSetupView: View {
                     inspectedSDRID = id
                     source = .sdr
                 }
-            })) {
+            })
+    }
+
+    private var receiverPicker: some View {
+        Picker("Receiver", selection: inspection) {
                 if receiver.devices.isEmpty { Text("SDR receiver · not detected").tag("sdr:\(session.selectedDevice)") }
                 ForEach(receiver.devices) { device in
                     Text(device.name).tag("sdr:\(device.id)")
@@ -394,19 +473,12 @@ struct ReceiverSetupView: View {
         }
     }
     private func kenwoodFeature(_ title: String, detail: String, window: String) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.callout.weight(.medium))
-                Text(detail).font(.caption).foregroundStyle(.secondary)
+        ReceiverSetupFeatureRow(title: title, detail: detail, window: window) {
+            if window == "kenwood-aprs" {
+                session.selectKenwoodAPRSForDisplay(preferred: inspectingBluetooth ? .kenwoodBluetooth : MacAPRSSelection.preferredUSBInput(preferences: .standard),
+                    preferredUSBPort: inspectingBluetooth ? nil : kenwoodPort?.id)
             }
-            Spacer(minLength: 12)
-            Button("Open") {
-                if window == "kenwood-aprs" {
-                    session.selectKenwoodAPRSForDisplay(preferred: inspectingBluetooth ? .kenwoodBluetooth : MacAPRSSelection.preferredUSBInput(preferences: .standard),
-                        preferredUSBPort: inspectingBluetooth ? nil : kenwoodPort?.id)
-                }
-                openWindow(id: window)
-            }.accessibilityLabel("Open \(title)")
+            openWindow(id: window)
         }
     }
     private func refreshKenwood() {
@@ -512,7 +584,8 @@ struct ReceiverSetupView: View {
     }
 }
 
-private struct ReceiverDemoView: View {
+struct ReceiverDemoView: View {
+    @Environment(\.studioMapDetail) private var studio
     @State private var frequency = 94.9
     @State private var playback: RadioAudio?
     @State private var sampleIndex = 0
@@ -524,7 +597,7 @@ private struct ReceiverDemoView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Simulated FM stations · sample audio generated in the app")
                 .font(.caption).foregroundStyle(.secondary)
-            SpectrumView(bins: demoSpectrum).frame(height: 104)
+            SpectrumView(bins: demoSpectrum).frame(height: 104).studioMapCanvas(studio)
                 .accessibilityLabel("Simulated FM signal")
             HStack {
                 Picker("Demo frequency", selection: $frequency) {

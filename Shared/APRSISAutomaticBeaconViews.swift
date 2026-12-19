@@ -190,7 +190,7 @@ import SwiftUI
     }
 }
 
-@MainActor private struct APRSISAutomaticBeaconReviewView: View {
+@MainActor struct APRSISAutomaticBeaconReviewView: View {
     @ObservedObject var automatic: APRSISAutomaticBeaconing
     let review: APRSISAutomaticBeaconing.Review
     @Environment(\.dismiss) private var dismiss
@@ -237,7 +237,7 @@ import SwiftUI
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle("Review Automatic Beaconing")
+            .studioDetailPage("Review Automatic Beaconing", symbol: "location", subtitle: "APRS-IS · Internet position reports")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif

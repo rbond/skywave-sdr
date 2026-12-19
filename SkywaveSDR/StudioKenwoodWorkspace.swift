@@ -1,5 +1,26 @@
 import SwiftUI
 
+/// Keep the native content subtree mounted across layout switches. Only the
+/// label and the surface change so field focus and pending sheets survive.
+struct StudioRadioSectionStyle: GroupBoxStyle {
+    let studio: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        GroupBox {
+            configuration.content.frame(maxWidth: studio ? .infinity : nil, alignment: .leading)
+        } label: {
+            if studio {
+                configuration.label.font(.headline).foregroundStyle(StudioDeskColors.highlight)
+                    .accessibilityAddTraits(.isHeader)
+            } else {
+                configuration.label
+            }
+        }
+        .groupBoxStyle(.automatic)
+        .studioToolPanel(studio, padding: 0)
+    }
+}
+
 /// Keep the packet connection controls and their sheets mounted as the inspector
 /// changes sides. Classic uses the same two columns without Studio chrome.
 struct KenwoodWorkspace<Content: View, Inspector: View>: View {

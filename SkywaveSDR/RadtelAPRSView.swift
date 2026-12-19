@@ -3,19 +3,45 @@ import SwiftUI
 
 @MainActor struct RadtelAPRSMapView: View {
     @ObservedObject var session: RadioSession
-    @ObservedObject private var hub = FerriteRadioHub.shared
+    @ObservedObject private var hub: FerriteRadioHub
+    private let packets: RadtelAPRSManager
+    private let refresh: @MainActor () -> Void
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
+
+    init(session: RadioSession, hub: FerriteRadioHub? = nil, packets: RadtelAPRSManager? = nil,
+         refresh: @escaping @MainActor () -> Void = { FerriteMacDiscovery.refresh() }) {
+        self.session = session
+        self.hub = hub ?? .shared
+        self.packets = packets ?? .shared
+        self.refresh = refresh
+    }
     @AppStorage("radtelAPRSRadioID") private var selectedRadioID = ""
     @Environment(\.openWindow) private var openWindow
+    private var otherMaps: some View {
+        Group {
+            Button("Kenwood APRS") { openWindow(id: "kenwood-aprs") }
+            Button("Local APRS") { openWindow(id: "aprs-map") }
+            Button("APRS-IS") { openWindow(id: "aprs-is-map") }
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("Radtel APRS Map", systemImage: "antenna.radiowaves.left.and.right").font(.title2.bold())
+                if studio {
+                    StudioToolHeading(title: "Radtel APRS Map", symbol: "antenna.radiowaves.left.and.right",
+                                      subtitle: "RT-950 Pro · USB or Bluetooth KISS")
+                } else {
+                    Label("Radtel APRS Map", systemImage: "antenna.radiowaves.left.and.right").font(.title2.bold())
+                }
                 Spacer()
-                Button("Kenwood APRS") { openWindow(id: "kenwood-aprs") }
-                Button("Local APRS") { openWindow(id: "aprs-map") }
-                Button("APRS-IS") { openWindow(id: "aprs-is-map") }
+                if studio {
+                    Menu("Other maps", systemImage: "map") { otherMaps }.fixedSize()
+                } else { otherMaps }
                 Button("Receiver Setup") { openWindow(id: "receiver-setup") }
             }
+            .studioMapPanel(studio)
             HStack {
                 Picker("Radio", selection: $selectedRadioID) {
                     Text("Select a verified Radtel").tag("")
@@ -24,23 +50,25 @@ import SwiftUI
                     }
                 }
             }
-            if let id = UUID(uuidString: selectedRadioID), let receiver = RadtelAPRSManager.shared.receiver(for: id) {
+            if let id = UUID(uuidString: selectedRadioID), let receiver = packets.receiver(for: id) {
                 RadtelAPRSContent(session: session, receiver: receiver).id(id)
             } else {
                 ContentUnavailableView("Verify the Radtel first", systemImage: "cable.connector",
                     description: Text("Turn KISS off, then verify USB or Bluetooth with Connect & Read in Receiver Setup. Stop that endpoint's Link session before selecting it as the KISS port for APRS."))
             }
-        }.padding(18).frame(minWidth: 800, minHeight: 680)
+        }.padding(studio ? 14 : 18).frame(minWidth: 800, minHeight: 680)
         .onAppear {
-            FerriteMacDiscovery.refresh()
+            refresh()
             if !hub.radios.contains(where: { $0.id.uuidString == selectedRadioID }) {
                 selectedRadioID = hub.radios.first?.id.uuidString ?? ""
             }
         }
+        .studioMapWindow(studio)
     }
 }
 
 @MainActor struct RadtelAPRSContent: View {
+    @Environment(\.studioMapDetail) private var studio
     let session: RadioSession
     @ObservedObject var receiver: RadtelAPRS
     @ObservedObject private var tools: APRSLocalToolsStore
@@ -92,61 +120,10 @@ import SwiftUI
     private var selectedTransport: String { selectedBluetooth ? "Bluetooth" : "USB" }
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: studio ? 9 : 12) {
                 APRSMovementStatusView(navigation: receiver.navigation)
-                DisclosureGroup("Connection health") { APRSConnectionHealthView { receiver.connectionHealth } }
-                DisclosureGroup("Packet setup summary") { APRSSetupSummaryView { receiver.packetSetupSummary } }
-                HStack {
-                    Picker("Connection", selection: $endpointID) {
-                        Text("Select a verified connection").tag("")
-                        ForEach(receiver.packetEndpoints) { Text("\($0.kind == .bluetoothLE ? "Bluetooth" : "USB") · \($0.label)").tag($0.id) }
-                    }.disabled(receiver.active)
-                    if selectedBluetooth { Button("Scan Bluetooth") { hub.scanBluetooth() }.disabled(receiver.active) }
-                    else { Button("Check USB") { FerriteMacDiscovery.refresh() }.disabled(receiver.active) }
-                    Button(receiver.active ? "Stop Radtel" : "Start \(selectedTransport) KISS", systemImage: receiver.active ? "stop.fill" : "dot.radiowaves.left.and.right") {
-                        if receiver.active { receiver.stop() }
-                        else { receiver.start(endpointID: endpointID, confirmsCableAndKISS: confirmsKISS,
-                            allowBeaconTransmit: allowTransmit, allowMessageTransmit: allowTransmit) }
-                    }.buttonStyle(.borderedProminent)
-                    .disabled(receiver.phase == .stopping || (!receiver.active && (endpointID.isEmpty || !confirmsKISS)))
-                }
-                if !receiver.active {
-                    Toggle("This is the selected Radtel, with KISS / \(selectedBluetooth ? "Bluetooth" : "Cable") enabled on that radio", isOn: $confirmsKISS)
-                    if hub.sessions[endpointID]?.active == true {
-                        HStack {
-                            Text("\(selectedTransport) Link owns this endpoint. Stop it before changing to KISS.").font(.caption)
-                            Button("Stop \(selectedTransport) State Session") { hub.stop(endpointID); confirmsKISS = false }
-                        }
-                    }
-                }
-                Toggle("Enable APRS transmit", sources: transmitPermissions, isOn: \.self)
-                    .disabled(receiver.beaconRecoveryRequired || (receiver.active && (!receiver.connected || !receiver.beaconWriteCapable || receiver.beaconSending)))
-                if receiver.active, !receiver.beaconWriteCapable {
-                    Text("Stop and reconnect with Enable APRS transmit selected to allow beacons and messages.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Text("\(selectedBluetooth ? "Direct Bluetooth LE" : "USB · 115200 baud") · \(receiver.accessLabel) · Radio identity last verified during Link setup; KISS cannot verify identity or read frequency.")
-                    .font(.caption).foregroundStyle(.secondary)
-                Text(receiver.status).font(.callout).foregroundStyle(receiver.phase == .attention ? Color.orange : .secondary)
-                DisclosureGroup("Ferrite \(selectedTransport) KISS setup") {
-                    Text(selectedBluetooth ? RadtelAPRS.bluetoothSetupGuide : RadtelAPRS.setupGuide).font(.callout).foregroundStyle(.secondary).padding(.top, 6)
-                }
-                APRSMapActionsView(summary: "\(receiver.packetCount) packets this session · \(tools.history.stations.count) retained stations",
-                    openTools: { toolsPanel = .history; showTools = true },
-                    openSetup: { setup = true }, openDiagnostics: {
-                        MacDiagnosticsContext.shared.selectTarget(receiver.endpointID.map { "ferrite:\($0)" })
-                        openWindow(id: "radio-diagnostics")
-                    })
-                MacAPRSISOverlayControls(isOn: $showAPRSIS, overlay: internetOverlay)
-                APRSMapFilterControls(filter: $mapFilter)
-                APRSMapNavigationControls(navigation: $mapNavigation, camera: $camera,
-                    selection: $mapSelection, targets: mapTargets, visibleRegion: mapVisibleRegion)
-            if let submitted {
-                APRSSubmittedBeaconSummary(beacon: submitted, showOnMap: {
-                    mapSelection = submitted.id
-                    camera = .region(.init(center: coordinate(submitted.position), latitudinalMeters: 30_000, longitudinalMeters: 30_000))
-                })
-            }
+                connection.studioMapPanel(studio)
+                mapControls
                 HSplitView {
                     APRSOfflineMapContainer(camera: $camera, selection: $mapSelection,
                         items: offlineMapItems,
@@ -187,7 +164,7 @@ import SwiftUI
                         APRSMacMapControls(camera: $camera, navigation: $mapNavigation,
                             visibleRegion: mapVisibleRegion, location: mapLocation)
                     }
-                    .frame(minWidth: 410).clipShape(RoundedRectangle(cornerRadius: 8))
+                    .frame(minWidth: 410).clipShape(RoundedRectangle(cornerRadius: studio ? 10 : 8))
                     VStack(alignment: .leading, spacing: 8) {
                         Picker("Activity", selection: $panel) {
                             Text("Packets").tag(APRSActivityPanel.packets)
@@ -210,7 +187,14 @@ import SwiftUI
                                         messageRecipient = station.packet.source; panel = .messages
                                     })
                             }
-                            Text("Recent Packets").font(.headline)
+                            if studio {
+                                HStack {
+                                    MapSelectionTitle(title: "Recent Packets", symbol: "tray.full")
+                                    Spacer()
+                                    Text(tools.history.recent.count, format: .number)
+                                        .font(.caption.monospacedDigit()).foregroundStyle(StudioDeskColors.highlight)
+                                }
+                            } else { Text("Recent Packets").font(.headline) }
                             List(APRSPacketGroup.grouped(tools.history.recent)) { group in
                                 let packet = group.packet
                                 VStack(alignment: .leading, spacing: 6) {
@@ -228,13 +212,14 @@ import SwiftUI
                                         reception = .init(packet: packet, recent: tools.history.recent)
                                     }
                                 }.frame(maxWidth: .infinity, alignment: .leading)
-                            }.overlay {
+                            }.studioDetailList(studio).overlay {
                                 if tools.history.recent.isEmpty { Text("Waiting for valid APRS packets.").foregroundStyle(.secondary) }
                             }
                         }
                     }.frame(minWidth: 280, idealWidth: 320)
-                        .padding(.leading, 12)
-                }.frame(height: 390)
+                        .studioMapPanel(studio, padding: 9)
+                        .padding(.leading, studio ? 9 : 12)
+                }.frame(height: studio ? 430 : 390)
                 HStack {
                     Text("\(min(mapped.count, 350)) of \(mapped.count) received positions shown\(submitted == nil ? "" : " + submitted beacon") · \(tools.isReceiving ? "Radio receiving + saved history" : "Saved radio history")\(showAPRSIS ? " · APRS-IS overlay" : "")")
                     Spacer()
@@ -275,6 +260,80 @@ import SwiftUI
         .sheet(item: $reception) { APRSReceptionInspectorView(record: $0) }
         .sheet(isPresented: $setup) { FerriteAPRSSetupView(hub: hub, radioID: receiver.radioID) }
     }
+    private var connection: some View {
+        VStack(alignment: .leading, spacing: studio ? 7 : 12) {
+            if studio {
+                HStack {
+                    Label("Packet connection", systemImage: selectedBluetooth ? "antenna.radiowaves.left.and.right" : "cable.connector")
+                        .font(.headline)
+                    StudioStatus(label: receiver.phase.rawValue, color: receiver.connected ? .green : .secondary)
+                    Spacer(minLength: 6)
+                    StudioMapMetric(title: "packets", value: receiver.packetCount, symbol: "waveform")
+                    StudioMapMetric(title: "stations", value: tools.history.stations.count, symbol: "mappin")
+                }
+            }
+            DisclosureGroup("Connection health") { APRSConnectionHealthView { receiver.connectionHealth } }
+            DisclosureGroup("Packet setup summary") { APRSSetupSummaryView { receiver.packetSetupSummary } }
+            HStack {
+                Picker("Connection", selection: $endpointID) {
+                    Text("Select a verified connection").tag("")
+                    ForEach(receiver.packetEndpoints) { Text("\($0.kind == .bluetoothLE ? "Bluetooth" : "USB") · \($0.label)").tag($0.id) }
+                }.disabled(receiver.active)
+                if selectedBluetooth { Button("Scan Bluetooth") { hub.scanBluetooth() }.disabled(receiver.active) }
+                else { Button("Check USB") { FerriteMacDiscovery.refresh() }.disabled(receiver.active) }
+                Button(receiver.active ? "Stop Radtel" : "Start \(selectedTransport) KISS", systemImage: receiver.active ? "stop.fill" : "dot.radiowaves.left.and.right") {
+                    if receiver.active { receiver.stop() }
+                    else { receiver.start(endpointID: endpointID, confirmsCableAndKISS: confirmsKISS,
+                        allowBeaconTransmit: allowTransmit, allowMessageTransmit: allowTransmit) }
+                }.buttonStyle(.borderedProminent)
+                .tint(studio ? (receiver.active ? Color.red : StudioDeskColors.accent) : nil)
+                .disabled(receiver.phase == .stopping || (!receiver.active && (endpointID.isEmpty || !confirmsKISS)))
+            }
+            if !receiver.active {
+                Toggle("This is the selected Radtel, with KISS / \(selectedBluetooth ? "Bluetooth" : "Cable") enabled on that radio", isOn: $confirmsKISS)
+                if hub.sessions[endpointID]?.active == true {
+                    HStack {
+                        Text("\(selectedTransport) Link owns this endpoint. Stop it before changing to KISS.").font(.caption)
+                        Button("Stop \(selectedTransport) State Session") { hub.stop(endpointID); confirmsKISS = false }
+                    }
+                }
+            }
+            Toggle("Enable APRS transmit", sources: transmitPermissions, isOn: \.self)
+                .disabled(receiver.beaconRecoveryRequired || (receiver.active && (!receiver.connected || !receiver.beaconWriteCapable || receiver.beaconSending)))
+            if receiver.active, !receiver.beaconWriteCapable {
+                Text("Stop and reconnect with Enable APRS transmit selected to allow beacons and messages.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Text("\(selectedBluetooth ? "Direct Bluetooth LE" : "USB · 115200 baud") · \(receiver.accessLabel) · Radio identity last verified during Link setup; KISS cannot verify identity or read frequency.")
+                .font(.caption).foregroundStyle(.secondary)
+            Text(receiver.status).font(.callout).foregroundStyle(receiver.phase == .attention ? Color.orange : .secondary)
+            DisclosureGroup("Ferrite \(selectedTransport) KISS setup") {
+                Text(selectedBluetooth ? RadtelAPRS.bluetoothSetupGuide : RadtelAPRS.setupGuide).font(.callout).foregroundStyle(.secondary).padding(.top, 6)
+            }
+        }
+    }
+
+    private var mapControls: some View {
+        VStack(alignment: .leading, spacing: studio ? 7 : 12) {
+            APRSMapActionsView(summary: "\(receiver.packetCount) packets this session · \(tools.history.stations.count) retained stations",
+                openTools: { toolsPanel = .history; showTools = true },
+                openSetup: { setup = true }, openDiagnostics: {
+                    MacDiagnosticsContext.shared.selectTarget(receiver.endpointID.map { "ferrite:\($0)" })
+                    openWindow(id: "radio-diagnostics")
+                })
+            MacAPRSISOverlayControls(isOn: $showAPRSIS, overlay: internetOverlay)
+            APRSMapFilterControls(filter: $mapFilter)
+            APRSMapNavigationControls(navigation: $mapNavigation, camera: $camera,
+                selection: $mapSelection, targets: mapTargets, visibleRegion: mapVisibleRegion)
+            if let submitted {
+                APRSSubmittedBeaconSummary(beacon: submitted, showOnMap: {
+                    mapSelection = submitted.id
+                    camera = .region(.init(center: coordinate(submitted.position), latitudinalMeters: 30_000, longitudinalMeters: 30_000))
+                })
+            }
+        }
+    }
+
     private func coordinate(_ position: APRSPosition) -> CLLocationCoordinate2D {
         .init(latitude: position.latitude, longitude: position.longitude)
     }
@@ -282,7 +341,7 @@ import SwiftUI
         guard receiver.active else { return [$allowTransmit] }
         // A phone can still grant beacon/message access separately. The single
         // Mac checkbox shows a mixed state for that connection and sets both.
-        return [Binding(get: { receiver.beaconTransmitEnabled }, set: receiver.setBeaconAccess),
+        return [Binding(get: { receiver.beaconTransmitEnabled }, set: { receiver.setBeaconAccess($0) }),
                 Binding(get: { receiver.messageTransmitEnabled }, set: { receiver.setMessageAccess($0) })]
     }
 }
@@ -338,17 +397,24 @@ import SwiftUI
             }
             cableAudio = selectedID.map { manager.receiver(for: $0) }
         }
+        .environment(\.studioMapDetail, layout == .studio)
     }
 }
 
 @MainActor private struct RadtelDeskAPRSCard: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var receiver: RadtelAPRS
     @Environment(\.openWindow) private var openWindow
     var body: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Label("APRS · \(receiver.transportLabel) KISS", systemImage: "dot.radiowaves.left.and.right").font(.headline)
+                    if studio {
+                        MapSelectionTitle(title: "APRS · \(receiver.transportLabel) KISS", symbol: "dot.radiowaves.left.and.right")
+                        StudioStatus(label: receiver.phase.rawValue, color: receiver.connected ? .green : .secondary)
+                    } else {
+                        Label("APRS · \(receiver.transportLabel) KISS", systemImage: "dot.radiowaves.left.and.right").font(.headline)
+                    }
                     Spacer()
                     Button("Open APRS Map") {
                         UserDefaults.standard.set(receiver.radioID.uuidString, forKey: "radtelAPRSRadioID")

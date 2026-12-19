@@ -125,7 +125,7 @@ struct APRSISMessageComposeRequest: Identifiable {
             }
             .formStyle(.grouped)
             .disabled(sending)
-            .navigationTitle("APRS-IS Beacon")
+            .studioDetailPage("APRS-IS Beacon", symbol: "location.circle", subtitle: "Position and symbol for Internet submission")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -370,7 +370,7 @@ struct APRSISMessageComposeRequest: Identifiable {
                                 library: library, issue: issue, review: prepare)
                         }
                     }
-                    .formStyle(.grouped).navigationTitle("APRS-IS Message")
+                    .formStyle(.grouped).studioDetailPage("APRS-IS Message", symbol: "text.bubble", subtitle: "Internet message · Review before sending")
                     #if os(iOS)
                     .navigationBarTitleDisplayMode(.inline)
                     #endif
@@ -505,7 +505,7 @@ struct APRSISTransmitSymbolPicker: View {
                     Text(APRSSymbolCatalog.credits).font(.caption).textSelection(.enabled)
                 }
             }
-            .navigationTitle("Beacon Symbol")
+            .studioDetailPage("Beacon Symbol", symbol: "square.grid.3x3", subtitle: "Choose the map marker for this station")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif

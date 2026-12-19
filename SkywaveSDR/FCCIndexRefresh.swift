@@ -165,7 +165,12 @@ enum FCCIndexRefresh {
 
 @MainActor
 final class FCCIndexRefreshController: ObservableObject {
-    @Published private(set) var info = NearbyDatabase.info(at: NearbyDatabase.downloadedURL)
+    @Published private(set) var info: FCCIndexInfo?
+
+    init(info: FCCIndexInfo? = NearbyDatabase.info(at: NearbyDatabase.downloadedURL)) {
+        self.info = info
+    }
+
     @Published private(set) var status = ""
     @Published private(set) var progress: FCCIndexRefresh.Progress?
     @Published private(set) var failed = false

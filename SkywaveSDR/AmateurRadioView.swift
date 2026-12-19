@@ -48,6 +48,8 @@ enum AmateurPreset: CaseIterable, Identifiable {
 }
 
 struct AmateurRadioView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
     @ObservedObject var session: RadioSession
     @State private var receiver = RadioSnapshot()
     @State private var rows: [[Float]] = []
@@ -64,19 +66,27 @@ struct AmateurRadioView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: studio ? 10 : 14) {
                 HStack {
-                    Label("Amateur Radio", systemImage: "antenna.radiowaves.left.and.right").font(.title.bold())
+                    if studio {
+                        StudioToolHeading(title: "Amateur Radio", symbol: "antenna.radiowaves.left.and.right",
+                                          subtitle: "VHF and UHF calling · 20-meter maritime net")
+                    } else {
+                        Label("Amateur Radio", systemImage: "antenna.radiowaves.left.and.right").font(.title.bold())
+                    }
                     Spacer()
                     if listening != nil || secondary {
                         Button("Stop") { session.stopChannel(owner: owner) }
                     }
                     ChannelAudioControls(session: session, owner: owner)
                 }
+                .studioToolPanel(studio)
                 ServiceReceiverPicker(session: session, choice: $receiverChoice,
                                       assigned: secondary ? session.assignedReceiver : listening != nil ? session.listeningReceiver : nil)
-                Text("U.S. FM calling frequencies and the 20-meter maritime net.")
-                    .foregroundStyle(.secondary)
+                if !studio {
+                    Text("U.S. FM calling frequencies and the 20-meter maritime net.")
+                        .foregroundStyle(.secondary)
+                }
                 if let issue = session.receiverRequestError {
                     Text(issue).font(.callout).foregroundStyle(.orange)
                 } else if session.availableReceivers.isEmpty {
@@ -91,17 +101,21 @@ struct AmateurRadioView: View {
                     presetCard(preset)
                 }
                 if let listening, !receiver.spectrum.isEmpty {
-                    Label(listening.title, systemImage: "waveform").font(.headline)
+                    if studio {
+                        StudioSectionHeader(title: listening.title, symbol: "waveform")
+                    } else {
+                        Label(listening.title, systemImage: "waveform").font(.headline)
+                    }
                     let center = 0.5 - Double(receiver.tunerOffset) / Double(receiver.inputRate)
                     SpectrumView(bins: receiver.spectrum, tuningPosition: center)
-                        .frame(height: 105)
+                        .frame(height: 105).studioMapCanvas(studio)
                         .accessibilityLabel("Spectrum for \(listening.title)")
                     WaterfallView(rows: rows, historyDepth: 40)
-                        .frame(height: 66)
+                        .frame(height: 66).studioMapCanvas(studio)
                         .accessibilityLabel("Recent signal history for \(listening.title)")
                 }
             }
-            .padding(22)
+            .padding(studio ? 14 : 22)
         }
         .frame(minWidth: 690, minHeight: 590)
         .onAppear {
@@ -121,6 +135,7 @@ struct AmateurRadioView: View {
             }
             receiver = next
         }
+        .studioToolWindow()
     }
 
     private func presetCard(_ preset: AmateurPreset) -> some View {
@@ -131,7 +146,9 @@ struct AmateurRadioView: View {
                     Text(preset.detail).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Text(preset.station.frequencyLabel).font(.title3.monospacedDigit())
+                Text(preset.station.frequencyLabel)
+                    .font(studio ? .system(.title3, design: .monospaced).weight(.semibold) : .title3.monospacedDigit())
+                    .foregroundStyle(studio ? StudioDeskColors.highlight : Color.primary)
                 StationPinButton(session: session, station: preset.station)
                 Button(listening == preset ? "Listening" : "Listen") {
                     listen(preset.frequency, mode: preset.mode)
@@ -152,7 +169,13 @@ struct AmateurRadioView: View {
             AntennaGuideView(topic: preset.antenna)
         }
         .padding(12)
-        .background(.quaternary.opacity(0.18), in: RoundedRectangle(cornerRadius: 10))
+        .studioInsetBackground(studio, opacity: 0.18, radius: 10)
+        .overlay {
+            if studio && listening == preset {
+                RoundedRectangle(cornerRadius: StudioMetrics.radius)
+                    .strokeBorder(StudioDeskColors.highlight).allowsHitTesting(false)
+            }
+        }
     }
 
     private func fineTune(_ step: Int) {

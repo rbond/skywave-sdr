@@ -16,6 +16,7 @@ struct APRSTransmitRouteView: View {
 }
 
 @MainActor struct APRSSetupSummaryView: View {
+    @Environment(\.studioMapDetail) private var studio
     let snapshot: () -> APRSSetupSummary
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { timeline in
@@ -44,6 +45,7 @@ struct APRSTransmitRouteView: View {
                 }
                 Text(summary.note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }.font(.callout).frame(maxWidth: .infinity, alignment: .leading)
+            .studioDetailPanel(studio)
         }
     }
 }

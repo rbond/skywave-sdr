@@ -63,7 +63,7 @@ import SwiftUI
             VStack(spacing: 0) {
                 if studio {
                     StudioDetailHeader(title: "APRS Tools", symbol: "tray.full", subtitle: inputTitle) { dismiss() }
-                    studioTabs
+                    StudioAPRSTabs(panel: $panel)
                 } else {
                     HStack {
                         Text(inputTitle).font(.caption.bold())
@@ -123,29 +123,6 @@ import SwiftUI
             .onAppear { recipient = initialRecipient }
         }
         .frame(minWidth: 660, idealWidth: 720, minHeight: 640)
-    }
-
-    private var studioTabs: some View {
-        HStack(spacing: 4) {
-            ForEach(APRSDirectTool.allCases) { tool in
-                let selected = panel == tool
-                Button {
-                    panel = tool
-                } label: {
-                    Label(tool.rawValue, systemImage: tool.studioSymbol)
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(selected ? StudioDeskColors.highlight : StudioDeskColors.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 30)
-                        .background(selected ? StudioDeskColors.accent.opacity(0.15) : .clear,
-                                    in: RoundedRectangle(cornerRadius: 8))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-            }
-        }
-        .studioDetailPanel(studio, padding: 4)
-        .padding(.horizontal, 14).padding(.vertical, 10)
     }
 
     // Keep the data tools mounted so their sheets survive changes of layout.
@@ -238,6 +215,34 @@ import SwiftUI
             }
             .studioDetailList(studio)
         }
+    }
+}
+
+/// Shared by the USB and direct Bluetooth tools on Mac.
+struct StudioAPRSTabs: View {
+    @Binding var panel: APRSDirectTool
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(APRSDirectTool.allCases) { tool in
+                let selected = panel == tool
+                Button {
+                    panel = tool
+                } label: {
+                    Label(tool.rawValue, systemImage: tool.studioSymbol)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(selected ? StudioDeskColors.highlight : StudioDeskColors.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 30)
+                        .background(selected ? StudioDeskColors.accent.opacity(0.15) : .clear,
+                                    in: RoundedRectangle(cornerRadius: 8))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .studioDetailPanel(true, padding: 4)
+        .padding(.horizontal, 14).padding(.vertical, 10)
     }
 }
 

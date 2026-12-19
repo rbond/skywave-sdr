@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Modal controls leave Receiver Desk's saved splits, card order and sizing alone.
 @MainActor struct FerriteTuningView: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var session: FerriteRadioSession
     @ObservedObject private var model: FerriteTuningModel
     @Environment(\.dismiss) private var dismiss
@@ -53,9 +54,11 @@ import SwiftUI
                     }
                     Text("Apply tunes the VFO and may switch this slot out of a saved channel. Saved channels are not edited. Existing VFO power, tones and repeater settings, plus the radio’s band defaults, apply. Review those on the handheld before transmitting. Closing this sheet or stopping the connection does not undo an applied change.")
                         .font(.caption).foregroundStyle(.secondary)
-                }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                    .studioDetailPanel(studio, padding: 14)
+                    .padding(studio ? 12 : 20)
             }
-            .navigationTitle("Tune Radtel")
+            .studioDetailPage("Tune Radtel", symbol: "dial.medium", subtitle: "Review a frequency and receive mode for one slot")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -92,6 +95,7 @@ import SwiftUI
                 Text("\(String(format: "%.6f", Double(review.before.frequency10Hz) / 100_000)) MHz · \(FerriteReceiveMode(rawValue: review.before.mode)?.label ?? "Other mode") · \(source)")
                     .foregroundStyle(.secondary)
                 Text("→ \(review.input.frequencyText) MHz · \(review.input.mode.label) · VFO").font(.headline)
+                    .studioDetailPanel(studio, padding: 8)
                 if review.before.channel != nil {
                     Text("This changes the slot from its saved channel to VFO.").font(.callout)
                 }
@@ -113,6 +117,7 @@ import SwiftUI
 /// VFO-only: a channel squelch edit can save that channel. Active band changes
 /// are temporary, independently read back and restored before finishing.
 @MainActor struct FerriteSquelchView: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var session: FerriteRadioSession
     let slot: Int
     @ObservedObject private var model: FerriteSquelchModel
@@ -147,6 +152,7 @@ import SwiftUI
                         GroupBox("Review · Band \(review.reading.input.slotLabel)") {
                             VStack(alignment: .leading, spacing: 10) {
                                 Text("Squelch \(review.reading.level) → \(review.level == 0 ? "0 (open)" : String(review.level))").font(.headline)
+                                    .studioDetailPanel(studio, padding: 8)
                                 Text("Applies to this VFO only. Skywave temporarily selects Band \(review.reading.input.slotLabel), then restores Band \(["A","B","C"][review.reading.fingerprint.activeSlot]). Frequency and mode are verified unchanged. The applied level remains set after closing this sheet.")
                                     .font(.caption).foregroundStyle(.secondary)
                                 TimelineView(.periodic(from: .now, by: 1)) { context in
@@ -161,9 +167,11 @@ import SwiftUI
                         }
                     }
                     if let result = model.result { Text(result).font(.callout).textSelection(.enabled) }
-                }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                    .studioDetailPanel(studio, padding: 14)
+                    .padding(studio ? 12 : 20)
             }
-            .navigationTitle("Radio Squelch")
+            .studioDetailPage("Radio Squelch", symbol: "slider.horizontal.3", subtitle: "Read and review the selected VFO level")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif

@@ -1,7 +1,10 @@
 import SwiftUI
 
 struct DStarDataView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
     @StateObject private var model: DStarDataModel
+    private let discover: () -> [DStarDataEndpoint]
     @AppStorage("DStarDataEndpoint") private var endpointID = ""
     @State private var endpoints: [DStarDataEndpoint] = []
     @State private var mode = DStarDataMode.normal
@@ -13,29 +16,55 @@ struct DStarDataView: View {
     @State private var review: DStarDataReview?
     @State private var error: String?
 
-    init(model: DStarDataModel? = nil) { _model = StateObject(wrappedValue: model ?? DStarDataModel()) }
+    init(model: DStarDataModel? = nil, discover: @escaping () -> [DStarDataEndpoint] = DStarDataEndpoint.discover) {
+        self.discover = discover
+        _model = StateObject(wrappedValue: model ?? DStarDataModel())
+    }
     private var endpoint: DStarDataEndpoint? { endpoints.first { $0.id == endpointID } }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Label("D-STAR Text / Data", systemImage: "text.bubble").font(.title2.bold())
-                Text("A separate transparent digital-data stream. The handheld performs D-STAR processing; this is not APRS/KISS or a decoded RF display.")
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: studio ? 12 : 16) {
+                if studio {
+                    HStack {
+                        StudioToolHeading(title: "D-STAR Text / Data", symbol: "text.bubble",
+                                          subtitle: "TH-D74 · Transparent data stream decoded by the handheld")
+                        Spacer()
+                        StudioStatus(label: model.phase.rawValue, color: phaseColor)
+                    }
+                    .studioToolPanel(true)
+                } else {
+                    Label("D-STAR Text / Data", systemImage: "text.bubble").font(.title2.bold())
+                    Text("A separate transparent digital-data stream. The handheld performs D-STAR processing; this is not APRS/KISS or a decoded RF display.")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 connection
                 VStack(alignment: .leading, spacing: 5) {
-                    Label(model.phase.rawValue, systemImage: model.phase == .failed ? "exclamationmark.triangle" : "circle.fill")
-                        .font(.headline).foregroundStyle(model.phase == .failed ? Color.orange : model.phase == .connected ? .green : .secondary)
+                    if studio {
+                        HStack(spacing: 18) {
+                            StudioMapMetric(title: "bytes received", value: model.receivedBytes, symbol: "arrow.down.circle")
+                            StudioMapMetric(title: "bytes written to radio", value: model.writtenBytes, symbol: "arrow.up.circle")
+                        }
+                    } else {
+                        Label(model.phase.rawValue, systemImage: model.phase == .failed ? "exclamationmark.triangle" : "circle.fill")
+                            .font(.headline).foregroundStyle(phaseColor)
+                    }
                     Text(!model.active ? model.blocker(for: endpoint?.id) ?? model.status : model.status)
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    Text("\(model.receivedBytes) bytes received · \(model.writtenBytes) written to radio")
-                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                }.frame(maxWidth: .infinity, minHeight: 90, alignment: .topLeading)
+                    if !studio {
+                        Text("\(model.receivedBytes) bytes received · \(model.writtenBytes) written to radio")
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: studio ? 52 : 90, alignment: .topLeading)
+                .studioToolPanel(studio)
                 KenwoodControlRecoveryView()
                 transcript
                 composer
                 setup
-            }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .groupBoxStyle(StudioRadioSectionStyle(studio: studio))
+            .padding(studio ? 14 : 20).frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(minWidth: 650, minHeight: 620)
         .onAppear(perform: refresh)
@@ -45,10 +74,20 @@ struct DStarDataView: View {
         .onChange(of: model.phase) { _, phase in
             if phase == .stopped || phase == .failed { allowSending = false; review = nil }
         }
-        .sheet(item: $review) { item in sendReview(item) }
+        .sheet(item: $review) { item in
+            DStarSendReview(item: item, model: model, cancel: { review = nil }) {
+                do { try model.send(item); review = nil }
+                catch { review = nil; self.error = error.localizedDescription }
+            }
+        }
         .alert("D-STAR data", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("OK") { error = nil }
         } message: { Text(error ?? "") }
+        .studioToolWindow()
+    }
+
+    private var phaseColor: Color {
+        model.phase == .failed ? .orange : model.phase == .connected ? .green : .secondary
     }
 
     private var connection: some View {
@@ -106,7 +145,9 @@ struct DStarDataView: View {
                             Divider()
                         }
                     }.padding(8)
-                }.frame(height: 260)
+                }
+                .frame(height: 260)
+                .studioDetailCanvas(studio)
             }.padding(8)
         }
     }
@@ -120,6 +161,7 @@ struct DStarDataView: View {
                         .disabled(format == .hex)
                 }
                 TextEditor(text: $draft).font(.body.monospaced()).frame(height: 90)
+                    .studioDetailList(studio)
                     .accessibilityLabel("D-STAR outgoing data draft")
                 HStack {
                     Text("Up to 256 bytes per send. Typing does not send. Hex ignores the text-ending setting.")
@@ -150,32 +192,47 @@ struct DStarDataView: View {
         }
     }
 
-    private func sendReview(_ item: DStarDataReview) -> some View {
+    private func refresh() {
+        endpoints = discover()
+        if endpointID.isEmpty, endpoints.count == 1 { endpointID = endpoints[0].id }
+    }
+}
+
+struct DStarSendReview: View {
+    @Environment(\.studioMapDetail) private var studio
+    let item: DStarDataReview
+    @ObservedObject var model: DStarDataModel
+    let cancel: () -> Void
+    let send: () -> Void
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Review D-STAR Send").font(.title2.bold())
-            Text(item.endpoint).font(.callout)
+            if studio {
+                StudioToolHeading(title: "Review D-STAR Send", symbol: "doc.text.magnifyingglass", subtitle: item.endpoint)
+            } else {
+                Text("Review D-STAR Send").font(.title2.bold())
+                Text(item.endpoint).font(.callout)
+            }
             Text("\(item.bytes.count) bytes · \(item.mode.rawValue) declared · review expires in 60 seconds").font(.caption).foregroundStyle(.secondary)
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
+                    if studio { StudioSectionHeader(title: "Text", symbol: "text.alignleft") }
                     Text(verbatim: DStarDataCodec.display(item.bytes)).textSelection(.enabled)
+                    if studio { StudioSectionHeader(title: "Hex bytes", symbol: "number") }
                     Text(DStarDataCodec.hex(item.bytes)).font(.caption.monospaced()).textSelection(.enabled)
                 }.frame(maxWidth: .infinity, alignment: .leading)
-            }.frame(height: 180)
+            }
+            .frame(height: 180)
+            .studioToolPanel(studio)
             Text("Confirm the handheld’s frequency and destination before sending. These exact bytes will be written once; the radio may transmit them automatically.")
                 .font(.callout).fixedSize(horizontal: false, vertical: true)
             HStack {
-                Button("Cancel") { review = nil }
+                Button("Cancel", action: cancel)
                 Spacer()
-                Button("Send These Bytes Once") {
-                    do { try model.send(item); review = nil }
-                    catch { review = nil; self.error = error.localizedDescription }
-                }.buttonStyle(.borderedProminent).disabled(!model.canSend)
+                Button("Send These Bytes Once", action: send)
+                    .buttonStyle(.borderedProminent).disabled(!model.canSend)
             }
         }.padding(20).frame(width: 560)
-    }
-
-    private func refresh() {
-        endpoints = DStarDataEndpoint.discover()
-        if endpointID.isEmpty, endpoints.count == 1 { endpointID = endpoints[0].id }
+        .studioDetailCanvas(studio)
     }
 }

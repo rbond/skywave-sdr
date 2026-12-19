@@ -210,7 +210,12 @@ final class AmateurRepeaterDirectory: ObservableObject {
     @Published private(set) var snapshot: AmateurRepeaterSnapshot?
     @Published private(set) var busy = false
     @Published private(set) var error: String?
-    private var loaded = false
+    private var loaded: Bool
+
+    init(snapshot: AmateurRepeaterSnapshot? = nil) {
+        self.snapshot = snapshot
+        loaded = snapshot != nil
+    }
 
     func load() async {
         guard !loaded, !busy else { return }

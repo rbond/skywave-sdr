@@ -1,6 +1,7 @@
 import SwiftUI
 
 @MainActor struct APRSISFeedPresetView: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var store: APRSISFeedPresetStore
     @Binding var settings: APRSISSettings
     var loadDisabled: Bool
@@ -83,7 +84,10 @@ import SwiftUI
                 }
                 if let issue { Text(issue).font(.caption).foregroundStyle(.orange) }
                 if let notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
-            }.padding(.top, 6)
+            }
+            .frame(maxWidth: studio ? .infinity : nil, alignment: .leading)
+            .studioDetailPanel(studio)
+            .padding(.top, 6)
         }
         .onChange(of: selectedID) { _, _ in name = selected?.name ?? ""; issue = nil; notice = nil }
         .onChange(of: store.presets.map(\.id)) { _, ids in

@@ -74,11 +74,13 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
 
 /// Shared tools live in a sheet, preserving the existing receiver and packet layouts.
 @MainActor struct APRSDirectToolsView: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var link: BBLinkAPRSSession
     @State var panel: APRSDirectTool = .stations
     @State var recipient = ""
     var initialStationID: String? = nil
     var onDiagnostics: (() -> Void)? = nil
+    var library: APRSMessageLibrary? = nil
     @State private var showDiagnostics = false
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
@@ -87,29 +89,40 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                Picker("APRS tools", selection: $panel) {
-                    ForEach(APRSDirectTool.allCases) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented).padding()
-                Button("Diagnostics & Support", systemImage: "stethoscope") {
-                    #if os(macOS)
-                    onDiagnostics?()
-                    openWindow(id: "radio-diagnostics")
-                    #else
-                    showDiagnostics = true
-                    #endif
-                }.padding(.bottom, 8)
-                APRSDataToolsButtons(link: link).padding(.bottom, 8)
+                #if os(macOS)
+                if studio {
+                    StudioDetailHeader(title: "APRS Tools", symbol: "tray.full", subtitle: "Kenwood · Bluetooth KISS") { dismiss() }
+                    StudioAPRSTabs(panel: $panel)
+                } else { picker }
+                let actions = studio ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(spacing: 0))
+                actions {
+                    if studio {
+                        StudioStatus(label: link.radioConnected ? "Connected" : link.running ? "Checking" : "Stopped",
+                                     color: link.radioConnected ? .green : .secondary)
+                        Spacer(minLength: 0)
+                    }
+                    toolActions
+                }
+                .padding(.horizontal, studio ? 14 : 0)
+                .padding(.bottom, studio ? 6 : 0)
+                #else
+                picker
+                toolActions
+                #endif
                 switch panel {
                 case .history: APRSDirectHistoryView(link: link)
                 case .stations:
                     APRSDirectStationsView(link: link, initialStationID: initialStationID) { callsign in recipient = callsign; panel = .messages }
-                case .messages: APRSDirectMessagesView(link: link, recipient: $recipient)
+                case .messages: APRSDirectMessagesView(link: link, recipient: $recipient, library: library)
                 case .health: APRSDirectHealthView(link: link)
                 }
             }
-            .navigationTitle("APRS Tools")
+            .studioDetailCanvas(studio)
+            .navigationTitle(studio ? "" : "APRS Tools")
             .formStyle(.grouped)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .toolbar {
+                if !studio { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            }
             .sheet(isPresented: $showDiagnostics) {
                 RadioDiagnosticsView(targets: [.init(id: "bb-link", title: "Kenwood · B.B. Link", capture: { link.diagnosticSnapshot() })], showsDone: true)
             }
@@ -117,6 +130,24 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
         #if os(macOS)
         .frame(minWidth: 620, idealWidth: 680, minHeight: 620)
         #endif
+    }
+
+    private var picker: some View {
+        Picker("APRS tools", selection: $panel) {
+            ForEach(APRSDirectTool.allCases) { Text($0.rawValue).tag($0) }
+        }.pickerStyle(.segmented).padding()
+    }
+
+    @ViewBuilder private var toolActions: some View {
+        Button("Diagnostics & Support", systemImage: "stethoscope") {
+            #if os(macOS)
+            onDiagnostics?()
+            openWindow(id: "radio-diagnostics")
+            #else
+            showDiagnostics = true
+            #endif
+        }.padding(.bottom, studio ? 0 : 8)
+        APRSDataToolsButtons(link: link).padding(.bottom, studio ? 0 : 8)
     }
 }
 
@@ -518,6 +549,7 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
 }
 
 @MainActor struct APRSDirectHealthView: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var link: BBLinkAPRSSession
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { timeline in
@@ -552,6 +584,7 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
                     if let issue = link.lastDisconnect { Text("Last disconnect: \(issue)").font(.caption).foregroundStyle(.secondary) }
                 }
             }
+            .studioDetailList(studio)
         }
     }
 }

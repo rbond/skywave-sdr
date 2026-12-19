@@ -129,7 +129,7 @@ private extension APRSOfflineMapItem {
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle("Sent Beacon History")
+            .studioDetailPage("Sent Beacon History", symbol: "clock.arrow.circlepath", subtitle: "APRS-IS · Local submission records")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif

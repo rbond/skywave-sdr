@@ -629,6 +629,7 @@ struct ReceiverView: View {
                 }
             }.id(aprsMessageRoute.event)
         }
+        .environment(\.studioMapDetail, layout == .studio)
         .onDisappear { endExploring(); fleet.stopAll("Receiver Desk closed") }
         .onChange(of: hunt.range) { _, _ in if !wideWaterfall { waterfallZoom = 1 } }
         .onChange(of: usesKenwood) { _, _ in

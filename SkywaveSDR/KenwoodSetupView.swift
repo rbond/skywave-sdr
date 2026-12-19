@@ -13,6 +13,7 @@ struct KenwoodSetupView: View {
     @State private var manual = false
     @State private var showConfigurations = false
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.studioMapDetail) private var studio
 
     private var busy: Bool { operationInProgress || model.isBusy }
     private var guided: Bool { guidedMode != nil && !manual }
@@ -22,11 +23,20 @@ struct KenwoodSetupView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Label(title, systemImage: "radio").font(.title2.bold())
-            HStack {
-                Text("\(port.name) · \(URL(fileURLWithPath: port.path).lastPathComponent)").font(.callout).foregroundStyle(.secondary)
-                KenwoodBatteryIndicator(portID: port.id)
+        VStack(alignment: .leading, spacing: studio ? 10 : 14) {
+            let subtitle = "\(port.name) · \(URL(fileURLWithPath: port.path).lastPathComponent)"
+            if studio {
+                HStack {
+                    StudioToolHeading(title: title, symbol: "radio", subtitle: subtitle)
+                    Spacer()
+                    KenwoodBatteryIndicator(portID: port.id)
+                }
+            } else {
+                Label(title, systemImage: "radio").font(.title2.bold())
+                HStack {
+                    Text(subtitle).font(.callout).foregroundStyle(.secondary)
+                    KenwoodBatteryIndicator(portID: port.id)
+                }
             }
             KenwoodControlRecoveryView()
             Text(pausesReception
@@ -36,10 +46,23 @@ struct KenwoodSetupView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 13) {
                     if let current = model.settings {
-                        Text("\(current.model) · Firmware \(current.firmware ?? "not reported")").font(.headline)
-                        Text("Current: \(current.mode.label) · \(current.band.label) · \(current.speed?.label ?? "packet speed not reported")")
-                            .font(.callout).foregroundStyle(.secondary)
+                        if studio {
+                            VStack(alignment: .leading, spacing: 6) {
+                                StudioSectionHeader(title: "Last read · \(current.model)", symbol: "clock")
+                                Text("\(current.mode.label) · \(current.band.label) · \(current.speed?.label ?? "packet speed not reported")")
+                                    .font(.body.monospacedDigit()).foregroundStyle(StudioDeskColors.highlight)
+                                Text("Firmware \(current.firmware ?? "not reported") · \(current.readAt.formatted(date: .abbreviated, time: .standard))")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .studioToolPanel(true)
+                        } else {
+                            Text("\(current.model) · Firmware \(current.firmware ?? "not reported")").font(.headline)
+                            Text("Current: \(current.mode.label) · \(current.band.label) · \(current.speed?.label ?? "packet speed not reported")")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
                         KenwoodBandStatusView(portID: port.id, expanded: true)
+                        if studio { StudioSectionHeader(title: "Transmit power", symbol: "bolt") }
                         ForEach(KenwoodBand.allCases) { band in
                             Picker("\(band.label) transmit power", selection: Binding(
                                 get: { model.draft.powers[band] },
@@ -53,6 +76,10 @@ struct KenwoodSetupView: View {
                         }
                         Text("A recovery snapshot is saved before applying changes. Power is a configured level, not measured wattage.")
                             .font(.caption).foregroundStyle(.secondary)
+                        if studio {
+                            Divider()
+                            StudioSectionHeader(title: guided ? "Guided packet setup" : "Packet settings", symbol: "slider.horizontal.3")
+                        }
                         if guided {
                             Picker("Packet data band", selection: Binding(get: { model.draft.band }, set: { model.selectBand($0) })) {
                                 ForEach(KenwoodBand.allCases) { Text($0.label).tag($0) }
@@ -122,6 +149,7 @@ struct KenwoodSetupView: View {
                         .font(.callout).frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
+                .groupBoxStyle(StudioRadioSectionStyle(studio: studio))
                 .disabled(busy)
                 .padding(.trailing, 4)
             }
@@ -131,6 +159,7 @@ struct KenwoodSetupView: View {
                     .font(.callout).foregroundStyle(model.failed ? Color.orange : Color.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if studio { Divider() }
             HStack {
                 Button("Read Current Settings") { Task { await readSettings() } }.disabled(busy)
                 Spacer()
@@ -142,6 +171,7 @@ struct KenwoodSetupView: View {
             }
         }
         .padding(20).frame(width: 560, height: 650)
+        .studioDetailCanvas(studio)
         .interactiveDismissDisabled(busy)
         .task { if guided { await readSettings() } }
         .sheet(isPresented: $showConfigurations) { RadioConfigurationsView(port: port) }

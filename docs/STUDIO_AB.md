@@ -7,6 +7,35 @@
 3. Choose **View → Receiver Layout → Studio** in the same app and window. Repeat the same task. Return to Classic without closing the Desk. **Settings → Appearance** also switches the layout and remembers your choice on this Mac.
 4. For each layout, note the window size, radio and connection, what took extra steps, anything hard to read, and any interruption. To return to the installed version, finish recording, choose Classic, quit the test app and open the installed copy. Switching layouts does not undo changes to pins, profiles, radio settings or recordings.
 
+## Wave 4 handhelds and radio management
+
+Start with **Receiver Setup** while an SDR is playing. Select a different receiver in the availability grid, then switch layouts. The same device should remain selected for inspection and the original SDR should keep playing at the same frequency. Compare at the smallest window size and again with room to expand the details.
+
+### Compare without changing a radio
+
+1. Open **Receiver Setup → Try a demo without hardware**. Pick a demo station and switch layouts. The demo selection, spectrum and any replay should stay in place.
+2. Select **Kenwood TH-D74** and expand **Support**. Open either local PDF. Change page and zoom, switch layouts and check the reading position. **Source PDF** opens the manufacturer's site.
+3. Open **Kenwood APRS Map** on an idle connection. Select USB or Bluetooth. Compare **Connection health**, **Packet setup summary**, the setup guide and **APRS Tools**. Try **Load Sample Packets** if available. Repeat with **Radtel APRS Map** when a radio is available.
+4. Open **GMRS Radio** and expand **Antenna Guide**. Check that the selected channel, squelch and any active monitor stay put while switching. Channel windows can start a monitor on an available SDR.
+
+### Secondary screens and sessions
+
+| Route | What to check |
+| --- | --- |
+| Receiver Setup → Radio identities & connections | Distinguish USB control, USB audio and Bluetooth endpoints. Keep associations unchanged. Inspect receiver-specific feature groups, the FM station finder, diagnostics and the support report preview. |
+| Kenwood → Configure Radio | Compare both bands, last-read settings, packet and power fields. Switch with an unsaved edit. Verify the draft survives. Cancel without applying. A guided read can require an idle radio. |
+| Saved Radio Configurations | Inspect an existing snapshot and its settings. If a restore preview is already open, verify the differences stay unchanged. Cancel the preview. Leave any USB recovery reminder unacknowledged. |
+| D-STAR Listening and Text/Data | Check audio, DV tuning, squelch, stream history, text and hex input, and handheld setup. Check any pending send review without submitting it. |
+| Kenwood APRS Map → USB and Bluetooth | Check the connection controls, station selection, packet inspection, history, messages, health, beacon editor, saved contacts and packet setup. Changing appearance must preserve the active transport and any pending review. |
+| Radtel → Receiver Setup and Receiver Desk | Check Link state and slots A/B/C. Inspect the tuning proposal, squelch, diagnostics and APRS setup review. With existing cable audio, verify the same recording continues. Bluetooth Link does not supply cable audio. |
+| Radtel APRS Map → APRS Tools | Compare the selected radio, KISS endpoint, received packet details, messages, health and beacon review. Retain the same Link and KISS assignments. |
+| APRS-IS Map | Check the feed and saved presets, station list, History & Export, watchlist, message composer, beacon symbol, sent history and connection details. The Internet feed is independent of the handheld radio route. Leave pending feed changes unapplied. |
+| Amateur, CB, FRS, GMRS, MURS, Marine VHF and Railroad Radio | Compare channel groups, guides, selected frequency, pin menu, monitor, audio, squelch and plots where supported. Test resizing with the same channel selected. |
+| Nearby Amateur Repeaters and Nearby Public Safety Radio | Select a result and compare frequency, mode, distance, details and available listening actions. Keep the search and selected result through the switch. |
+| Meshtastic Explorer and Digital Voice Hotspot | Inspect RF Activity and Decoded Packets, then check the hotspot's Last Heard, Handheld Signal Check, Activity History and Connection Timeline. Check the current monitor, endpoint and selection after a switch. |
+
+Keep transmit permissions unchanged. No transmission, restore, tuning change or association is required for a layout comparison. Reviews still expire on their original timers. File panels, system prompts and confirmation dialogs retain native controls. On iPhone, check that the existing Remote connection and radio ownership survive Mac layout changes. The iPhone interface retains its own layout.
+
 ## Wave 3 digital modes, weather and satellites
 
 Keep the same window open as you switch **View → Receiver Layout**. Compare the two Studio appearances in **Settings → Appearance**. Where a sheet blocks the menu, cancel it, switch and reopen it. The app uses the same stored data and receiver assignments in either layout.
@@ -42,7 +71,7 @@ Keep the same window open as you switch **View → Receiver Layout**. Compare th
 
 For a two-receiver test, leave the Desk playing FM and explicitly choose the free SDR in NOAA Weather Radio. Start listening and switch layouts without closing either window. Both assignments and the WX channel should stay the same. Stop weather reception and check the Desk again. Deliberately closing a receiving window may stop its service.
 
-Wave 3 uses the Mac layout preference. iPhone Remote keeps its existing screens and commands. System menus, permission prompts and open, save and share dialogs use macOS controls. Standalone radio management and global setup windows have their own rollout.
+Wave 3 uses the Mac layout preference. iPhone Remote keeps its existing screens and commands. System menus, permission prompts and open, save and share dialogs use macOS controls.
 
 ## Wave 2 signal tools
 
@@ -152,6 +181,7 @@ The development builds use their own Xcode output under `.build/Studio/`. The A/
 | [Wave 1 detail screens](../Tests/StudioMapCheck/Details.swift) | The test presents production views in individual hidden hosts while an APRS simulation runs. It compares Classic, Studio Dark and Studio Light for the inspector and all four Tools tabs. Other fixtures cover sample and third-party packets, station details, Watchlist, data tools, offline maps, symbols, message review and diagnostics. The hands-on checks above cover actual clicks, nested presentation and keyboard focus. |
 | [Wave 2 signal tools](../Tests/StudioToolCheck/) | Production Mac views in hidden windows with simulated reception, a second SDR for scanning, temporary journals, recordings, local references and training samples. Checks include appearance changes, nonempty detections, playback, ownership, scan progress, stopping on close and preservation of saved data. Sheets and popovers are rendered directly. Check their opening actions, focus and dismissal by hand. |
 | [Wave 3 digital, weather and satellite tools](../Tests/StudioWave3Check/) | Production views in isolated windows with simulated radios, local forecast responses, sample orbits, temporary archives and a fake notification client. Checks cover appearance changes, retained maps and data, active NOAA reception alongside FM, and release on close. Detail fixtures render the views directly. Manual checks cover opening and dismissing sheets, keyboard focus, physical radios, online layers and live decoders. |
+| [Wave 4 radio management](../Tests/StudioWave4Check/) | Uses simulated receivers, serial ports, audio, radio links and an in-memory Internet feed. Checks USB and Bluetooth reviews, D-STAR, map identity, radio ownership, channel and mesh monitoring, setup drafts, manual zoom and direct message controls. No real radio is connected or commanded. |
 | [GNSS antenna selection](../Tests/StudioAntennaCheck/) | Checks the native A/B control in Classic and both Studio appearances at compact and standard widths. Includes automatic and named choices, an SDRplay in use by another service, release, and a simulated GNSS assignment. Verifies that changing the pending input leaves simulated FM playback and receiver ownership intact. |
 | [Digital Modes stress check](../Tests/FTActivityStressCheck/run.sh) | Run with **--switch-layout** for Classic, Studio Dark, Classic, Studio Light and back. The graph must keep advancing with 500 decodes, 300 waterfall rows and concurrent simulated receiver updates. The check also verifies the assigned radio and unrelated receiver activity. |
 | [Wide Capture](../Tests/WideCaptureDSPCheck/) and [receiver tests](../Tests/SignalControlsCheck/) | Synthetic local and distant signals in all 19 listening modes on both SDR types. Checks cover frequency placement, decoder isolation, manual and automatic filters, scan restoration and fallback. The Desk harness exercises the frequency selection code and renders the two tunings without sending a mouse event. |

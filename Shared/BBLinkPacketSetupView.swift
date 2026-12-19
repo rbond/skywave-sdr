@@ -116,39 +116,53 @@ import SwiftUI
             #if os(macOS)
             .formStyle(.grouped)
             #endif
-            .navigationTitle("Packet Setup")
+            .studioDetailPage("Packet Setup", symbol: "slider.horizontal.3",
+                              subtitle: "Kenwood · Bluetooth KISS · Station and packet presets")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.disabled(model.busy) } }
             .interactiveDismissDisabled(model.busy)
             .sheet(item: Binding(get: { model.preview }, set: { if $0 == nil { model.cancelPreview() } })) { preview in
-                NavigationStack {
-                    Form {
-                        Section(preview.preset.name) {
-                            Text(preview.preset.summary).font(.headline)
-                            ForEach(preview.changes, id: \.self) { Text($0) }
-                            Text("Reception pauses during Apply. Starting packet settings are saved first, changes are read back, and KISS resumes in receive-only mode. No RF packet is sent by setup.")
-                                .font(.footnote).foregroundStyle(.secondary)
-                        }
-                        TimelineView(.periodic(from: .now, by: 1)) { timeline in
-                            Section {
-                                Button("Apply Reviewed Packet Setup") { Task { await model.applyReviewed() } }
-                                    .disabled(model.busy || preview.changes.isEmpty || timeline.date >= preview.expiresAt || !session.foreground)
-                                Text(timeline.date < preview.expiresAt ? "Review expires in \(max(0, Int(preview.expiresAt.timeIntervalSince(timeline.date)))) seconds." : "Review expired. Cancel and read again.")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    #if os(macOS)
-                    .formStyle(.grouped)
-                    .frame(width: 580, height: 460)
-                    #endif
-                    .navigationTitle("Review Packet Setup")
-                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { model.cancelPreview() } } }
-                }
+                BBLinkPacketSetupReview(session: session, model: model, preview: preview)
             }
             .onDisappear { model.cancelPreview() }
         }
         #if os(macOS)
         .frame(width: 620, height: 680)
+        #endif
+    }
+}
+
+@MainActor struct BBLinkPacketSetupReview: View {
+    @ObservedObject var session: BBLinkAPRSSession
+    @ObservedObject var model: BBLinkPacketSetupModel
+    let preview: PacketRadioSetupPreview
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section(preview.preset.name) {
+                    Text(preview.preset.summary).font(.headline)
+                    ForEach(preview.changes, id: \.self) { Text($0) }
+                    Text("Reception pauses during Apply. Starting packet settings are saved first, changes are read back, and KISS resumes in receive-only mode. No RF packet is sent by setup.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                TimelineView(.periodic(from: .now, by: 1)) { timeline in
+                    Section {
+                        Button("Apply Reviewed Packet Setup") { Task { await model.applyReviewed() } }
+                            .disabled(model.busy || preview.changes.isEmpty || timeline.date >= preview.expiresAt || !session.foreground)
+                        Text(timeline.date < preview.expiresAt ? "Review expires in \(max(0, Int(preview.expiresAt.timeIntervalSince(timeline.date)))) seconds." : "Review expired. Cancel and read again.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            #if os(macOS)
+            .formStyle(.grouped)
+            #endif
+            .studioDetailPage("Review Packet Setup", symbol: "doc.text.magnifyingglass",
+                              subtitle: preview.baseline.model + " · " + preview.baseline.firmware)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { model.cancelPreview() } } }
+        }
+        #if os(macOS)
+        .frame(width: 580, height: 460)
         #endif
     }
 }

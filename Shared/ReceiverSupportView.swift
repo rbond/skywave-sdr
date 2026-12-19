@@ -3,12 +3,16 @@ import SwiftUI
 
 /// Reference material only. Expanding Support never opens a radio connection.
 struct ReceiverSupportView: View {
+    @Environment(\.studioMapDetail) private var studio
     let radios: [RadioSetupRadio]
     @State private var expanded = false
     @State private var manual: ReceiverSupportResource?
 
     init(radio: RadioSetupRadio) { radios = [radio] }
-    init(radios: [RadioSetupRadio]) { self.radios = radios }
+    init(radios: [RadioSetupRadio], expanded: Bool = false) {
+        self.radios = radios
+        _expanded = State(initialValue: expanded)
+    }
 
     var body: some View {
         DisclosureGroup(isExpanded: $expanded) {
@@ -31,6 +35,8 @@ struct ReceiverSupportView: View {
                                 Text(resource.localURL == nil ? resource.detail : "\(resource.detail) · Available offline")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
+                            .frame(maxWidth: studio ? .infinity : nil, alignment: .leading)
+                            .studioDetailPanel(studio, padding: 9)
                         }
                         Text(radio.supportNote)
                             .font(.callout).foregroundStyle(.secondary)
@@ -118,7 +124,7 @@ extension RadioSetupRadio {
     }
 }
 
-private struct ReceiverSupportManualView: View {
+struct ReceiverSupportManualView: View {
     let resource: ReceiverSupportResource
     @Environment(\.dismiss) private var dismiss
     @State private var document: PDFDocument?
@@ -138,7 +144,7 @@ private struct ReceiverSupportManualView: View {
                         description: Text("The local PDF could not be opened. Use Source PDF to read the original on Kenwood’s website."))
                 }
             }
-            .navigationTitle(resource.title)
+            .studioDetailPage(resource.title, symbol: "book", subtitle: "Kenwood TH-D74 · Offline manual")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif

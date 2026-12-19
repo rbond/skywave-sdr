@@ -23,13 +23,17 @@ enum MacRadioConnectionDiscovery {
 /// Connection association belongs in Setup. The Desk remains a receiver/status
 /// surface and retains the established USB/audio selectors and saved settings.
 @MainActor struct RadioConnectionsSetupView: View {
+    @Environment(\.studioMapDetail) private var studio
     @StateObject private var model: RadioRegistryObserver
     @State private var expanded = false
     @State private var primary = ""
     @State private var secondary = ""
     @State private var confirming = false
     @State private var problem: String?
-    init(registry: RadioRegistry) { _model = StateObject(wrappedValue: .init(registry: registry)) }
+    init(registry: RadioRegistry, expanded: Bool = false) {
+        _model = StateObject(wrappedValue: .init(registry: registry))
+        _expanded = State(initialValue: expanded)
+    }
     private var usbRadios: [PhysicalRadio] { model.radios.filter { $0.driver == PhysicalRadioDriver.kenwood.rawValue && $0.endpoints.contains { $0.kind == .usbSerial } } }
     private var choices: [PhysicalRadio] { model.radios.filter { $0.driver == PhysicalRadioDriver.kenwood.rawValue && $0.id.uuidString != primary && !$0.endpoints.contains { $0.kind == .usbSerial } } }
     var body: some View {
@@ -40,11 +44,18 @@ enum MacRadioConnectionDiscovery {
                 ForEach(model.radios) { radio in
                     GroupBox {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(title(radio)).font(.headline)
+                            if studio {
+                                StudioSectionHeader(title: title(radio), symbol: "point.3.connected.trianglepath.dotted")
+                            } else { Text(title(radio)).font(.headline) }
                             Text(radio.evidence == .explicitAssociation ? "Connections explicitly associated" : radio.evidence == .connectionIdentity ? "Connection identity · Physical association unverified" : "Reported hardware identity")
                                 .font(.caption).foregroundStyle(.secondary)
                             ForEach(radio.endpoints) { endpoint in
                                 HStack {
+                                    if studio {
+                                        Image(systemName: endpoint.kind == .usbAudio ? "waveform" :
+                                            endpoint.kind == .usbSerial || endpoint.kind == .usbIQ ? "cable.connector" : "dot.radiowaves.left.and.right")
+                                            .foregroundStyle(StudioDeskColors.highlight).frame(width: 26)
+                                    }
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(label(endpoint))
                                         Text(endpoint.label).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
@@ -79,6 +90,7 @@ enum MacRadioConnectionDiscovery {
                 if model.registry.storageProblem { Text(RadioRegistryError.inventory.localizedDescription).foregroundStyle(.orange) }
             }.padding(.top, 10)
         }
+        .studioToolPanel(studio, padding: 12)
         .confirmationDialog("Do these connections belong to the same physical Kenwood?", isPresented: $confirming, titleVisibility: .visible) {
             Button("Associate This Handheld's Connections") {
                 guard let a = UUID(uuidString: primary), let b = UUID(uuidString: secondary) else { return }

@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct KenwoodDigitalControls: View {
+    @Environment(\.studioMapDetail) private var studio
+    @Environment(\.kenwoodDeskInventory) private var inventory
     @ObservedObject var input: KenwoodDigitalInput
     @Binding var portID: String
     @Binding var audioID: String
@@ -12,6 +14,14 @@ struct KenwoodDigitalControls: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if studio {
+                HStack {
+                    StudioSectionHeader(title: "Kenwood USB", symbol: "cable.connector")
+                    Spacer()
+                    Text("Band B · \(receiveMode.label) · \(output.label)")
+                        .font(.callout.monospacedDigit()).foregroundStyle(StudioDeskColors.highlight)
+                }
+            }
             HStack {
                 Picker("USB radio", selection: Binding(get: { input.active ? input.portID : portID }, set: { portID = $0 })) {
                     Text("Select TH-D74").tag("")
@@ -30,12 +40,13 @@ struct KenwoodDigitalControls: View {
             Text("Uses Band B \(receiveMode.label) with USB \(output.label) output. Stop other Kenwood sessions first. Menu 980 must be COM + AF/IF Output. Stop restores the temporary tuning, VFO, mode, squelch and TNC settings. Both SDRs remain available.")
                 .font(.caption).foregroundStyle(.secondary)
         }
+        .studioToolPanel(studio, padding: 8)
         .onAppear(perform: refresh)
     }
 
     private func refresh() {
-        ports = SerialPacketPort.discover().filter(\.supportsKenwoodSetup)
-        devices = KenwoodAudioDevice.discover()
+        ports = (inventory?.ports ?? SerialPacketPort.discover()).filter(\.supportsKenwoodSetup)
+        devices = inventory?.audioDevices ?? KenwoodAudioDevice.discover()
         guard !input.active, usage.use(for: portID) == nil else { return }
         if !ports.contains(where: { $0.id == portID }), ports.count == 1 { portID = ports[0].id }
         if !devices.contains(where: { $0.id == audioID }), devices.count == 1 { audioID = devices[0].id }

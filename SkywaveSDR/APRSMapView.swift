@@ -15,7 +15,7 @@ struct APRSMapView: View {
 private struct LocalAPRSMapView: View {
     let window: MacAPRSWindowKind
     @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
-    private var studio: Bool { window == .local && layout == .studio }
+    private var studio: Bool { layout == .studio }
     @Environment(\.openWindow) private var openWindow
     @AppStorage private var inputSource: APRSInputSource
     @AppStorage private var serialPortID: String
@@ -333,7 +333,7 @@ private struct LocalAPRSMapView: View {
         VStack(alignment: .leading, spacing: studio ? 10 : 12) {
             if inputSource == .kenwoodBluetooth { APRSMovementStatusView(navigation: bluetoothLink.navigation) }
             else if inputSource == .kiss, ownsSerial { APRSMovementStatusView(navigation: beacon.navigation) }
-            header
+            header(narrow: narrow)
             sourceControls(narrow: narrow)
                 .studioMapPanel(studio, padding: 10)
             mapToolbar
@@ -354,6 +354,7 @@ private struct LocalAPRSMapView: View {
                     Text(setupGuide)
                         .font(.callout).foregroundStyle(.secondary).padding(.top, 7)
                 }
+                .studioMapPanel(studio)
             }
         }
         .padding(studio ? 14 : 18)
@@ -376,11 +377,15 @@ private struct LocalAPRSMapView: View {
         }
     }
 
-    private var header: some View {
-        HStack {
+    private func header(narrow: Bool) -> some View {
+        let arrangement = narrow && window == .kenwood && inputSource != .kenwoodBluetooth
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout())
+        return arrangement {
             if studio {
-                let connecting = listening && inputSource != .sdr && !serialInput.isConnected
-                StudioMapTitle(title: "Local APRS Map", symbol: "antenna.radiowaves.left.and.right",
+                let connecting = listening && inputSource != .sdr &&
+                    (inputSource == .kenwoodBluetooth ? !bluetoothLink.radioConnected : !serialInput.isConnected)
+                StudioMapTitle(title: window == .kenwood ? "Kenwood APRS Map" : "Local APRS Map", symbol: "antenna.radiowaves.left.and.right",
                                subtitle: mapSubtitle, status: sample ? "Preview" : connecting ? "Connecting" : listening ? "Listening" : "Idle",
                                active: listening && !connecting)
             } else {
@@ -389,34 +394,44 @@ private struct LocalAPRSMapView: View {
                     Text(mapSubtitle).foregroundStyle(.secondary)
                 }
             }
-            Spacer()
+            headerActions
+        }
+    }
+
+    private var headerActions: some View {
+        HStack {
+            Spacer(minLength: 0)
             if studio {
                 Menu("Other Maps", systemImage: "map") { otherMaps }
                     .fixedSize()
-                    .help("Open Kenwood APRS, Radtel APRS or APRS-IS")
+                    .help(window == .kenwood ? "Open Local APRS, Radtel APRS or APRS-IS" : "Open Kenwood APRS, Radtel APRS or APRS-IS")
             } else {
                 otherMaps
             }
             Button("Load Sample Packets", action: loadSamples).disabled(listening || setupBusy)
-            Button(listening ? (window == .kenwood ? "Stop Kenwood" : "Stop Listening") : inputSource == .kenwoodBluetooth ? "Refresh Paired Kenwoods" : "Start Listening",
-                   systemImage: listening ? "stop.fill" : "dot.radiowaves.left.and.right") {
-                if listening { stop() }
-                else if inputSource == .kenwoodBluetooth { bluetooth.scan() }
-                else if inputSource == .sdr {
-                    let input = antenna
-                    receiverChoice.run(on: device, session: session) { id in start(receiverID: id, antenna: input) }
-                } else {
-                    startSerial()
+            // Bluetooth already owns Refresh, Connect and Disconnect in its
+            // section, including the ability to stop an in-progress scan.
+            if !studio || inputSource != .kenwoodBluetooth {
+                Button(listening ? (window == .kenwood ? "Stop Kenwood" : "Stop Listening") : inputSource == .kenwoodBluetooth ? "Refresh Paired Kenwoods" : "Start Listening",
+                       systemImage: listening ? "stop.fill" : "dot.radiowaves.left.and.right") {
+                    if listening { stop() }
+                    else if inputSource == .kenwoodBluetooth { bluetooth.scan() }
+                    else if inputSource == .sdr {
+                        let input = antenna
+                        receiverChoice.run(on: device, session: session) { id in start(receiverID: id, antenna: input) }
+                    } else {
+                        startSerial()
+                    }
                 }
+                .buttonStyle(.borderedProminent)
+                .disabled(setupBusy || (!listening && !canStart))
+                .help(listening ? "Stop this APRS input." : startBlocker ?? "Connect the selected APRS input.")
             }
-            .buttonStyle(.borderedProminent)
-            .disabled(setupBusy || (!listening && !canStart))
-            .help(listening ? "Stop this APRS input." : startBlocker ?? "Connect the selected APRS input.")
         }
     }
 
     private func sourceControls(narrow: Bool) -> some View {
-        let arrangement = narrow && inputSource == .sdr
+        let arrangement = narrow && (inputSource == .sdr || window == .kenwood)
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
             : AnyLayout(HStackLayout(spacing: 14))
         return VStack(alignment: .leading, spacing: studio ? 7 : 12) {

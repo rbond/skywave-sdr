@@ -145,16 +145,16 @@ final class ToolRadio: ScanRadio, @unchecked Sendable {
             }
             map = visibleMap
         }
-        if name == "allocations" {
+        if name == "allocations" || name.hasPrefix("manual-") {
             // PDFKit renders pages out of process. A cached NSView bitmap
             // alone cannot verify that the chart loaded or kept its zoom.
             guard let current = chartView(in: host), let document = current.document,
                   document.pageCount > 0, current.currentPage != nil else {
-                throw RadioError.message("Bundled allocation chart did not load")
+                throw RadioError.message("Bundled PDF did not load for \(name)")
             }
             if let chart {
                 guard current === chart, abs(current.scaleFactor - zoom) < 0.001 else {
-                    throw RadioError.message("Layout change replaced the PDF or reset zoom")
+                    throw RadioError.message("Layout change replaced the PDF or reset zoom for \(name)")
                 }
             } else {
                 chart = current

@@ -22,6 +22,7 @@ struct APRSBeaconPositionFields: View {
 }
 
 struct APRSBeaconPacketPreview: View {
+    @Environment(\.studioMapDetail) private var studio
     var packet: APRSOutboundPacket?
     var body: some View {
         if let packet {
@@ -29,6 +30,7 @@ struct APRSBeaconPacketPreview: View {
                 Text("Packet preview").font(.caption.bold())
                 Text(packet.tnc2).font(.caption.monospaced()).textSelection(.enabled)
             }
+            .studioDetailPanel(studio, padding: 8)
         }
     }
 }

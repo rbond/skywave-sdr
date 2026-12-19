@@ -139,7 +139,7 @@ import SwiftUI
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle("APRS-IS Watchlist")
+            .studioDetailPage("APRS-IS Watchlist", symbol: "star", subtitle: "Internet station alerts and feed selection")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .confirmationDialog("Replace the unreadable APRS-IS watchlist?", isPresented: $reset, titleVisibility: .visible) {
                 Button("Reset APRS-IS Watchlist with Alerts Off", role: .destructive) {

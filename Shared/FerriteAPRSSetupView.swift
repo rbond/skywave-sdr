@@ -3,10 +3,11 @@ import SwiftUI
 /// One shared sheet: existing Link sessions supply all reads and writes. Opening
 /// this view never connects, switches a port, stops a receiver or sends RF.
 @MainActor struct FerriteAPRSSetupView: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var hub: FerriteRadioHub
     let radioID: UUID
     var openAPRS: ((UUID) -> Void)? = nil
-    @ObservedObject private var packets = RadtelAPRSManager.shared
+    @ObservedObject var packets: RadtelAPRSManager = .shared
     @State private var control = ""
     @Environment(\.dismiss) private var dismiss
     private var radio: PhysicalRadio? { hub.radios.first { $0.id == radioID } }
@@ -24,7 +25,7 @@ import SwiftUI
                             if let session = hub.sessions[endpoint.id], session.active {
                                 Button("Stop Link") { session.stop() }.controlSize(.small)
                             }
-                        }.font(.caption)
+                        }.font(.caption).studioDetailPanel(studio, padding: 8)
                     }
                     Picker("Control Link", selection: $control) {
                         Text("Select an existing Link session").tag("")
@@ -55,7 +56,8 @@ import SwiftUI
                     if let openAPRS { Button("Open APRS Map") { openAPRS(radioID); dismiss() } }
                 } else { Text("The verified physical radio is no longer available.") }
             }.padding()
-            .navigationTitle("Reviewed APRS Setup")
+            .studioDetailPage("Reviewed APRS Setup", symbol: "antenna.radiowaves.left.and.right",
+                              subtitle: "Choose a verified Link to read settings and review changes.")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .onAppear { control = radio?.endpoints.first { hub.sessions[$0.id]?.phase == .live }?.id ?? "" }
             .onChange(of: hub.revision) { _, _ in
@@ -70,6 +72,7 @@ import SwiftUI
 
 @MainActor private struct FerriteAPRSEditor: View {
     @ObservedObject var session: FerriteRadioSession
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var hub: FerriteRadioHub
     let radioID: UUID
     @ObservedObject private var model: FerriteAPRSSetupModel
@@ -144,6 +147,7 @@ import SwiftUI
             if let result = model.result { Section("Result") { Text(result).textSelection(.enabled) } }
         }
         .formStyle(.grouped)
+        .studioDetailList(studio)
         .onAppear { target = session.endpoint.kind == .usbSerial ? .bluetoothKISS : .usbKISS; if let value = model.snapshot { load(value) } }
         .onChange(of: mhz) { _, _ in if !model.applying { model.cancelReview() } }
         .onChange(of: power) { _, _ in if !model.applying { model.cancelReview() } }
@@ -186,7 +190,9 @@ import SwiftUI
                         Text(expired ? "Review expired. Read/review again." : "Single-use review · expires in 60 seconds.").font(.caption)
                     }
                 }
-            }.formStyle(.grouped).navigationTitle("APRS Setup Review")
+            }.formStyle(.grouped)
+                .studioDetailPage("APRS Setup Review", symbol: "checklist",
+                                  subtitle: "Check the proposed change and confirm the radio is idle.")
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { model.cancelReview() } } }
         }
         #if os(macOS)

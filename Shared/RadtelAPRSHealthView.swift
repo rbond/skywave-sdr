@@ -1,10 +1,22 @@
 import SwiftUI
 
 @MainActor struct RadtelAPRSHealthView: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var receiver: RadtelAPRS
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
             Form {
+                #if os(macOS)
+                if studio {
+                    HStack {
+                        StudioStatus(label: receiver.phase.rawValue, color: receiver.connected ? .green : .secondary)
+                        Spacer()
+                        StudioMapMetric(title: "packets", value: receiver.packetCount, symbol: "waveform")
+                        StudioMapMetric(title: "waiting", value: receiver.waitingMessageWrites, symbol: "envelope")
+                    }
+                    .studioDetailPanel(studio)
+                }
+                #endif
                 Section("Connection health") { APRSConnectionHealthView { receiver.connectionHealth } }
                 Section("Packet setup summary") { APRSSetupSummaryView { receiver.packetSetupSummary } }
                 Section("Radtel \(receiver.transportLabel) KISS") {
@@ -26,6 +38,7 @@ import SwiftUI
                     Text(receiver.requiresForegroundTransmit ? "iPhone reception continues through Bluetooth notifications while backgrounded or locked. Transmit permissions and queued messages/ACKs are disabled when leaving the foreground; enable them explicitly after returning. A started write may require recovery. Process termination, Bluetooth loss or Stop ends reception without automatic reconnect." : "Enable APRS transmit in Radtel APRS Map’s connection controls to allow beacons and messages on the writable connection. Automatic ACKs have their own opt-in. Transport submission does not prove RF delivery; only a matching peer ACK confirms a message. Retries are bounded and cancelled on access/station/connection changes. Closing the map disables transmit while reception continues; Stop, disconnect, sleep or Quit closes the connection and retains ownership until close is confirmed. Movement beaconing requires a separate reviewed arm; radio-setting writes use a separate Link connection.")
                 }
             }
+            .studioDetailList(studio)
         }
     }
 }

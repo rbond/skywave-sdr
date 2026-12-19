@@ -3,6 +3,7 @@ import SwiftUI
 /// Feature navigation only. Connections, supported controls, reception and
 /// transmit permissions remain explicit actions in the existing feature views.
 struct RadtelSetupFeaturesView: View {
+    @Environment(\.studioMapDetail) private var studio
     let open: (String) -> Void
 
     var body: some View {
@@ -25,18 +26,10 @@ struct RadtelSetupFeaturesView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(5)
         }
+        .groupBoxStyle(StudioRadioSectionStyle(studio: studio))
     }
 
     private func feature(_ title: String, detail: String, window: String) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.callout.weight(.medium))
-                Text(detail).font(.caption).foregroundStyle(.secondary)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 12)
-            Button("Open") { open(window) }
-                .accessibilityLabel("Open \(title)")
-        }
+        ReceiverSetupFeatureRow(title: title, detail: detail, window: window) { open(window) }
     }
 }

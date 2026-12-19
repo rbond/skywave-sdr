@@ -2,6 +2,8 @@ import SwiftUI
 import Combine
 
 struct PersonalRadioView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
     @ObservedObject var session: RadioSession
     let service: PersonalRadioService
     @State private var selected: UInt32=0
@@ -59,48 +61,98 @@ struct PersonalRadioView: View {
                         Text(inputs ? "R\(item.id) IN" : service == .railroad ? String(format:"%03d",item.id) : "\(item.id)").font(.headline)
                         Text(String(format:"%.4f",Double(item.frequency)/1_000_000)).font(.caption2.monospacedDigit())
                     }.frame(maxWidth:.infinity).padding(.vertical,6)
-                }.buttonStyle(.bordered).tint(preset.frequency==item.frequency ? .cyan:.gray)
+                }
+                .buttonStyle(.bordered)
+                .tint(preset.frequency == item.frequency ? (studio ? StudioDeskColors.accent : .cyan) : .gray)
+                .overlay {
+                    if studio && preset.frequency == item.frequency {
+                        RoundedRectangle(cornerRadius: 7).strokeBorder(StudioDeskColors.highlight).allowsHitTesting(false)
+                    }
+                }
                 .contextMenu { stationPinMenu(session: session, station: station(for: item)) }
                 .disabled(!monitoring && receiver(for: item.frequency) == nil)
             }
         }
     }
     var body: some View {
-        ScrollView { content }.frame(minWidth: 900, minHeight: 720)
+        ScrollView { content }
+            .frame(minWidth: 900, minHeight: 720)
+            .studioToolWindow()
     }
+
+    private var symbol: String {
+        switch service {
+        case .marine: "ferry.fill"
+        case .railroad: "tram.fill"
+        case .gmrs, .frs, .murs: "radio.fill"
+        }
+    }
+
+    private var bandSummary: String {
+        let frequencies = channels.map(\.frequency)
+        guard let low = frequencies.min(), let high = frequencies.max() else { return service.mode.rawValue }
+        let range = String(format: "%.4f–%.4f MHz", Double(low) / 1e6, Double(high) / 1e6)
+        return "\(channels.count) channels · \(range)"
+    }
+
+    private var status: String {
+        if antennaChange != nil { return "Switching antenna…" }
+        if monitoring { return "Monitoring channels" }
+        if busy { return "Receiver in use" }
+        if active { return state.squelchOpen ? "Receiving" : "Squelched" }
+        return "Stopped"
+    }
+
     private var content: some View {
-        VStack(alignment:.leading,spacing:14) {
-            HStack {
-                Text(service == .marine ? "Marine VHF" : "\(service.rawValue) Radio").font(.title.bold()); Spacer()
-                Text(antennaChange != nil ? "Switching antenna…" : monitoring ? "Monitoring channels" : busy ? "Receiver in use" : active ? (state.squelchOpen ? "Receiving":"Squelched") : "Stopped").foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: studio ? 10 : 14) {
+            let title = service == .marine ? "Marine VHF" : "\(service.rawValue) Radio"
+            VStack(alignment: .leading, spacing: studio ? 9 : 14) {
+                HStack {
+                    if studio {
+                        StudioToolHeading(title: title, symbol: symbol, subtitle: bandSummary)
+                        Spacer()
+                        StudioStatus(label: status, color: monitoring || active ? .green : .secondary)
+                    } else {
+                        Text(title).font(.title.bold())
+                        Spacer()
+                        Text(status).foregroundStyle(.secondary)
+                    }
+                }
+                receiverControls
             }
-            receiverControls
+            .studioToolPanel(studio)
             if let issue = session.receiverRequestError { Text(issue).font(.callout).foregroundStyle(.orange) }
             AntennaGuideView(topic: AntennaGuideTopic(service: service))
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(channelHeading).font(.title2.bold())
-                    if let usage = preset.usage { Text(usage).font(.callout).foregroundStyle(.secondary) }
+            VStack(alignment: .leading, spacing: studio ? 8 : 14) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(channelHeading).font(.title2.bold())
+                        if let usage = preset.usage { Text(usage).font(.callout).foregroundStyle(.secondary) }
+                    }
+                    Spacer()
+                    Text(preset.label).font(.system(size: 28, weight: studio ? .semibold : .regular, design: .monospaced))
+                        .foregroundStyle(studio ? StudioDeskColors.highlight : Color.primary)
                 }
-                Spacer(); Text(preset.label).font(.system(size:28,design:.monospaced))
-            }
-            HStack {
-                Text(service == .marine ? "Analog FM · 25 kHz channel spacing" :
-                     service.mode.narrowVoice(at:preset.frequency) ? "FM · 12.5 kHz profile" : "FM · 20 kHz profile")
-                Spacer()
-                Button(active || channelAssignment != nil ? "Stop":"Listen") {
-                    if active || channelAssignment != nil { session.stopChannel(owner: owner) }
-                    else { choose(preset) }
+                HStack {
+                    Text(service == .marine ? "Analog FM · 25 kHz channel spacing" :
+                         service.mode.narrowVoice(at:preset.frequency) ? "FM · 12.5 kHz profile" : "FM · 20 kHz profile")
+                    Spacer()
+                    Button(active || channelAssignment != nil ? "Stop":"Listen") {
+                        if active || channelAssignment != nil { session.stopChannel(owner: owner) }
+                        else { choose(preset) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    StationPinButton(session: session, station: selectedStation, showLabel: true)
+                    ChannelAudioControls(session: session, owner: owner)
                 }
-                .buttonStyle(.borderedProminent)
-                StationPinButton(session: session, station: selectedStation, showLabel: true)
-                ChannelAudioControls(session: session, owner: owner)
+                ReceiverSquelchView(session: session, device: channelAssignment ?? receiver(for: preset.frequency), mode: service.mode)
+                    .frame(maxWidth: 420, alignment: .leading)
             }
-            ReceiverSquelchView(session: session, device: channelAssignment ?? receiver(for: preset.frequency), mode: service.mode)
-                .frame(maxWidth: 420, alignment: .leading)
+            .studioToolPanel(studio, padding: 12)
             if service == .railroad {
                 Text("US AAR 007–097 · Analog narrowband FM").font(.headline)
-                ScrollView { buttons(service.channels) }.frame(height:260)
+                ScrollView { buttons(service.channels) }.frame(height: 260)
+                    .studioToolPanel(studio)
                 Text("NXDN/digital railroad voice is not decoded. Channel use varies by railroad and location.").font(.caption).foregroundStyle(.secondary)
             } else if let activityService {
                 VoiceBandActivityView(session: session, service: activityService, devicesAvailable: !session.availableReceivers.isEmpty,
@@ -121,12 +173,15 @@ struct PersonalRadioView: View {
                 Text("Right-click a channel to pin it. No CTCSS/DCS tone filtering.").font(.caption).foregroundStyle(.secondary)
             }
             if active || service == .railroad {
-                SpectrumView(bins: active ? state.spectrum : []).frame(height: 160)
-                WaterfallView(rows: rows).frame(height: service == .railroad ? 150 : 76)
+                SpectrumView(bins: active ? state.spectrum : []).frame(height: 160).studioMapCanvas(studio)
+                WaterfallView(rows: rows).frame(height: service == .railroad ? 150 : 76).studioMapCanvas(studio)
                 Text(active ? String(format: "Signal prominence +%.0f dB · station 128 kHz left of center", state.carrierMargin) : "Select a channel to listen.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-        }.padding(20).frame(minWidth:900,minHeight:720).preferredColorScheme(.dark)
+        }
+        .padding(studio ? 14 : 20)
+        .frame(minWidth: 900, minHeight: 720)
+        .preferredColorScheme(studio ? nil : .dark)
         .disabled(antennaChange != nil)
         .onAppear { if selected==0 { selected=service.channels[0].frequency } }
         .onDisappear {
@@ -182,6 +237,7 @@ struct PersonalRadioView: View {
 }
 
 struct VoiceBandActivityView: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var session: RadioSession
     let service: ActivityService
     let devicesAvailable: Bool
@@ -204,7 +260,17 @@ struct VoiceBandActivityView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("Band Activity", systemImage: "waveform").font(.headline)
+                if studio {
+                    StudioSectionHeader(title: "Band activity", symbol: "waveform")
+                    if monitoring {
+                        let count = service.bands.flatMap(\.channels).filter {
+                            (session.activityLevels[$0.frequency] ?? 0) >= ActivityBand.activeThreshold
+                        }.count
+                        StudioMapMetric(title: "active", value: count, symbol: "waveform.path")
+                    }
+                } else {
+                    Label("Band Activity", systemImage: "waveform").font(.headline)
+                }
                 Spacer()
                 Button(monitoring ? "Stop Monitor" : "Monitor Band") {
                     if monitoring { session.stopActivity(service) }
@@ -222,6 +288,7 @@ struct VoiceBandActivityView: View {
                 VStack(alignment: .leading, spacing: 7) {
                     HStack {
                         Text(band.title).font(.subheadline.weight(.semibold))
+                            .foregroundStyle(studio ? StudioDeskColors.highlight : Color.primary)
                         Spacer()
                         Text(band.range).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     }
@@ -237,7 +304,7 @@ struct VoiceBandActivityView: View {
             if monitoring { bandWaterfalls }
         }
         .padding(12)
-        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 9))
+        .studioInsetBackground(studio, opacity: 0.3)
         .onChange(of: devicesAvailable, initial: true) { _, available in
             guard available, !attemptedAutoStart else { return }
             attemptedAutoStart = true
@@ -263,7 +330,7 @@ struct VoiceBandActivityView: View {
                         Text(band.title).font(.caption)
                         WaterfallView(rows: session.activityWaterfalls[band.id] ?? [],
                                       historyDepth: RadioSession.activityHistoryDepth)
-                            .frame(height: 64)
+                            .frame(height: 64).studioMapCanvas(studio)
                             .accessibilityLabel("\(band.title) signal history")
                         let range = band.waterfallFrequencies
                         HStack {
@@ -308,7 +375,12 @@ struct VoiceBandActivityView: View {
             .padding(.vertical, 3)
         }
         .buttonStyle(.bordered)
-        .tint(strong ? .green : !monitoring && selected == channel.frequency ? .cyan : .gray)
+        .tint(strong ? .green : !monitoring && selected == channel.frequency ? (studio ? StudioDeskColors.accent : .cyan) : .gray)
+        .overlay {
+            if studio && !monitoring && selected == channel.frequency {
+                RoundedRectangle(cornerRadius: 7).strokeBorder(StudioDeskColors.highlight).allowsHitTesting(false)
+            }
+        }
         .disabled(!canListen || !devicesAvailable)
         .contextMenu { stationPinMenu(session: session, station: station) }
         .accessibilityLabel("\(channel.title), \(frequencyText) MHz\(channel.usage.map { ", " + $0 } ?? "")\(strong ? ", recent signal" : "")")

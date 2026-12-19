@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct DStarReceiveControlsView: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var model: DStarListeningModel
     @ObservedObject var controls: DStarReceiveControls
     let portID: String
@@ -57,6 +58,9 @@ struct DStarReceiveControlsView: View {
                 Text(controls.status).font(.caption).foregroundStyle(controls.failed ? Color.orange : .secondary)
                     .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, minHeight: 34, alignment: .topLeading)
                 Divider()
+                if studio {
+                    StudioMapListHeader(title: "Saved DV selections", count: controls.selections.count, symbol: "bookmark")
+                }
                 Picker("Saved DV listening", selection: $selection) {
                     Text("Choose a saved selection").tag(nil as UUID?)
                     ForEach(controls.selections) { Text("\($0.name) · \($0.band.label) · \(KenwoodSetupDraft.mhz($0.frequency)) MHz").tag(Optional($0.id)) }

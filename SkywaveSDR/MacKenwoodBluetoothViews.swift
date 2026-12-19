@@ -1,13 +1,23 @@
 import SwiftUI
 
 @MainActor struct MacKenwoodBluetoothStatusBar: View {
+    @Environment(\.receiverDeskLayout) private var layout
     @ObservedObject var link: BBLinkAPRSSession
     var body: some View {
         HStack(spacing: 12) {
-            Label("Kenwood · Bluetooth", systemImage: "antenna.radiowaves.left.and.right")
-            Label(link.stopping ? "Stopping" : link.configuringRadio ? "Packet Setup" : link.radioConnected ? "Connected" : link.running ? "Checking" : "Stopped", systemImage: "circle.fill")
-                .foregroundStyle(link.radioConnected ? Color.green : .secondary).fixedSize()
-            Text("\(link.history.stations.count) stations · \(link.packetCount) packets").monospacedDigit().fixedSize()
+            let status = link.stopping ? "Stopping" : link.configuringRadio ? "Packet Setup" : link.radioConnected ? "Connected" : link.running ? "Checking" : "Stopped"
+            if layout == .studio {
+                Label("Kenwood · Bluetooth", systemImage: "antenna.radiowaves.left.and.right")
+                    .foregroundStyle(StudioDeskColors.highlight)
+                StudioStatus(label: status, color: link.radioConnected ? .green : .secondary)
+                StudioMapMetric(title: "stations", value: link.history.stations.count, symbol: "mappin")
+                StudioMapMetric(title: "packets", value: link.packetCount, symbol: "waveform.path")
+            } else {
+                Label("Kenwood · Bluetooth", systemImage: "antenna.radiowaves.left.and.right")
+                Label(status, systemImage: "circle.fill")
+                    .foregroundStyle(link.radioConnected ? Color.green : .secondary).fixedSize()
+                Text("\(link.history.stations.count) stations · \(link.packetCount) packets").monospacedDigit().fixedSize()
+            }
             Spacer(minLength: 0)
             Text(link.status).foregroundStyle(.secondary).lineLimit(1).help(link.status)
         }.font(.caption).padding(.horizontal, 14).padding(.vertical, 8).background(.regularMaterial)
@@ -68,8 +78,15 @@ import SwiftUI
     }
 
     @ViewBuilder private var connection: some View {
-        if !isLocalMap && layout == .studio {
-            StudioSectionHeader(title: "Connection", symbol: "antenna.radiowaves.left.and.right")
+        if layout == .studio {
+            HStack {
+                StudioSectionHeader(title: isLocalMap ? "Kenwood Bluetooth" : "Connection", symbol: "antenna.radiowaves.left.and.right")
+                if isLocalMap {
+                    Spacer()
+                    StudioStatus(label: link.radioConnected ? "Connected" : link.running ? "Checking" : "Stopped",
+                                 color: link.radioConnected ? .green : .secondary)
+                }
+            }
         } else {
             Text("Kenwood Bluetooth").font(.headline)
         }
@@ -240,6 +257,7 @@ struct KenwoodBluetoothBeaconInput {
 }
 
 @MainActor struct MacKenwoodBluetoothBeaconView: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var link: BBLinkAPRSSession
     @ObservedObject private var setup: BBLinkPacketSetupModel
     @AppStorage("KenwoodBluetoothBeaconLatitude") private var latitude = ""
@@ -252,14 +270,23 @@ struct KenwoodBluetoothBeaconInput {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Position Beacon").font(.headline)
+                if studio {
+                    StudioSectionHeader(title: "Position Beacon", symbol: "location.circle")
+                        .foregroundStyle(StudioDeskColors.highlight)
+                } else {
+                    Text("Position Beacon").font(.headline)
+                }
                 APRSTransmitRouteView(route: link.transmitRoute)
+                    .frame(maxWidth: studio ? .infinity : nil, alignment: .leading)
+                    .studioToolPanel(studio, padding: 8)
                 Text("Enable APRS transmit in Kenwood APRS Map’s connection controls.").font(.caption).foregroundStyle(.secondary)
                 APRSStationFields(callsign: $link.callsign, path: $link.path,
                     locked: link.sending || link.configuringRadio || link.stopping || link.inbox.hasPending)
                 APRSBeaconNavigationView(navigation: link.navigation, latitude: $latitude, longitude: $longitude,
                     review: { link.reviewMovementSession(symbol: symbol, comment: comment) })
                 verification
+                    .frame(maxWidth: studio ? .infinity : nil, alignment: .leading)
+                    .studioToolPanel(studio, padding: 8)
                 APRSBeaconPositionFields(latitude: $latitude, longitude: $longitude, symbol: $symbol, comment: $comment)
                     .disabled(link.sending || link.configuringRadio)
                 if let position = input.positionSummary { Text(position).font(.caption.monospaced()) }
@@ -270,6 +297,7 @@ struct KenwoodBluetoothBeaconInput {
                 Button("Review Beacon…") {
                     if let (lat, lon) = input.coordinates { link.review(latitude: lat, longitude: lon, symbol: symbol, comment: comment) }
                 }.disabled(input.reviewBlocker(for: link) != nil)
+                    .tint(studio ? StudioDeskColors.accent : nil)
                 Text("A one-shot review sends one packet. Movement beaconing uses its own reviewed arm and live position source above. Automatic message acknowledgements have a separate opt-in in APRS Tools.")
                     .font(.caption).foregroundStyle(.secondary)
                 if let result = link.result { Text(result).font(.callout).textSelection(.enabled) }

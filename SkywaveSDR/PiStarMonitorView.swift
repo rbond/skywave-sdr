@@ -2,6 +2,8 @@ import Charts
 import SwiftUI
 
 struct PiStarMonitorView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
     @AppStorage("PiStarAddress") private var address = "192.168.1.78"
     @AppStorage("PiStarCallsignFilter") private var callsign = ""
     @State private var host: String?
@@ -12,6 +14,33 @@ struct PiStarMonitorView: View {
     @State private var calls: [PiStarCall] = []
     @State private var history: [String: PiStarCall] = [:]
     @State private var connectionEvents: [ConnectionEvent] = []
+
+    enum Page: String, CaseIterable {
+        case lastHeard = "Last Heard"
+        case handheld = "Handheld Signal Check"
+        case activity = "Activity History"
+        case connection = "Connection Timeline"
+
+        var symbol: String {
+            switch self {
+            case .lastHeard: "list.bullet"
+            case .handheld: "waveform.path"
+            case .activity: "chart.bar"
+            case .connection: "clock"
+            }
+        }
+    }
+
+    @State private var page: Page
+    typealias Reading = (calls: [PiStarCall]?, status: PiStarStatus?, reachable: Bool)
+    private let read: (String) async -> Reading
+
+    init(page: Page = .lastHeard, host: String? = nil,
+         read: @escaping (String) async -> Reading = { await PiStarClient.shared.read(host: $0) }) {
+        _page = State(initialValue: page)
+        _host = State(initialValue: host.flatMap(PiStarClient.localAddress))
+        self.read = read
+    }
 
     private struct ConnectionEvent: Identifiable {
         let id = UUID()
@@ -31,9 +60,20 @@ struct PiStarMonitorView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Label("Digital Voice Hotspot", systemImage: "antenna.radiowaves.left.and.right")
-                .font(.title2.bold())
+        VStack(alignment: .leading, spacing: studio ? 10 : 14) {
+            if studio {
+                HStack {
+                    StudioToolHeading(title: "Digital Voice Hotspot", symbol: "antenna.radiowaves.left.and.right",
+                                      subtitle: "Pi-Star · Local gateway")
+                    Spacer()
+                    StudioMapMetric(title: "calls this session", value: history.count, symbol: "waveform")
+                    StudioStatus(label: connectionLabel, color: host == nil || reachable == nil ? .secondary : reachable == true ? .green : .orange)
+                }
+                .studioToolPanel(true)
+            } else {
+                Label("Digital Voice Hotspot", systemImage: "antenna.radiowaves.left.and.right")
+                    .font(.title2.bold())
+            }
             HStack {
                 TextField("Pi-Star local IPv4 address", text: $address)
                     .textFieldStyle(.roundedBorder).frame(width: 220)
@@ -49,30 +89,51 @@ struct PiStarMonitorView: View {
                     Link("Open Pi-Star Dashboard", destination: url)
                 }
                 Spacer()
-                Text(connectionLabel).foregroundStyle(reachable == false && host != nil ? .orange : .secondary)
+                if studio {
+                    if let lastCheck {
+                        Text("Checked \(lastCheck.formatted(date: .omitted, time: .standard))")
+                            .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text(connectionLabel).foregroundStyle(reachable == false && host != nil ? .orange : .secondary)
+                }
             }
             if !address.isEmpty && PiStarClient.localAddress(address) == nil {
                 Text("Enter a private local IPv4 address for your hotspot.").font(.caption).foregroundStyle(.orange)
             }
             statusStrip
-            TabView {
-                lastHeard.tabItem { Label("Last Heard", systemImage: "list.bullet") }
-                handheld.tabItem { Label("Handheld Signal Check", systemImage: "waveform.path") }
-                activity.tabItem { Label("Activity History", systemImage: "chart.bar") }
-                connectionHistory.tabItem { Label("Connection Timeline", systemImage: "clock") }
+            if studio {
+                StudioToolTabs("Hotspot", selection: $page, items: Page.allCases, title: { $0.rawValue }, symbol: { $0.symbol })
+                pageContent(page).studioToolPanel(true, padding: 0)
+            } else {
+                TabView(selection: $page) {
+                    ForEach(Page.allCases, id: \.self) { item in
+                        pageContent(item).tabItem { Label(item.rawValue, systemImage: item.symbol) }.tag(item)
+                    }
+                }
             }
         }
-        .padding(20)
+        .padding(studio ? 14 : 20)
         .frame(minWidth: 810, minHeight: 550)
         .task(id: host) {
             guard let host else { return }
             while !Task.isCancelled {
-                let update = await PiStarClient.shared.read(host: host)
+                let update = await read(host)
                 guard !Task.isCancelled, self.host == host else { return }
                 receive(calls: update.calls, status: update.status, reachable: update.reachable)
                 do { try await Task.sleep(for: .seconds(5)) }
                 catch { return }
             }
+        }
+        .studioToolWindow()
+    }
+
+    @ViewBuilder private func pageContent(_ item: Page) -> some View {
+        switch item {
+        case .lastHeard: lastHeard
+        case .handheld: handheld
+        case .activity: activity
+        case .connection: connectionHistory
         }
     }
 
@@ -135,7 +196,7 @@ struct PiStarMonitorView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
-        .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+        .studioInsetBackground(studio, opacity: 1, radius: 8)
     }
 
     private func networkLabel(_ status: PiStarStatus) -> String {
@@ -160,6 +221,8 @@ struct PiStarMonitorView: View {
                 TableColumn("BER") { call in Text(call.bit_error_rate ?? "—") }
                 TableColumn("RSSI") { call in Text(call.rssi ?? "—") }
             }
+            .studioDetailList(studio)
+            .studioMapCanvas(studio)
         }
         .padding(10)
     }
@@ -177,7 +240,8 @@ struct PiStarMonitorView: View {
                     .font(.callout).foregroundStyle(.secondary)
                 HStack(alignment: .top, spacing: 14) {
                     signalChart("Bit error rate (%)", calls: rf, value: \.ber, color: .orange)
-                    signalChart("Received signal (dBm)", calls: rf, value: \.signal, color: .cyan)
+                    signalChart("Received signal (dBm)", calls: rf, value: \.signal,
+                                color: studio ? StudioDeskColors.accent : .cyan)
                 }
             }
             .padding(12)
@@ -231,6 +295,8 @@ struct PiStarMonitorView: View {
                     Text(item.airtime.formatted(.number.precision(.fractionLength(1))) + " s")
                 }
             }
+            .studioDetailList(studio)
+            .studioMapCanvas(studio)
         }
         .padding(10)
     }
@@ -238,11 +304,16 @@ struct PiStarMonitorView: View {
     private var connectionHistory: some View {
         List(connectionEvents) { event in
             HStack {
+                if studio {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .foregroundStyle(StudioDeskColors.highlight).accessibilityHidden(true)
+                }
                 Text(event.time.formatted(date: .abbreviated, time: .standard))
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 Text(event.state)
             }
         }
+        .studioDetailList(studio)
         .padding(8)
     }
 }

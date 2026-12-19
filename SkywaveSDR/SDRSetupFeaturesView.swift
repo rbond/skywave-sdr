@@ -3,6 +3,7 @@ import SwiftUI
 /// Opening a feature is navigation. Its existing receiver picker and Start
 /// action retain control of receiver selection, reservations and reception.
 struct SDRSetupFeaturesView: View {
+    @Environment(\.studioMapDetail) private var studio
     let receiverName: String
     let kind: SDRSetupReceiverKind
     let features: [SDRSetupFeature]
@@ -32,7 +33,9 @@ struct SDRSetupFeaturesView: View {
                                 ForEach(rows) { feature in featureRow(feature) }
                             }.padding(.top, 10)
                         } label: {
-                            Text("\(group.title) (\(rows.count))").font(.callout.weight(.medium))
+                            if studio {
+                                StudioMapListHeader(title: group.title, count: rows.count, symbol: "square.grid.2x2")
+                            } else { Text("\(group.title) (\(rows.count))").font(.callout.weight(.medium)) }
                         }
                     }
                 }
@@ -53,15 +56,47 @@ struct SDRSetupFeaturesView: View {
     }
 
     private func featureRow(_ feature: SDRSetupFeature) -> some View {
+        ReceiverSetupFeatureRow(title: feature.title, detail: feature.detail, window: feature.windowID) { open(feature) }
+    }
+}
+
+struct ReceiverSetupFeatureRow: View {
+    @Environment(\.studioMapDetail) private var studio
+    let title: String
+    let detail: String
+    let window: String
+    let open: () -> Void
+
+    private var symbol: String {
+        switch window {
+        case "receiver": "radio"
+        case "kenwood-aprs", "radtel-aprs", "aprs-map": "map"
+        case "gps-lab": "location"
+        case "dstar-listening": "headphones"
+        case "dstar-data": "text.bubble"
+        case "weather-sensors", "goes-weather", "noaa-wx": "cloud.sun"
+        case "aircraft-map", "aviation-wx", "hf-aviation": "airplane"
+        case "ais-map": "ferry"
+        case "ft-activity", "wspr": "waveform"
+        default: "antenna.radiowaves.left.and.right"
+        }
+    }
+
+    var body: some View {
         HStack(alignment: .top, spacing: 12) {
+            if studio {
+                Image(systemName: symbol).foregroundStyle(StudioDeskColors.highlight)
+                    .frame(width: 28, height: 28)
+                    .background(StudioDeskColors.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 3) {
-                Text(feature.title).font(.callout.weight(.medium))
-                Text(feature.detail).font(.caption).foregroundStyle(.secondary)
+                Text(title).font(.callout.weight(.medium))
+                Text(detail).font(.caption).foregroundStyle(.secondary)
             }
             .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 12)
-            Button("Open") { open(feature) }
-                .accessibilityLabel("Open \(feature.title)")
+            Button("Open", action: open).accessibilityLabel("Open \(title)")
         }
     }
 }

@@ -57,7 +57,9 @@ import SwiftUI
         .onChange(of: tuning.review?.id) { _, id in if id != nil { reviewSheet = true } }
         .onChange(of: scenePhase) { _, phase in if phase != .active { session.invalidateTuning(); tuning.cancelReview(); reviewSheet = false } }
         .onDisappear { tuning.cancelReview() }
-        .sheet(isPresented: $reviewSheet, onDismiss: { tuning.cancelReview() }) { tuningReview }
+        .sheet(isPresented: $reviewSheet, onDismiss: { tuning.cancelReview() }) {
+            RadtelTuneReviewView(session: session, tuning: tuning, reviewSheet: $reviewSheet)
+        }
         .sheet(isPresented: $showsSquelch) { FerriteSquelchView(session: session, slot: slot) }
         .sheet(isPresented: $diagnostics) {
             RadioDiagnosticsView(targets: model.hub.diagnosticTargets,
@@ -232,14 +234,29 @@ import SwiftUI
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
-    private var tuningReview: some View {
+}
+
+@MainActor struct RadtelTuneReviewView: View {
+    @ObservedObject var session: FerriteRadioSession
+    @ObservedObject var tuning: FerriteTuningModel
+    @Binding var reviewSheet: Bool
+    @Environment(\.studioMapDetail) private var studio
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if let review = tuning.review {
-                Text("Review Tune · Band \(review.input.slotLabel)").font(.title2)
-                Text("Radtel · \(review.hardwareIdentity.suffix(6).uppercased()) · \(session.endpoint.kind == .usbSerial ? "USB" : "Bluetooth")")
-                    .font(.caption).foregroundStyle(.secondary)
+                if studio {
+                    StudioToolHeading(title: "Review Tune · Band \(review.input.slotLabel)", symbol: "dial.medium",
+                                      subtitle: "Radtel · \(review.hardwareIdentity.suffix(6).uppercased()) · \(session.endpoint.kind == .usbSerial ? "USB" : "Bluetooth")")
+                } else {
+                    Text("Review Tune · Band \(review.input.slotLabel)").font(.title2)
+                    Text("Radtel · \(review.hardwareIdentity.suffix(6).uppercased()) · \(session.endpoint.kind == .usbSerial ? "USB" : "Bluetooth")")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Text("Current · \(String(format: "%.6f", Double(review.before.frequency10Hz)/100_000)) MHz · \(FerriteReceiveMode(rawValue: review.before.mode)?.label ?? "Other mode") · \(review.before.channel.map { "Channel \(Int($0)+1)" } ?? "VFO")")
                 Text("Proposed · \(review.input.frequencyText) MHz · \(review.input.mode.label) · VFO").font(.headline)
+                    .frame(maxWidth: studio ? .infinity : nil, alignment: .leading)
+                    .studioDetailPanel(studio)
                 Text("Only this slot is changed. A saved channel is retained, and the radio still selects which slot supplies audio. Existing VFO power, tones and repeater settings apply; check them before transmitting.")
                     .font(.callout).foregroundStyle(.secondary)
                 TimelineView(.periodic(from: .now, by: 1)) { context in
@@ -257,6 +274,7 @@ import SwiftUI
             if let result = tuning.result { Text(result).font(.callout).foregroundStyle(.secondary) }
             HStack { Spacer(); Button("Done") { reviewSheet = false }.disabled(tuning.applying) }
         }.padding(20).frame(width: 460).frame(minHeight: 320)
+        .studioDetailCanvas(studio)
         .interactiveDismissDisabled(tuning.applying)
     }
 }

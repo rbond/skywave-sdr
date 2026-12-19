@@ -67,6 +67,7 @@ struct RadioConfigurationsView: View {
                                 }
                             }
                             GroupBox("Capture and restore coverage") { Text(selected.coverage).font(.caption).frame(maxWidth: .infinity, alignment: .leading) }
+                                .groupBoxStyle(StudioRadioSectionStyle(studio: studio))
                             if let issue = model.restoreProblem { Text(issue).font(.caption).foregroundStyle(.orange) }
                             HStack {
                                 Button("Rename") { model.rename() }
@@ -85,6 +86,7 @@ struct RadioConfigurationsView: View {
                                 } label: {
                                     MapSelectionTitle(title: "Setting differences", symbol: "arrow.left.arrow.right")
                                 }
+                                .groupBoxStyle(StudioRadioSectionStyle(studio: studio))
                                 Text("The preview lists setting differences. Restore also stops the TNC, reapplies saved operating settings including matching values, and reselects the saved TNC mode/data band. A recovery snapshot is saved first. Channel contents are not rewritten and Skywave transmissions are not resumed.")
                                     .font(.caption).foregroundStyle(.secondary)
                             }

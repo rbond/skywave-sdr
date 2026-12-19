@@ -163,25 +163,40 @@ enum AntennaGuideTopic: String {
 }
 
 struct AntennaGuideView: View {
+    @Environment(\.studioMapDetail) private var studio
     let topic: AntennaGuideTopic
-    @State private var expanded = false
+    @State private var expanded: Bool
 
-    var contents: some View {
-        let guide = topic.guide
-        return VStack(alignment: .leading, spacing: 10) {
-            ForEach(guide.options) { option in
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(option.title).font(.subheadline.weight(.semibold))
-                    Text(option.detail).font(.callout).foregroundStyle(.secondary)
+    init(topic: AntennaGuideTopic, expanded: Bool = false) {
+        self.topic = topic
+        _expanded = State(initialValue: expanded)
+    }
+
+    // The aircraft map presents just the contents in a separate popover.
+    var contents: some View { GuideContents(topic: topic) }
+
+    private struct GuideContents: View {
+        @Environment(\.studioMapDetail) private var studio
+        let topic: AntennaGuideTopic
+
+        var body: some View {
+            let guide = topic.guide
+            return VStack(alignment: .leading, spacing: 10) {
+                ForEach(guide.options) { option in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(option.title).font(.subheadline.weight(.semibold))
+                            .foregroundStyle(studio ? StudioDeskColors.highlight : Color.primary)
+                        Text(option.detail).font(.callout).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            Label(guide.tip, systemImage: "lightbulb")
-                .font(.callout)
-                .fixedSize(horizontal: false, vertical: true)
-            if topic.usesSDR {
-                Text("RTL-SDR Blog V4 uses a standard 50 Ω SMA input. Check the antenna cable’s connector and use the matching adapter if needed.")
-                    .font(.caption).foregroundStyle(.secondary)
+                Label(guide.tip, systemImage: "lightbulb")
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                if topic.usesSDR {
+                    Text("RTL-SDR Blog V4 uses a standard 50 Ω SMA input. Check the antenna cable’s connector and use the matching adapter if needed.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
     }
@@ -200,6 +215,6 @@ struct AntennaGuideView: View {
             }
         }
         .padding(10)
-        .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 9))
+        .studioInsetBackground(studio, opacity: 0.25)
     }
 }

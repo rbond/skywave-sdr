@@ -3,6 +3,8 @@ import SwiftUI
 
 /// The Internet feed has its own connection, verified sender and message tools.
 @MainActor struct APRSISMapView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
     @ObservedObject var service: MacAPRSISService
     @ObservedObject private var client: APRSISSession
     @ObservedObject private var tools: APRSLocalToolsStore
@@ -60,7 +62,7 @@ import SwiftUI
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                header
+                header.studioMapPanel(studio)
                 APRSISAutomaticBeaconStatusView(automatic: service.transmitter.automatic)
                 DisclosureGroup("Connection & feed", isExpanded: $showConnection) {
                     VStack(alignment: .leading, spacing: 12) {
@@ -69,7 +71,8 @@ import SwiftUI
                         connectionFields
                     }.padding(.top, 8)
                 }
-                if client.running { liveFeedControls }
+                .studioMapPanel(studio, padding: 12)
+                if client.running { liveFeedControls.studioMapPanel(studio) }
                 if let error { Text(error).font(.callout).foregroundStyle(.orange) }
                 Text(client.status).font(.callout).foregroundStyle(.secondary)
                 HStack {
@@ -89,7 +92,7 @@ import SwiftUI
                     choose: useMapArea, connect: connectSelectedArea)
                 if let feedNotice { Text(feedNotice).font(.caption).foregroundStyle(.secondary) }
                 HSplitView {
-                    map.frame(minWidth: 420)
+                    map.frame(minWidth: 420).studioMapCanvas(studio)
                     VStack(alignment: .leading, spacing: 9) {
                         Picker("Activity", selection: $panel) {
                             ForEach(Panel.allCases) { Text($0.rawValue).tag($0) }
@@ -97,8 +100,8 @@ import SwiftUI
                         if panel != .beacon, let station = mapped.first(where: { $0.id == selection }) { stationDetails(station) }
                         if panel != .beacon, let submitted, selection == submitted.id { APRSSubmittedBeaconSummary(beacon: submitted) }
                         switch panel {
-                        case .packets: packets
-                        case .stations: stations
+                        case .packets: packets.studioDetailList(studio)
+                        case .stations: stations.studioDetailList(studio)
                         case .messages: messages
                         case .beacon:
                             ScrollView {
@@ -107,6 +110,7 @@ import SwiftUI
                             }
                         }
                     }.frame(minWidth: 310, idealWidth: 340)
+                        .studioMapPanel(studio)
                         .padding(.leading, 12)
                 }.frame(height: 430)
                 HStack {
@@ -121,9 +125,10 @@ import SwiftUI
                     }
                 }
                 DisclosureGroup("Connection details") { connectionDetails.padding(.top, 8) }
+                    .studioMapPanel(studio)
                 if let issue = tools.storageError { Text(issue).font(.caption).foregroundStyle(.orange) }
                 if let issue = inbox.storageError { Text(issue).font(.caption).foregroundStyle(.orange) }
-            }.padding(18)
+            }.padding(studio ? 14 : 18)
         }
         .frame(minWidth: 850, minHeight: 700)
         .onAppear { showAdvanced = service.settings.useCustomServer; openInternetRoute() }
@@ -173,7 +178,7 @@ import SwiftUI
         .sheet(isPresented: $showHistory) {
             NavigationStack {
                 APRSDirectHistoryView(link: tools)
-                    .navigationTitle("APRS-IS History")
+                    .studioDetailPage("APRS-IS History", symbol: "clock.arrow.circlepath", subtitle: "Internet packets and saved positions")
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showHistory = false } } }
             }.frame(minWidth: 660, minHeight: 620)
         }
@@ -187,22 +192,31 @@ import SwiftUI
                 Group {
                     APRSISNotificationStationView(tools: tools, watchlist: service.watchlist, source: notificationSource)
                 }
-                .navigationTitle(notificationSource)
+                .studioDetailPage(notificationSource, symbol: "mappin.circle", subtitle: "APRS-IS station activity")
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showNotificationStation = false } } }
             }.frame(minWidth: 460, minHeight: 360)
         }
+        .studioToolWindow()
     }
 
     private var header: some View {
         HStack {
-            VStack(alignment: .leading, spacing: 4) {
-                Label("APRS-IS Map", systemImage: "globe.americas.fill").font(.title2.bold())
-                Text("\(client.authenticationStatus.label) · \(client.running ? service.activeConfiguration.map { "\($0.host):\($0.port)" } ?? service.settings.server : service.settings.server)")
-                    .font(.callout).foregroundStyle(.secondary)
+            let server = client.running ? service.activeConfiguration.map { "\($0.host):\($0.port)" } ?? service.settings.server : service.settings.server
+            if studio {
+                StudioMapTitle(title: "APRS-IS Map", symbol: "globe.americas.fill",
+                               subtitle: "\(client.authenticationStatus.label) · \(server)",
+                               status: client.connected ? "Connected" : client.running ? "Connecting" : "Idle",
+                               active: client.connected)
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("APRS-IS Map", systemImage: "globe.americas.fill").font(.title2.bold())
+                    Text("\(client.authenticationStatus.label) · \(server)").font(.callout).foregroundStyle(.secondary)
+                }
             }
             Spacer()
-            Button("Kenwood APRS") { openWindow(id: "kenwood-aprs") }
-            Button("Radtel APRS") { openWindow(id: "radtel-aprs") }
+            if studio {
+                Menu("Radio Maps", systemImage: "map") { radioMaps }.fixedSize()
+            } else { radioMaps }
             Button(client.running ? "Disconnect APRS-IS" : "Connect APRS-IS", systemImage: client.running ? "stop.fill" : "network") {
                 if client.running { service.stop() }
                 else {
@@ -213,6 +227,11 @@ import SwiftUI
             .buttonStyle(.borderedProminent)
             .disabled(!client.running && (service.connectBlocker != nil || location.locating))
         }
+    }
+
+    @ViewBuilder private var radioMaps: some View {
+        Button("Kenwood APRS") { openWindow(id: "kenwood-aprs") }
+        Button("Radtel APRS") { openWindow(id: "radtel-aprs") }
     }
 
     private var connectionFields: some View {

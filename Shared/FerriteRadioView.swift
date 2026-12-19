@@ -3,6 +3,7 @@ import SwiftUI
 /// The same app-owned sessions appear in Setup and Desk. Creating or closing a
 /// view never opens/stops a radio. Connect, Scan and Stop are explicit actions.
 @MainActor struct FerriteRadioPanel: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var hub: FerriteRadioHub = .shared
     var radioID: UUID? = nil
     var refreshUSB: (() -> Void)? = nil
@@ -18,12 +19,23 @@ import SwiftUI
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
+                #if os(macOS)
+                if studio {
+                    StudioToolHeading(title: "Radtel · Ferrite", symbol: "radio",
+                                      subtitle: allowsTuning ? "Live radio state · Reviewed tuning" : "Live radio state · Connection setup")
+                } else {
+                    Label("Radtel · Ferrite", systemImage: "antenna.radiowaves.left.and.right").font(.headline)
+                }
+                #else
                 Label("Radtel · Ferrite", systemImage: "antenna.radiowaves.left.and.right").font(.headline)
+                #endif
                 Spacer()
                 if let openSetup { Button("Open Receiver Setup", action: openSetup) }
                 Button("Diagnostics", systemImage: "stethoscope") { diagnostics = true }
             }
-            Text(allowsTuning ? "Live radio state · Reviewed tuning" : "Live radio state · Connection setup").font(.subheadline).foregroundStyle(.secondary)
+            if !studio {
+                Text(allowsTuning ? "Live radio state · Reviewed tuning" : "Live radio state · Connection setup").font(.subheadline).foregroundStyle(.secondary)
+            }
             if hub.inventoryProblem {
                 Text("The saved radio inventory could not be read. It has been preserved; connections are disabled until it is recovered.").foregroundStyle(.orange)
             }
@@ -89,7 +101,7 @@ import SwiftUI
                 .font(.caption).foregroundStyle(.secondary)
             #endif
         }
-        .groupBoxStyle(FerriteRadioCardStyle())
+        .groupBoxStyle(FerriteRadioCardStyle(studio: studio))
         .sheet(isPresented: $diagnostics) { RadioDiagnosticsView(targets: hub.diagnosticTargets, showsDone: true, refresh: refreshUSB) }
         .sheet(item: $aprsSetupRadio) { radio in FerriteAPRSSetupView(hub: hub, radioID: radio.id, openAPRS: openAPRS) }
     }
@@ -100,6 +112,7 @@ import SwiftUI
 }
 
 private struct FerriteRadioCardStyle: GroupBoxStyle {
+    let studio: Bool
     func makeBody(configuration: Configuration) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             configuration.label.font(.headline)
@@ -107,12 +120,14 @@ private struct FerriteRadioCardStyle: GroupBoxStyle {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
-        .overlay { RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.18)) }
+        .background(Color.secondary.opacity(studio ? 0 : 0.1), in: RoundedRectangle(cornerRadius: 10))
+        .overlay { RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(studio ? 0 : 0.18)) }
+        .studioDetailPanel(studio, padding: 0)
     }
 }
 
 @MainActor private struct FerriteEndpointRow: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var hub: FerriteRadioHub
     let endpoint: RadioEndpoint
     var allowsSetup = true
@@ -129,6 +144,12 @@ private struct FerriteRadioCardStyle: GroupBoxStyle {
             HStack(alignment: .firstTextBaseline) {
                 Label(endpoint.kind == .usbSerial ? "USB programming cable" : "Bluetooth LE", systemImage: endpoint.kind == .usbSerial ? "cable.connector" : "antenna.radiowaves.left.and.right")
                 Spacer()
+                #if os(macOS)
+                if studio {
+                    StudioStatus(label: packets != nil ? "KISS" : session?.phase == .live ? "Link" : present ? "Detected" : "Offline",
+                                 color: packets?.connected == true || session?.phase == .live ? .green : .secondary)
+                }
+                #endif
                 if packets != nil {
                     if let openAPRS { Button("Open APRS Map", action: openAPRS) }
                 } else if session?.active == true {
@@ -175,6 +196,12 @@ private struct FerriteRadioCardStyle: GroupBoxStyle {
                 Text("PIN attempts are never retried automatically or saved.").font(.caption).foregroundStyle(.secondary)
             }
         }
+        #if os(macOS)
+        .padding(studio ? 9 : 0)
+        .background {
+            if studio { RoundedRectangle(cornerRadius: 8).fill(StudioDeskColors.workArea) }
+        }
+        #endif
         .onDisappear { pin = "" }
         .confirmationDialog("Confirm \(endpoint.kind == .usbSerial ? "USB" : "Bluetooth") Is Ready for Link", isPresented: $confirmsUSBLink, titleVisibility: .visible) {
             Button("Port Is Ready · Connect & Read") { hub.connectLinkAfterModeChange(endpoint) }
@@ -188,6 +215,7 @@ private struct FerriteRadioCardStyle: GroupBoxStyle {
 }
 
 @MainActor private struct FerriteStateView: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var session: FerriteRadioSession
     var allowsTuning = false
     @State private var showsTuning = false
@@ -211,7 +239,16 @@ private struct FerriteRadioCardStyle: GroupBoxStyle {
                     }.font(.callout)
                     ForEach(state.slots) { slot in
                         HStack(alignment: .firstTextBaseline, spacing: 12) {
-                            Text(slot.label).font(.headline).frame(width: 20)
+                            Text(slot.label).font(.headline).frame(width: studio ? 26 : 20)
+                                #if os(macOS)
+                                .padding(.vertical, studio ? 5 : 0)
+                                .background {
+                                    if studio {
+                                        RoundedRectangle(cornerRadius: 6).fill(StudioDeskColors.accent.opacity(
+                                            state.activeSlot == slot.id ? 0.24 : 0.08))
+                                    }
+                                }
+                                #endif
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(String(format: "%.6f MHz", Double(slot.frequencyHz) / 1_000_000)).font(.system(.title3, design: .monospaced))
                                 Text([slot.source, slot.modeLabel, slot.name].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
@@ -226,6 +263,14 @@ private struct FerriteRadioCardStyle: GroupBoxStyle {
                                 if let signal = slot.signalDBm { Text("\(signal) dBm") }
                             }.font(.caption)
                         }.padding(.vertical, 5)
+                        #if os(macOS)
+                        .padding(.horizontal, studio ? 7 : 0)
+                        .background {
+                            if studio && slot.id == state.activeSlot {
+                                RoundedRectangle(cornerRadius: 8).fill(StudioDeskColors.accent.opacity(0.09))
+                            }
+                        }
+                        #endif
                     }
                     Text(session.cableAudioActive ? "Radio-reported slot state · USB cable audio active · RF I/Q unavailable." : "Radio-reported slot state. This panel does not capture audio or RF spectrum.")
                         .font(.caption).foregroundStyle(.secondary)

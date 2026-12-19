@@ -140,6 +140,7 @@ struct APRSStationFields: View {
 
 @MainActor
 struct APRSBeaconView: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var beacon: APRSBeaconTransmitter
     @Binding var callsign: String
     @Binding var path: String
@@ -185,7 +186,9 @@ struct APRSBeaconView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Position Beacon").font(.headline)
+                    if studio {
+                        StudioSectionHeader(title: "Position Beacon", symbol: "location.circle")
+                    } else { Text("Position Beacon").font(.headline) }
                     APRSTransmitRouteView(route: transmitRoute)
                     if let connection { APRSPacketConnectionView(connection: connection) }
                     Text("Enable APRS transmit in this radio’s APRS map connection controls.").font(.caption).foregroundStyle(.secondary)
@@ -237,7 +240,7 @@ struct APRSBeaconView: View {
                     .disabled(sendBlocker != nil || beacon.isSending || beacon.isAutomatic || readingGPS)
                 Text("A one-shot review sends one packet. Movement beaconing uses its own reviewed arm and live position source above. Automatic message acknowledgements have a separate opt-in in APRS Tools.")
                     .font(.caption).foregroundStyle(.secondary)
-                fixedPositionRepeats
+                fixedPositionRepeats.groupBoxStyle(StudioRadioSectionStyle(studio: studio))
                 APRSSentBeaconHistoryButton(store: historyStore ?? beacon.sentBeaconHistory, currentCallsign: callsign)
                 if let startError { Text(startError).font(.caption).foregroundStyle(.orange) }
                 if !beacon.status.isEmpty { Text(beacon.status).font(.caption).foregroundStyle(.secondary) }

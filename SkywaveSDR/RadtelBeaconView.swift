@@ -1,12 +1,19 @@
 import SwiftUI
 
 @MainActor struct RadtelBeaconView: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var receiver: RadtelAPRS
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Position Beacon").font(.headline)
-                APRSTransmitRouteView(route: receiver.transmitRoute)
+                if studio {
+                    HStack {
+                        MapSelectionTitle(title: "Position Beacon", symbol: "location.circle")
+                        Spacer(minLength: 4)
+                        StudioStatus(label: receiver.accessLabel, color: receiver.beaconTransmitEnabled ? .orange : .secondary)
+                    }
+                } else { Text("Position Beacon").font(.headline) }
+                APRSTransmitRouteView(route: receiver.transmitRoute).studioDetailPanel(studio, padding: 8)
                 Text("Enable APRS transmit in Radtel APRS Map’s connection controls.").font(.caption).foregroundStyle(.secondary)
                 APRSStationFields(callsign: $receiver.beaconDraft.callsign, path: $receiver.beaconDraft.path,
                     locked: receiver.messageStationLocked || receiver.beaconSending)
@@ -21,6 +28,7 @@ import SwiftUI
                     symbol: $receiver.beaconDraft.symbol, comment: $receiver.beaconDraft.comment)
                     .disabled(receiver.beaconSending)
                 APRSBeaconPacketPreview(packet: try? receiver.beaconDraft.packet(messagingCapable: receiver.messageTransmitEnabled))
+                    .studioDetailPanel(studio, padding: 8)
                 if let blocker = receiver.beaconBlocker { Text(blocker).font(.caption).foregroundStyle(.orange) }
                 Button("Review Beacon…") { receiver.reviewBeacon() }.disabled(receiver.beaconBlocker != nil)
                 Text("A one-shot review sends one packet. Movement beaconing uses its own reviewed arm and live position source above. Automatic message acknowledgements have a separate opt-in in APRS Tools.")
