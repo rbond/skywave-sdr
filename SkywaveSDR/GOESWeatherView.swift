@@ -7,10 +7,14 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct GOESWeatherView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
+    @State private var playbackTimer = Timer.publish(every: 0.65, on: .main, in: .common).autoconnect()
+    @State private var refreshTimer = Timer.publish(every: 5, on: .main, in: .common).autoconnect()
     @State private var receiverChoice = ServiceReceiverChoice()
     @State private var antenna = ReceiverAntenna.a
     @ObservedObject var session: RadioSession
-    @StateObject private var receiver = GOESWeatherReceiver()
+    @StateObject private var receiver: GOESWeatherReceiver
     @AppStorage("GOESSatDumpPath") private var satDumpPath = ""
     @State private var gain = 40.0
     @State private var settingsExpanded = false
@@ -19,6 +23,12 @@ struct GOESWeatherView: View {
     @State private var playing = false
     @State private var preview: NSImage?
     @State private var previewFailed = false
+
+    init(session: RadioSession, archive: URL? = nil, settingsExpanded: Bool = false) {
+        self.session = session
+        _receiver = StateObject(wrappedValue: GOESWeatherReceiver(archive: archive))
+        _settingsExpanded = State(initialValue: settingsExpanded)
+    }
 
     private var executable: URL? { GOESSatDump.executable(preferredPath: satDumpPath) }
     private var device: RadioDevice? {
@@ -31,27 +41,88 @@ struct GOESWeatherView: View {
     private var frame: GOESFrame? { frames.indices.contains(frameIndex) ? frames[frameIndex] : nil }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
+        VStack(alignment: .leading, spacing: studio ? 9 : 12) {
+            header
+            setup
+            gallery
+            if !receiver.log.isEmpty {
+                DisclosureGroup {
+                    ScrollView {
+                        Text(receiver.log).font(.caption.monospaced()).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(height: 78)
+                } label: {
+                    if studio { StudioSectionHeader(title: "Decoder Output", symbol: "terminal") }
+                    else { Text("Decoder Output") }
+                }
+                .font(.caption)
+                .studioToolPanel(studio, padding: 8)
+            }
+        }
+        .padding(studio ? 16 : 20).frame(minWidth: 820, minHeight: 590)
+        .onAppear {
+            antenna = session.selectedAntenna == .highZ ? .a : session.selectedAntenna
+            receiver.openArchive()
+        }
+        .onDisappear { receiver.stop() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in receiver.stop() }
+        .onReceive(refreshTimer) { _ in receiver.refresh() }
+        .onReceive(playbackTimer) { _ in
+            if playing, frames.count > 1 { frameIndex = (frameIndex + 1) % frames.count }
+        }
+        .onChange(of: receiver.series) { previous, current in
+            let latest = frameIndex >= (previous[series]?.count ?? 1) - 1
+            let shown = previous[series].flatMap { $0.indices.contains(frameIndex) ? $0[frameIndex] : nil }
+            if current[series] == nil {
+                series = current.keys.sorted().first { $0.contains("Full Disk") && $0.hasSuffix("Band 13") }
+                    ?? current.keys.sorted().first ?? ""
+            }
+            if (playing || !latest), let shown, let index = frames.firstIndex(of: shown) {
+                frameIndex = index
+            } else {
+                frameIndex = max(0, frames.count - 1)
+            }
+        }
+        .onChange(of: series) { _, _ in
+            playing = false
+            frameIndex = max(0, frames.count - 1)
+            preview = nil
+            previewFailed = false
+        }
+        .studioToolWindow()
+    }
+
+    private var header: some View {
+        HStack {
+            if studio {
+                StudioMapTitle(title: "GOES Satellite Weather", symbol: "globe.americas.fill",
+                               subtitle: "1694.100 MHz · HRIT/EMWIN · Direct reception",
+                               status: receiver.active ? "Receiving" : "Standby", active: receiver.active)
+            } else {
                 VStack(alignment: .leading, spacing: 3) {
                     Label("GOES Satellite Weather", systemImage: "satellite").font(.title2.bold())
                     Text("1694.100 MHz  ·  HRIT/EMWIN  ·  Direct reception").font(.callout.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
-                Spacer()
-                Button("Open Image Folder…", action: openImageFolder).disabled(receiver.active)
-                Button(receiver.active ? "Stop Reception" : "Start Reception") {
-                    if receiver.active { receiver.stop() }
-                    else if let executable, let device {
-                        let input = antenna
-                        receiverChoice.run(on: device, session: session) { id in
-                            receiver.start(executable: executable, gain: Int(gain), session: session, receiverID: id, antenna: input)
-                        }
+            }
+            Spacer()
+            Button("Open Image Folder…", action: openImageFolder).disabled(receiver.active)
+            Button(receiver.active ? "Stop Reception" : "Start Reception") {
+                if receiver.active { receiver.stop() }
+                else if let executable, let device {
+                    let input = antenna
+                    receiverChoice.run(on: device, session: session) { id in
+                        receiver.start(executable: executable, gain: Int(gain), session: session, receiverID: id, antenna: input)
                     }
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(!receiver.active && (executable == nil || device == nil))
             }
+            .buttonStyle(.borderedProminent)
+            .disabled(!receiver.active && (executable == nil || device == nil))
+        }
+    }
+
+    private var setup: some View {
+        VStack(alignment: .leading, spacing: studio ? 8 : 12) {
             HStack(spacing: 14) {
                 ServiceReceiverPicker(session: session, choice: $receiverChoice,
                                       assigned: session.externalReceiver(for: "GOES Satellite Weather"),
@@ -59,7 +130,7 @@ struct GOESWeatherView: View {
                 if usesSDRplay { SDRplayAntennaPicker(antenna: $antenna).disabled(receiver.active) }
             }
 
-            DisclosureGroup("Receiver Setup", isExpanded: $settingsExpanded) {
+            DisclosureGroup(isExpanded: $settingsExpanded) {
                 VStack(alignment: .leading, spacing: 9) {
                     Text("Aim a 1.69 GHz dish or grid antenna at GOES-East or GOES-West with a clear view of the sky. Use a filtered low-noise amplifier near the feed with its compatible power supply.")
                     Text("Allow time for a complete image to arrive. Stopping reception hands the receiver back to Skywave.")
@@ -87,6 +158,9 @@ struct GOESWeatherView: View {
                     }
                 }
                 .font(.callout).padding(.top, 7)
+            } label: {
+                if studio { StudioSectionHeader(title: "Receiver Setup", symbol: "slider.horizontal.3") }
+                else { Text("Receiver Setup") }
             }
             if executable == nil {
                 Label("Choose SatDump 1.2.2 in Receiver Setup to start live reception. Saved images can be opened directly.", systemImage: "info.circle")
@@ -98,90 +172,60 @@ struct GOESWeatherView: View {
                 Spacer()
                 if receiver.folder != nil { Text(receiver.liveFolder ? "Receiver Archive" : "Local Image Folder").foregroundStyle(.secondary) }
             }.font(.callout)
+        }
+        .studioToolPanel(studio)
+    }
 
-            if let frame {
-                HStack {
-                    Picker("Image Series", selection: $series) {
-                        ForEach(receiver.series.keys.sorted(), id: \.self) { Text($0).tag($0) }
-                    }.fixedSize()
-                    Spacer()
-                    Text(frame.timestampLabel).foregroundStyle(.secondary).font(.caption.monospacedDigit())
+    @ViewBuilder private var gallery: some View {
+        if let frame {
+            HStack {
+                Picker("Image Series", selection: $series) {
+                    ForEach(receiver.series.keys.sorted(), id: \.self) { Text($0).tag($0) }
                 }
-                ZStack {
-                    Color(white: 0.09)
-                    if let preview {
-                        Image(nsImage: preview).resizable().interpolation(.high).scaledToFit()
-                            .accessibilityLabel("Weather image, \(series)")
-                    } else {
-                        Label(previewFailed ? "Image could not be opened" : "Loading image…", systemImage: "photo").foregroundStyle(.white)
-                    }
+                .frame(maxWidth: studio ? 480 : nil, alignment: .leading)
+                .fixedSize(horizontal: !studio, vertical: true)
+                Spacer()
+                Text(frame.timestampLabel).foregroundStyle(.secondary).font(.caption.monospacedDigit())
+            }
+            ZStack {
+                Color(white: 0.09)
+                if let preview {
+                    Image(nsImage: preview).resizable().interpolation(.high).scaledToFit()
+                        .accessibilityLabel("Weather image, \(series)")
+                } else {
+                    Label(previewFailed ? "Image could not be opened" : "Loading image…", systemImage: "photo").foregroundStyle(.white)
                 }
-                .frame(minHeight: 300, maxHeight: .infinity).clipShape(RoundedRectangle(cornerRadius: 10))
-                .task(id: frame) {
-                    let rendered = await Task.detached(priority: .userInitiated) { frame.thumbnail() }.value
-                    guard !Task.isCancelled else { return }
-                    preview = rendered.map { NSImage(cgImage: $0, size: .zero) }
-                    previewFailed = rendered == nil
+            }
+            .frame(minHeight: studio ? 150 : 300, maxHeight: .infinity).clipShape(RoundedRectangle(cornerRadius: 10))
+            .studioMapCanvas(studio)
+            .task(id: frame) {
+                let rendered = await Task.detached(priority: .userInitiated) { frame.thumbnail() }.value
+                guard !Task.isCancelled else { return }
+                preview = rendered.map { NSImage(cgImage: $0, size: .zero) }
+                previewFailed = rendered == nil
+            }
+            HStack {
+                Button { playing = false; frameIndex -= 1 } label: { Image(systemName: "backward.end.fill") }
+                    .accessibilityLabel("Previous image").disabled(frameIndex == 0)
+                Button(playing ? "Pause" : "Play Time-Lapse", systemImage: playing ? "pause.fill" : "play.fill") { playing.toggle() }
+                    .disabled(frames.count < 2)
+                Button { playing = false; frameIndex += 1 } label: { Image(systemName: "forward.end.fill") }
+                    .accessibilityLabel("Next image").disabled(frameIndex >= frames.count - 1)
+                if frames.count > 1 {
+                    Slider(value: Binding(get: { Double(frameIndex) }, set: { playing = false; frameIndex = Int($0) }),
+                           in: 0...Double(frames.count - 1), step: 1) { Text("Frame") }
                 }
-                HStack {
-                    Button { playing = false; frameIndex -= 1 } label: { Image(systemName: "backward.end.fill") }
-                        .accessibilityLabel("Previous image").disabled(frameIndex == 0)
-                    Button(playing ? "Pause" : "Play Time-Lapse", systemImage: playing ? "pause.fill" : "play.fill") { playing.toggle() }
-                        .disabled(frames.count < 2)
-                    Button { playing = false; frameIndex += 1 } label: { Image(systemName: "forward.end.fill") }
-                        .accessibilityLabel("Next image").disabled(frameIndex >= frames.count - 1)
-                    if frames.count > 1 {
-                        Slider(value: Binding(get: { Double(frameIndex) }, set: { playing = false; frameIndex = Int($0) }),
-                               in: 0...Double(frames.count - 1), step: 1) { Text("Frame") }
-                    }
-                    Spacer()
-                    Text("\(frameIndex + 1) / \(frames.count)").monospacedDigit()
-                    Button("Latest") { playing = false; frameIndex = frames.count - 1 }
-                }
-            } else {
-                ContentUnavailableView(receiver.active ? "Waiting for Satellite Imagery" : "No Satellite Images",
-                    systemImage: "globe.americas.fill",
-                    description: Text(receiver.active ? "Images appear as soon as a complete file is decoded." : "Start reception with an L-band antenna, or open a folder of previously decoded images."))
-                    .frame(maxWidth: .infinity, minHeight: 280, maxHeight: .infinity)
+                Spacer()
+                Text("\(frameIndex + 1) / \(frames.count)").monospacedDigit()
+                Button("Latest") { playing = false; frameIndex = frames.count - 1 }
             }
-            if !receiver.log.isEmpty {
-                DisclosureGroup("Decoder Output") {
-                    ScrollView {
-                        Text(receiver.log).font(.caption.monospaced()).textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }.frame(height: 78)
-                }.font(.caption)
-            }
-        }
-        .padding(20).frame(minWidth: 820, minHeight: 590)
-        .onAppear {
-            antenna = session.selectedAntenna == .highZ ? .a : session.selectedAntenna
-            receiver.openArchive()
-        }
-        .onDisappear { receiver.stop() }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in receiver.stop() }
-        .onReceive(Timer.publish(every: 5, on: .main, in: .common).autoconnect()) { _ in receiver.refresh() }
-        .onReceive(Timer.publish(every: 0.65, on: .main, in: .common).autoconnect()) { _ in
-            if playing, frames.count > 1 { frameIndex = (frameIndex + 1) % frames.count }
-        }
-        .onChange(of: receiver.series) { previous, current in
-            let latest = frameIndex >= (previous[series]?.count ?? 1) - 1
-            let shown = previous[series].flatMap { $0.indices.contains(frameIndex) ? $0[frameIndex] : nil }
-            if current[series] == nil {
-                series = current.keys.sorted().first { $0.contains("Full Disk") && $0.hasSuffix("Band 13") }
-                    ?? current.keys.sorted().first ?? ""
-            }
-            if (playing || !latest), let shown, let index = frames.firstIndex(of: shown) {
-                frameIndex = index
-            } else {
-                frameIndex = max(0, frames.count - 1)
-            }
-        }
-        .onChange(of: series) { _, _ in
-            playing = false
-            frameIndex = max(0, frames.count - 1)
-            preview = nil
-            previewFailed = false
+            .studioToolPanel(studio, padding: 8)
+        } else {
+            ContentUnavailableView(receiver.active ? "Waiting for Satellite Imagery" : "No Satellite Images",
+                systemImage: "globe.americas.fill",
+                description: Text(receiver.active ? "Images appear as soon as a complete file is decoded." : "Start reception with an L-band antenna, or open a folder of previously decoded images."))
+                .frame(maxWidth: .infinity, minHeight: studio ? 150 : 280, maxHeight: .infinity)
+                .studioToolPanel(studio)
         }
     }
 
@@ -301,8 +345,10 @@ private final class GOESWeatherReceiver: ObservableObject {
     private var stopRequested = false
     private var refreshing = false
 
-    private var archive: URL {
-        URL.applicationSupportDirectory.appendingPathComponent("Skywave SDR/GOES Satellite Weather", isDirectory: true)
+    private let archive: URL
+
+    init(archive: URL? = nil) {
+        self.archive = archive ?? URL.applicationSupportDirectory.appendingPathComponent("Skywave SDR/GOES Satellite Weather", isDirectory: true)
     }
 
     func openArchive() {

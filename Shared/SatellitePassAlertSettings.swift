@@ -37,7 +37,7 @@ struct SatellitePassAlertSettings: View {
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle("Pass Notifications")
+            .studioDetailPage("Pass Notifications", symbol: "bell", subtitle: "Manage reminders for saved passes on this device.")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .onAppear { alerts.refresh() }
         }

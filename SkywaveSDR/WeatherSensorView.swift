@@ -5,9 +5,11 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct WeatherSensorView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
     @State private var receiverChoice = ServiceReceiverChoice()
     @ObservedObject var session: RadioSession
-    @StateObject private var receiver = WeatherSensorReceiver()
+    @StateObject private var receiver: WeatherSensorReceiver
     @AppStorage("weatherSensorDecoderPath") private var decoderPath = ""
     @State private var band: WeatherSensorBand = .uhf433
     @State private var antenna = ReceiverAntenna.a
@@ -16,6 +18,13 @@ struct WeatherSensorView: View {
     @State private var choosingFile = false
     @State private var importKind = ImportKind.log
     @State private var listeningTask: Task<Void, Never>?
+
+    init(session: RadioSession, receiver: WeatherSensorReceiver? = nil) {
+        self.session = session
+        _receiver = StateObject(wrappedValue: receiver ?? WeatherSensorReceiver())
+    }
+
+    private var accent: Color { studio ? StudioDeskColors.highlight : .cyan }
 
     private enum ImportKind {
         case log, decoder
@@ -39,8 +48,13 @@ struct WeatherSensorView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                header
+            VStack(alignment: .leading, spacing: studio ? 12 : 16) {
+                if studio {
+                    StudioMapTitle(title: "Backyard Weather Sensors", symbol: "thermometer.medium",
+                                   subtitle: "Direct reception · Temperature, humidity, rain and wind",
+                                   status: receiver.listeningBand == nil ? "Standby" : "Listening",
+                                   active: receiver.listeningBand != nil)
+                } else { header }
                 controls
                 if let current {
                     TimelineView(.explicit(sensorStatusUpdates)) { timeline in
@@ -57,7 +71,7 @@ struct WeatherSensorView: View {
                 }
                 guidance
             }
-            .padding(22)
+            .padding(studio ? 16 : 22)
         }
         .frame(minWidth: 820, minHeight: 610)
         .onAppear { antenna = session.selectedAntenna == .highZ ? .a : session.selectedAntenna }
@@ -89,6 +103,7 @@ struct WeatherSensorView: View {
                 receiver.showError(error.localizedDescription)
             }
         }
+        .studioToolWindow()
     }
 
     private var header: some View {
@@ -110,13 +125,21 @@ struct WeatherSensorView: View {
     private var controls: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Picker("Sensor frequency", selection: $band) {
-                    ForEach(WeatherSensorBand.allCases) { profile in
-                        Text(profile.label).tag(profile)
+                Group {
+                    if studio {
+                        StudioToolTabs("Sensor frequency", selection: $band, items: WeatherSensorBand.allCases,
+                                       title: { $0.label }, symbol: { _ in "antenna.radiowaves.left.and.right" })
+                            .frame(width: 315)
+                    } else {
+                        Picker("Sensor frequency", selection: $band) {
+                            ForEach(WeatherSensorBand.allCases) { profile in
+                                Text(profile.label).tag(profile)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: 315)
                     }
                 }
-                .pickerStyle(.segmented)
-                .frame(width: 315)
                 .disabled(receiver.busy)
                 Spacer()
                 Menu("Data", systemImage: "tray") {
@@ -188,8 +211,11 @@ struct WeatherSensorView: View {
             }
         }
         .font(.callout)
-        .padding(14)
-        .background(.cyan.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+        .padding(studio ? 0 : 14)
+        .background {
+            if !studio { RoundedRectangle(cornerRadius: 12).fill(.cyan.opacity(0.08)) }
+        }
+        .studioToolPanel(studio)
     }
 
     private func choose(_ kind: ImportKind) {
@@ -201,7 +227,7 @@ struct WeatherSensorView: View {
         VStack(spacing: 10) {
             Image(systemName: "sensor")
                 .font(.system(size: 35))
-                .foregroundStyle(.cyan)
+                .foregroundStyle(accent)
                 .accessibilityHidden(true)
             Text("Waiting for weather readings").font(.title3.bold())
             Text("Match the frequency printed on your outdoor sensor or its manual. Some sensors report only every minute or when a reading changes.")
@@ -211,7 +237,7 @@ struct WeatherSensorView: View {
         }
         .frame(maxWidth: .infinity, minHeight: 210)
         .padding(12)
-        .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 12))
+        .studioInsetBackground(studio, opacity: 0.25, radius: 12)
     }
 
     private var sensorStatusUpdates: [Date] {
@@ -223,10 +249,14 @@ struct WeatherSensorView: View {
 
     private func sensorList(at now: Date) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Sensors").font(.headline)
-                Spacer()
-                Text(stations.count.formatted()).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            if studio {
+                StudioMapListHeader(title: "Sensors", count: stations.count, symbol: "sensor")
+            } else {
+                HStack {
+                    Text("Sensors").font(.headline)
+                    Spacer()
+                    Text(stations.count.formatted()).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 5) {
@@ -248,7 +278,7 @@ struct WeatherSensorView: View {
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(9)
-                            .background(current?.id == station.id ? .cyan.opacity(0.17) : .clear,
+                            .background(current?.id == station.id ? accent.opacity(0.17) : .clear,
                                         in: RoundedRectangle(cornerRadius: 8))
                             .contentShape(Rectangle())
                         }
@@ -260,7 +290,7 @@ struct WeatherSensorView: View {
             .frame(maxHeight: 310)
         }
         .padding(13)
-        .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 12))
+        .studioInsetBackground(studio, opacity: 0.25, radius: 12)
     }
 
     private func readings(_ station: WeatherSensorSeries, at now: Date) -> some View {
@@ -289,6 +319,7 @@ struct WeatherSensorView: View {
                                        highlighted: field == activeMetric)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityAddTraits(field == activeMetric ? .isSelected : [])
                         .accessibilityHint("Show history")
                     }
                 }
@@ -301,7 +332,7 @@ struct WeatherSensorView: View {
             history(points, metric: activeMetric)
         }
         .padding(13)
-        .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 12))
+        .studioInsetBackground(studio, opacity: 0.25, radius: 12)
     }
 
     private func metricTile(title: String, value: String, symbol: String, highlighted: Bool) -> some View {
@@ -311,7 +342,12 @@ struct WeatherSensorView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(9)
-        .background(.cyan.opacity(highlighted ? 0.17 : 0.05), in: RoundedRectangle(cornerRadius: 8))
+        .background(accent.opacity(highlighted ? 0.17 : 0.05), in: RoundedRectangle(cornerRadius: 8))
+        .overlay {
+            if studio && highlighted {
+                RoundedRectangle(cornerRadius: 8).strokeBorder(accent.opacity(0.55)).allowsHitTesting(false)
+            }
+        }
     }
 
     private func history(_ points: [WeatherSensorSeries.Point], metric: WeatherSensorMetric) -> some View {
@@ -319,17 +355,19 @@ struct WeatherSensorView: View {
             let time = PlottableValue.value("Time", point.time)
             let value = PlottableValue.value(metric.unit, metric.displayValue(point.value))
             if points.count > 1 {
-                LineMark(x: time, y: value).foregroundStyle(.cyan)
+                LineMark(x: time, y: value).foregroundStyle(accent)
             }
             if points.count == 1 || (metric == .temperature && point.id == points.last?.id) {
-                PointMark(x: time, y: value).foregroundStyle(.cyan)
+                PointMark(x: time, y: value).foregroundStyle(accent)
             }
         }
         .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) }
         .chartYAxisLabel(metric.unit)
 
         return VStack(alignment: .leading, spacing: 5) {
-            Text("\(metric.rawValue) History").font(.subheadline.bold())
+            if studio {
+                StudioSectionHeader(title: "\(metric.rawValue) History", symbol: "chart.xyaxis.line")
+            } else { Text("\(metric.rawValue) History").font(.subheadline.bold()) }
             Group {
                 if metric == .temperature,
                    let low = points.lazy.map(\.value).min(), let high = points.lazy.map(\.value).max() {
@@ -365,6 +403,6 @@ struct WeatherSensorView: View {
                 .font(.headline)
         }
         .padding(13)
-        .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 12))
+        .studioInsetBackground(studio, opacity: 0.25, radius: 12)
     }
 }

@@ -6,12 +6,16 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct WSPRView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
+    @State private var guideExpanded = false
     @State private var receiverChoice = ServiceReceiverChoice()
     @AppStorage("WSPRReceiverSource") private var inputSource = DigitalReceiverSource.sdr
     @AppStorage("KenwoodDigitalPort") private var kenwoodPortID = ""
     @AppStorage("KenwoodDigitalAudio") private var kenwoodAudioID = ""
     @StateObject private var kenwoodInput = KenwoodDigitalInput()
     @ObservedObject var session: RadioSession
+    var historyURL: () throws -> URL = WSPRFiles.historyURL
     @AppStorage("WSPRReceiverGrid") private var receiverGrid = ""
     @AppStorage("WSPRDecoderPath") private var decoderPath = ""
     @State private var antenna = ReceiverAntenna.a
@@ -39,6 +43,12 @@ struct WSPRView: View {
     private static let utcDate = WSPRSpot.utcFormatter("MMM d, HH:mm 'UTC'")
     private var usesKenwood: Bool { inputSource == .kenwood }
     private var running: Bool { usesKenwood ? kenwoodInput.active : session.receiverActivities.contains(.wspr) }
+    private var receiving: Bool { usesKenwood ? kenwoodInput.receiving : running }
+    private var receptionLabel: String {
+        if receiving { return "Listening" }
+        if running { return "Starting" }
+        return importBusy ? "Importing" : "Idle"
+    }
     private var canStart: Bool { usesKenwood ? !kenwoodPortID.isEmpty && !kenwoodAudioID.isEmpty && kenwoodInput.startBlocker(portID: kenwoodPortID) == nil && KenwoodDigitalInput.supports(band.rawValue) : receiver != nil }
     private var receiver: RadioDevice? {
         guard !usesKenwood else { return nil }
@@ -95,37 +105,56 @@ struct WSPRView: View {
             importID = nil
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in stop() }
+        .studioToolWindow()
     }
 
     private func content(mapHeight: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let displayedStations = stations
+        return VStack(alignment: .leading, spacing: studio ? 9 : 12) {
             header
-            controls
-                .fixedSize(horizontal: false, vertical: true)
-            status
-            antennaGuide
-            HStack(spacing: 14) {
-                map
-                stationList.frame(width: 306)
+            VStack(alignment: .leading, spacing: studio ? 6 : 12) {
+                controls
+                if studio { Divider() }
+                status
+            }
+            .studioToolPanel(studio)
+            .fixedSize(horizontal: false, vertical: true)
+            WSPRAntennaGuide(expanded: $guideExpanded)
+            HStack(spacing: studio ? 10 : 14) {
+                map.studioMapCanvas(studio)
+                stationList(displayedStations)
+                    .studioToolPanel(studio)
+                    .frame(width: studio ? 336 : 306)
             }
             .frame(height: mapHeight)
             HStack {
-                Text("\(visibleSpots.count) spots · \(stations.count) stations · \(mappedSpots.count) mapped")
-                    .monospacedDigit()
+                if studio {
+                    StudioMapMetric(title: "spots", value: visibleSpots.count, symbol: "waveform")
+                    StudioMapMetric(title: "mapped", value: mappedSpots.count, symbol: "mappin.and.ellipse")
+                } else {
+                    Text("\(visibleSpots.count) spots · \(displayedStations.count) stations · \(mappedSpots.count) mapped")
+                        .monospacedDigit()
+                }
                 Spacer()
                 Text("Map markers show the center of each reported grid.")
             }
             .font(.caption)
             .foregroundStyle(.secondary)
         }
-        .padding(18)
+        .padding(studio ? 14 : 18)
     }
 
     private var header: some View {
         HStack {
-            VStack(alignment: .leading, spacing: 4) {
-                Label("WSPR Propagation Map", systemImage: "globe.americas.fill").font(.title2.bold())
-                Text("Map amateur radio beacons heard by your antenna.").foregroundStyle(.secondary)
+            if studio {
+                StudioMapTitle(title: "WSPR Propagation Map", symbol: "globe.americas.fill",
+                               subtitle: "\(band.label) · \(band.dialLabel) USB · 2 min UTC slots",
+                               status: receptionLabel, active: receiving || importBusy)
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("WSPR Propagation Map", systemImage: "globe.americas.fill").font(.title2.bold())
+                    Text("Map amateur radio beacons heard by your antenna.").foregroundStyle(.secondary)
+                }
             }
             Spacer()
             Button("Import Spots or WAV", systemImage: "square.and.arrow.down") { importing = true }
@@ -140,6 +169,7 @@ struct WSPRView: View {
                 }
             }
             .buttonStyle(.borderedProminent)
+            .tint(studio ? (running ? Color.red : StudioDeskColors.accent) : nil)
             .disabled(!running && (!canStart || decoderURL == nil))
         }
     }
@@ -166,7 +196,9 @@ struct WSPRView: View {
                 }
                 .fixedSize()
                 .disabled(running || importBusy)
-                Text("\(band.dialLabel) USB").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                if !studio {
+                    Text("\(band.dialLabel) USB").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                }
                 Spacer()
                 TextField("My grid", text: $receiverGrid, prompt: Text("e.g. FM05"))
                     .textFieldStyle(.roundedBorder)
@@ -189,10 +221,14 @@ struct WSPRView: View {
     private var status: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 8) {
-                Image(systemName: decoderURL == nil ? "exclamationmark.circle" : "checkmark.circle.fill")
-                    .foregroundStyle(decoderURL == nil ? Color.orange : Color.green)
-                Text(decoderURL == nil ? "Select WSJT-X to decode live signals or WAV recordings." : "WSJT-X decoder ready")
-                    .font(.callout)
+                let title = decoderURL == nil ? "Select WSJT-X to decode live signals or WAV recordings." : "WSJT-X decoder ready"
+                if studio {
+                    StudioStatus(label: title, color: decoderURL == nil ? .orange : .green)
+                } else {
+                    Image(systemName: decoderURL == nil ? "exclamationmark.circle" : "checkmark.circle.fill")
+                        .foregroundStyle(decoderURL == nil ? Color.orange : Color.green)
+                    Text(title).font(.callout)
+                }
                 Spacer()
                 Button("Choose Decoder…", action: chooseDecoder).disabled(running || importBusy)
                 if decoderURL == nil, let url = URL(string: "https://wsjt.sourceforge.io/downloads.html") {
@@ -205,26 +241,6 @@ struct WSPRView: View {
             if let resultStatus { Text(resultStatus).font(.callout).foregroundStyle(.secondary) }
             if let historyError { Text(historyError).font(.caption).foregroundStyle(.orange) }
         }
-    }
-
-    private var antennaGuide: some View {
-        DisclosureGroup {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Use a wire dipole cut for the band you select, or an HF receive loop rated for that band. For 20 meters, a dipole is roughly 33 feet end to end.")
-                Text("Try 20 or 30 meters to start. Keep the antenna away from switching power supplies and USB hubs. A VHF attic antenna is unlikely to hear weak HF beacons well.")
-                    .foregroundStyle(.secondary)
-                Text("WSPR decodes begin on even UTC minutes. Set macOS to use automatic date and time, and leave the receiver running through at least one full two-minute slot.")
-                    .foregroundStyle(.secondary)
-            }
-            .font(.callout)
-            .padding(.top, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        } label: {
-            Label("Antenna and reception guide", systemImage: "antenna.radiowaves.left.and.right")
-                .font(.subheadline.weight(.semibold))
-        }
-        .padding(10)
-        .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 9))
     }
 
     private var map: some View {
@@ -262,8 +278,11 @@ struct WSPRView: View {
         }
     }
 
-    private var stationList: some View {
+    private func stationList(_ stations: [WSPRSpot]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
+            if studio {
+                StudioMapListHeader(title: "Stations", count: stations.count, symbol: "antenna.radiowaves.left.and.right")
+            }
             HStack {
                 Picker("Source", selection: $sourceFilter) {
                     Text("All sources").tag(nil as WSPRSpot.Source?)
@@ -309,6 +328,7 @@ struct WSPRView: View {
                     Text(spot.locator ?? "No grid").foregroundStyle(.secondary)
                     Spacer()
                     Text("\(spot.snr) dB").monospacedDigit()
+                        .foregroundStyle(studio ? StudioDeskColors.highlight : Color.primary)
                 }
                 HStack(spacing: 6) {
                     Text(Self.utcDate.string(from: spot.time))
@@ -322,10 +342,19 @@ struct WSPRView: View {
             .font(.caption)
             .padding(8)
             .foregroundStyle(.primary)
-            .background(selection == spot.stationKey ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.07),
-                        in: RoundedRectangle(cornerRadius: 7))
+            .background {
+                let shape = RoundedRectangle(cornerRadius: 7)
+                if studio {
+                    let selected = selection == spot.stationKey
+                    shape.fill(selected ? StudioDeskColors.accent.opacity(0.14) : StudioDeskColors.workArea)
+                        .overlay(shape.strokeBorder(selected ? StudioDeskColors.accent : StudioDeskColors.border))
+                } else {
+                    shape.fill(selection == spot.stationKey ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.07))
+                }
+            }
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selection == spot.stationKey ? .isSelected : [])
     }
 
     private func coordinate(for spot: WSPRSpot) -> CLLocationCoordinate2D? {
@@ -364,7 +393,7 @@ struct WSPRView: View {
         loadedHistory = true
         antenna = session.selectedAntenna
         do {
-            let url = try WSPRFiles.historyURL()
+            let url = try historyURL()
             if FileManager.default.fileExists(atPath: url.path) {
                 let data = try WSPRFiles.read(url, maxBytes: 8_000_000)
                 spots = try JSONDecoder().decode([WSPRSpot].self, from: data)
@@ -492,11 +521,39 @@ struct WSPRView: View {
             guard !newSpots.isEmpty else { return }
             spots = Array((spots + newSpots).sorted { $0.time > $1.time }.prefix(Self.historyLimit))
             do {
-                let url = try WSPRFiles.historyURL()
+                let url = try historyURL()
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try JSONEncoder().encode(spots).write(to: url, options: .atomic)
                 historyError = nil
             } catch { historyError = "WSPR history could not be saved. \(error.localizedDescription)" }
         }
+    }
+}
+
+struct WSPRAntennaGuide: View {
+    @Environment(\.studioMapDetail) private var studio
+    @Binding var expanded: Bool
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Use a wire dipole cut for the band you select, or an HF receive loop rated for that band. For 20 meters, a dipole is roughly 33 feet end to end.")
+                Text("Try 20 or 30 meters to start. Keep the antenna away from switching power supplies and USB hubs. A VHF attic antenna is unlikely to hear weak HF beacons well.")
+                    .foregroundStyle(.secondary)
+                Text("WSPR decodes begin on even UTC minutes. Set macOS to use automatic date and time, and leave the receiver running through at least one full two-minute slot.")
+                    .foregroundStyle(.secondary)
+            }
+            .font(.callout)
+            .padding(.top, 8)
+            .padding(.leading, studio ? 6 : 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } label: {
+            Label("Antenna and reception guide", systemImage: "antenna.radiowaves.left.and.right")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(studio ? StudioDeskColors.highlight : Color.primary)
+        }
+        .padding(studio ? 0 : 10)
+        .background(.quaternary.opacity(studio ? 0 : 0.25), in: RoundedRectangle(cornerRadius: 9))
+        .studioToolPanel(studio, padding: 9)
     }
 }

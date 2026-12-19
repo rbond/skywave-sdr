@@ -7,6 +7,42 @@
 3. Choose **View → Receiver Layout → Studio** in the same app and window. Repeat the same task. Return to Classic without closing the Desk. **Settings → Appearance** also switches the layout and remembers your choice on this Mac.
 4. For each layout, note the window size, radio and connection, what took extra steps, anything hard to read, and any interruption. To return to the installed version, finish recording, choose Classic, quit the test app and open the installed copy. Switching layouts does not undo changes to pins, profiles, radio settings or recordings.
 
+## Wave 3 digital modes, weather and satellites
+
+Keep the same window open as you switch **View → Receiver Layout**. Compare the two Studio appearances in **Settings → Appearance**. Where a sheet blocks the menu, cancel it, switch and reopen it. The app uses the same stored data and receiver assignments in either layout.
+
+### Quick comparison without a radio
+
+1. In **Weather Balloon Tracker → Try It → Load Sample Flight**, select the flight, choose **Fit Flight** and inspect its flight profile. Switch layouts and check the selected flight and altitude history.
+2. In **Cockpit Weather → Options → Load Sample Weather**, inspect the airport report, change the radar product and switch layouts. Check that the filter, product and map position stay put. Return to regional radar to see the sample blocks.
+3. In **Backyard Sensors → Data → Load Sample Readings**, select a sensor and inspect its values and history. Compare a small window with your usual size. Open **Marine Warning Inbox → Examples → Load Sample Messages** and read the forecast. Check the station, category, search field and selected message.
+4. In **GNSS Lab → Explore → Load GPS Example**, compare the UTC readout, sky plot and position fix. Expand **Constellation Info** and **Navigation Data**. Try the satellite rows and position map. The example does not contain every kind of navigation data.
+5. Open **Sat Pass Planner**. Try an existing saved pass or a predicted pass at your planning site. Compare the ground track, elevation, forecast and receive settings, then open the tracking dashboard and **Rehearse this pass**. Avoid changing radio settings or notification permissions for the comparison.
+
+### Secondary screens and live checks
+
+| Route | What to compare |
+| --- | --- |
+| Digital Modes Activity Map | Select a decode and inspect its details. Compare the Wide Graph, waterfall history, mode, band, period, gain and audio controls. Check that the map and selected message survive the switch as new decodes arrive. |
+| WSPR Propagation Map | Use **Import Spots or WAV** with an existing file or compare live spots. Check the station list, source filter, sort, map framing, strongest and farthest hits, and antenna guide. |
+| Amateur RTTY | Compare the band, baud, shift and polarity controls. Keep a transcript open through the switch. Avoid Clear. |
+| Digital and weather tools → Kenwood | With a compatible radio, expand the last-read band settings. Inspect **Radio Configurations** and a saved snapshot. Cancel any preview. If recovery is already required, review the instructions without acknowledging or sending commands. |
+| NOAA Weather Radio | Try WX1–WX7, **Squelch** and its help, **Recordings**, a saved transcript and **Alerts**. Check SAME code validation and test visibility. Leave sound, recording and notification settings unchanged. Live transcription requires macOS 26 or later. |
+| Aviation WX | Select an airport with a broadcast. Compare the search area, filters, map, airport table, selected frequency, receiver, squelch and audio controls. Location lookup and directory refresh may need internet access. |
+| HD Weather/Traffic | Expand station search details and compare **Weather** and **Traffic**. Check the time controls, image-only view, map, profile editor and offline map manager. |
+| GOES Satellite Weather | Open an existing image folder, select a series, try time-lapse and return to **Latest**. Inspect **Receiver Setup** and the decoder output during a capture. |
+| Backyard Sensors and Weather Balloon Tracker | Inspect a sensor’s history, the selected flight’s profile, descent estimate and reception guides. Check the import and decoder choices without replacing an active input. |
+| Marine Warning Inbox and Cockpit Weather | Open message details and reception guides. Check search and selection, radar legend and airport reports. Sample and imported data are for comparison only. |
+| Shortwave Weather Fax | Inspect station and carrier, next broadcast, guide, received image, save and archive controls. Leave any scheduled reception in place. |
+| Space Weather Now | Check NOAA scales, Ap and Kp controls, forecasts, X-ray chart, expanded bulletins and **Open WSPR Map**. Check timestamps before relying on cached information. |
+| NWS Location Weather | Compare the weather site, official alerts, details and hourly forecast. Open **Saved Locations** and the editor, then cancel. Selecting a weather site should leave the satellite planning site unchanged. |
+| Sat Pass Planner | Compare satellite filters, **What Can I Work Tonight?**, **Ranked Passes**, predictions, saved passes, locations and radio profiles including both editors. Open **Pass Notifications** and cancel. In a pass, try offline and detailed maps, downlinks, profile, programming worksheet, CSV export, dashboard, rehearsal and cue controls. |
+| GNSS Lab | Check source and decoder setup, gain, constellation information, satellite selection, **Navigation Data → Almanac / Ephemeris / Raw Subframes**, position map, spectrum and diagnostics as supported by the selected source. |
+
+For a two-receiver test, leave the Desk playing FM and explicitly choose the free SDR in NOAA Weather Radio. Start listening and switch layouts without closing either window. Both assignments and the WX channel should stay the same. Stop weather reception and check the Desk again. Deliberately closing a receiving window may stop its service.
+
+Wave 3 uses the Mac layout preference. iPhone Remote keeps its existing screens and commands. System menus, permission prompts and open, save and share dialogs use macOS controls. Standalone radio management and global setup windows have their own rollout.
+
 ## Wave 2 signal tools
 
 Start with a window open and use **View → Receiver Layout** to go from Classic to Studio and back. Change **Settings → Appearance** to compare Studio Light and Dark. Keep the same window and receiver. When a sheet blocks the menu, close the sheet, switch layouts and reopen it. Avoid discarding unsaved edits.
@@ -114,6 +150,8 @@ The development builds use their own Xcode output under `.build/Studio/`. The A/
 | [Wave 1 map windows](../Tests/StudioMapCheck/) | Hidden Mac windows with simulated aircraft, vessels and APRS packets. Checks include map identity, camera position, receiver ownership and tuning, compact sizes, light and dark appearance, selected vessel, retained packets and stopping on close. These checks do not use a physical receiver or transmit packets. |
 | [Wave 1 detail screens](../Tests/StudioMapCheck/Details.swift) | The test presents production views in individual hidden hosts while an APRS simulation runs. It compares Classic, Studio Dark and Studio Light for the inspector and all four Tools tabs. Other fixtures cover sample and third-party packets, station details, Watchlist, data tools, offline maps, symbols, message review and diagnostics. The hands-on checks above cover actual clicks, nested presentation and keyboard focus. |
 | [Wave 2 signal tools](../Tests/StudioToolCheck/) | Production Mac views in hidden windows with simulated reception, a second SDR for scanning, temporary journals, recordings, local references and training samples. Checks include appearance changes, nonempty detections, playback, ownership, scan progress, stopping on close and preservation of saved data. Sheets and popovers are rendered directly. Check their opening actions, focus and dismissal by hand. |
+| [Wave 3 digital, weather and satellite tools](../Tests/StudioWave3Check/) | Production views in isolated windows with simulated radios, local forecast responses, sample orbits, temporary archives and a fake notification client. Checks cover appearance changes, retained maps and data, active NOAA reception alongside FM, and release on close. Detail fixtures render the views directly. Manual checks cover opening and dismissing sheets, keyboard focus, physical radios, online layers and live decoders. |
+| [Digital Modes stress check](../Tests/FTActivityStressCheck/run.sh) | Run with **--switch-layout** for Classic, Studio Dark, Classic, Studio Light and back. The graph must keep advancing with 500 decodes, 300 waterfall rows and concurrent simulated receiver updates. The check also verifies the assigned radio and unrelated receiver activity. |
 | [Wide Capture](../Tests/WideCaptureDSPCheck/) and [receiver tests](../Tests/SignalControlsCheck/) | Synthetic local and distant signals in all 19 listening modes on both SDR types. Checks cover frequency placement, decoder isolation, manual and automatic filters, scan restoration and fallback. The Desk harness exercises the frequency selection code and renders the two tunings without sending a mouse event. |
 | [Simulated Desk](../Tests/ReceiverDeskLayoutCheck/) | 100 switches per Mac configuration, 20 during replay. Includes a phone-owned stream, APRS, FM scan, Discovery, pinned tuning, real Settings picker, explicit close, light and dark modes, right and bottom inspectors, hidden panels and widths from 900 to 1440 pt. Local Signal ID inspected a signal 20 kHz away without retuning. |
 | [Kenwood](../Tests/KenwoodSpectrumCheck/) | Simulated USB input, silence, audio and FFT updates, Bluetooth packet filtering and ownership through switches. |

@@ -24,6 +24,7 @@ struct PlanningWeatherAttributionView: View {
 struct SatellitePassWeatherView: View {
     let observer: SatelliteObserver
     let pass: SatellitePass
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject private var weather: PlanningWeatherStore
     @MainActor init(observer: SatelliteObserver, pass: SatellitePass, weather: PlanningWeatherStore? = nil) {
         self.observer = observer; self.pass = pass; self.weather = weather ?? .shared
@@ -33,6 +34,7 @@ struct SatellitePassWeatherView: View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             VStack(alignment: .leading, spacing: 10) {
                 Label("Weather at pass time", systemImage: "cloud.sun").font(.title3.bold())
+                    .foregroundStyle(studio ? SatelliteColors.accent(studio) : Color.primary)
                 Text("Forecast for \(observer.name) · \(observer.timeZoneLabel)").font(.caption).foregroundStyle(.secondary)
                 if pass.end <= context.date {
                     Text("This pass has finished. Historical weather is not loaded.").foregroundStyle(.secondary)
@@ -60,7 +62,8 @@ struct SatellitePassWeatherView: View {
                     if weather.loading.contains(key) { ProgressView("Loading forecast…") }
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
-                .background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+                .background(.secondary.opacity(studio ? 0 : 0.06), in: RoundedRectangle(cornerRadius: 12))
+                .studioDetailPanel(studio, padding: 0)
         }
         .task(id: observer) {
             if pass.end > Date() { await weather.refresh(latitude: observer.latitude, longitude: observer.longitude) }

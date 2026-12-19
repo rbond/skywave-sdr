@@ -15,6 +15,15 @@ extension View {
         modifier(StudioToolWindow())
     }
 
+    /// Match inset surfaces without affecting the padding or identity of
+    /// existing scroll views, disclosure groups and charts.
+    func studioInsetBackground(_ studio: Bool, opacity: Double, radius: CGFloat = 9) -> some View {
+        background {
+            if !studio { RoundedRectangle(cornerRadius: radius).fill(.quaternary.opacity(opacity)) }
+        }
+        .studioToolPanel(studio, padding: 0)
+    }
+
     func studioToolPanel(_ studio: Bool, padding: CGFloat = 10) -> some View {
         studioDetailPanel(studio, padding: padding)
     }
@@ -27,12 +36,17 @@ struct StudioToolHeading: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: symbol)
-                .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(StudioDeskColors.highlight)
-                .frame(width: 36, height: 36)
-                .background(StudioDeskColors.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 9))
-                .accessibilityHidden(true)
+            Group {
+                if symbol == "satellite" {
+                    Image("SatelliteIcon").resizable().scaledToFit().frame(width: 21, height: 21)
+                } else {
+                    Image(systemName: symbol).font(.system(size: 18, weight: .medium))
+                }
+            }
+            .foregroundStyle(StudioDeskColors.highlight)
+            .frame(width: 36, height: 36)
+            .background(StudioDeskColors.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 9))
+            .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 if !subtitle.isEmpty {
@@ -71,7 +85,7 @@ struct StudioToolTabs<Item: Hashable>: View {
                             .font(.callout.weight(.medium))
                             .fixedSize().padding(.horizontal, 8)
                             .frame(maxWidth: .infinity, minHeight: 28)
-                            .foregroundStyle(selected ? StudioDeskColors.highlight : Color.primary)
+                            .foregroundStyle(selected ? StudioDeskColors.highlight : StudioDeskColors.text)
                             .background(selected ? StudioDeskColors.accent.opacity(0.17) : .clear,
                                         in: RoundedRectangle(cornerRadius: 7))
                             .contentShape(Rectangle())

@@ -20,7 +20,9 @@ struct SatellitePassView: View {
     var initialProfileID: UUID? = nil
     var initialDownlinkID: String? = nil
     var initialNominalHz: Double? = nil
-    @ObservedObject private var passAlerts = SatellitePassAlerts.shared
+    @ObservedObject var passAlerts = SatellitePassAlerts.shared
+    var weather: PlanningWeatherStore? = nil
+    @Environment(\.studioMapDetail) private var studio
     @State private var profileID: UUID?
     @State private var downlinkID = ""
     @State private var frequencyText = ""
@@ -33,7 +35,7 @@ struct SatellitePassView: View {
     @State private var problem: String?
     @State private var operating = false
     @State private var initialized = false
-    private let clock = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+    @State private var clock = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
     private var downlink: SatelliteDownlink? { satellite.downlinks.first { $0.id == downlinkID } ?? satellite.downlinks.first }
     private var nominal: Double? {
         guard let link = downlink, let mhz = Double(frequencyText), mhz.isFinite else { return nil }
@@ -55,148 +57,17 @@ struct SatellitePassView: View {
     }
 
     var body: some View {
-        let visibility = currentVisibility
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(satellite.name).font(.title2.bold())
-                    Text("\(clockObserver.format(pass.start)) – \(clockObserver.format(pass.end, date: .omitted))")
-                    Text("\(observer.name)\(observer.gridSquare.map { " · \($0)" } ?? "") · \(observer.latitude.formatted(.number.precision(.fractionLength(4)))), \(observer.longitude.formatted(.number.precision(.fractionLength(4)))) · \(Int(observer.altitudeMeters)) m")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Text("Times: \(clockObserver.timeZoneLabel) · Maximum elevation \(pass.maximumElevation.formatted(.number.precision(.fractionLength(1))))° · Cutoff \(Int(minimumElevation))°")
-                        .font(.caption).foregroundStyle(.secondary)
-                    if pass.startsBeforeWindow || pass.endsAfterWindow {
-                        Text("This visibility interval extends beyond the prediction window; its displayed start or end is clipped.")
-                            .font(.caption).foregroundStyle(.orange)
-                    }
-                }
-                Button {
-                    operating = true
-                } label: {
-                    #if os(iOS)
-                    Label("Work This Pass", systemImage: "antenna.radiowaves.left.and.right")
-                    #else
-                    Label("Live Tracking Dashboard", systemImage: "antenna.radiowaves.left.and.right")
-                    #endif
-                }.buttonStyle(.borderedProminent).controlSize(.large)
-                SatellitePassWeatherView(observer: clockObserver, pass: pass)
-                if let epoch = satellite.elements.epoch {
-                    Text("Orbit epoch: \(clockObserver.format(epoch, time: .shortened)) · Downloaded \(clockObserver.format(satellite.fetchedAt, time: .shortened))")
-                        .font(.caption).foregroundStyle(.secondary)
-                    if abs(selectedDate.timeIntervalSince(epoch)) > 3 * 86400 {
-                        Label("These orbital elements are more than 3 days from the pass. Refresh before leaving when possible.", systemImage: "clock.badge.exclamationmark")
-                            .font(.callout).foregroundStyle(.orange)
-                    }
-                }
-                Toggle("Detailed map (internet may be needed)", isOn: $detailedMap)
-                if detailedMap {
-                    SatelliteOnlineMap(observer: observer, pass: pass, current: current, illumination: visibility?.illumination).frame(height: 280)
-                } else {
-                    SatelliteOfflineMap(observer: observer, pass: pass, current: current, illumination: visibility?.illumination).frame(height: 260)
-                    Text("Offline land outlines · Drag to pan, pinch to zoom · Track is the satellite’s position above Earth.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                HStack {
-                    Text(clockObserver.format(selectedDate, date: .omitted)).monospacedDigit()
-                    Spacer()
-                    Toggle("Follow time", isOn: $followNow).fixedSize()
-                }
-                Text(followNow ? "Current predicted position · \(selectedDate >= pass.start && selectedDate <= pass.end ? "Within selected pass" : "Outside selected pass")" : "Pass preview · Move the slider or enable Follow time")
-                    .font(.caption).foregroundStyle(.secondary)
-                Slider(value: Binding(get: { offset }, set: { offset = $0; followNow = false }), in: 0...max(1, pass.duration))
-                    .accessibilityLabel("Selected time during the pass")
-                if let visibility { SatelliteVisibilityIndicator(visibility: visibility, minimumElevation: minimumElevation) }
-                if let p = current {
-                    HStack(alignment: .top) {
-                        VStack(alignment: .leading, spacing: 7) {
-                            Text("Point your antenna").font(.headline)
-                            Text("Azimuth \(p.azimuth.formatted(.number.precision(.fractionLength(1))))° true")
-                            Text("Elevation \(p.elevation.formatted(.number.precision(.fractionLength(1))))°")
-                            Text("Range \(p.rangeKm.formatted(.number.precision(.fractionLength(0)))) km").font(.caption)
-                        }
-                        Spacer()
-                        SatelliteSkyPlot(pass: pass, current: p, illumination: visibility?.illumination).frame(width: 150, height: 150)
-                    }
-                }
-                Divider()
-                Text("Downlink tuning").font(.title3.bold())
-                Picker("Downlink", selection: $downlinkID) {
-                    ForEach(satellite.downlinks) { link in
-                        Text("\(link.name) · \(link.mode) · \(Self.mhz(link.frequencyHz))\(link.isPassband ? "–" + Self.mhz(link.upperHz!) : "") MHz").tag(link.id)
-                    }
-                }
-                if let downlink {
-                    TextField("Nominal downlink in MHz", text: $frequencyText)
-                        .textFieldStyle(.roundedBorder)
-                    if downlink.isPassband {
-                        Text("Select the particular signal within this transponder passband. Its lower edge is not an assigned voice channel.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Text("\(downlink.reportedStatus) · Metadata updated \(downlink.updated.map { clockObserver.format($0, time: .shortened) } ?? "unknown")")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Text("Source: \(downlink.source)").font(.caption).textSelection(.enabled)
-                }
-                Picker("Radio profile", selection: $profileID) {
-                    ForEach(store.library.profiles) { profile in Text(profile.name).tag(Optional(profile.id)) }
-                }
-                if let p = current, let nominal {
-                    Text("Predicted receive: \(Self.mhz(p.receiveHz(nominal))) MHz").font(.headline.monospacedDigit())
-                    Text("Doppler: \(p.shiftHz(nominal).formatted(.number.precision(.fractionLength(1)).sign(strategy: .always()))) Hz")
-                        .monospacedDigit()
-                    if let profile, let band = profile.band(frequency: nominal, mode: downlink?.mode ?? "") {
-                        let rounded = band.rounded(p.receiveHz(nominal))
-                        if band.supports(rounded, mode: downlink?.mode ?? "") {
-                            Text("Set \(profile.name): \(Self.mhz(rounded)) MHz").font(.title3.bold().monospacedDigit()).foregroundStyle(.cyan)
-                            Text("Receive only · \(band.stepHz.formatted()) Hz step · Rounding error \((rounded - p.receiveHz(nominal)).formatted(.number.precision(.fractionLength(1)))) Hz")
-                                .font(.caption).foregroundStyle(.secondary)
-                        } else { Text("The shifted frequency is outside this profile’s receive band.").foregroundStyle(.orange) }
-                    } else { Text("This profile does not cover the selected frequency and mode. Edit its bands or choose another profile.").foregroundStyle(.orange) }
-                } else { Text("Enter a nominal frequency within the selected downlink range.").foregroundStyle(.orange) }
-                if !tuning.isEmpty {
-                    Text("Programming worksheet").font(.headline)
-                    Text("Change to each setting at the listed time. Predictions are sampled every \(max(5, pass.duration / 2000).formatted(.number.precision(.fractionLength(0)))) seconds. CSV contains UTC timestamps; this table uses \(clockObserver.timeZoneLabel). Generic CSV is a worksheet, not a radio-specific programming file.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    if tuning.contains(where: { $0.channel.isEmpty }) {
-                        Text("Some settings exceed this profile’s memory capacity or name length. Those rows have no channel label; adjust the profile or tune them manually.")
-                            .font(.caption).foregroundStyle(.orange)
-                    }
-                    HStack {
-                        Button("Export CSV", systemImage: "square.and.arrow.up") { exportCSV() }
-                        ShareLink(item: worksheet) { Label("Share worksheet", systemImage: "square.and.arrow.up") }
-                    }
-                    ForEach(tuning.prefix(200)) { row in
-                        HStack {
-                            VStack(alignment: .leading) {
-                                Text(clockObserver.format(row.date, date: .omitted)).monospacedDigit()
-                                Text(row.channel.isEmpty ? "Manual tuning" : row.channel).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            VStack(alignment: .trailing) {
-                                Text("\(Self.mhz(row.radioHz)) MHz").monospacedDigit()
-                                Text("Δ \(row.shift.formatted(.number.precision(.fractionLength(0)).sign(strategy: .always()))) Hz").font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        Divider()
-                    }
-                    if tuning.count > 200 { Text("Showing 200 changes. Export the complete table as CSV.").font(.caption) }
-                }
-                Button("Save for Offline Use", systemImage: "arrow.down.circle") {
-                    store.save(.init(satellite: satellite, observer: observer, minimumElevation: minimumElevation, pass: pass))
-                }.buttonStyle(.borderedProminent)
-                if let saved = store.library.saved.first(where: { $0.pass.id == pass.id && $0.observer.sameSite(as: observer) }) {
-                    SatellitePassReminderControl(saved: saved, alerts: passAlerts)
-                } else {
-                    Text("Save this pass offline to enable its one-hour reminder.").font(.caption).foregroundStyle(.secondary)
-                }
-                if let newObserver = store.library.observer, !newObserver.sameSite(as: observer) {
-                    NavigationLink("Plan this satellite at \(newObserver.name)") { SatelliteDetailView(record: satellite, store: store) }
-                    Text("This saved pass keeps its original location. Recalculate before using its antenna bearings or radio settings at a different site.")
-                        .font(.caption).foregroundStyle(.orange)
-                }
-                Text(store.message).font(.caption).foregroundStyle(.secondary)
-                if let problem { Text(problem).foregroundStyle(.orange) }
+            VStack(alignment: .leading, spacing: studio ? 12 : 18) {
+                header
+                SatellitePassWeatherView(observer: clockObserver, pass: pass, weather: weather)
+                track
+                receiveSettings
+                worksheetRows
+                offlineControls
             }.padding()
         }
+        .studioDetailCanvas(studio)
         .navigationTitle("Selected Pass")
         #if os(iOS)
         .fullScreenCover(isPresented: $operating) { operatingView }
@@ -228,6 +99,194 @@ struct SatellitePassView: View {
         }
     }
 
+    // Keep the same controls, map gestures and draft frequency mounted across
+    // layout changes. On iPhone the sections remain direct children of the stack.
+    @ViewBuilder private func panel<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        #if os(macOS)
+        VStack(alignment: .leading, spacing: studio ? 10 : 18) { content() }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .studioDetailPanel(studio, padding: 12)
+        #else
+        content()
+        #endif
+    }
+
+    @ViewBuilder private var header: some View {
+        let interval = "\(clockObserver.format(pass.start)) – \(clockObserver.format(pass.end, date: .omitted))"
+        VStack(alignment: .leading, spacing: 5) {
+            #if os(macOS)
+            if studio { StudioToolHeading(title: satellite.name, symbol: "satellite", subtitle: interval) }
+            #endif
+            if !studio {
+                Text(satellite.name).font(.title2.bold())
+                Text(interval)
+            }
+            Text("\(observer.name)\(observer.gridSquare.map { " · \($0)" } ?? "") · \(observer.latitude.formatted(.number.precision(.fractionLength(4)))), \(observer.longitude.formatted(.number.precision(.fractionLength(4)))) · \(Int(observer.altitudeMeters)) m")
+                .font(.caption).foregroundStyle(.secondary)
+            Text("Times: \(clockObserver.timeZoneLabel) · Maximum elevation \(pass.maximumElevation.formatted(.number.precision(.fractionLength(1))))° · Cutoff \(Int(minimumElevation))°")
+                .font(.caption).foregroundStyle(.secondary)
+            if pass.startsBeforeWindow || pass.endsAfterWindow {
+                Text("This visibility interval extends beyond the prediction window; its displayed start or end is clipped.")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+        }
+        Button {
+            operating = true
+        } label: {
+            #if os(iOS)
+            Label("Work This Pass", systemImage: "antenna.radiowaves.left.and.right")
+            #else
+            Label("Live Tracking Dashboard", systemImage: "antenna.radiowaves.left.and.right")
+            #endif
+        }.buttonStyle(.borderedProminent).controlSize(.large)
+    }
+
+    @ViewBuilder private var track: some View {
+        let visibility = currentVisibility
+        panel {
+            #if os(macOS)
+            if studio { StudioSectionHeader(title: "Ground track", symbol: "globe.americas") }
+            #endif
+            if let epoch = satellite.elements.epoch {
+                Text("Orbit epoch: \(clockObserver.format(epoch, time: .shortened)) · Downloaded \(clockObserver.format(satellite.fetchedAt, time: .shortened))")
+                    .font(.caption).foregroundStyle(.secondary)
+                if abs(selectedDate.timeIntervalSince(epoch)) > 3 * 86400 {
+                    Label("These orbital elements are more than 3 days from the pass. Refresh before leaving when possible.", systemImage: "clock.badge.exclamationmark")
+                        .font(.callout).foregroundStyle(.orange)
+                }
+            }
+            Toggle("Detailed map (internet may be needed)", isOn: $detailedMap)
+            if detailedMap {
+                SatelliteOnlineMap(observer: observer, pass: pass, current: current, illumination: visibility?.illumination).frame(height: 280)
+                    #if os(macOS)
+                    .studioMapCanvas(studio)
+                    #endif
+            } else {
+                SatelliteOfflineMap(observer: observer, pass: pass, current: current, illumination: visibility?.illumination).frame(height: 260)
+                Text("Offline land outlines · Drag to pan, pinch to zoom · Track is the satellite’s position above Earth.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            HStack {
+                Text(clockObserver.format(selectedDate, date: .omitted)).monospacedDigit()
+                Spacer()
+                Toggle("Follow time", isOn: $followNow).fixedSize()
+            }
+            Text(followNow ? "Current predicted position · \(selectedDate >= pass.start && selectedDate <= pass.end ? "Within selected pass" : "Outside selected pass")" : "Pass preview · Move the slider or enable Follow time")
+                .font(.caption).foregroundStyle(.secondary)
+            Slider(value: Binding(get: { offset }, set: { offset = $0; followNow = false }), in: 0...max(1, pass.duration))
+                .accessibilityLabel("Selected time during the pass")
+        }
+        if let visibility { SatelliteVisibilityIndicator(visibility: visibility, minimumElevation: minimumElevation) }
+        if let p = current {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 7) {
+                    Text("Point your antenna").font(.headline)
+                    Text("Azimuth \(p.azimuth.formatted(.number.precision(.fractionLength(1))))° true")
+                    Text("Elevation \(p.elevation.formatted(.number.precision(.fractionLength(1))))°")
+                    Text("Range \(p.rangeKm.formatted(.number.precision(.fractionLength(0)))) km").font(.caption)
+                }
+                Spacer()
+                SatelliteSkyPlot(pass: pass, current: p, illumination: visibility?.illumination).frame(width: 150, height: 150)
+            }.studioDetailPanel(studio, padding: 12)
+        }
+    }
+
+    private var receiveSettings: some View {
+        panel {
+            if !studio { Divider() }
+            Text("Downlink tuning").font(.title3.bold())
+            Picker("Downlink", selection: $downlinkID) {
+                ForEach(satellite.downlinks) { link in
+                    Text("\(link.name) · \(link.mode) · \(Self.mhz(link.frequencyHz))\(link.isPassband ? "–" + Self.mhz(link.upperHz!) : "") MHz").tag(link.id)
+                }
+            }
+            if let downlink {
+                TextField("Nominal downlink in MHz", text: $frequencyText)
+                    .textFieldStyle(.roundedBorder)
+                if downlink.isPassband {
+                    Text("Select the particular signal within this transponder passband. Its lower edge is not an assigned voice channel.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Text("\(downlink.reportedStatus) · Metadata updated \(downlink.updated.map { clockObserver.format($0, time: .shortened) } ?? "unknown")")
+                    .font(.caption).foregroundStyle(.secondary)
+                Text("Source: \(downlink.source)").font(.caption).textSelection(.enabled)
+            }
+            Picker("Radio profile", selection: $profileID) {
+                ForEach(store.library.profiles) { profile in Text(profile.name).tag(Optional(profile.id)) }
+            }
+            if let p = current, let nominal {
+                Text("Predicted receive: \(Self.mhz(p.receiveHz(nominal))) MHz").font(.headline.monospacedDigit())
+                Text("Doppler: \(p.shiftHz(nominal).formatted(.number.precision(.fractionLength(1)).sign(strategy: .always()))) Hz")
+                    .monospacedDigit()
+                if let profile, let band = profile.band(frequency: nominal, mode: downlink?.mode ?? "") {
+                    let rounded = band.rounded(p.receiveHz(nominal))
+                    if band.supports(rounded, mode: downlink?.mode ?? "") {
+                        Text("Set \(profile.name): \(Self.mhz(rounded)) MHz").font(.title3.bold().monospacedDigit()).foregroundStyle(SatelliteColors.accent(studio))
+                        Text("Receive only · \(band.stepHz.formatted()) Hz step · Rounding error \((rounded - p.receiveHz(nominal)).formatted(.number.precision(.fractionLength(1)))) Hz")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else { Text("The shifted frequency is outside this profile’s receive band.").foregroundStyle(.orange) }
+                } else { Text("This profile does not cover the selected frequency and mode. Edit its bands or choose another profile.").foregroundStyle(.orange) }
+            } else { Text("Enter a nominal frequency within the selected downlink range.").foregroundStyle(.orange) }
+        }
+    }
+
+    @ViewBuilder private var worksheetRows: some View {
+        let rows = tuning
+        if !rows.isEmpty {
+            panel {
+                Text("Programming worksheet").font(.headline)
+                Text("Change to each setting at the listed time. Predictions are sampled every \(max(5, pass.duration / 2000).formatted(.number.precision(.fractionLength(0)))) seconds. CSV contains UTC timestamps; this table uses \(clockObserver.timeZoneLabel). Generic CSV is a worksheet, not a radio-specific programming file.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if rows.contains(where: { $0.channel.isEmpty }) {
+                    Text("Some settings exceed this profile’s memory capacity or name length. Those rows have no channel label; adjust the profile or tune them manually.")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+                HStack {
+                    Button("Export CSV", systemImage: "square.and.arrow.up") { exportCSV() }
+                    ShareLink(item: worksheet) { Label("Share worksheet", systemImage: "square.and.arrow.up") }
+                }
+                ForEach(rows.prefix(200)) { row in
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(clockObserver.format(row.date, date: .omitted)).monospacedDigit()
+                            Text(row.channel.isEmpty ? "Manual tuning" : row.channel).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        VStack(alignment: .trailing) {
+                            Text("\(Self.mhz(row.radioHz)) MHz").monospacedDigit()
+                            Text("Δ \(row.shift.formatted(.number.precision(.fractionLength(0)).sign(strategy: .always()))) Hz").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Divider()
+                }
+                if rows.count > 200 { Text("Showing 200 changes. Export the complete table as CSV.").font(.caption) }
+            }
+        }
+    }
+
+    private var offlineControls: some View {
+        panel {
+            #if os(macOS)
+            if studio { StudioSectionHeader(title: "Offline access and reminders", symbol: "bookmark") }
+            #endif
+            Button("Save for Offline Use", systemImage: "arrow.down.circle") {
+                store.save(.init(satellite: satellite, observer: observer, minimumElevation: minimumElevation, pass: pass))
+            }.buttonStyle(.borderedProminent)
+            if let saved = store.library.saved.first(where: { $0.pass.id == pass.id && $0.observer.sameSite(as: observer) }) {
+                SatellitePassReminderControl(saved: saved, alerts: passAlerts)
+            } else {
+                Text("Save this pass offline to enable its one-hour reminder.").font(.caption).foregroundStyle(.secondary)
+            }
+            if let newObserver = store.library.observer, !newObserver.sameSite(as: observer) {
+                NavigationLink("Plan this satellite at \(newObserver.name)") { SatelliteDetailView(record: satellite, store: store) }
+                Text("This saved pass keeps its original location. Recalculate before using its antenna bearings or radio settings at a different site.")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+            Text(store.message).font(.caption).foregroundStyle(.secondary)
+            if let problem { Text(problem).foregroundStyle(.orange) }
+        }
+    }
+
     private var operatingView: some View {
         SatelliteOperatingView(satellite: satellite, observer: observer, pass: pass,
             minimumElevation: minimumElevation, store: store, profileID: $profileID,
@@ -247,6 +306,7 @@ struct SatellitePassView: View {
 }
 
 struct SatelliteSkyPlot: View {
+    @Environment(\.studioMapDetail) private var studio
     let pass: SatellitePass
     let current: SatelliteTrackPoint
     var illumination: SatelliteIllumination? = nil
@@ -263,7 +323,7 @@ struct SatelliteSkyPlot: View {
             }
             var path = Path()
             for (i, p) in pass.track.enumerated() { if i == 0 { path.move(to: position(p)) } else { path.addLine(to: position(p)) } }
-            context.stroke(path, with: .color(.cyan), lineWidth: 2)
+            context.stroke(path, with: .color(SatelliteColors.accent(studio)), lineWidth: 2)
             let point = position(current)
             context.fill(Path(ellipseIn: CGRect(x: point.x - 4, y: point.y - 4, width: 8, height: 8)), with: .color(illumination?.color ?? .orange))
             for (label, x, y) in [("N", center.x, 6.0), ("S", center.x, size.height - 6), ("E", size.width - 6, center.y), ("W", 6.0, center.y)] {

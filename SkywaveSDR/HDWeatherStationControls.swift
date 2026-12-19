@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Uses Receiver Desk's location profiles and station pins for HD weather reception.
 struct HDWeatherStationControls: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var session: RadioSession
     let frequency: UInt32
     let stationName: String
@@ -23,6 +24,9 @@ struct HDWeatherStationControls: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if studio {
+                StudioSectionHeader(title: "Location and station pins", symbol: "mappin.and.ellipse")
+            }
             LocationProfileControls(session: session)
             HStack(spacing: 12) {
                 if let station = currentStation {
@@ -65,5 +69,6 @@ struct HDWeatherStationControls: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
+        .studioToolPanel(studio)
     }
 }

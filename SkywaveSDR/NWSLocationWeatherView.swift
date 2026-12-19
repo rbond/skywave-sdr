@@ -2,6 +2,9 @@ import SwiftUI
 import Combine
 
 struct NWSLocationWeatherView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
+
     @ObservedObject private var locations: SatellitePlannerStore
     @StateObject private var weather: NWSLocationWeatherStore
     @State private var selected = "planning"
@@ -18,14 +21,22 @@ struct NWSLocationWeatherView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Label("NWS Location Weather", systemImage: "cloud.sun.bolt").font(.title2.bold())
+                if studio {
+                    StudioToolHeading(title: "NWS Location Weather", symbol: "cloud.sun.bolt",
+                                      subtitle: observer?.name ?? "U.S. forecasts and official alerts")
+                } else {
+                    Label("NWS Location Weather", systemImage: "cloud.sun.bolt").font(.title2.bold())
+                }
                 Spacer()
                 Button("Saved Locations", systemImage: "location") { locationSheet = true }
                 Button("Refresh", systemImage: "arrow.clockwise") { if let observer { Task { await weather.load(observer: observer) } } }
                     .disabled(observer == nil || weather.loading)
-            }.padding()
+            }
+            .padding(studio ? 0 : 16)
+            .studioToolPanel(studio)
+            .padding(studio ? 12 : 0)
             List {
-                Section("Location") {
+                Section(header: sectionTitle("Location", "mappin.and.ellipse")) {
                     Picker("Weather site", selection: $selected) {
                         Text(locations.library.observer.map { "Planning site: " + $0.name } ?? "No planning site selected").tag("planning")
                         ForEach(locations.library.savedLocations) { Text($0.observer.name).tag($0.id.uuidString) }
@@ -41,7 +52,7 @@ struct NWSLocationWeatherView: View {
                 if let briefing = weather.briefing {
                     briefingContent(briefing)
                 }
-                Section("Official sources") {
+                Section(header: sectionTitle("Official sources", "link")) {
                     if let briefing = weather.briefing { Link("NWS forecast for this location", destination: briefing.forecastURL) }
                     Link("National Weather Service", destination: URL(string: "https://www.weather.gov/")!)
                     Link("NWS Radar", destination: URL(string: "https://radar.weather.gov/")!)
@@ -49,6 +60,7 @@ struct NWSLocationWeatherView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            .studioDetailList(studio)
         }
         .frame(minWidth: 720, minHeight: 580)
         .sheet(isPresented: $locationSheet) { SatelliteLocationsView(store: locations) }
@@ -57,14 +69,23 @@ struct NWSLocationWeatherView: View {
             else { weather.clear() }
         }
         .onReceive(clock) { now = $0 }
+        .studioToolWindow()
     }
+    private func sectionTitle(_ title: String, _ icon: String) -> some View {
+        Group {
+            if studio {
+                Label(title, systemImage: icon).font(.headline).foregroundStyle(StudioDeskColors.highlight)
+            } else { Text(title) }
+        }
+    }
+
     @ViewBuilder private func briefingContent(_ briefing: NWSWeatherBriefing) -> some View {
-        Section("Briefing update") {
+        Section(header: sectionTitle("Briefing update", "clock")) {
             Text("Fetched \(briefing.observer.format(briefing.fetchedAt)) · \(briefing.observer.timeZoneLabel)")
             if now.timeIntervalSince(briefing.fetchedAt) > 900 { Text("This briefing is more than 15 minutes old. Refresh for current conditions and alert status.").foregroundStyle(.orange) }
             ForEach(Array(briefing.problems.enumerated()), id: \.offset) { _, problem in Text(problem).foregroundStyle(.orange) }
         }
-        Section("Nearby station observation") {
+        Section(header: sectionTitle("Nearby station observation", "thermometer.medium")) {
             if let observation = briefing.observation {
                 Text("\(observation.name) (\(observation.station))").font(.headline)
                 Text("Observed \(briefing.observer.format(observation.date))")
@@ -79,7 +100,7 @@ struct NWSLocationWeatherView: View {
                 if now.timeIntervalSince(observation.date) > 3600 { Text("Older station observation; check its timestamp.").foregroundStyle(.orange) }
             } else { Text("No recent station observation available.").foregroundStyle(.secondary) }
         }
-        Section("Official NWS alerts") {
+        Section(header: sectionTitle("Official NWS alerts", "bell")) {
             if let alerts = briefing.alerts {
                 let active = alerts.filter { $0.expires > now }
                 if active.isEmpty {
@@ -92,18 +113,21 @@ struct NWSLocationWeatherView: View {
                         if let date = alert.effective { Text("Effective \(briefing.observer.format(date))") }
                         Text("Expires \(briefing.observer.format(alert.expires))")
                         Text(alert.description).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .studioToolPanel(studio)
                         if !alert.instruction.isEmpty { Text(alert.instruction).textSelection(.enabled) }
                         Link("Official alert record", destination: alert.url)
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(alert.headline).font(.headline)
+                            if studio { Label(alert.headline, systemImage: "bell.badge").font(.headline) }
+                            else { Text(alert.headline).font(.headline) }
                             Text("\(alert.severity) · National Weather Service · \(alert.office)").font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }
             } else { Text("Alert status unavailable. Refresh before treating this briefing as current.").foregroundStyle(.orange) }
         }
-        Section("Next 24 hours · hourly forecast") {
+        Section(header: sectionTitle("Next 24 hours · hourly forecast", "cloud.sun")) {
             ForEach(Array(briefing.hours.filter { $0.end > now }.prefix(24))) { hour in
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 4) {
@@ -112,11 +136,12 @@ struct NWSLocationWeatherView: View {
                     }
                     Spacer()
                     VStack(alignment: .trailing, spacing: 4) {
-                        Text(hour.temperatureLabel)
+                        Text(hour.temperatureLabel).font(studio ? .headline.monospacedDigit() : .body)
                         Text("\(hour.direction) \(hour.wind)")
                         Text(hour.rainChance.map { "Rain \(Int($0.rounded()))%" } ?? "Rain chance unavailable")
                     }
                 }
+                .studioToolPanel(studio)
             }
             if briefing.hours.isEmpty { Text("Hourly forecast unavailable.").foregroundStyle(.secondary) }
         }

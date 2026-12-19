@@ -1,8 +1,12 @@
 import AppKit
+import Combine
 import SwiftUI
 
 @MainActor
 struct RTTYView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
+    @State private var updateTimer = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
     @ObservedObject var session: RadioSession
     @State private var receiverChoice = ServiceReceiverChoice()
     @State private var antenna = ReceiverAntenna.a
@@ -36,16 +40,54 @@ struct RTTYView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 13) {
+        VStack(alignment: .leading, spacing: studio ? 10 : 13) {
             HStack {
-                Label("Amateur RTTY", systemImage: "text.alignleft").font(.title2.bold())
+                if studio {
+                    StudioMapTitle(title: "Amateur RTTY", symbol: "text.alignleft",
+                                   subtitle: "\(baud.rawValue) baud · \(shift) Hz shift · \(reversed ? "Reverse" : "Normal") polarity",
+                                   status: listening ? "Listening" : "Idle", active: listening)
+                } else {
+                    Label("Amateur RTTY", systemImage: "text.alignleft").font(.title2.bold())
+                }
                 Spacer()
                 Button(listening ? "Stop Listening" : "Start Listening",
                        systemImage: listening ? "stop.fill" : "dot.radiowaves.left.and.right",
                        action: toggleListening)
                     .buttonStyle(.borderedProminent)
+                    .tint(studio ? (listening ? Color.red : StudioDeskColors.accent) : nil)
                     .disabled(!listening && device == nil)
             }
+            controls.studioToolPanel(studio)
+            decodedText.studioToolPanel(studio)
+            HStack {
+                Text("Presets are starting points. Adjust the upper RF tone to match the signal.")
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if let link = URL(string: "https://www.arrl.org/band-plan") {
+                    Link("ARRL Band Plan", destination: link)
+                }
+            }
+            .font(.caption)
+        }
+        .padding(studio ? 14 : 18)
+        .frame(minWidth: 745, minHeight: 420)
+        .onAppear { antenna = session.selectedAntenna }
+        .onReceive(updateTimer) { _ in
+            session.updateReceiverSelection(session.radio.snapshot().devices)
+            collectText()
+        }
+        .onChange(of: listening) { _, listening in
+            if !listening {
+                collectText()
+                decoder = nil
+            }
+        }
+        .onDisappear { session.stopRTTY() }
+        .studioToolWindow()
+    }
+
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: studio ? 8 : 13) {
             HStack {
                 ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: session.assignedReceiver(for: .rtty))
                 if (listening ? session.assignedReceiver(for: .rtty) : device)?.family == .sdrplay ||
@@ -97,8 +139,17 @@ struct RTTYView: View {
             }
             .disabled(listening)
             Text(status).font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    private var decodedText: some View {
+        VStack(alignment: .leading, spacing: studio ? 8 : 13) {
             HStack {
-                Text("Decoded Text").font(.headline)
+                if studio {
+                    StudioSectionHeader(title: "Decoded Text", symbol: "text.bubble")
+                } else {
+                    Text("Decoded Text").font(.headline)
+                }
                 Spacer()
                 Button("Copy Text") {
                     NSPasteboard.general.clearContents()
@@ -120,32 +171,13 @@ struct RTTYView: View {
                     .padding(12)
                 }
                 .onChange(of: transcript) { _, _ in proxy.scrollTo("transcript-end", anchor: .bottom) }
-                .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
-            }
-            HStack {
-                Text("Presets are starting points. Adjust the upper RF tone to match the signal.")
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if let link = URL(string: "https://www.arrl.org/band-plan") {
-                    Link("ARRL Band Plan", destination: link)
+                .background {
+                    let shape = RoundedRectangle(cornerRadius: 8)
+                    if studio { shape.fill(StudioDeskColors.workArea) }
+                    else { shape.fill(.quaternary.opacity(0.3)) }
                 }
             }
-            .font(.caption)
         }
-        .padding(18)
-        .frame(minWidth: 745, minHeight: 420)
-        .onAppear { antenna = session.selectedAntenna }
-        .onReceive(Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()) { _ in
-            session.updateReceiverSelection(session.radio.snapshot().devices)
-            collectText()
-        }
-        .onChange(of: listening) { _, listening in
-            if !listening {
-                collectText()
-                decoder = nil
-            }
-        }
-        .onDisappear { session.stopRTTY() }
     }
 
     private var status: String {

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct FTWideGraph: View {
+    @Environment(\.studioMapDetail) private var studio
     let trace: ReceiverSpectrumTrace
     let levels: ClosedRange<Float>
     let history: [FTAudioSpectrumFrame]
@@ -40,10 +41,17 @@ struct FTWideGraph: View {
             .frame(minHeight: 85, maxHeight: .infinity)
 
             HStack {
-                Text("USB audio offset · Newest at top · UTC")
+                if studio {
+                    Label("USB audio offset · Newest at top · UTC", systemImage: "waveform")
+                        .foregroundStyle(StudioDeskColors.secondary)
+                } else {
+                    Text("USB audio offset · Newest at top · UTC")
+                }
                 Spacer()
                 if let selected, marker != nil {
                     Text("Selected \(selected.audioOffset.formatted()) Hz")
+                        .foregroundStyle(studio ? StudioDeskColors.highlight : Color.secondary)
+                        .fontWeight(studio ? .semibold : nil)
                 }
             }
             .font(.caption)
@@ -83,7 +91,7 @@ struct FTWideGraph: View {
     private var waterfall: some View {
         Canvas { context, size in
             let bounds = CGRect(origin: .zero, size: size)
-            context.fill(Path(bounds), with: .color(Color(red: 0.035, green: 0.06, blue: 0.12)))
+            context.fill(Path(bounds), with: .color(studio ? StudioDeskColors.scope : Color(red: 0.035, green: 0.06, blue: 0.12)))
             if let image = waterfallImage() {
                 context.draw(Image(decorative: image, scale: 1).interpolation(.none), in: bounds)
             }

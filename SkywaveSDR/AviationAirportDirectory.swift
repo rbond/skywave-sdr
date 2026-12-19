@@ -228,6 +228,11 @@ enum AviationCSV {
     @Published private(set) var status = ""
     @Published private(set) var failed = false
     private var refreshTask: Task<Void, Never>?
+
+    init(snapshot: AviationAirportSnapshot? = nil) {
+        self.snapshot = snapshot
+    }
+
     func load() async {
         guard snapshot == nil else { return }
         let bundled = Bundle.main.url(forResource: "AviationAirports", withExtension: "json")

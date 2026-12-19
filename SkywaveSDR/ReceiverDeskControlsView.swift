@@ -320,9 +320,30 @@ struct ReceiverSquelchButton: View {
             .foregroundStyle(setting.mode == .off ? Color.primary : Color.accentColor)
             .help("Squelch · " + setting.mode.rawValue.capitalized)
             .popover(isPresented: $showing) {
-                ReceiverSquelchView(session: session, device: device, mode: mode)
-                    .frame(width: 270).padding()
+                ReceiverSquelchPanel(session: session, device: device, mode: mode)
             }
+    }
+}
+
+struct ReceiverSquelchPanel: View {
+    @Environment(\.studioMapDetail) private var studio
+    @ObservedObject var session: RadioSession
+    let device: RadioDevice?
+    let mode: ReceiverMode
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if studio {
+                StudioToolHeading(title: mode.rawValue, symbol: "waveform",
+                                  subtitle: device?.name ?? "Receiver")
+                    .frame(width: 290, alignment: .leading)
+            }
+            ReceiverSquelchView(session: session, device: device, mode: mode)
+                .frame(width: 270)
+                .studioToolPanel(studio)
+        }
+        .padding()
+        .studioDetailCanvas(studio)
     }
 }
 

@@ -5,6 +5,10 @@ import SwiftUI
 import UserNotifications
 
 struct WeatherRadioView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
+    @State private var playbackTimer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
+
     private enum Page: String, CaseIterable {
         case recordings = "Recordings"
         case alerts = "Alerts"
@@ -12,6 +16,7 @@ struct WeatherRadioView: View {
 
     @ObservedObject var session: RadioSession
     @Binding var channel: WeatherChannel
+    var recordingsFolder: (WeatherChannel) -> URL = WeatherRadioRecording.folder(for:)
     @AppStorage("WeatherRadioAlertHistory") private var alertHistory = Data()
     @AppStorage("WeatherRadioAlertAreas") private var alertAreas = ""
     @AppStorage("WeatherRadioAlertNotifications") private var alertNotifications = false
@@ -68,30 +73,35 @@ struct WeatherRadioView: View {
     private var backgroundAudio: Bool { listening && session.usesSpareReceiver(for: .noaaWeather(channel.id)) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: studio ? 9 : 14) {
             header
-            receiverControls
+            receiverControls.studioToolPanel(studio)
             if let error {
                 Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
                     .font(.callout)
             }
-            Picker("Weather Radio", selection: $page) {
-                ForEach(Page.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            if studio {
+                StudioToolTabs("Weather Radio", selection: $page, items: Page.allCases,
+                               title: { $0.rawValue }, symbol: { $0 == .alerts ? "bell" : "waveform" })
+            } else {
+                Picker("Weather Radio", selection: $page) {
+                    ForEach(Page.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
             switch page {
             case .recordings:
                 HSplitView {
-                    recordingsPane.frame(minWidth: 210, idealWidth: 240)
-                    transcriptPane.frame(minWidth: 285)
+                    recordingsPane.studioToolPanel(studio, padding: 8).frame(minWidth: 210, idealWidth: 240)
+                    transcriptPane.studioToolPanel(studio, padding: 8).frame(minWidth: 285)
                 }
             case .alerts:
                 WeatherRadioAlertsView(alerts: alerts, listening: listening, areaFilter: $alertAreas,
                                        notifications: $alertNotifications, alertSound: $alertSound, recordAlerts: $recordAlerts)
             }
         }
-        .padding(20)
+        .padding(studio ? 12 : 20)
         .frame(minWidth: 610, minHeight: 490)
         .navigationTitle("NOAA \(channel.name) · \(channel.frequencyLabel) MHz")
         .onAppear {
@@ -103,7 +113,7 @@ struct WeatherRadioView: View {
             if liveTask == nil && selection != nil { showLive = false }
             loadTranscript()
         }
-        .onReceive(Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()) { _ in
+        .onReceive(playbackTimer) { _ in
             if let player, !player.isPlaying { stopPlayback() }
         }
         .onChange(of: channel.id) { _, _ in channelChanged() }
@@ -143,15 +153,22 @@ struct WeatherRadioView: View {
             stopReception()
             stopPlayback()
         }
+        .studioToolWindow()
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label("NOAA Weather Radio", systemImage: "cloud.bolt.rain").font(.title.bold())
-                    Text("\(channel.name) · \(channel.frequencyLabel) MHz").font(.title3.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                if studio {
+                    StudioMapTitle(title: "NOAA Weather Radio", symbol: "cloud.bolt.rain",
+                                   subtitle: "\(channel.name) · \(channel.frequencyLabel) MHz",
+                                   status: listening ? "Listening" : "Idle", active: listening)
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label("NOAA Weather Radio", systemImage: "cloud.bolt.rain").font(.title.bold())
+                        Text("\(channel.name) · \(channel.frequencyLabel) MHz").font(.title3.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
                 Button(listening ? "Stop Listening" : "Listen", systemImage: listening ? "stop.fill" : "play.fill") {
@@ -163,16 +180,35 @@ struct WeatherRadioView: View {
             }
             HStack(spacing: 7) {
                 ForEach(WeatherChannel.all) { option in
-                    Button(option.name) { channel = option }
-                        .buttonStyle(.bordered)
-                        .tint(option.id == channel.id ? .accentColor : .secondary)
-                        .disabled(option.id == channel.id)
-                        .help("Select \(option.name) at \(option.frequencyLabel) MHz")
+                    let selected = option.id == channel.id
+                    if studio {
+                        Button { channel = option } label: {
+                            VStack(spacing: 2) {
+                                Text(option.name).font(.callout.bold())
+                                Text(option.frequencyLabel).font(.caption.monospacedDigit())
+                            }
+                            .frame(maxWidth: .infinity).padding(.vertical, 4)
+                            .foregroundStyle(selected ? StudioDeskColors.highlight : Color.primary)
+                            .background(selected ? StudioDeskColors.accent.opacity(0.16) : StudioDeskColors.workArea,
+                                        in: RoundedRectangle(cornerRadius: 7))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(option.name), \(option.frequencyLabel) MHz")
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    } else {
+                        Button(option.name) { channel = option }
+                            .buttonStyle(.bordered)
+                            .tint(selected ? .accentColor : .secondary)
+                            .disabled(selected)
+                            .help("Select \(option.name) at \(option.frequencyLabel) MHz")
+                    }
                 }
             }
         }
-        .padding(14)
-        .background(.tint.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
+        .padding(studio ? 9 : 14)
+        .background(.tint.opacity(studio ? 0 : 0.09), in: RoundedRectangle(cornerRadius: 10))
+        .studioToolPanel(studio, padding: 0)
     }
 
     private var receiverControls: some View {
@@ -247,7 +283,8 @@ struct WeatherRadioView: View {
     private var recordingsPane: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Recordings").font(.headline)
+                if studio { StudioSectionHeader(title: "Recordings", symbol: "waveform") }
+                else { Text("Recordings").font(.headline) }
                 Spacer()
                 if let clip = selectedClip {
                     Button("Show in Finder", systemImage: "folder") {
@@ -261,6 +298,7 @@ struct WeatherRadioView: View {
                 Text(clip.date.formatted(date: .abbreviated, time: .standard))
                     .tag(clip.id)
             }
+            .studioDetailList(studio)
             .overlay {
                 if clips.isEmpty {
                     ContentUnavailableView("No Recordings", systemImage: "waveform",
@@ -281,7 +319,9 @@ struct WeatherRadioView: View {
     private var transcriptPane: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(showLive ? "Live Transcript" : "Transcript").font(.headline)
+                let title = showLive ? "Live Transcript" : "Transcript"
+                if studio { StudioSectionHeader(title: title, symbol: "captions.bubble") }
+                else { Text(title).font(.headline) }
                 Spacer()
                 if transcriptionTask != nil {
                     ProgressView().controlSize(.small).accessibilityLabel("Transcribing recording")
@@ -329,7 +369,7 @@ struct WeatherRadioView: View {
                 }
             }
         }
-        .padding(.leading, 8)
+        .padding(.leading, studio ? 0 : 8)
     }
 
     private var liveTranscriptContent: some View {
@@ -538,7 +578,7 @@ struct WeatherRadioView: View {
     }
 
     private func reloadRecordings() {
-        do { clips = try WeatherRadioRecording.list(in: WeatherRadioRecording.folder(for: channel)) }
+        do { clips = try WeatherRadioRecording.list(in: recordingsFolder(channel)) }
         catch { self.error = "Couldn’t list recordings. \(error.localizedDescription)" }
     }
 

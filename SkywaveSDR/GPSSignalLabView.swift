@@ -4,6 +4,9 @@ import SwiftUI
 
 @MainActor
 struct GPSSignalLabView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
+
     @Environment(\.openWindow) private var openWindow
     @State private var receiverChoice = ServiceReceiverChoice()
     @State private var antenna = ReceiverAntenna.a
@@ -25,6 +28,7 @@ struct GPSSignalLabView: View {
     @AppStorage("gnssLiveSource") private var liveSource = GNSSLiveSource.sdr
     @AppStorage("gnssKenwoodPortID") private var kenwoodPortID = ""
     @State private var kenwoodPorts: [SerialPacketPort] = []
+    private let discoverPorts: () -> [SerialPacketPort]
     @AppStorage("gnssKenwoodBluetoothID") private var kenwoodBluetoothID = ""
     @AppStorage("gnssRadtelUSBEndpointID") private var radtelUSBEndpointID = ""
     @AppStorage("gnssRadtelBluetoothEndpointID") private var radtelBluetoothEndpointID = ""
@@ -48,7 +52,9 @@ struct GPSSignalLabView: View {
         usesBluetooth ? receiver.bluetoothGPS.blocker(for: bluetoothDevice?.id) : kenwoodUse.startBlocker(for: kenwoodPortID)
     }
 
-    init(session: RadioSession, receiver: GPSSignalReceiver? = nil) {
+    init(session: RadioSession, receiver: GPSSignalReceiver? = nil,
+         discoverPorts: @escaping () -> [SerialPacketPort] = { SerialPacketPort.discover() }) {
+        self.discoverPorts = discoverPorts
         self.session = session
         let input = receiver ?? GPSSignalReceiver()
         _receiver = StateObject(wrappedValue: input)
@@ -87,7 +93,7 @@ struct GPSSignalLabView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                header
+                header.studioToolPanel(studio)
                 utcReadout
                 HStack(spacing: 14) {
                     Picker("Source", selection: Binding(get: { liveSource }, set: { source in
@@ -121,7 +127,7 @@ struct GPSSignalLabView: View {
                     if !receiver.busy, let blocker = kenwoodBlocker { Text(blocker).font(.callout).foregroundStyle(.orange) }
                 }
                 if usesRadtel { radtelControls }
-                status
+                status.studioToolPanel(studio)
                 if !usesRadio, usesSDRplay { sdrplayGainControls }
                 if !usesRadio { setup }
                 DisclosureGroup(isExpanded: $constellationInfoExpanded) {
@@ -133,7 +139,7 @@ struct GPSSignalLabView: View {
                 }
                 .font(.callout)
                 .padding(10)
-                .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 9))
+                .studioInsetBackground(studio, opacity: 0.25)
                 HStack(alignment: .top, spacing: 14) {
                     skyPanel.frame(minWidth: 350, maxWidth: .infinity)
                     VStack(alignment: .leading, spacing: 12) {
@@ -178,14 +184,21 @@ struct GPSSignalLabView: View {
         }
         .onDisappear { receiver.stop() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in receiver.stop() }
+        .studioToolWindow()
     }
 
     private var header: some View {
         HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Label("GNSS Lab", systemImage: "location.circle.fill").font(.title2.bold())
-                Text(usesRadtel ? "Native GPS position from Radtel / Ferrite Link" : usesKenwood ? "GPS positions and satellite reports from the TH-D74" : "\(constellation.rawValue) \(constellation.signalName) · \(constellation.centerLabel)")
-                    .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+            let subtitle = usesRadtel ? "Native GPS position from Radtel / Ferrite Link"
+                : usesKenwood ? "GPS positions and satellite reports from the TH-D74"
+                : "\(constellation.rawValue) \(constellation.signalName) · \(constellation.centerLabel)"
+            if studio {
+                StudioToolHeading(title: "GNSS Lab", symbol: "location.circle.fill", subtitle: subtitle)
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("GNSS Lab", systemImage: "location.circle.fill").font(.title2.bold())
+                    Text(subtitle).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                }
             }
             Spacer()
             Button("Diagnostics & Support…", systemImage: "stethoscope") {
@@ -280,7 +293,7 @@ struct GPSSignalLabView: View {
             }
         }
         .padding(12)
-        .background(.quaternary.opacity(0.17), in: RoundedRectangle(cornerRadius: 9))
+        .studioInsetBackground(studio, opacity: 0.17)
     }
 
     private var kenwoodControls: some View {
@@ -321,7 +334,7 @@ struct GPSSignalLabView: View {
     }
 
     private func refreshKenwoodPorts() {
-        kenwoodPorts = SerialPacketPort.discover().filter(\.supportsKenwoodSetup)
+        kenwoodPorts = discoverPorts().filter(\.supportsKenwoodSetup)
         if !kenwoodPorts.contains(where: { $0.id == kenwoodPortID }) { kenwoodPortID = kenwoodPorts.first?.id ?? "" }
     }
 
@@ -342,7 +355,7 @@ struct GPSSignalLabView: View {
             Text("Changes apply to this GNSS receiver while listening. Higher LNA states and larger IF gain reduction reduce gain. GNSS settings are saved separately from Receiver Desk and digital modes.")
                 .font(.caption).foregroundStyle(.secondary)
         }
-        .padding(10).background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 9))
+        .padding(10).studioInsetBackground(studio, opacity: 0.25)
     }
 
     private var status: some View {
@@ -406,6 +419,7 @@ struct GPSSignalLabView: View {
         HStack(spacing: 14) {
             Label(usesRadio ? "Receiver UTC" : "Satellite UTC", systemImage: "clock").font(.headline)
             Text(time ?? "—").font(.title2.monospacedDigit().bold()).textSelection(.enabled)
+                .foregroundStyle(studio ? StudioDeskColors.highlight : Color.primary)
             if let macOffset {
                 let milliseconds = Int((macOffset * 1_000).rounded())
                 HStack(spacing: 4) {
@@ -428,7 +442,7 @@ struct GPSSignalLabView: View {
             Spacer()
         }
         .padding(11)
-        .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+        .studioInsetBackground(studio, opacity: 1, radius: 8)
     }
 
     private var setup: some View {
@@ -467,12 +481,18 @@ struct GPSSignalLabView: View {
         }
         .font(.callout)
         .padding(10)
-        .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 9))
+        .studioInsetBackground(studio, opacity: 0.25)
     }
 
     private var skyPanel: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("Satellite Sky Plot", systemImage: "scope").font(.headline)
+            HStack {
+                Label("Satellite Sky Plot", systemImage: "scope").font(.headline)
+                if studio && !usesRadtel {
+                    Spacer()
+                    StudioMapMetric(title: "satellites", value: receiver.satellites.count, symbol: "antenna.radiowaves.left.and.right")
+                }
+            }
             if usesRadtel {
                 ContentUnavailableView("Not provided by Ferrite", systemImage: "scope",
                                        description: Text("Individual satellite azimuth and elevation are unavailable through this Link reader."))
@@ -489,7 +509,7 @@ struct GPSSignalLabView: View {
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding(12)
-        .background(.quaternary.opacity(0.17), in: RoundedRectangle(cornerRadius: 9))
+        .studioInsetBackground(studio, opacity: 0.17)
     }
 
     private var fixPanel: some View {
@@ -523,7 +543,7 @@ struct GPSSignalLabView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .background(.quaternary.opacity(0.17), in: RoundedRectangle(cornerRadius: 9))
+        .studioInsetBackground(studio, opacity: 0.17)
     }
 
     private var positionMap: some View {
@@ -553,7 +573,7 @@ struct GPSSignalLabView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .background(.quaternary.opacity(0.17), in: RoundedRectangle(cornerRadius: 9))
+        .studioInsetBackground(studio, opacity: 0.17)
     }
 
     private func coordinate(_ fix: GPSSignalFix) -> CLLocationCoordinate2D {
@@ -612,13 +632,13 @@ struct GPSSignalLabView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .background(.quaternary.opacity(0.17), in: RoundedRectangle(cornerRadius: 9))
+        .studioInsetBackground(studio, opacity: 0.17)
     }
 
     private var satellitePanel: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Label("\(constellation.rawValue) Satellites", systemImage: "satellite").font(.headline)
+                Label("\(constellation.rawValue) Satellites", systemImage: studio ? "antenna.radiowaves.left.and.right" : "satellite").font(.headline)
                 Spacer()
                 if usesRadtel {
                     Text(receiver.radtelGPS.observation.map { "\($0.satellites) reported by radio" } ?? "Count not read")
@@ -628,7 +648,7 @@ struct GPSSignalLabView: View {
                 }
             }
             if usesRadtel {
-                ContentUnavailableView("Not provided by Ferrite", systemImage: "satellite",
+                ContentUnavailableView("Not provided by Ferrite", systemImage: studio ? "antenna.radiowaves.left.and.right" : "satellite",
                                        description: Text("Individual satellite IDs, signal strengths and used markers are unavailable through this Link reader."))
                     .frame(height: 205)
                 if let observation = receiver.radtelGPS.observation {
@@ -669,7 +689,7 @@ struct GPSSignalLabView: View {
             }
         }
         .padding(12)
-        .background(.quaternary.opacity(0.17), in: RoundedRectangle(cornerRadius: 9))
+        .studioInsetBackground(studio, opacity: 0.17)
     }
 
     private func satelliteRow(_ satellite: GPSSignalSatellite) -> some View {

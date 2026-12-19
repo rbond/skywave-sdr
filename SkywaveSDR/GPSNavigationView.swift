@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct GPSNavigationView: View {
+    @Environment(\.studioMapDetail) private var studio
     let data: GPSNavigationData
     @State private var expanded = false
     @State private var tab = Tab.almanac
@@ -18,12 +19,18 @@ struct GPSNavigationView: View {
     var body: some View {
         DisclosureGroup(isExpanded: $expanded) {
             VStack(alignment: .leading, spacing: 9) {
-                Picker("Navigation data", selection: $tab) {
-                    ForEach(Tab.allCases) { Text($0.rawValue).tag($0) }
+                if studio {
+                    StudioToolTabs("Navigation data", selection: $tab, items: Tab.allCases,
+                                   title: { $0.rawValue },
+                                   symbol: { $0 == .almanac ? "book" : $0 == .ephemeris ? "globe.americas" : "text.alignleft" })
+                } else {
+                    Picker("Navigation data", selection: $tab) {
+                        ForEach(Tab.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(maxWidth: 410)
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(maxWidth: 410)
 
                 switch tab {
                 case .almanac:
@@ -44,7 +51,7 @@ struct GPSNavigationView: View {
             }
         }
         .padding(12)
-        .background(.quaternary.opacity(0.17), in: RoundedRectangle(cornerRadius: 9))
+        .studioInsetBackground(studio, opacity: 0.17)
     }
 
     private func orbitTable(_ entries: [String: GPSNavigationData.Orbit], note: String) -> some View {

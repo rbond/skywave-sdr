@@ -3,6 +3,7 @@ import SwiftUI
 struct SatelliteRecommendationsView: View {
     @ObservedObject var store: SatellitePlannerStore
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.studioMapDetail) private var studio
     @State private var window: String
     @State private var anchor = Date()
     @State private var customStart = Date()
@@ -67,7 +68,7 @@ struct SatelliteRecommendationsView: View {
     var body: some View {
         List {
             Section {
-                Text(window == "Tonight" ? "What can I work tonight?" : "Find your next pass").font(.title2.bold())
+                rankingTitle
                 Button { locationSheet = true } label: { Label(observer?.name ?? "Set observing location", systemImage: "location") }
                 if let observer { Text("Times: \(observer.timeZoneLabel)").font(.caption).foregroundStyle(.secondary) }
                 Text("Find promising receive opportunities across your satellite catalog. Rankings use elevation, time above your cutoff and your editable receive profiles. Repeater activity and two-way contacts are not guaranteed.")
@@ -120,10 +121,7 @@ struct SatelliteRecommendationsView: View {
                 if calculating { ProgressView("Comparing satellite passes…") }
                 if let problem { Text(problem).foregroundStyle(.orange) }
                 if let result {
-                    Picker("Order", selection: $chronological) {
-                        Text("Best opportunities").tag(false)
-                        Text(result.matchedPasses > result.passes.count ? "Earliest of these" : "Earliest first").tag(true)
-                    }.pickerStyle(.segmented)
+                    passOrder(limited: result.matchedPasses > result.passes.count)
                     Text("\(result.matchedPasses) passes · \(result.eligibleSatellites) eligible satellites")
                         .font(.caption).foregroundStyle(.secondary)
                     if result.matchedPasses > result.passes.count {
@@ -152,6 +150,7 @@ struct SatelliteRecommendationsView: View {
                 }
             }
         }
+        .studioDetailList(studio)
         .navigationTitle("Ranked Passes")
         .environment(\.timeZone, observer?.timeZone ?? TimeZone(secondsFromGMT: 0)!)
         .sheet(isPresented: $locationSheet) { SatelliteLocationsView(store: store) }
@@ -160,12 +159,44 @@ struct SatelliteRecommendationsView: View {
         .onChange(of: scenePhase) { _, phase in if phase == .active { anchor = Date() } }
     }
 
+    @ViewBuilder private var rankingTitle: some View {
+        let title = window == "Tonight" ? "What can I work tonight?" : "Find your next pass"
+        #if os(macOS)
+        if studio {
+            StudioToolHeading(title: title, symbol: window == "Tonight" ? "moon.stars" : "list.number",
+                              subtitle: "Catalog \(store.library.catalog.count) · Radio profiles \(store.library.profiles.count)")
+                .padding(.vertical, 6)
+        } else { Text(title).font(.title2.bold()) }
+        #else
+        Text(title).font(.title2.bold())
+        #endif
+    }
+
+    @ViewBuilder private func passOrder(limited: Bool) -> some View {
+        let earliest = limited ? "Earliest of these" : "Earliest first"
+        let picker = Picker("Order", selection: $chronological) {
+            Text("Best opportunities").tag(false)
+            Text(earliest).tag(true)
+        }.pickerStyle(.segmented)
+        #if os(macOS)
+        if studio {
+            StudioToolTabs("Order", selection: $chronological, items: [false, true],
+                           title: { $0 ? earliest : "Best opportunities" },
+                           symbol: { $0 ? "clock" : "star" })
+        } else { picker }
+        #else
+        picker
+        #endif
+    }
+
     private func recommendation(_ item: SatelliteRankedPass) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Text(item.satellite.name).font(.headline)
                 Spacer()
-                Text("\(item.score)/100").font(.headline.monospacedDigit()).foregroundStyle(.cyan)
+                Text("\(item.score)/100").font(.headline.monospacedDigit()).foregroundStyle(SatelliteColors.accent(studio))
+                    .padding(.horizontal, studio ? 8 : 0).padding(.vertical, studio ? 3 : 0)
+                    .background { if studio { Capsule().fill(SatelliteColors.accent(studio).opacity(0.1)) } }
             }
             Text(item.observer.format(item.pass.start, time: .shortened))
             Text("\(Int(item.pass.maximumElevation))° maximum · \(SatelliteOperatingSnapshot.countdown(item.pass.duration)) above \(Int(item.minimumElevation))°")
@@ -181,7 +212,7 @@ struct SatelliteRecommendationsView: View {
             if item.pass.startsBeforeWindow || item.pass.endsAfterWindow {
                 Text("Partial pass at planning-window boundary; duration and score cover only this window.").font(.caption).foregroundStyle(.secondary)
             }
-        }.padding(.vertical, 4)
+        }.padding(.vertical, 4).studioDetailPanel(studio)
     }
 
     @MainActor private func calculate(_ request: Request?) async {

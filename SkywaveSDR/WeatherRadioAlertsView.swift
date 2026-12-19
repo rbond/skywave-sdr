@@ -18,6 +18,7 @@ struct WeatherRadioAlert: Identifiable, Codable {
 }
 
 struct WeatherRadioAlertsView: View {
+    @Environment(\.studioMapDetail) private var studio
     let alerts: [WeatherRadioAlert]
     let listening: Bool
     @Binding var areaFilter: String
@@ -34,7 +35,7 @@ struct WeatherRadioAlertsView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: studio ? 7 : 10) {
             HStack {
                 TextField("SAME area codes", text: $areaFilter, prompt: Text("All areas"))
                     .textFieldStyle(.roundedBorder)
@@ -65,6 +66,7 @@ struct WeatherRadioAlertsView: View {
             List(visibleAlerts) { alert in
                 alertRow(alert)
             }
+            .studioDetailList(studio)
             .overlay {
                 if visibleAlerts.isEmpty {
                     ContentUnavailableView("No Matching Alerts", systemImage: "bell",
@@ -73,6 +75,7 @@ struct WeatherRadioAlertsView: View {
                 }
             }
         }
+        .studioToolPanel(studio, padding: 8)
         .task {
             if notifications, await UNUserNotificationCenter.current().notificationSettings().authorizationStatus != .authorized {
                 notificationStatus = "Allow Skywave SDR notifications in System Settings."
@@ -83,7 +86,10 @@ struct WeatherRadioAlertsView: View {
     private func alertRow(_ alert: WeatherRadioAlert) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text(alert.header.title).font(.headline)
+                if studio {
+                    Label(alert.header.title, systemImage: alert.header.isTest ? "bell" : "bell.badge")
+                        .font(.headline).foregroundStyle(StudioDeskColors.highlight)
+                } else { Text(alert.header.title).font(.headline) }
                 if alert.header.isTest {
                     Text("Test").font(.caption).foregroundStyle(.secondary)
                 }

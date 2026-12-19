@@ -5,6 +5,8 @@ import SwiftUI
 
 @MainActor
 struct FTActivityView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
     @ObservedObject var session: RadioSession
     @ObservedObject private var digital: DigitalReceptionService
     @AppStorage("FTDecoderPath") private var decoderPath = ""
@@ -166,49 +168,90 @@ struct FTActivityView: View {
             else { digital.setAudioMonitor(nil); stopAudioMonitoring(); graph.input = nil }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in stop() }
+        .studioToolWindow()
+    }
+
+    private var slotDescription: String {
+        let slot = "\(mode.rawValue) · \(period.formatted()) s UTC slots"
+        guard let frequency else { return slot }
+        return slot + String(format: " · %.6f MHz USB", Double(frequency) / 1_000_000)
+    }
+
+    private var receiving: Bool {
+        usesKenwood ? kenwoodInput.receiving : session.ftReceptionPhase == .receiving
+    }
+
+    private var receptionLabel: String {
+        if decoding { return "Decoding" }
+        if usesKenwood { return receiving ? "Receiving" : listening ? "Starting" : "Idle" }
+        if session.ftReceptionPhase == .idle {
+            if currentExecutable == nil { return "Decoder needed" }
+            if !canStart { return "Idle" }
+        }
+        return session.ftReceptionPhase.label
     }
 
     private var content: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: studio ? 8 : 12) {
             HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label("Digital Modes Activity Map", systemImage: "globe.americas").font(.title2.bold())
-                    Text("See amateur digital signals heard by your antenna.").foregroundStyle(.secondary)
+                if studio {
+                    StudioMapTitle(title: "Digital Modes Activity Map", symbol: "globe.americas.fill",
+                                   subtitle: slotDescription, status: receptionLabel, active: receiving || decoding)
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label("Digital Modes Activity Map", systemImage: "globe.americas").font(.title2.bold())
+                        Text("See amateur digital signals heard by your antenna.").foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
                 Button(listening ? "Stop Listening" : "Start Listening",
                        systemImage: listening ? "stop.fill" : "dot.radiowaves.left.and.right", action: toggleListening)
                     .buttonStyle(.borderedProminent)
+                    .tint(studio ? (listening ? Color.red : StudioDeskColors.accent) : nil)
                     .disabled(!listening && (decoding || currentExecutable == nil || !canStart))
             }
-            controls
-                .fixedSize(horizontal: false, vertical: true)
-            HStack {
-                let helper = mode == .wspr ? "wsprd" : "jt9"
-                Label(currentExecutable == nil ? "Choose a WSJT-X installation with \(helper)." : "WSJT-X decoder ready",
-                      systemImage: currentExecutable == nil ? "exclamationmark.circle" : "checkmark.circle")
-                Spacer()
-                Button("Choose Decoder…", action: chooseDecoder).disabled(listening)
-                if currentExecutable == nil {
-                    Link("Get WSJT-X", destination: URL(string: "https://wsjt.sourceforge.io/downloads.html")!)
-                }
+            VStack(alignment: .leading, spacing: studio ? 6 : 12) {
+                controls
+                if studio { Divider() }
+                decoderStatus
             }
-            .font(.callout)
-            Label(receiverStatus, systemImage: !usesKenwood && session.ftReceptionPhase == .failed
-                  ? "exclamationmark.triangle.fill" : "antenna.radiowaves.left.and.right")
-                .font(.callout)
-                .foregroundStyle(!usesKenwood && [.failed, .reconnecting].contains(session.ftReceptionPhase) ? Color.orange : Color.secondary)
-            if let error = audioError {
-                Label(error, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
-            }
-            if let status { Text(status).font(.callout).foregroundStyle(.secondary) }
+            .studioToolPanel(studio)
+            .fixedSize(horizontal: false, vertical: true)
             spectrumToolbar
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .studioToolPanel(studio, padding: 7)
                 .fixedSize(horizontal: false, vertical: true)
             activityPanels
             Text("Markers show the center of the grid the station sent. Use an antenna for the selected band and keep macOS time set automatically.")
                 .font(.caption).foregroundStyle(.secondary)
         }
-        .padding(18)
+        .padding(studio ? 14 : 18)
+    }
+
+    @ViewBuilder private var decoderStatus: some View {
+        HStack {
+            let helper = mode == .wspr ? "wsprd" : "jt9"
+            let title = currentExecutable == nil ? "Choose a WSJT-X installation with \(helper)." : "WSJT-X decoder ready"
+            if studio {
+                StudioStatus(label: title, color: currentExecutable == nil ? .orange : .green)
+            } else {
+                Label(title, systemImage: currentExecutable == nil ? "exclamationmark.circle" : "checkmark.circle")
+            }
+            Spacer()
+            Button("Choose Decoder…", action: chooseDecoder).disabled(listening)
+            if currentExecutable == nil {
+                Link("Get WSJT-X", destination: URL(string: "https://wsjt.sourceforge.io/downloads.html")!)
+            }
+        }
+        .font(.callout)
+        Label(receiverStatus, systemImage: !usesKenwood && session.ftReceptionPhase == .failed
+              ? "exclamationmark.triangle.fill" : "antenna.radiowaves.left.and.right")
+            .font(.callout)
+            .foregroundStyle(!usesKenwood && [.failed, .reconnecting].contains(session.ftReceptionPhase) ? Color.orange : Color.secondary)
+        if let error = audioError {
+            Label(error, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
+        }
+        if let status { Text(status).font(.callout).foregroundStyle(.secondary) }
     }
 
     private var spectrumToolbar: some View {
@@ -230,7 +273,8 @@ struct FTActivityView: View {
                 FTActivityGraphPlot(graph: graph, range: spectrumRange, selected: selected, period: period, listening: listening)
                     .frame(minHeight: 210, idealHeight: 220)
                     .overlay {
-                        if !usesKenwood, session.ftReceptionPhase != .receiving {
+                        if !usesKenwood, session.ftReceptionPhase != .receiving,
+                           !studio || listening || [.failed, .reconnecting].contains(session.ftReceptionPhase) {
                             Text(session.ftReceptionPhase == .reconnecting ? "Reconnecting SDRplay · live spectrum paused"
                                  : "\(session.ftReceptionPhase.label) · no live spectrum")
                                 .font(.callout).padding(10).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
@@ -323,7 +367,7 @@ struct FTActivityView: View {
                         ForEach(mode.submodes, id: \.self) { Text($0).tag($0) }
                     }
                 }
-                if let frequency {
+                if !studio, let frequency {
                     Text(String(format: "%.4f MHz USB", Double(frequency) / 1_000_000))
                         .monospacedDigit().foregroundStyle(.secondary)
                 }

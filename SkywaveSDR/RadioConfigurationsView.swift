@@ -3,6 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct RadioConfigurationsView: View {
+    @Environment(\.studioMapDetail) private var studio
     @StateObject private var model: RadioConfigurationModel
     @ObservedObject private var usage = KenwoodUseMonitor.shared
     @Environment(\.dismiss) private var dismiss
@@ -12,32 +13,53 @@ struct RadioConfigurationsView: View {
     init(model: RadioConfigurationModel) { _model = StateObject(wrappedValue: model) }
     private var blocker: String? { model.busy ? nil : usage.startBlocker(for: model.port.id) }
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack { Label("Radio Configurations", systemImage: "externaldrive").font(.title2.bold()); Spacer(); Button("Done") { dismiss() }.disabled(model.busy) }
-            Text("\(model.port.name) · USB first · Supported operating settings").font(.callout).foregroundStyle(.secondary)
-            TextField("Snapshot name", text: $model.name).textFieldStyle(.roundedBorder).disabled(model.busy)
+        VStack(alignment: .leading, spacing: studio ? 9 : 12) {
+            let subtitle = "\(model.port.name) · USB first · Supported operating settings"
             HStack {
-                Button("Read & Save Current Setup") { Task { await model.capture() } }.disabled(model.busy || blocker != nil)
-                Button("Import…", action: importFile).disabled(model.busy)
+                if studio {
+                    StudioToolHeading(title: "Radio Configurations", symbol: "externaldrive", subtitle: subtitle)
+                } else {
+                    Label("Radio Configurations", systemImage: "externaldrive").font(.title2.bold())
+                }
                 Spacer()
-                if model.busy { ProgressView().controlSize(.small) }
+                Button("Done") { dismiss() }.disabled(model.busy)
             }
+            if !studio { Text(subtitle).font(.callout).foregroundStyle(.secondary) }
+            VStack(alignment: .leading, spacing: studio ? 8 : 12) {
+                TextField("Snapshot name", text: $model.name).textFieldStyle(.roundedBorder).disabled(model.busy)
+                HStack {
+                    Button("Read & Save Current Setup") { Task { await model.capture() } }.disabled(model.busy || blocker != nil)
+                    Button("Import…", action: importFile).disabled(model.busy)
+                    Spacer()
+                    if model.busy { ProgressView().controlSize(.small) }
+                }
+            }
+            .studioToolPanel(studio)
             if let blocker { Text(blocker).font(.callout).foregroundStyle(.orange) }
             KenwoodControlRecoveryView()
             HSplitView {
-                List(selection: $model.selectedID) {
-                    ForEach(model.configurations) { item in
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(item.name).fontWeight(.medium)
-                            Text("\(item.settings.model) · \(item.capturedAt.formatted(date: .abbreviated, time: .shortened))\(item.recovery ? " · Recovery" : "")")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }.tag(item.id)
+                VStack(alignment: .leading, spacing: 6) {
+                    if studio {
+                        StudioMapListHeader(title: "Snapshots", count: model.configurations.count, symbol: "archivebox")
                     }
-                }.frame(minWidth: 230, idealWidth: 250, maxWidth: 280).disabled(model.busy)
+                    List(selection: $model.selectedID) {
+                        ForEach(model.configurations) { item in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(item.name).fontWeight(.medium)
+                                Text("\(item.settings.model) · \(item.capturedAt.formatted(date: .abbreviated, time: .shortened))\(item.recovery ? " · Recovery" : "")")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }.tag(item.id)
+                        }
+                    }
+                    .scrollContentBackground(studio ? .hidden : .automatic)
+                    .disabled(model.busy)
+                }
+                .studioToolPanel(studio, padding: 8)
+                .frame(minWidth: 230, idealWidth: 250, maxWidth: 280)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
                         if let selected = model.selected {
-                            Text(selected.name).font(.headline)
+                            MapSelectionTitle(title: selected.name, symbol: "radio")
                             Text("Firmware \(selected.settings.firmware ?? "unknown")").font(.caption)
                             ForEach(KenwoodBand.allCases) { band in
                                 if let value = selected.settings.bands[band] {
@@ -55,11 +77,13 @@ struct RadioConfigurationsView: View {
                             Button("Read Current & Preview Restore") { Task { await model.prepareRestore() } }
                                 .disabled(model.busy || blocker != nil || model.restoreProblem != nil)
                             if model.preview != nil {
-                                GroupBox("Setting differences") {
+                                GroupBox {
                                     VStack(alignment: .leading, spacing: 5) {
                                         if model.changes.isEmpty { Text("Reported settings already match.") }
                                         ForEach(model.changes, id: \.self) { Text($0) }
                                     }.font(.callout).frame(maxWidth: .infinity, alignment: .leading)
+                                } label: {
+                                    MapSelectionTitle(title: "Setting differences", symbol: "arrow.left.arrow.right")
                                 }
                                 Text("The preview lists setting differences. Restore also stops the TNC, reapplies saved operating settings including matching values, and reselects the saved TNC mode/data band. A recovery snapshot is saved first. Channel contents are not rewritten and Skywave transmissions are not resumed.")
                                     .font(.caption).foregroundStyle(.secondary)
@@ -69,7 +93,9 @@ struct RadioConfigurationsView: View {
                             Text("Save the radio’s current setup or select a configuration.").foregroundStyle(.secondary)
                         }
                     }.padding(12)
-                }.frame(minWidth: 350)
+                }
+                .studioToolPanel(studio, padding: 0)
+                .frame(minWidth: 350)
             }.frame(minHeight: 320)
             if model.preview != nil {
                 HStack {
@@ -78,11 +104,13 @@ struct RadioConfigurationsView: View {
                     Button("Restore & Verify") { Task { await model.restore() } }
                         .buttonStyle(.borderedProminent).disabled(model.busy || blocker != nil || model.changes.isEmpty)
                 }
+                .studioToolPanel(studio, padding: 8)
             }
             Text(fileError ?? model.status).font(.callout).foregroundStyle(model.failed || fileError != nil ? Color.orange : Color.secondary)
                 .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
         }
         .padding(20).frame(width: 830, height: 650)
+        .studioDetailCanvas(studio)
         .interactiveDismissDisabled(model.busy)
         .onDisappear { model.cancel() }
         .confirmationDialog("Delete this saved configuration?", isPresented: $deleteRequested) {

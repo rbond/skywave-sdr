@@ -3,6 +3,7 @@ import SwiftUI
 
 /// A completed decode slot changes results; live graph/receiver updates do not.
 struct FTActivityResultsView: View, Equatable {
+    @Environment(\.studioMapDetail) private var studio
     let messages: [FTDecode]
     let markers: [FTActivityMapMarker]
     let receiverGrid: String
@@ -26,7 +27,7 @@ struct FTActivityResultsView: View, Equatable {
 
     var body: some View {
         HSplitView {
-            map.frame(minWidth: 430)
+            map.frame(minWidth: 430).studioMapCanvas(studio)
             decodePane.frame(minWidth: 315, idealWidth: 350)
         }
     }
@@ -51,16 +52,22 @@ struct FTActivityResultsView: View, Equatable {
 
     private var recentDecodes: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Recent Decodes · \(messages.count)").font(.headline)
+            if studio {
+                StudioMapListHeader(title: "Recent Decodes", count: messages.count, symbol: "waveform.path")
+            } else {
+                Text("Recent Decodes · \(messages.count)").font(.headline)
+            }
             List(messages, selection: $selection) { spot in
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(spot.message).font(.callout.monospaced()).textSelection(.enabled)
+                    Text(spot.message).font(.callout.monospaced()).fontWeight(studio ? .medium : nil)
+                        .textSelection(.enabled)
                     Text("\(Self.utcClock.string(from: spot.time)) · \(spot.mode.rawValue) · \(spot.snr) dB · \(spot.audioOffset.formatted(.number.sign(strategy: .always(includingZero: false)))) Hz")
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 3)
                 .tag(spot.id)
             }
+            .scrollContentBackground(studio ? .hidden : .automatic)
             .overlay {
                 if messages.isEmpty {
                     ContentUnavailableView("No Decodes Yet", systemImage: "waveform.path",
@@ -68,6 +75,7 @@ struct FTActivityResultsView: View, Equatable {
                 }
             }
         }
+        .studioToolPanel(studio)
     }
 
 }

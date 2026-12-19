@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Observes shared snapshots only. Opening or expanding this view sends no queries.
 struct KenwoodBandStatusView: View {
+    @Environment(\.studioMapDetail) private var studio
     let portID: String
     var expanded = false
     @ObservedObject private var monitor = KenwoodBandMonitor.shared
@@ -10,8 +11,17 @@ struct KenwoodBandStatusView: View {
         if expanded {
             rows
         } else {
-            DisclosureGroup("Band A / B · Last-read settings") { rows.padding(.top, 5) }
-                .font(.caption)
+            DisclosureGroup {
+                rows.padding(.top, 5)
+            } label: {
+                if studio {
+                    Label("Band A / B · Last-read settings", systemImage: "radio")
+                        .foregroundStyle(StudioDeskColors.highlight).fontWeight(.semibold)
+                } else {
+                    Text("Band A / B · Last-read settings")
+                }
+            }
+            .font(.caption)
         }
     }
 
@@ -21,6 +31,7 @@ struct KenwoodBandStatusView: View {
                 ForEach(bands) { band in
                     VStack(alignment: .leading, spacing: 3) {
                         Text(band.title).font(.caption.weight(.semibold))
+                            .foregroundStyle(studio ? StudioDeskColors.highlight : Color.primary)
                         Text(band.detail).font(.caption).textSelection(.enabled)
                         Text("Last read \(band.readAt.formatted(date: .abbreviated, time: .standard))")
                             .font(.caption2).foregroundStyle(.secondary)
@@ -36,6 +47,7 @@ struct KenwoodBandStatusView: View {
                 .font(.caption2).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .studioToolPanel(studio, padding: 8)
     }
 }
 

@@ -5,10 +5,18 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct BalloonTrackerView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
     @State private var receiverChoice = ServiceReceiverChoice()
     @State private var antenna = ReceiverAntenna.a
     @ObservedObject var session: RadioSession
-    @StateObject private var receiver = BalloonReceiver()
+    @StateObject private var receiver: BalloonReceiver
+
+    init(session: RadioSession, receiver: BalloonReceiver? = nil) {
+        self.session = session
+        _receiver = StateObject(wrappedValue: receiver ?? BalloonReceiver())
+    }
+
     @AppStorage("SkywaveBalloonFrequency") private var frequency = "403.000"
     @AppStorage("SkywaveBalloonDecoderFolder") private var decoderFolder = ""
     @State private var landingAltitude = ""
@@ -44,29 +52,35 @@ struct BalloonTrackerView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: studio ? 10 : 12) {
             header
-            HStack(spacing: 14) {
-                let assigned = session.externalReceiver(for: "Weather Balloon Tracker")
-                ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned, compatible: compatible)
-                if (assigned ?? device)?.family == .sdrplay {
-                    SDRplayAntennaPicker(antenna: $antenna).disabled(receiver.busy)
+            VStack(alignment: .leading, spacing: studio ? 8 : 12) {
+                HStack(spacing: 14) {
+                    let assigned = session.externalReceiver(for: "Weather Balloon Tracker")
+                    ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned, compatible: compatible)
+                    if (assigned ?? device)?.family == .sdrplay {
+                        SDRplayAntennaPicker(antenna: $antenna).disabled(receiver.busy)
+                    }
                 }
+                controls
+                guide
             }
-            controls
-            guide
+            .studioToolPanel(studio)
             if let track {
                 HSplitView {
-                    flightMap(track).frame(minWidth: 410)
-                    flightProfile(track).frame(minWidth: 300, idealWidth: 390)
+                    flightMap(track)
+                        .frame(minWidth: 410)
+                        .padding(.trailing, studio ? 10 : 0)
+                    BalloonFlightProfile(track: track).frame(minWidth: 300, idealWidth: 390)
                 }
             } else {
                 ContentUnavailableView("No Balloon Track", systemImage: "balloon",
                                        description: Text("Start listening on a nearby launch frequency, import a saved log, or load the sample flight."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .studioToolPanel(studio)
             }
         }
-        .padding(18)
+        .padding(studio ? 16 : 18)
         .frame(minWidth: 800, minHeight: 625)
         .onAppear { antenna = session.selectedAntenna == .highZ ? .a : session.selectedAntenna }
         .onDisappear { receiver.stop() }
@@ -82,14 +96,21 @@ struct BalloonTrackerView: View {
                 receiver.show(error.localizedDescription, failed: true)
             }
         }
+        .studioToolWindow()
     }
 
     private var header: some View {
         HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 4) {
-                Label("Weather Balloon Tracker", systemImage: "balloon.fill").font(.title2.bold())
-                Text("Vaisala RS41 · Position and atmospheric measurements")
-                    .foregroundStyle(.secondary).font(.callout)
+            if studio {
+                StudioMapTitle(title: "Weather Balloon Tracker", symbol: "balloon.fill",
+                               subtitle: "Vaisala RS41 · Position and atmospheric measurements",
+                               status: receiver.busy ? "Tracking" : "Standby", active: receiver.busy)
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("Weather Balloon Tracker", systemImage: "balloon.fill").font(.title2.bold())
+                    Text("Vaisala RS41 · Position and atmospheric measurements")
+                        .foregroundStyle(.secondary).font(.callout)
+                }
             }
             Spacer()
             Menu("Try It") {
@@ -152,8 +173,10 @@ struct BalloonTrackerView: View {
             Label("Antenna and reception guide", systemImage: "antenna.radiowaves.left.and.right")
                 .font(.subheadline.weight(.semibold))
         }
-        .padding(9)
-        .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
+        .padding(studio ? 0 : 9)
+        .background {
+            if !studio { RoundedRectangle(cornerRadius: 8).fill(.quaternary.opacity(0.25)) }
+        }
     }
 
     private func flightMap(_ track: BalloonTrack) -> some View {
@@ -164,7 +187,7 @@ struct BalloonTrackerView: View {
                         Text("\(item.id.serial) · \(item.id.source.rawValue)").tag(Optional(item.id))
                     }
                 }
-                .fixedSize()
+                .fixedSize(horizontal: !studio, vertical: true)
                 Spacer()
                 Button("Fit Flight", systemImage: "arrow.up.left.and.arrow.down.right") { camera = .automatic }
             }
@@ -184,6 +207,7 @@ struct BalloonTrackerView: View {
             .mapStyle(.standard(pointsOfInterest: .excludingAll))
             .mapControls { MapScaleView() }
             .clipShape(RoundedRectangle(cornerRadius: 9))
+            .studioMapCanvas(studio)
             HStack {
                 TextField("Target elevation", text: $landingAltitude, prompt: Text("Elevation (m)"))
                     .textFieldStyle(.roundedBorder)
@@ -196,14 +220,45 @@ struct BalloonTrackerView: View {
                         .foregroundStyle(.secondary)
                 }
             }.font(.caption)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .studioToolPanel(studio, padding: 8)
         }
     }
 
-    private func flightProfile(_ track: BalloonTrack) -> some View {
+    private func chooseDecoder() {
+        let panel = NSOpenPanel()
+        panel.message = "Choose the folder containing fsk_demod and rs41mod."
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        guard ["fsk_demod", "rs41mod"].allSatisfy({
+            FileManager.default.isExecutableFile(atPath: folder.appendingPathComponent($0).path)
+        }) else {
+            receiver.show("Choose a folder containing the two executable RS41 decoder tools.", failed: true)
+            return
+        }
+        decoderFolder = folder.path
+        receiver.show("Decoder folder selected.")
+    }
+}
+
+struct BalloonFlightProfile: View {
+    @Environment(\.studioMapDetail) private var studio
+    let track: BalloonTrack
+
+    var body: some View {
         let point = track.latest
         return ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Flight Profile").font(.headline)
+                if studio {
+                    HStack {
+                        StudioSectionHeader(title: "Flight Profile", symbol: "chart.xyaxis.line")
+                        Spacer()
+                        Text(track.id.source.rawValue)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(StudioDeskColors.highlight)
+                    }
+                } else { Text("Flight Profile").font(.headline) }
                 Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 7) {
                     GridRow {
                         summary("Altitude", measurement(point.altitude, unit: "m", precision: 0))
@@ -222,10 +277,11 @@ struct BalloonTrackerView: View {
                         summary("Course", measurement(point.heading, unit: "°", precision: 0))
                     }
                 }
+                .studioToolPanel(studio)
                 Text("Latest point \(point.time.formatted(date: .abbreviated, time: .standard))")
                     .font(.caption).foregroundStyle(.secondary)
                 profileChart("Temperature", unit: "°C", points: track.points, metric: \.temperature, color: .orange)
-                profileChart("Humidity", unit: "%", points: track.points, metric: \.humidity, color: .cyan)
+                profileChart("Humidity", unit: "%", points: track.points, metric: \.humidity, color: studio ? StudioDeskColors.highlight : .cyan)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 10)
@@ -235,7 +291,10 @@ struct BalloonTrackerView: View {
     private func profileChart(_ title: String, unit: String, points: [BalloonTelemetry],
                               metric: KeyPath<BalloonTelemetry, Double?>, color: Color) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("\(title) by Altitude").font(.subheadline.weight(.semibold))
+            if studio {
+                Label("\(title) by Altitude", systemImage: unit == "%" ? "humidity" : "thermometer.medium")
+                    .font(.subheadline.weight(.semibold))
+            } else { Text("\(title) by Altitude").font(.subheadline.weight(.semibold)) }
             if points.contains(where: { $0[keyPath: metric] != nil }) {
                 Chart(points) { point in
                     if let value = point[keyPath: metric] {
@@ -252,12 +311,14 @@ struct BalloonTrackerView: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .studioToolPanel(studio)
     }
 
     private func summary(_ title: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(value).font(.callout.monospacedDigit().bold())
+            Text(value).font(studio ? .headline.monospacedDigit() : .callout.monospacedDigit().bold())
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -265,22 +326,6 @@ struct BalloonTrackerView: View {
     private func measurement(_ value: Double?, unit: String, precision: Int) -> String {
         guard let value else { return "—" }
         return value.formatted(.number.precision(.fractionLength(precision))) + " " + unit
-    }
-
-    private func chooseDecoder() {
-        let panel = NSOpenPanel()
-        panel.message = "Choose the folder containing fsk_demod and rs41mod."
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        guard panel.runModal() == .OK, let folder = panel.url else { return }
-        guard ["fsk_demod", "rs41mod"].allSatisfy({
-            FileManager.default.isExecutableFile(atPath: folder.appendingPathComponent($0).path)
-        }) else {
-            receiver.show("Choose a folder containing the two executable RS41 decoder tools.", failed: true)
-            return
-        }
-        decoderFolder = folder.path
-        receiver.show("Decoder folder selected.")
     }
 }
 

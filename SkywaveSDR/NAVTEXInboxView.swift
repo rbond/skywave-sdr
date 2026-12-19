@@ -2,21 +2,24 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 @MainActor
-private final class NAVTEXInbox: ObservableObject {
+final class NAVTEXInbox: ObservableObject {
     @Published private(set) var messages: [NAVTEXMessage] = []
     @Published private(set) var status: String?
     private var loaded = false
     private static let limit = 500
     nonisolated private static let byteLimit = 8 * 1024 * 1024
-    private static let archive = URL.applicationSupportDirectory
-        .appendingPathComponent("Skywave SDR/NAVTEX Inbox.json")
+    private let archive: URL
+
+    init(archive: URL = URL.applicationSupportDirectory.appendingPathComponent("Skywave SDR/NAVTEX Inbox.json")) {
+        self.archive = archive
+    }
 
     func load() {
         guard !loaded else { return }
         loaded = true
-        guard FileManager.default.fileExists(atPath: Self.archive.path) else { return }
+        guard FileManager.default.fileExists(atPath: archive.path) else { return }
         do {
-            let data = try Self.read(Self.archive)
+            let data = try Self.read(archive)
             messages = Array(try JSONDecoder().decode([NAVTEXMessage].self, from: data).prefix(Self.limit))
         } catch {
             status = "Couldn’t read the saved NAVTEX inbox. \(error.localizedDescription)"
@@ -101,10 +104,10 @@ private final class NAVTEXInbox: ObservableObject {
 
     private func save() {
         do {
-            let folder = Self.archive.deletingLastPathComponent()
+            let folder = archive.deletingLastPathComponent()
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let saved = messages.filter { $0.source != .sample }
-            try JSONEncoder().encode(saved).write(to: Self.archive, options: .atomic)
+            try JSONEncoder().encode(saved).write(to: archive, options: .atomic)
         } catch {
             status = "Couldn’t save the NAVTEX inbox. \(error.localizedDescription)"
         }
@@ -113,10 +116,19 @@ private final class NAVTEXInbox: ObservableObject {
 
 @MainActor
 struct NAVTEXInboxView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
+
     @State private var receiverChoice = ServiceReceiverChoice()
     @State private var antenna = ReceiverAntenna.highZ
     @ObservedObject var session: RadioSession
-    @StateObject private var inbox = NAVTEXInbox()
+    @StateObject private var inbox: NAVTEXInbox
+
+    init(session: RadioSession, inbox: NAVTEXInbox? = nil) {
+        self.session = session
+        _inbox = StateObject(wrappedValue: inbox ?? NAVTEXInbox())
+    }
+
     @State private var run: UUID?
     @State private var selected: UUID?
     @State private var search = ""
@@ -150,10 +162,12 @@ struct NAVTEXInboxView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            header
+            header.studioToolPanel(studio)
             filters
             HSplitView {
                 List(visible, selection: $selected) { item in row(item).tag(item.id) }
+                    .studioDetailList(studio)
+                    .studioToolPanel(studio, padding: 5)
                     .overlay {
                         if visible.isEmpty {
                             ContentUnavailableView(
@@ -165,11 +179,11 @@ struct NAVTEXInboxView: View {
                         }
                     }
                     .frame(minWidth: 290, idealWidth: 330)
-                detail.frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
+                detail.padding(.leading, studio ? 6 : 0).frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
             }
             guide
         }
-        .padding(20)
+        .padding(studio ? 12 : 20)
         .frame(minWidth: 790, minHeight: 575)
         .onAppear { inbox.load() }
         .onDisappear { stop() }
@@ -182,17 +196,24 @@ struct NAVTEXInboxView: View {
             case .failure(let error): inbox.report(error.localizedDescription)
             }
         }
+        .studioToolWindow()
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label("Marine Warning Inbox", systemImage: "tray.full")
-                        .font(.title2.bold())
-                    Text("518 kHz  ·  International NAVTEX  ·  Direct reception")
-                        .font(.callout.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                if studio {
+                    StudioMapTitle(title: "Marine Warning Inbox", symbol: "tray.full",
+                                   subtitle: "518 kHz · International NAVTEX · \(visible.count) of \(inbox.messages.count) messages",
+                                   status: listening ? "Listening" : "Idle", active: listening)
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label("Marine Warning Inbox", systemImage: "tray.full")
+                            .font(.title2.bold())
+                        Text("518 kHz  ·  International NAVTEX  ·  Direct reception")
+                            .font(.callout.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
                 Button("Import Text…", systemImage: "square.and.arrow.down") { importing = true }
@@ -280,7 +301,9 @@ struct NAVTEXInboxView: View {
         ScrollView {
             if let message {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(message.category).font(.title3.bold())
+                    if studio {
+                        StudioToolHeading(title: message.category, symbol: "envelope.open")
+                    } else { Text(message.category).font(.title3.bold()) }
                     Text("\(message.header)  ·  Station \(message.station)  ·  Message \(message.sequence)")
                         .font(.callout.monospaced())
                     Text("\(message.source.rawValue)  \(message.receivedAt.formatted(date: .abbreviated, time: .standard))")
@@ -303,7 +326,7 @@ struct NAVTEXInboxView: View {
                 ContentUnavailableView("Select a Message", systemImage: "doc.text.magnifyingglass")
             }
         }
-        .background(.quaternary.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+        .studioInsetBackground(studio, opacity: 0.14, radius: 8)
     }
 
     private var guide: some View {
@@ -322,7 +345,7 @@ struct NAVTEXInboxView: View {
                 .font(.subheadline.weight(.semibold))
         }
         .padding(10)
-        .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
+        .studioInsetBackground(studio, opacity: 0.25, radius: 8)
     }
 
     private func start(receiverID: UInt32?, antenna: ReceiverAntenna) {

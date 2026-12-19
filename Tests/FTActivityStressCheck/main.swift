@@ -48,6 +48,11 @@ func ftActivityStressCheckMain() -> Int32 {
             let suite = "FTStress-\(UUID())"
             let prefs = UserDefaults(suiteName: suite)!
             defer { prefs.removePersistentDomain(forName: suite) }
+            let switchLayouts = CommandLine.arguments.contains("--switch-layout")
+            if switchLayouts {
+                prefs.set(ReceiverDeskLayout.classic.rawValue, forKey: ReceiverDeskLayout.preferenceKey)
+                prefs.set(DigitalReceiverSource.sdr.rawValue, forKey: "FTReceiverSource")
+            }
             let rtl = RadioDevice(id: 0, name: "RTL-SDR QA"), rsp = RadioDevice(id: SDRplayReceiver.firstDeviceID, name: "SDRplay QA", family: .sdrplay)
             let radio = StressRadio(), spare = StressRadio()
             radio.devices = [rtl, rsp]; spare.devices = radio.devices
@@ -90,7 +95,7 @@ func ftActivityStressCheckMain() -> Int32 {
             let host = NSHostingView(rootView: HStack(spacing: 0) {
                 ReceiverSidebar().equatable()
                 FTActivityView(session: session, initialDecodes: decodes, graph: graph)
-            })
+            }.defaultAppStorage(switchLayouts ? prefs : .standard))
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1400, height: 1000),
                                   styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false; window.contentView = host; host.layoutSubtreeIfNeeded()
@@ -106,6 +111,20 @@ func ftActivityStressCheckMain() -> Int32 {
             var gaps: [Double] = [], previous = ContinuousClock.now
             var lastGraphEnd = initial, graphAdvances = 0
             for tick in 0..<400 {
+                if switchLayouts, tick.isMultiple(of: 100) {
+                    let layout: ReceiverDeskLayout = tick.isMultiple(of: 200) ? .studio : .classic
+                    let appearance: StudioAppearance = tick < 200 ? .dark : .light
+                    prefs.set(appearance.rawValue, forKey: StudioAppearance.preferenceKey)
+                    prefs.set(layout.rawValue, forKey: ReceiverDeskLayout.preferenceKey)
+                }
+                if switchLayouts, tick % 100 == 50 {
+                    precondition(session.assignedReceiver(for: .ftDigital) == rsp && graph.history.count == 300,
+                                 "Changing layout reset the graph or released the digital receiver")
+                    if tick % 200 == 50 {
+                        let expected: NSAppearance.Name = tick < 200 ? .darkAqua : .aqua
+                        precondition(window.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == expected)
+                    }
+                }
                 if tick.isMultiple(of: 4) { input.append(stereo, endingAt: Date()) }
                 // Deliberately stress shared session observers faster than a live decoder.
                 let beforeFrame = globalRefreshes

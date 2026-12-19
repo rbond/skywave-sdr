@@ -9,6 +9,7 @@ enum StudioDeskColors {
                            green: CGFloat(rgb >> 8 & 255) / 255, blue: CGFloat(rgb & 255) / 255, alpha: 1)
         })
     }
+    static let text = pair(0x182637, 0xf1f6fa)
     static let rail = pair(0xe9f0fa, 0x202a38)
     static let workArea = pair(0xfafcfe, 0x181c22)
     static let surface = pair(0xffffff, 0x242b35)

@@ -4,8 +4,11 @@ import AppKit
 import MapKit
 
 struct HDWeatherView: View {
-    private enum ImageKind: String, CaseIterable { case weather = "Weather", traffic = "Traffic" }
-    private enum Display: String, CaseIterable { case map = "Map", image = "Image Only" }
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
+    @State private var updateTimer = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
+    enum ImageKind: String, CaseIterable { case weather = "Weather", traffic = "Traffic" }
+    enum Display: String, CaseIterable { case map = "Map", image = "Image Only" }
     @State private var receiverChoice = ServiceReceiverChoice()
     @ObservedObject var session: RadioSession
     @ObservedObject private var maps: APRSOfflineMapStore
@@ -22,6 +25,7 @@ struct HDWeatherView: View {
     @State private var visibleRegion: MKCoordinateRegion?
     @State private var requestedRegion: MKCoordinateRegion?
     @State private var showingMaps = false
+    @State private var searchExpanded = false
     // Keep the receiver ownership key stable across the display-name change.
     private let owner = "HD Radio Weather"
     private var searching: Bool { session.activeBand == .weather }
@@ -39,62 +43,50 @@ struct HDWeatherView: View {
         maps.useOfflineMaps ? maps.sources : nil
     }
 
-    init(session: RadioSession, maps: APRSOfflineMapStore? = nil) {
+    init(session: RadioSession, maps: APRSOfflineMapStore? = nil, imageKind: ImageKind = .weather,
+         display: Display = .map, searchExpanded: Bool = false) {
         _session = ObservedObject(wrappedValue: session)
         _maps = ObservedObject(wrappedValue: maps ?? .shared)
+        _imageKind = State(initialValue: imageKind)
+        _display = State(initialValue: display)
+        _searchExpanded = State(initialValue: searchExpanded)
+    }
+
+    private var receiving: Bool { state.mode == .hdRadio && state.running }
+    private var receptionStatus: String {
+        receiving ? (state.hd.synchronized ? "Digital lock" : "Acquiring digital signal…") : "HD reception stopped"
+    }
+
+    // Change the grouping while keeping the receiver picker and the open profile editor mounted.
+    private var stationLayout: AnyLayout {
+        studio ? AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+               : AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+    }
+
+    private var tuningLayout: AnyLayout {
+        studio ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+               : AnyLayout(HStackLayout())
     }
 
     var body: some View {
         GeometryReader { geometry in
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: studio ? 10 : 12) {
                     HStack {
-                        Text("HD Weather/Traffic").font(.title2.bold())
-                        Spacer()
-                        Text(state.mode == .hdRadio && state.running ? state.hd.synchronized ? "Digital lock" : "Acquiring digital signal…" : "HD reception stopped")
-                            .foregroundStyle(.secondary)
-                    }
-                    HDWeatherStationControls(session: session,
-                        frequency: state.mode == .hdRadio ? state.tunedFrequency : 0,
-                        stationName: state.hd.station,
-                        canTune: !session.scanning || secondary) { value in
-                            frequency = String(format: "%.3f", Double(value) / 1_000_000)
-                            tune()
+                        if studio {
+                            StudioToolHeading(title: "HD Weather/Traffic", symbol: "cloud.rain",
+                                              subtitle: "HERE images · Over-the-air HD Radio")
+                            Spacer()
+                            StudioStatus(label: receptionStatus, color: receiving && state.hd.synchronized ? .green : .secondary)
+                        } else {
+                            Text("HD Weather/Traffic").font(.title2.bold())
+                            Spacer()
+                            Text(receptionStatus).foregroundStyle(.secondary)
                         }
-                    ServiceReceiverPicker(session: session, choice: $receiverChoice,
-                                          assigned: searching || secondary ? session.assignedReceiver : nil)
-                    HStack {
-                        TextField("HD station MHz", text: $frequency).frame(width: 120).onSubmit { tune() }
-                        Text("MHz")
-                        Button("Tune HD Station") { tune() }.disabled((session.scanning && !secondary) || session.availableReceivers.isEmpty)
-                        if secondary { Button("Stop Listening") { session.stopChannel(owner: owner) } }
-                        Spacer()
-                        Text(state.hd.station).font(.headline)
-                        Toggle("Mute audio", isOn: secondary ? $session.channelMuted : $session.muted).toggleStyle(.button)
                     }
-                    Text(error ?? "Tune a local HD station carrying HERE images. Transparent weather and traffic layers are placed over the map using their broadcast bounds.")
-                        .font(.callout).foregroundStyle(error == nil ? Color.secondary : Color.orange)
+                    stationControls
                     searchControls
-                    HStack {
-                        HStack(spacing: 8) {
-                            Text("Images").fixedSize().accessibilityHidden(true)
-                            Picker("Images", selection: $imageKind) {
-                                Text("Weather (\(state.hd.weather.frames.count))").tag(ImageKind.weather)
-                                Text("Traffic (\(state.hd.weather.trafficFrames.count) tiles)").tag(ImageKind.traffic)
-                            }.labelsHidden().pickerStyle(.segmented).frame(width: 260)
-                        }
-                        HStack(spacing: 8) {
-                            Text("Display").fixedSize().accessibilityHidden(true)
-                            Picker("Display", selection: $display) {
-                                ForEach(Display.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                            }.labelsHidden().pickerStyle(.segmented).frame(width: 190)
-                        }
-                        Spacer()
-                        Button("Offline Maps", systemImage: "arrow.down.circle") {
-                            requestedRegion = nil
-                            showingMaps = true
-                        }
-                    }
+                    imageControls
                     if let frame {
                         imageContent(frame, height: max(300, geometry.size.height - 490))
                     } else if display == .map {
@@ -102,12 +94,14 @@ struct HDWeatherView: View {
                             .font(.callout).foregroundStyle(.secondary)
                         mapCanvas.frame(height: max(300, geometry.size.height - 490))
                             .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .studioMapCanvas(studio)
                     } else {
                         VStack(spacing: 14) {
                             Image(systemName: imageKind == .weather ? "cloud.rain" : "car.2").font(.system(size: 54)).foregroundStyle(.secondary)
                             Text("No \(imageKind.rawValue.lowercased()) images received yet").font(.headline)
                             Text("Stay tuned with digital lock. Images may take several minutes; not every HD station carries them.").foregroundStyle(.secondary)
                         }.frame(maxWidth: .infinity, minHeight: 300)
+                        .studioToolPanel(studio)
                     }
                     if display == .map {
                         Text(maps.useOfflineMaps
@@ -116,16 +110,25 @@ struct HDWeatherView: View {
                             .font(.caption).foregroundStyle(.secondary)
                         if maps.useOfflineMaps { APRSOfflineAttribution() }
                     }
-                    Text("Weather frames \(state.hd.weather.frames.count) · traffic images \(state.hd.weather.trafficImages) received / \(state.hd.weather.trafficFrames.count) retained tiles · rejected images \(state.hd.weather.rejected)")
-                        .font(.caption.monospaced()).foregroundStyle(.secondary)
+                    if studio {
+                        HStack(spacing: 14) {
+                            StudioMapMetric(title: "weather frames", value: state.hd.weather.frames.count, symbol: "cloud.rain")
+                            StudioMapMetric(title: "traffic images", value: state.hd.weather.trafficImages, symbol: "car")
+                            StudioMapMetric(title: "tiles kept", value: state.hd.weather.trafficFrames.count, symbol: "square.grid.2x2")
+                            StudioMapMetric(title: "rejected", value: state.hd.weather.rejected, symbol: "xmark.circle")
+                        }
+                    } else {
+                        Text("Weather frames \(state.hd.weather.frames.count) · traffic images \(state.hd.weather.trafficImages) received / \(state.hd.weather.trafficFrames.count) retained tiles · rejected images \(state.hd.weather.rejected)")
+                            .font(.caption.monospaced()).foregroundStyle(.secondary)
+                    }
                     Text("Weather and traffic images are received over the air; no Internet weather or traffic feed is substituted. Images stay in memory for this station; retuning clears them. Not a live emergency-alert service.")
                         .font(.caption).foregroundStyle(.secondary)
-                }.padding(20)
+                }.padding(studio ? 16 : 20)
             }
         }
         .frame(minWidth: 950, minHeight: 650)
         .sheet(isPresented: $showingMaps) {
-            APRSOfflineMapsView(initialRegion: visibleRegion ?? receivedRegion,
+            APRSOfflineMapsView(store: maps, initialRegion: visibleRegion ?? receivedRegion,
                 locations: mapLocations, initialLocationID: locationID, purpose: .hdWeather) { region in
                     display = .map
                     requestedRegion = region
@@ -134,7 +137,7 @@ struct HDWeatherView: View {
         .onChange(of: imageKind) { _, _ in
             playing = false; selected = max(0, frames.count - 1); requestedRegion = nil; fitRequest += 1
         }
-        .onReceive(Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()) { _ in
+        .onReceive(updateTimer) { _ in
             let next = searching ? session.snapshot(for: .weather) : session.channelSnapshot(owner: owner)
             let oldCount = frames.count
             let latestID = frames.last?.id
@@ -151,6 +154,80 @@ struct HDWeatherView: View {
         .onAppear {
             state = session.radio.snapshot()
             if state.mode == .hdRadio && state.tunedFrequency > 0 { frequency = String(format: "%.3f", Double(state.tunedFrequency) / 1_000_000) }
+        }
+        .studioToolWindow()
+    }
+
+    private var stationControls: some View {
+        stationLayout {
+            HDWeatherStationControls(session: session,
+                frequency: state.mode == .hdRadio ? state.tunedFrequency : 0,
+                stationName: state.hd.station,
+                canTune: !session.scanning || secondary) { value in
+                    frequency = String(format: "%.3f", Double(value) / 1_000_000)
+                    tune()
+                }
+            .frame(maxWidth: studio ? 425 : nil, alignment: .leading)
+            VStack(alignment: .leading, spacing: studio ? 7 : 12) {
+                ServiceReceiverPicker(session: session, choice: $receiverChoice,
+                                      assigned: searching || secondary ? session.assignedReceiver : nil)
+                tuningLayout {
+                    HStack {
+                        TextField("HD station MHz", text: $frequency).frame(width: 120).onSubmit { tune() }
+                        Text("MHz")
+                        Button("Tune HD Station") { tune() }.disabled((session.scanning && !secondary) || session.availableReceivers.isEmpty)
+                        if secondary { Button("Stop Listening") { session.stopChannel(owner: owner) } }
+                    }
+                    HStack {
+                        if !studio { Spacer() }
+                        Text(state.hd.station).font(.headline)
+                        if studio { Spacer() }
+                        Toggle("Mute audio", isOn: secondary ? $session.channelMuted : $session.muted).toggleStyle(.button)
+                    }
+                }
+                Text(error ?? "Tune a local HD station carrying HERE images. Transparent weather and traffic layers are placed over the map using their broadcast bounds.")
+                    .font(.callout).foregroundStyle(error == nil ? Color.secondary : Color.orange)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .studioToolPanel(studio)
+        }
+    }
+
+    private func imageTitle(_ kind: ImageKind) -> String {
+        switch kind {
+        case .weather: "Weather (\(state.hd.weather.frames.count))"
+        case .traffic: "Traffic (\(state.hd.weather.trafficFrames.count) tiles)"
+        }
+    }
+
+    private var imageControls: some View {
+        HStack {
+            if studio {
+                StudioToolTabs("Images", selection: $imageKind, items: ImageKind.allCases,
+                               title: imageTitle, symbol: { $0 == .weather ? "cloud.rain" : "car" })
+                    .frame(maxWidth: 350)
+                StudioToolTabs("Display", selection: $display, items: Display.allCases,
+                               title: { $0.rawValue }, symbol: { $0 == .map ? "map" : "photo" })
+                    .frame(maxWidth: 235)
+            } else {
+                HStack(spacing: 8) {
+                    Text("Images").fixedSize().accessibilityHidden(true)
+                    Picker("Images", selection: $imageKind) {
+                        ForEach(ImageKind.allCases, id: \.self) { Text(imageTitle($0)).tag($0) }
+                    }.labelsHidden().pickerStyle(.segmented).frame(width: 260)
+                }
+                HStack(spacing: 8) {
+                    Text("Display").fixedSize().accessibilityHidden(true)
+                    Picker("Display", selection: $display) {
+                        ForEach(Display.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }.labelsHidden().pickerStyle(.segmented).frame(width: 190)
+                }
+            }
+            Spacer()
+            Button("Offline Maps", systemImage: "arrow.down.circle") {
+                requestedRegion = nil
+                showingMaps = true
+            }
         }
     }
 
@@ -175,12 +252,16 @@ struct HDWeatherView: View {
                 Spacer()
                 if searching { ProgressView(value: session.weatherSearchProgress).frame(width: 180) }
             }
-            DisclosureGroup("Weather station search details") {
+            DisclosureGroup(isExpanded: $searchExpanded) {
                 Text(session.weatherSearchStatus).font(.callout).foregroundStyle(.secondary)
                 Text("Search checks 100 FM channels, allowing 8 seconds for HD lock and 2 minutes for weather on each locked station. It can take 15 minutes or longer. Search audio is muted; finding an image leaves that station tuned.")
                     .font(.caption).foregroundStyle(.secondary)
+            } label: {
+                if studio { StudioSectionHeader(title: "Weather station search details", symbol: "magnifyingglass") }
+                else { Text("Weather station search details") }
             }
         }
+        .studioToolPanel(studio)
     }
 
     @ViewBuilder private func imageContent(_ frame: HDWeatherFrame, height: CGFloat) -> some View {
@@ -206,6 +287,7 @@ struct HDWeatherView: View {
             }
         }
         .frame(height: height).clipShape(RoundedRectangle(cornerRadius: 8))
+        .studioMapCanvas(studio)
         HStack {
             if imageKind == .weather || display == .image {
                 Button("Previous") { playing = false; selected = max(0, selected - 1) }.disabled(selected == 0)
@@ -221,6 +303,7 @@ struct HDWeatherView: View {
                 Button("Fit Received Images", systemImage: "viewfinder") { requestedRegion = nil; fitRequest += 1 }
             }
         }
+        .studioToolPanel(studio, padding: 8)
         if imageKind == .weather || display == .image {
             Text(HDWeatherImageView.description(of: frame)).font(.caption).foregroundStyle(.secondary)
             Text(String(format: "Bounds: N %.3f · W %.3f · S %.3f · E %.3f", frame.north, frame.west, frame.south, frame.east)).font(.caption.monospaced())

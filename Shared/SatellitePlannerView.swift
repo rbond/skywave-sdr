@@ -5,7 +5,11 @@ import UniformTypeIdentifiers
 
 struct SatellitePlannerView: View {
     @ObservedObject var store: SatellitePlannerStore
-    @ObservedObject private var passAlerts = SatellitePassAlerts.shared
+    @ObservedObject var passAlerts = SatellitePassAlerts.shared
+    #if os(macOS)
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
+    #endif
     var macConnected = false
     var canDownload = false
     var downloading = false
@@ -39,7 +43,13 @@ struct SatellitePlannerView: View {
     var body: some View {
         #if os(macOS)
         NavigationSplitView {
-            plannerList.navigationSplitViewColumnWidth(min: 290, ideal: 330)
+            plannerList
+                // Sidebar vibrancy derives its text from the desktop. Use
+                // explicit ink on the opaque Studio rail in either appearance.
+                .foregroundStyle(studio ? StudioDeskColors.text : Color.primary)
+                .scrollContentBackground(studio ? .hidden : .automatic)
+                .background { if studio { StudioDeskColors.rail } }
+                .navigationSplitViewColumnWidth(min: 290, ideal: 330)
         } detail: {
             NavigationStack {
                 if selectedID == "ranked:tonight" || selectedID == "ranked:all" {
@@ -48,6 +58,8 @@ struct SatellitePlannerView: View {
                     SatellitePassView(satellite: saved.satellite, observer: saved.observer, pass: saved.pass, minimumElevation: saved.minimumElevation, store: store).id(saved.id)
                 } else if let record = records.first(where: { "sat:\($0.id)" == selectedID }) {
                     SatelliteDetailView(record: record, store: store).id(record.id)
+                } else if studio {
+                    overview
                 } else {
                     ContentUnavailableView {
                         Label("Satellite Pass Planner", image: "SatelliteIcon")
@@ -63,6 +75,7 @@ struct SatellitePlannerView: View {
         .onAppear { openNotifiedPass(passAlerts.route) }
         .onChange(of: passAlerts.route) { _, route in openNotifiedPass(route) }
         .task(id: store.library.observer) { await store.resolveTimeZoneIfNeeded(for: store.library.observer) }
+        .studioToolWindow()
         #else
         plannerList
             .sheet(isPresented: $locationSheet) { SatelliteLocationsView(store: store) }
@@ -82,23 +95,19 @@ struct SatellitePlannerView: View {
     private var plannerList: some View {
         List(selection: $selectedID) {
             Section {
-                Button { locationSheet = true } label: {
-                    Label(store.library.observer?.name ?? "Set observing location", systemImage: "location")
-                }
-                Button("Radio Profiles", systemImage: "radio") { profileSheet = true }
-                Button("Pass Notifications", systemImage: "bell") { reminderSheet = true }
                 #if os(macOS)
-                Button("Refresh Satellite Catalog", systemImage: "arrow.clockwise") { Task { await store.refresh() } }
-                    .disabled(store.busy)
-                #else
-                Button(downloading ? "Downloading…" : "Download from Mac", systemImage: "arrow.down.circle") { download?() }
-                    .disabled(!macConnected || !canDownload || downloading)
-                if !macConnected {
-                    Text("Saved passes work without your Mac. Connect to download satellites, radio profiles, saved locations and passes from the Mac.")
-                        .font(.caption).foregroundStyle(.secondary)
-                } else if !canDownload {
-                    Text("Update Skywave on the Mac to download satellite plans.").font(.caption).foregroundStyle(.secondary)
+                if studio {
+                    StudioToolHeading(title: "Sat Pass Planner", symbol: "satellite",
+                                      subtitle: "Catalog \(store.library.catalog.count) · Saved \(store.library.saved.count)")
+                        .padding(.vertical, 5)
                 }
+                #endif
+                #if os(macOS)
+                if studio {
+                    plannerActions.buttonStyle(.plain).labelStyle(.titleAndIcon)
+                } else { plannerActions }
+                #else
+                plannerActions
                 #endif
                 if store.busy || downloading { ProgressView() }
                 Text(store.message).font(.caption).foregroundStyle(.secondary)
@@ -117,13 +126,18 @@ struct SatellitePlannerView: View {
                 #endif
             }
             Section {
-                Picker("Browse", selection: $savedOnly) {
-                    Text("Satellites").tag(false)
-                    Text("Saved Passes").tag(true)
-                }.pickerStyle(.segmented)
+                #if os(macOS)
+                if studio {
+                    StudioToolTabs("Browse", selection: $savedOnly, items: [false, true],
+                                   title: { $0 ? "Saved Passes" : "Satellites" },
+                                   symbol: { $0 ? "bookmark" : "globe" })
+                } else { browsePicker }
+                #else
+                browsePicker
+                #endif
             }
             if savedOnly {
-                Section("Available offline · \(store.library.saved.count) passes") {
+                Section("Available offline · \(store.library.saved.count) \(store.library.saved.count == 1 ? "pass" : "passes")") {
                     ForEach(store.library.saved.sorted { $0.pass.start < $1.pass.start }) { saved in
                         #if os(macOS)
                         savedLabel(saved).tag("saved:\(saved.id)")
@@ -139,12 +153,15 @@ struct SatellitePlannerView: View {
                 }
             } else {
                 Section("Filters") {
-                    Picker("Category", selection: $category) { ForEach(["Amateur", "Weather", "All"], id: \.self) { Text($0) } }
-                    Picker("Downlink mode", selection: $mode) { ForEach(modes, id: \.self) { Text($0) } }
-                    Toggle("Favorites only", isOn: $favoritesOnly)
-                    Toggle("Compatible with my radio profiles", isOn: $compatibleOnly)
+                    #if os(macOS)
+                    if studio {
+                        plannerFilters.toggleStyle(.switch).controlSize(.small).buttonStyle(.plain)
+                    } else { plannerFilters }
+                    #else
+                    plannerFilters
+                    #endif
                 }
-                Section("\(records.count) satellites · Predicted passes are not confirmed transmissions") {
+                Section("\(records.count) \(records.count == 1 ? "satellite" : "satellites") · Predicted passes are not confirmed transmissions") {
                     ForEach(records) { record in
                         #if os(macOS)
                         satelliteLabel(record).tag("sat:\(record.id)")
@@ -168,6 +185,104 @@ struct SatellitePlannerView: View {
         .searchable(text: $query, prompt: "Satellite name or catalog number")
         .navigationTitle("Satellites")
     }
+
+    private var plannerActions: some View {
+        Group {
+            Button { locationSheet = true } label: {
+                Label(store.library.observer?.name ?? "Set observing location", systemImage: "location")
+            }
+            Button("Radio Profiles", systemImage: "radio") { profileSheet = true }
+            Button("Pass Notifications", systemImage: "bell") { reminderSheet = true }
+            #if os(macOS)
+            Button("Refresh Satellite Catalog", systemImage: "arrow.clockwise") { Task { await store.refresh() } }
+                .disabled(store.busy)
+            #else
+            Button(downloading ? "Downloading…" : "Download from Mac", systemImage: "arrow.down.circle") { download?() }
+                .disabled(!macConnected || !canDownload || downloading)
+            if !macConnected {
+                Text("Saved passes work without your Mac. Connect to download satellites, radio profiles, saved locations and passes from the Mac.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if !canDownload {
+                Text("Update Skywave on the Mac to download satellite plans.").font(.caption).foregroundStyle(.secondary)
+            }
+            #endif
+        }
+    }
+
+    private var plannerFilters: some View {
+        Group {
+            Picker("Category", selection: $category) { ForEach(["Amateur", "Weather", "All"], id: \.self) { Text($0) } }
+            Picker("Downlink mode", selection: $mode) { ForEach(modes, id: \.self) { Text($0) } }
+            Toggle("Favorites only", isOn: $favoritesOnly)
+            Toggle("Compatible with my radio profiles", isOn: $compatibleOnly)
+        }
+    }
+
+    private var browsePicker: some View {
+        Picker("Browse", selection: $savedOnly) {
+            Text("Satellites").tag(false)
+            Text("Saved Passes").tag(true)
+        }.pickerStyle(.segmented)
+    }
+
+    #if os(macOS)
+    private var overview: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                StudioToolHeading(title: "Plan a pass", symbol: "globe.americas",
+                                  subtitle: store.library.observer.map { "\($0.name) · \($0.timeZoneLabel)" } ?? "Choose an observing site to calculate local passes.")
+                VStack(alignment: .leading, spacing: 12) {
+                    StudioSectionHeader(title: "Receive opportunities", symbol: "antenna.radiowaves.left.and.right")
+                    if store.library.observer == nil {
+                        Button("Set observing location", systemImage: "location") { locationSheet = true }
+                    }
+                    if store.library.catalog.isEmpty {
+                        Text("Download orbital elements and downlinks to start predicting passes. Saved passes work offline.")
+                            .foregroundStyle(StudioDeskColors.secondary)
+                        Button("Refresh Satellite Catalog", systemImage: "arrow.clockwise") {
+                            Task { await store.refresh() }
+                        }.disabled(store.busy)
+                    } else {
+                        Text("Compare passes by elevation, time above the cutoff and compatibility with your radios.")
+                            .foregroundStyle(StudioDeskColors.secondary)
+                        ViewThatFits(in: .horizontal) {
+                            HStack { rankingActions }.fixedSize()
+                            VStack(alignment: .leading) { rankingActions }
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading).studioPanel(padding: 16)
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    let next = store.library.saved.filter { $0.pass.end > context.date }.min { $0.pass.start < $1.pass.start }
+                    VStack(alignment: .leading, spacing: 12) {
+                        StudioSectionHeader(title: "Saved passes", symbol: "bookmark")
+                        if let next {
+                            savedLabel(next)
+                            SatelliteOfflineMap(observer: next.observer, pass: next.pass, current: nil)
+                                .frame(height: 245).id(next.id)
+                            Button("Open saved pass", systemImage: "arrow.right.circle") {
+                                savedOnly = true
+                                selectedID = "saved:\(next.id)"
+                            }
+                        } else {
+                            Text("No upcoming passes saved. Select a satellite, open a predicted pass and choose Save for Offline Use.")
+                                .foregroundStyle(StudioDeskColors.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading).studioPanel(padding: 16)
+                }
+                Label("Predictions describe the orbit. A transmitter may be off during a pass.", systemImage: "info.circle")
+                    .font(.callout).foregroundStyle(StudioDeskColors.secondary)
+            }.padding(18)
+        }.studioDetailCanvas(true)
+    }
+
+    @ViewBuilder private var rankingActions: some View {
+        Button("What Can I Work Tonight?", systemImage: "moon.stars") { selectedID = "ranked:tonight" }
+            .buttonStyle(.borderedProminent)
+        Button("Ranked Passes", systemImage: "list.number") { selectedID = "ranked:all" }
+    }
+    #endif
 
     private func openNotifiedPass(_ route: SatellitePassAlertRoute?) {
         guard let route, route.event != handledNotification else { return }
@@ -216,6 +331,7 @@ struct SatellitePlannerView: View {
 struct SatelliteDetailView: View {
     let record: SatelliteRecord
     @ObservedObject var store: SatellitePlannerStore
+    @Environment(\.studioMapDetail) private var studio
     @State private var days = 2
     @State private var minimumElevation = 10.0
     @State private var start = Date()
@@ -236,8 +352,15 @@ struct SatelliteDetailView: View {
     var body: some View {
         List {
             Section {
-                Text(record.name).font(.title2.bold())
-                Text("\(record.category) · Catalog \(record.id)").foregroundStyle(.secondary)
+                #if os(macOS)
+                if studio {
+                    StudioToolHeading(title: record.name, symbol: "satellite",
+                                      subtitle: "\(record.category) · Catalog \(record.id) · \(record.downlinks.count) downlinks")
+                        .padding(.vertical, 6)
+                } else { satelliteTitle }
+                #else
+                satelliteTitle
+                #endif
                 if !record.alternateNames.isEmpty { Text("Also known as \(record.alternateNames.joined(separator: ", "))").font(.subheadline) }
                 Button(store.library.favorites.contains(record.id) ? "Remove Favorite" : "Favorite", systemImage: "star") { store.favorite(record.id) }
                 Button { locationSheet = true } label: { Label(store.library.observer?.name ?? "Set observing location", systemImage: "location") }
@@ -270,10 +393,11 @@ struct SatelliteDetailView: View {
                                 Text("\(Int(pass.track.first?.azimuth ?? 0))° → \(Int(pass.track.last?.azimuth ?? 0))° true · Peak \(timestamp(pass.peak, date: .omitted))").font(.caption).foregroundStyle(.secondary)
                                 if let visibility = try? SatellitePrediction(record: record, observer: observer).visibility(at: pass.peak) {
                                     Label("\(visibility.illumination.rawValue) at peak", systemImage: visibility.illumination.symbol)
-                                        .font(.caption).foregroundStyle(visibility.illumination.color)
+                                        .font(.caption).foregroundStyle(studio ? Color.primary : visibility.illumination.color, visibility.illumination.color)
                                     if visibility.potentiallyVisible { Text("Potential visual pass at peak").font(.caption).foregroundStyle(.secondary) }
                                 }
-                            }
+                            }.frame(maxWidth: studio ? .infinity : nil, alignment: .leading)
+                                .studioDetailPanel(studio)
                         }
                     }
                 }
@@ -286,10 +410,12 @@ struct SatelliteDetailView: View {
                         Text("\(SatellitePassView.mhz(link.frequencyHz))\(link.isPassband ? "–" + SatellitePassView.mhz(link.upperHz!) : "") MHz · \(link.mode)")
                         Text("Tracking available · \(store.library.profiles.contains { $0.band(frequency: link.frequencyHz, mode: link.mode) != nil } ? "Receive profile available" : "No matching receive profile") · Decoder not part of this planner")
                             .font(.caption).foregroundStyle(.secondary)
-                    }
+                    }.frame(maxWidth: studio ? .infinity : nil, alignment: .leading)
+                        .studioDetailPanel(studio)
                 }
             }
         }
+        .studioDetailList(studio)
         .environment(\.timeZone, timeZone)
         .navigationTitle(record.name)
         .sheet(isPresented: $locationSheet) { SatelliteLocationsView(store: store) }
@@ -302,6 +428,10 @@ struct SatelliteDetailView: View {
         .onChange(of: minimumElevation) { _, _ in invalidate() }
         .onChange(of: days) { _, _ in invalidate() }
         .onChange(of: start) { _, _ in invalidate() }
+    }
+    @ViewBuilder private var satelliteTitle: some View {
+        Text(record.name).font(.title2.bold())
+        Text("\(record.category) · Catalog \(record.id)").foregroundStyle(.secondary)
     }
     private func invalidate() { generation = UUID(); computation?.cancel(); calculating = false; passes = []; computedObserver = nil }
     private func calculate() {
@@ -361,7 +491,7 @@ struct SatelliteDetailView: View {
     func cancel() { requesting = false; timeout?.cancel(); manager.stopUpdatingLocation() }
 }
 
-private struct SatelliteLocationDraft: Identifiable {
+struct SatelliteLocationDraft: Identifiable {
     let id = UUID()
     var savedID: UUID? = nil
     var observer: SatelliteObserver? = nil
@@ -371,6 +501,7 @@ private struct SatelliteLocationDraft: Identifiable {
 
 struct SatelliteLocationsView: View {
     @ObservedObject var store: SatellitePlannerStore
+    @Environment(\.studioMapDetail) private var studio
     @Environment(\.dismiss) private var dismiss
     @State private var editing: SatelliteLocationDraft?
     @State private var deleting: SatelliteSavedLocation?
@@ -408,12 +539,13 @@ struct SatelliteLocationsView: View {
                                 Button("Edit") { editing = .init(savedID: location.id, observer: location.observer, useForPlanning: store.library.selectedLocationID == location.id) }
                                 Button("Delete", role: .destructive) { deleting = location }
                             }.buttonStyle(.borderless)
-                        }.padding(.vertical, 4)
+                        }.padding(.vertical, 4).studioDetailPanel(studio)
                     }
                     if store.library.savedLocations.isEmpty { Text("No saved locations yet.").foregroundStyle(.secondary) }
                 }
             }
-            .navigationTitle("Observing Locations")
+            .studioDetailPage("Observing Locations", symbol: "location",
+                              subtitle: "Choose the site and time zone for your pass predictions.")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .sheet(item: $editing) { draft in SatelliteLocationEditor(store: store, draft: draft) }
             .alert("Delete saved location?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
@@ -448,7 +580,7 @@ struct SatelliteLocationsView: View {
     }
 }
 
-private struct SatelliteLocationEditor: View {
+struct SatelliteLocationEditor: View {
     @ObservedObject var store: SatellitePlannerStore
     let draft: SatelliteLocationDraft
     @Environment(\.dismiss) private var dismiss
@@ -501,7 +633,8 @@ private struct SatelliteLocationEditor: View {
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle(draft.savedID == nil ? "Save Location" : "Edit Location")
+            .studioDetailPage(draft.savedID == nil ? "Save Location" : "Edit Location",
+                              symbol: "mappin.and.ellipse", subtitle: "Set coordinates manually, from a grid square or from your device.")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) { Button("Save") { save() } }
@@ -565,6 +698,7 @@ private struct SatelliteLocationEditor: View {
 
 struct SatelliteProfilesView: View {
     @ObservedObject var store: SatellitePlannerStore
+    @Environment(\.studioMapDetail) private var studio
     @Environment(\.dismiss) private var dismiss
     @State private var editing: SatelliteRadioProfile?
     @State private var importing = false
@@ -583,6 +717,10 @@ struct SatelliteProfilesView: View {
                 ForEach(store.library.profiles) { profile in
                     VStack(alignment: .leading, spacing: 8) {
                         Text(profile.name).font(.headline)
+                        if studio {
+                            Text("\(profile.bands.count) receive bands · \(profile.memoryCapacity) memories")
+                                .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                        }
                         HStack {
                             Button("Edit") { editing = profile }
                             Button("Duplicate") { var copy = profile; copy.id = UUID(); copy.name += " copy"; editing = copy }
@@ -596,10 +734,11 @@ struct SatelliteProfilesView: View {
                                 do { try store.removeProfile(profile.id) } catch { problem = error.localizedDescription }
                             }
                         }.buttonStyle(.borderless)
-                    }
+                    }.frame(maxWidth: studio ? .infinity : nil, alignment: .leading)
+                        .studioDetailPanel(studio)
                 }
             }
-            .navigationTitle("Radio Profiles")
+            .studioDetailPage("Radio Profiles", symbol: "radio", subtitle: "Match downlinks to your radios and prepare tuning worksheets.")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .sheet(item: $editing) { profile in SatelliteProfileEditor(profile: profile, store: store) }
             .fileExporter(isPresented: $exporting, document: exportDocument, contentType: .json, defaultFilename: "Skywave-Radio-Profile") { result in
@@ -622,7 +761,7 @@ struct SatelliteProfilesView: View {
     }
 }
 
-private struct SatelliteProfileEditor: View {
+struct SatelliteProfileEditor: View {
     @State var profile: SatelliteRadioProfile
     @ObservedObject var store: SatellitePlannerStore
     @Environment(\.dismiss) private var dismiss
@@ -652,7 +791,8 @@ private struct SatelliteProfileEditor: View {
             }
             .formStyle(.grouped)
             .padding()
-            .navigationTitle("Edit Radio Profile")
+            .studioDetailPage("Edit Radio Profile", symbol: "slider.horizontal.3",
+                              subtitle: "Set memory limits, supported modes and tuning steps.")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {

@@ -1,9 +1,20 @@
+import Combine
 import MapKit
 import SwiftUI
 
 struct AviationWeatherView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
+    @State private var updateTimer = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
+
     @ObservedObject var session: RadioSession
-    @StateObject private var directory = AviationAirportDirectory()
+    @StateObject private var directory: AviationAirportDirectory
+
+    init(session: RadioSession, directory: AviationAirportDirectory? = nil) {
+        self.session = session
+        _directory = StateObject(wrappedValue: directory ?? AviationAirportDirectory())
+    }
+
     @StateObject private var location = NearbyLocation()
     @StateObject private var kenwoodInput = KenwoodDigitalInput(monitorAudio: true)
     @ObservedObject private var kenwoodUse = KenwoodUseMonitor.shared
@@ -72,18 +83,25 @@ struct AviationWeatherView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Label("Aviation WX", systemImage: "airplane").font(.title2.bold())
-                    Text("Nearby airports · ATIS / AWOS / ASOS · U.S. FAA directory").foregroundStyle(.secondary)
+                if studio {
+                    StudioMapTitle(title: "Aviation WX", symbol: "airplane",
+                                   subtitle: "Nearby airports · ATIS / AWOS / ASOS · U.S. FAA directory",
+                                   status: active ? "Listening" : "Idle", active: active)
+                } else {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Label("Aviation WX", systemImage: "airplane").font(.title2.bold())
+                        Text("Nearby airports · ATIS / AWOS / ASOS · U.S. FAA directory").foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
                 Link("FAA source", destination: AviationAirportSnapshot.source)
                 Button(directory.busy ? "Refreshing…" : "Refresh Airports", action: directory.refresh).disabled(directory.busy)
             }
-            locationControls
+            locationControls.studioToolPanel(studio)
             HSplitView {
-                airportMap.frame(minWidth: 300)
-                airportTable.frame(minWidth: 530)
+                airportMap.studioMapCanvas(studio).frame(minWidth: 300)
+                airportTable.studioDetailList(studio).studioToolPanel(studio, padding: 5)
+                    .padding(.leading, studio ? 6 : 0).frame(minWidth: studio ? 551 : 530)
             }.frame(minHeight: 240)
             receptionControls
             HStack {
@@ -94,7 +112,7 @@ struct AviationWeatherView: View {
                 Text("Distance is not a reception guarantee.")
             }.font(.caption).foregroundStyle(.secondary)
         }
-        .padding(20).frame(minWidth: 1000, minHeight: 740)
+        .padding(studio ? 12 : 20).frame(minWidth: 1000, minHeight: 740)
         .task {
             if (-90...90).contains(latitude), (-180...180).contains(longitude) {
                 location.fix = RadioLocation(latitude: latitude, longitude: longitude, label: locationLabel)
@@ -112,7 +130,7 @@ struct AviationWeatherView: View {
         .onChange(of: directory.snapshot?.effectiveDate) { _, _ in updateAirports() }
         .onChange(of: selection) { _, _ in broadcastID = airport?.broadcasts.first?.id }
         .onChange(of: source) { _, _ in lastStatus = "Choose an airport weather broadcast, then Listen." }
-        .onReceive(Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()) { _ in
+        .onReceive(updateTimer) { _ in
             if assignedReceiver != nil { snapshot = session.snapshot(for: .aviationWeather) }
             if !starting, activeAirport != nil, !kenwoodInput.active, assignedReceiver == nil {
                 lastStatus = usesKenwood ? kenwoodInput.status : session.aviationWeatherStatus
@@ -120,6 +138,7 @@ struct AviationWeatherView: View {
             }
         }
         .onDisappear(perform: stop)
+        .studioToolWindow()
     }
 
     private var locationControls: some View {
@@ -227,7 +246,8 @@ struct AviationWeatherView: View {
             }
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(airport.map { "\($0.code) · \($0.name)" } ?? "Select an airport").font(.headline).lineLimit(1)
+                    MapSelectionTitle(title: airport.map { "\($0.code) · \($0.name)" } ?? "Select an airport",
+                                      symbol: "antenna.radiowaves.left.and.right").lineLimit(1)
                     if let airport {
                         Text("\(airport.typeLabel) · \(airport.use == "PR" ? "Private use" : "Public use") · \(airport.place)")
                             .font(.caption).foregroundStyle(.secondary)
@@ -254,7 +274,7 @@ struct AviationWeatherView: View {
             }
             Text(status).font(.caption).foregroundStyle(.secondary)
         }
-        .padding(12).background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
+        .padding(12).studioInsetBackground(studio, opacity: 0.25, radius: 8)
     }
 
     private func updateAirports() {

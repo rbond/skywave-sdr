@@ -5,7 +5,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 @MainActor
-private final class UATWeatherStore: ObservableObject {
+final class UATWeatherStore: ObservableObject {
     @Published private(set) var reports: [UATWeatherReport] = []
     @Published private(set) var tiles: [UATRadarTile] = []
     @Published private(set) var station: CLLocationCoordinate2D?
@@ -83,12 +83,21 @@ private final class UATWeatherStore: ObservableObject {
 
 @MainActor
 struct UATWeatherView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
+
     @State private var receiverChoice = ServiceReceiverChoice()
     @State private var antenna = ReceiverAntenna.a
     private var device: RadioDevice? { session.receiverForExternalReception(AviationDataMode.weather.name, requestedID: receiverChoice.requestedID) { _ in true } }
     @ObservedObject var session: RadioSession
     @StateObject private var receiver = AviationDataReceiver()
-    @StateObject private var weather = UATWeatherStore()
+    @StateObject private var weather: UATWeatherStore
+
+    init(session: RadioSession, weather: UATWeatherStore? = nil) {
+        self.session = session
+        _weather = StateObject(wrappedValue: weather ?? UATWeatherStore())
+    }
+
     @AppStorage("UATHelperFolder") private var helperFolder = ""
     @State private var chooseFolder = false
     @State private var importLog = false
@@ -108,12 +117,18 @@ struct UATWeatherView: View {
     private var filteredTiles: [UATRadarTile] { weather.tiles.filter { $0.product == product } }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: studio ? 9 : 12) {
             HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label("Cockpit Weather", systemImage: "cloud.bolt.rain").font(.title2.bold())
-                    Text("978 MHz · FAA FIS-B · \(weather.source)")
-                        .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                if studio {
+                    StudioMapTitle(title: "Cockpit Weather", symbol: "cloud.bolt.rain",
+                                   subtitle: "978 MHz · FAA FIS-B · \(weather.source)",
+                                   status: receiver.active ? "Listening" : "Idle", active: receiver.active)
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label("Cockpit Weather", systemImage: "cloud.bolt.rain").font(.title2.bold())
+                        Text("978 MHz · FAA FIS-B · \(weather.source)")
+                            .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
                 Menu("Options") {
@@ -145,13 +160,18 @@ struct UATWeatherView: View {
                 if (assigned ?? device)?.family == .sdrplay {
                     SDRplayAntennaPicker(antenna: $antenna).disabled(receiver.active)
                 }
+                Spacer(minLength: 0)
+                if studio {
+                    StudioMapMetric(title: "uplinks", value: weather.packets, symbol: "antenna.radiowaves.left.and.right")
+                }
             }
+            .studioToolPanel(studio)
             Text(receiver.status).font(.callout).foregroundStyle(.secondary)
             if !importStatus.isEmpty { Text(importStatus).font(.callout).foregroundStyle(.secondary) }
             HSplitView {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("NEXRAD").font(.headline)
+                        MapSelectionTitle(title: "NEXRAD", symbol: "dot.radiowaves.left.and.right")
                         Spacer()
                         Picker("Radar", selection: $product) {
                             ForEach(UATRadarProduct.allCases) { product in Text(product.name).tag(product) }
@@ -185,9 +205,10 @@ struct UATWeatherView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                .studioToolPanel(studio)
                 .padding(.trailing, 6).frame(minWidth: 410)
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Airport Weather").font(.headline)
+                    MapSelectionTitle(title: "Airport Weather", symbol: "airplane")
                     TextField("Filter by airport or report type", text: $search)
                         .textFieldStyle(.roundedBorder)
                     List(filteredReports) { report in
@@ -201,6 +222,7 @@ struct UATWeatherView: View {
                         }
                         .padding(.vertical, 3)
                     }
+                    .studioDetailList(studio)
                     .overlay {
                         if filteredReports.isEmpty {
                             ContentUnavailableView("No Airport Reports", systemImage: "cloud",
@@ -208,6 +230,7 @@ struct UATWeatherView: View {
                         }
                     }
                 }
+                .studioToolPanel(studio)
                 .padding(.leading, 6).frame(minWidth: 290)
             }
             HStack {
@@ -220,8 +243,9 @@ struct UATWeatherView: View {
                 Text("Use an antenna rated near 978 MHz with a clear path toward an FAA ground station. FIS-B is designed for aircraft and can be harder to hear from the ground. Radar time comes from the broadcast. Use an official aviation briefing for flight decisions.")
                     .font(.callout).foregroundStyle(.secondary).padding(.vertical, 6)
             }
+            .studioToolPanel(studio, padding: 8)
         }
-        .padding(18).frame(minWidth: 810, minHeight: 575)
+        .padding(studio ? 12 : 18).frame(minWidth: 810, minHeight: 575)
         .onReceive(expiration) { now in weather.expire(now) }
         .onAppear { antenna = session.selectedAntenna == .highZ ? .a : session.selectedAntenna }
         .onDisappear { receiver.stop() }
@@ -232,6 +256,7 @@ struct UATWeatherView: View {
         .fileImporter(isPresented: $importLog, allowedContentTypes: [.plainText]) { result in
             if case .success(let url) = result { Task { await readLog(url) } }
         }
+        .studioToolWindow()
     }
 
     private func radarTime(_ date: Date) -> String {
@@ -348,6 +373,14 @@ private final class UATRadarOverlay: NSObject, MKOverlay {
         }
     }
 
+    // No-return cells are transparent. NSColor.clear can use a grayscale
+    // color space, where asking for redComponent raises an AppKit exception.
+    private static let rgba: [Int: [UInt8]] = Dictionary(uniqueKeysWithValues: (2...7).map { level in
+        let color = UATRadarOverlay.color(level)
+        let components = [color.redComponent, color.greenComponent, color.blueComponent, color.alphaComponent]
+        return (level, components.map { UInt8(($0 * 255).rounded()) })
+    })
+
     init(tile: UATRadarTile) {
         observation = tile.observation
         pixels = tile.pixels
@@ -356,12 +389,7 @@ private final class UATRadarOverlay: NSObject, MKOverlay {
         let width = tile.width / 360 * MKMapRect.world.size.width
         boundingMapRect = MKMapRect(x: nw.x, y: nw.y, width: width, height: max(0, bottom.y - nw.y))
         coordinate = MKMapPoint(x: nw.x + width / 2, y: (nw.y + bottom.y) / 2).coordinate
-        var data: [UInt8] = []
-        for pixel in pixels {
-            let color = Self.color(Int(pixel))
-            data += [color.redComponent, color.greenComponent, color.blueComponent, color.alphaComponent]
-                .map { UInt8(($0 * 255).rounded()) }
-        }
+        let data = pixels.flatMap { Self.rgba[Int($0)] ?? [0, 0, 0, 0] }
         if let provider = CGDataProvider(data: Data(data) as CFData) {
             image = CGImage(width: 32, height: 4, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 128,
                             space: CGColorSpaceCreateDeviceRGB(),

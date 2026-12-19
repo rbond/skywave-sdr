@@ -39,17 +39,43 @@ private final class SpaceWeatherStore: ObservableObject {
 }
 
 struct SpaceWeatherView: View {
-    @Environment(\.openWindow) private var openWindow
     @ObservedObject var alerts: SpaceWeatherAlerts
     @StateObject private var store = SpaceWeatherStore()
     @State private var refreshRequest = 0
 
-    private var weather: NOAASpaceWeather { store.weather }
+    var body: some View {
+        SpaceWeatherDashboard(weather: store.weather, alerts: alerts, refreshing: store.refreshing,
+                              lastChecked: store.lastChecked, failedFeeds: store.failed) { refreshRequest += 1 }
+        .task(id: refreshRequest) {
+            var manual = refreshRequest > 0
+            while !Task.isCancelled {
+                let forceAlerts = manual
+                async let refreshAlerts: Void = alerts.refresh(force: forceAlerts)
+                await store.refresh()
+                await refreshAlerts
+                manual = false
+                do { try await Task.sleep(for: .seconds(SpaceWeatherAlerts.interval)) }
+                catch { return }
+            }
+        }
+        .studioToolWindow()
+    }
+}
+
+struct SpaceWeatherDashboard: View {
+    @Environment(\.studioMapDetail) private var studio
+    @Environment(\.openWindow) private var openWindow
+    let weather: NOAASpaceWeather
+    @ObservedObject var alerts: SpaceWeatherAlerts
+    var refreshing = false
+    var lastChecked: Date?
+    var failedFeeds: Set<NOAASpaceWeather.Feed> = []
+    let refresh: () -> Void
     private static let utc = TimeZone(secondsFromGMT: 0)!
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: studio ? 12 : 18) {
                 header
                 alertControls
                 if let issue = failureNote {
@@ -64,25 +90,13 @@ struct SpaceWeatherView: View {
                 }
                 bulletins
             }
-            .padding(22)
+            .padding(studio ? 14 : 22)
         }
         .frame(minWidth: 850, minHeight: 570)
-        .task(id: refreshRequest) {
-            var manual = refreshRequest > 0
-            while !Task.isCancelled {
-                let forceAlerts = manual
-                async let refreshAlerts: Void = alerts.refresh(force: forceAlerts)
-                await store.refresh()
-                await refreshAlerts
-                manual = false
-                do { try await Task.sleep(for: .seconds(SpaceWeatherAlerts.interval)) }
-                catch { return }
-            }
-        }
     }
 
     private var alertControls: some View {
-        GroupBox {
+        weatherPanel("Space Weather Alerts", symbol: "bell", classicIcon: true) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Toggle("Notify me about NOAA geomagnetic storms (G1+)", isOn: Binding(
@@ -104,8 +118,6 @@ struct SpaceWeatherView: View {
                 }
             }
             .padding(4)
-        } label: {
-            Label("Space Weather Alerts", systemImage: "bell")
         }
     }
 
@@ -145,19 +157,22 @@ struct SpaceWeatherView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Label("Space Weather Now", systemImage: "sun.max")
-                    .font(.title2.bold())
+                if studio {
+                    StudioToolHeading(title: "Space Weather Now", symbol: "sun.max", subtitle: "Solar activity and HF propagation")
+                } else {
+                    Label("Space Weather Now", systemImage: "sun.max").font(.title2.bold())
+                }
                 Spacer()
                 Button("Open WSPR Map") { openWindow(id: "wspr") }
-                Button("Refresh", systemImage: "arrow.clockwise") { refreshRequest += 1 }
-                    .disabled(store.refreshing)
+                Button("Refresh", systemImage: "arrow.clockwise", action: refresh)
+                    .disabled(refreshing)
             }
             HStack(spacing: 8) {
                 Link("NOAA Space Weather Prediction Center", destination: URL(string: "https://www.spaceweather.gov/")!)
-                if store.refreshing {
+                if refreshing {
                     ProgressView().controlSize(.small)
                     Text("Checking feeds…")
-                } else if let checked = store.lastChecked {
+                } else if let checked = lastChecked {
                     Text("· Last checked \(utcTime(checked))")
                 }
             }
@@ -167,7 +182,7 @@ struct SpaceWeatherView: View {
     }
 
     private var failureNote: String? {
-        let failed = NOAASpaceWeather.Feed.allCases.filter(store.failed.contains)
+        let failed = NOAASpaceWeather.Feed.allCases.filter(failedFeeds.contains)
         let failedIndices = NOAASpaceWeather.Index.allCases.filter(alerts.failedIndices.contains)
         guard !failed.isEmpty || alerts.failed || !failedIndices.isEmpty else { return nil }
         if failed.count == NOAASpaceWeather.Feed.allCases.count, alerts.failed,
@@ -182,7 +197,7 @@ struct SpaceWeatherView: View {
     private var scales: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("NOAA Space Weather Scales").font(.headline)
+                MapSelectionTitle(title: "NOAA Space Weather Scales", symbol: "gauge.with.dots.needle.50percent")
                 Spacer()
                 if let time = weather.scales?.time {
                     Text("Latest observed · \(utcTime(time))").font(.caption).foregroundStyle(.secondary)
@@ -212,7 +227,7 @@ struct SpaceWeatherView: View {
         return HStack(spacing: 12) {
             Text(number.map { $0 == 0 ? "—" : prefix + String($0) } ?? "—")
                 .font(.title2.monospacedDigit().bold())
-                .foregroundStyle((number ?? 0) >= 3 ? Color.orange : Color.cyan)
+                .foregroundStyle((number ?? 0) >= 3 ? Color.orange : studio ? StudioDeskColors.highlight : Color.cyan)
                 .frame(minWidth: 38)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.callout.weight(.semibold))
@@ -221,7 +236,7 @@ struct SpaceWeatherView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 9))
+        .studioInsetBackground(studio, opacity: 0.45)
     }
 
     private var metrics: some View {
@@ -254,17 +269,29 @@ struct SpaceWeatherView: View {
             Text(title).font(.callout.weight(.medium)).foregroundStyle(.secondary)
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Text(value ?? "—").font(.title2.monospacedDigit().bold())
+                    .foregroundStyle(studio && value != nil ? StudioDeskColors.highlight : Color.primary)
                 if value != nil, !unit.isEmpty { Text(unit).font(.caption).foregroundStyle(.secondary) }
             }
             Text(timestamp ?? "Awaiting data").font(.caption).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 9))
+        .studioInsetBackground(studio, opacity: 0.3)
+    }
+
+    private func weatherPanel<Content: View>(_ title: String, symbol: String, classicIcon: Bool = false,
+                                               @ViewBuilder content: () -> Content) -> some View {
+        GroupBox {
+            content()
+        } label: {
+            if studio || classicIcon { Label(title, systemImage: symbol) }
+            else { Text(title) }
+        }
+        .groupBoxStyle(WeatherGroupStyle(studio: studio))
     }
 
     private var forecast: some View {
-        GroupBox("Kp Forecast · 3 Days") {
+        weatherPanel("Kp Forecast · 3 Days", symbol: "chart.bar") {
             if weather.forecast.isEmpty {
                 chartPlaceholder
             } else {
@@ -299,7 +326,7 @@ struct SpaceWeatherView: View {
     }
 
     private var xrays: some View {
-        GroupBox("GOES X-ray Flux · Last 6 Hours") {
+        weatherPanel("GOES X-ray Flux · Last 6 Hours", symbol: "chart.xyaxis.line") {
             if weather.xrays.isEmpty {
                 chartPlaceholder
             } else {
@@ -335,7 +362,7 @@ struct SpaceWeatherView: View {
     }
 
     private var bulletins: some View {
-        GroupBox("Recent NOAA Bulletins") {
+        weatherPanel("Recent NOAA Bulletins", symbol: "doc.text") {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Text("Bulletins are listed by issue time and may describe events that have ended.")
@@ -375,5 +402,21 @@ struct SpaceWeatherView: View {
 
     private func number(_ value: Double?, digits: Int) -> String? {
         value?.formatted(.number.precision(.fractionLength(digits)))
+    }
+}
+
+private struct WeatherGroupStyle: GroupBoxStyle {
+    let studio: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        if studio {
+            VStack(alignment: .leading, spacing: 8) {
+                configuration.label.font(.headline).foregroundStyle(StudioDeskColors.highlight)
+                configuration.content
+            }
+            .studioToolPanel(true)
+        } else {
+            GroupBox(configuration).groupBoxStyle(.automatic)
+        }
     }
 }

@@ -30,6 +30,7 @@ struct SatelliteOperatingView: View {
     @Binding var frequencyText: String
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.studioMapDetail) private var studio
     @State private var now = Date()
     @State private var rehearsal = false
     @State private var offset = 0.0
@@ -63,7 +64,7 @@ struct SatelliteOperatingView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: studio ? 12 : 20) {
                     header
                     switch snapshot {
                     case .success(let value):
@@ -72,9 +73,10 @@ struct SatelliteOperatingView: View {
                         ContentUnavailableView("Prediction unavailable", systemImage: "exclamationmark.triangle",
                                                description: Text(error.localizedDescription))
                     }
-                    controls
+                    controls.studioDetailPanel(studio, padding: 14)
                 }.padding()
             }
+            .studioDetailCanvas(studio)
             .navigationTitle(satellite.name)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -125,9 +127,14 @@ struct SatelliteOperatingView: View {
             #if os(iOS)
             Label("Work This Pass", systemImage: "antenna.radiowaves.left.and.right").font(.title2.bold())
             #else
-            Label("Live Tracking Dashboard", systemImage: "antenna.radiowaves.left.and.right").font(.title2.bold())
+            if studio {
+                StudioToolHeading(title: "Live Tracking Dashboard", symbol: "antenna.radiowaves.left.and.right",
+                                  subtitle: "\(satellite.name) · \(observer.name)\(observer.gridSquare.map { " · \($0)" } ?? "")")
+            } else {
+                Label("Live Tracking Dashboard", systemImage: "antenna.radiowaves.left.and.right").font(.title2.bold())
+            }
             #endif
-            Text("\(observer.name)\(observer.gridSquare.map { " · \($0)" } ?? "")").font(.headline)
+            if !studio { Text("\(observer.name)\(observer.gridSquare.map { " · \($0)" } ?? "")").font(.headline) }
             Text("\(clockObserver.format(pass.start, time: .shortened)) – \(clockObserver.format(pass.end, date: .omitted, time: .shortened)) · \(clockObserver.timeZoneLabel)")
                 .font(.caption).foregroundStyle(.secondary)
             if let current = store.library.observer, !current.sameSite(as: observer) {
@@ -142,12 +149,12 @@ struct SatelliteOperatingView: View {
     }
 
     private func tracking(_ value: SatelliteOperatingSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: studio ? 9 : 18) {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 4) {
                     Label(rehearsal ? "Rehearsal" : value.phase.rawValue,
                           systemImage: rehearsal ? "play.rectangle" : value.phase == .active ? "dot.radiowaves.left.and.right" : "clock")
-                        .font(.headline).foregroundStyle(rehearsal ? .orange : .cyan)
+                        .font(.headline).foregroundStyle(rehearsal ? .orange : SatelliteColors.accent(studio))
                     Text(value.phase == .upcoming ? "Starts in" : value.phase == .active ? "Time remaining" : "Selected pass has finished")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
@@ -160,18 +167,19 @@ struct SatelliteOperatingView: View {
             Text(value.phase == .upcoming ? "Acquisition direction and receive setting at the start of this pass" : value.phase == .ended ? "Final direction and receive setting at the end of this pass" : "\(rehearsal ? "Preview" : "Current predicted") antenna direction · \(clockObserver.format(value.date, date: .omitted))")
                 .font(.caption).foregroundStyle(.secondary)
             #if os(macOS)
-            HStack(alignment: .top, spacing: 22) {
+            HStack(alignment: .top, spacing: studio ? 12 : 22) {
                 VStack(alignment: .leading, spacing: 16) {
                     pointing(value)
                     receiveSetting(value)
                     Label(value.visibility.illumination.rawValue, systemImage: value.visibility.illumination.symbol)
-                        .foregroundStyle(value.visibility.illumination.color)
+                        .foregroundStyle(studio ? Color.primary : value.visibility.illumination.color, value.visibility.illumination.color)
                     Text(value.visibility.visualDescription).font(.caption).foregroundStyle(.secondary)
-                }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxWidth: .infinity, minHeight: studio ? 386 : nil, alignment: .topLeading)
+                    .studioDetailPanel(studio, padding: 12)
                 VStack(alignment: .leading, spacing: 16) {
                     skyPlot(value)
                     groundTrack(value)
-                }.frame(maxWidth: .infinity)
+                }.frame(maxWidth: .infinity).studioDetailPanel(studio, padding: 12)
             }
             #else
             pointing(value)
@@ -188,7 +196,7 @@ struct SatelliteOperatingView: View {
     private func pointing(_ value: SatelliteOperatingSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 22) {
-                metric("AZIMUTH · TRUE", value: "\(Int(value.point.azimuth.rounded()) % 360)°", color: .cyan)
+                metric("AZIMUTH · TRUE", value: "\(Int(value.point.azimuth.rounded()) % 360)°", color: SatelliteColors.accent(studio))
                 Spacer(minLength: 0)
                 metric("ELEVATION", value: "\(Int(value.point.elevation.rounded()))°", color: .primary)
             }
@@ -229,7 +237,7 @@ struct SatelliteOperatingView: View {
             if let hz = value.radioHz, let profile {
                 Text("SET \(profile.name.uppercased()) · \(downlink?.mode ?? "")").font(.caption.bold())
                 Text("\(SatellitePassView.mhz(hz)) MHz")
-                    .font(.system(size: 36, weight: .bold, design: .monospaced)).foregroundStyle(.cyan)
+                    .font(.system(size: 36, weight: .bold, design: .monospaced)).foregroundStyle(SatelliteColors.accent(studio))
                     .minimumScaleFactor(0.5).lineLimit(1)
                 if let next = value.nextChange {
                     Text("Next: \(SatellitePassView.mhz(next.radioHz)) MHz at \(clockObserver.format(next.date, date: .omitted))")
@@ -251,7 +259,7 @@ struct SatelliteOperatingView: View {
 
     private var controls: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Divider()
+            if !studio { Divider() }
             Text("Receive setup").font(.headline)
             Picker("Downlink", selection: $downlinkID) {
                 ForEach(satellite.downlinks) { Text("\($0.name) · \($0.mode)").tag($0.id) }
