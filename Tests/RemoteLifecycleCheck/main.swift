@@ -657,7 +657,7 @@ import Network
         client.activate()
         try await wait("silent foreground reconnect") { client.connected && client.radio != nil }
         precondition(!client.listening && server.connections == 3)
-        print("PASS: silent background releases receiver; foreground re-pairs from Keychain without restarting audio")
+        print("PASS  Silent background releases receiver and foreground reconnects with the saved key without restarting audio")
         client.setListening(true); client.suspend()
         server.peers.values.forEach { $0.close("Simulated network loss") }
         try await wait("background loss cleanup") { !client.connected }

@@ -27,6 +27,13 @@ import SwiftUI
                 } else {
                     Label("Radtel · Ferrite", systemImage: "antenna.radiowaves.left.and.right").font(.headline)
                 }
+                #elseif os(iOS)
+                if studio {
+                    PhoneStudio.heading("Radtel · Ferrite", symbol: "radio",
+                                        subtitle: allowsTuning ? "Live radio state · Reviewed tuning" : "Live radio state · Connection setup")
+                } else {
+                    Label("Radtel · Ferrite", systemImage: "antenna.radiowaves.left.and.right").font(.headline)
+                }
                 #else
                 Label("Radtel · Ferrite", systemImage: "antenna.radiowaves.left.and.right").font(.headline)
                 #endif
@@ -147,6 +154,14 @@ private struct FerriteRadioCardStyle: GroupBoxStyle {
     var openAPRS: (() -> Void)? = nil
     @State private var pin = ""
     @State private var confirmsUSBLink = false
+
+    private var endpointActions: AnyLayout {
+        #if os(iOS)
+        if studio { return AnyLayout(VStackLayout(alignment: .leading, spacing: 10)) }
+        #endif
+        return AnyLayout(HStackLayout(alignment: .firstTextBaseline))
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             let session = hub.sessions[endpoint.id]
@@ -154,9 +169,13 @@ private struct FerriteRadioCardStyle: GroupBoxStyle {
             let kissSelected = hub.kissSelected(endpoint)
             let transport = endpoint.kind == .usbSerial ? "USB" : "Bluetooth"
             let present = hub.candidates.contains(where: { $0.id == endpoint.id })
-            HStack(alignment: .firstTextBaseline) {
+            endpointActions {
                 Label(choice.title, systemImage: endpoint.kind == .usbSerial ? "cable.connector" : "antenna.radiowaves.left.and.right")
+                #if os(iOS)
+                if !studio { Spacer() }
+                #else
                 Spacer()
+                #endif
                 #if os(macOS)
                 if studio, packets != nil || session?.phase == .live {
                     StudioStatus(label: packets != nil ? "KISS" : "Link",
@@ -261,9 +280,20 @@ private struct FerriteRadioCardStyle: GroupBoxStyle {
                                             state.activeSlot == slot.id ? 0.24 : 0.08))
                                     }
                                 }
+                                #elseif os(iOS)
+                                .padding(.vertical, studio ? 5 : 0)
+                                .background {
+                                    if studio {
+                                        RoundedRectangle(cornerRadius: 6).fill(PhoneStudio.accent.opacity(
+                                            state.activeSlot == slot.id ? 0.22 : 0.08))
+                                    }
+                                }
                                 #endif
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(String(format: "%.6f MHz", Double(slot.frequencyHz) / 1_000_000)).font(.system(.title3, design: .monospaced))
+                                    #if os(iOS)
+                                    .lineLimit(studio ? 1 : nil).minimumScaleFactor(studio ? 0.7 : 1)
+                                    #endif
                                 Text([slot.source, slot.modeLabel, slot.name].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()

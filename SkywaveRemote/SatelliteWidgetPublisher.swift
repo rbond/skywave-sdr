@@ -90,7 +90,12 @@ struct SatelliteWidgetHelpView: View {
                     Section("Widget update") { Text(problem).foregroundStyle(.orange) }
                 }
             }
+            #if os(iOS)
+            .studioDetailPage("Home Screen Widget", symbol: "square.grid.2x2",
+                              subtitle: "Saved satellite passes on your Home Screen")
+            #else
             .navigationTitle("Home Screen Widget")
+            #endif
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
     }

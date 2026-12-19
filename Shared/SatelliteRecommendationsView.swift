@@ -167,6 +167,11 @@ struct SatelliteRecommendationsView: View {
                               subtitle: "Catalog \(store.library.catalog.count) · Radio profiles \(store.library.profiles.count)")
                 .padding(.vertical, 6)
         } else { Text(title).font(.title2.bold()) }
+        #elseif os(iOS)
+        if studio {
+            PhoneStudio.heading(title, symbol: window == "Tonight" ? "moon.stars" : "list.number",
+                                subtitle: "Catalog \(store.library.catalog.count) · Radio profiles \(store.library.profiles.count)")
+        } else { Text(title).font(.title2.bold()) }
         #else
         Text(title).font(.title2.bold())
         #endif

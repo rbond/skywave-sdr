@@ -5,6 +5,7 @@ import SwiftUI
 /// The same direct packet workflow on Mac and iPhone. It never controls USB audio.
 @MainActor
 struct BBLinkAPRSView: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var model: BBLinkAPRSSession
     @ObservedObject private var liveActivity = RemoteAPRSLiveActivity.shared
     @StateObject private var internetOverlay = PhoneAPRSISMapOverlay()
@@ -46,9 +47,7 @@ struct BBLinkAPRSView: View {
         List {
             connectionSection
             Section {
-                Picker("APRS view", selection: $panel) {
-                    ForEach(Panel.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented).labelsHidden()
+                PhoneAPRSPanelPicker(items: Panel.allCases, selection: $panel)
                 if !model.running, model.packetCount > 0 {
                     Text("Saved APRS history · reception is stopped.")
                         .font(.caption).foregroundStyle(.orange)
@@ -65,6 +64,7 @@ struct BBLinkAPRSView: View {
             }
         }
         .listStyle(.inset)
+        .studioDetailList(studio)
         .sheet(isPresented: $showPacketSetup) { BBLinkPacketSetupView(session: model) }
         .sheet(item: $reception) { APRSReceptionInspectorView(record: $0) }
         .sheet(isPresented: $showInternetSettings) { PhoneAPRSISOverlayConnectionSheet() }
@@ -95,6 +95,7 @@ struct BBLinkAPRSView: View {
                     Section("Review RF beacon") {
                         Text(model.adapterName).font(.headline)
                         Text(preview.packet.tnc2).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: studio)
                         if let route = preview.route { APRSTransmitRouteView(route: route) }
                         if let position = preview.position {
                             TimelineView(.periodic(from: .now, by: 1)) { timeline in Text(position.summary(at: timeline.date)).font(.caption) }
@@ -111,7 +112,7 @@ struct BBLinkAPRSView: View {
                         }
                     }
                 }
-                .navigationTitle("Beacon Preview")
+                .studioDetailPage("Beacon Preview", symbol: "location", subtitle: "Kenwood transmission through B.B. Link")
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { model.cancelReview() } } }
             }
             .frame(minWidth: 300, minHeight: 300)
@@ -131,7 +132,7 @@ struct BBLinkAPRSView: View {
     }
 
     private var connectionSection: some View {
-        Section("Kenwood · B.B. Link") {
+        Section {
             APRSMovementStatusView(navigation: model.navigation)
             Label(model.status, systemImage: model.radioConnected ? "antenna.radiowaves.left.and.right" : "antenna.radiowaves.left.and.right.slash")
             DisclosureGroup("Connection health") { APRSConnectionHealthView { model.connectionHealth } }
@@ -172,7 +173,13 @@ struct BBLinkAPRSView: View {
                 Text("Pair the adapter to your Kenwood using B.B. Link Configurator first, then close the configurator and other packet apps. Stop existing USB packet or audio sessions. Set Menu 983 (KISS) to Bluetooth and confirm the packet band, frequency and speed on the radio.")
                 Text("Packet Setup can read and review supported TH-D74 packet settings through B.B. Link. The adapter may enable KISS according to its Control Frequency setting. Broader configuration snapshots remain USB-only on the Mac; B.B. Link provides no audio or I/Q.")
             }.font(.caption).foregroundStyle(.secondary)
+        } header: {
+            if studio {
+                PhoneStudio.heading("Kenwood", symbol: PhoneAPRSSource.bbLink.symbol, subtitle: "B.B. Link Bluetooth adapter")
+                    .textCase(nil)
+            } else { Text("Kenwood · B.B. Link") }
         }
+        .listRowBackground(studio ? PhoneStudio.surface : nil)
     }
 
     private func openMessageNotification() {
@@ -230,7 +237,7 @@ struct BBLinkAPRSView: View {
                         if camera.positionedByUser { mapNavigation.followingID = nil }
                     }
                 }
-                .frame(height: 300).listRowInsets(EdgeInsets())
+                .frame(height: 300).phoneAPRSMapBorder(studio).listRowInsets(EdgeInsets())
                 Text("\(mapped.count) of \(matching.count) received positions shown\(showInternetOverlay ? " · APRS-IS overlay" : "")\(submitted == nil ? "" : " + submitted beacon")")
                     .font(.caption).foregroundStyle(.secondary)
                 APRSMapNavigationControls(navigation: $mapNavigation, camera: $camera, selection: $selectedMapStation,
@@ -243,7 +250,7 @@ struct BBLinkAPRSView: View {
                     })
                 }
                 if let station = mapped.first(where: { $0.id == selectedMapStation }) {
-                    Text(station.id).font(.headline)
+                    PhoneAPRSCallsign(value: station.id)
                     APRSMapSymbolSummary(symbol: station.positionSymbol)
                     APRSMapPositionSummary(positionAt: station.positionAt, lastPacketAt: station.packet.time,
                         receivedVia: station.positionReceivedVia, at: timeline.date)
@@ -279,7 +286,7 @@ struct BBLinkAPRSView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
                         APRSActivitySymbol(symbol: station.positionSymbol)
-                        Text(station.packet.station).font(.headline)
+                        PhoneAPRSCallsign(value: station.packet.station)
                     }
                     Text(station.packet.time, style: .relative).font(.caption).foregroundStyle(.secondary)
                     if let position = station.position {
@@ -308,7 +315,9 @@ struct BBLinkAPRSView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
                         APRSActivitySymbol(symbol: APRSActivitySymbolSource.symbol(for: packet), packet: true)
-                        Text(packet.source).font(.headline); Spacer(); Text(packet.time, style: .time).font(.caption)
+                        PhoneAPRSCallsign(value: packet.source)
+                        Spacer()
+                        Text(packet.time, style: .time).font(.caption)
                     }
                     APRSReceiveGroupLabel(group: group)
                     Text("\(packet.source)>\(packet.destination)\(packet.path.map { "," + $0 }.joined()):\(packet.body)")
@@ -340,5 +349,6 @@ struct BBLinkAPRSView: View {
             }
             APRSSentBeaconHistoryButton(store: model.sentBeaconHistory, currentCallsign: model.callsign)
         }
+        .listRowBackground(studio ? PhoneStudio.surface : nil)
     }
 }

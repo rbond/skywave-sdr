@@ -48,6 +48,9 @@ import SwiftUI
             } else {
                 Label(title, systemImage: systemImage).font(.headline)
             }
+            #elseif os(iOS)
+            Label(title, systemImage: systemImage).font(.headline)
+                .foregroundStyle(studio ? PhoneStudio.accent : .primary)
             #else
             Label(title, systemImage: systemImage).font(.headline)
             #endif

@@ -9,6 +9,8 @@ struct SatellitePlannerView: View {
     #if os(macOS)
     @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
     private var studio: Bool { layout == .studio }
+    #elseif os(iOS)
+    @Environment(\.studioMapDetail) private var studio
     #endif
     var macConnected = false
     var canDownload = false
@@ -78,6 +80,9 @@ struct SatellitePlannerView: View {
         .studioToolWindow()
         #else
         plannerList
+            #if os(iOS)
+            .studioDetailList(studio)
+            #endif
             .sheet(isPresented: $locationSheet) { SatelliteLocationsView(store: store) }
             .sheet(isPresented: $profileSheet) { SatelliteProfilesView(store: store) }
             .sheet(isPresented: $reminderSheet) { SatellitePassAlertSettings(alerts: passAlerts) }
@@ -100,6 +105,11 @@ struct SatellitePlannerView: View {
                     StudioToolHeading(title: "Sat Pass Planner", symbol: "satellite",
                                       subtitle: "Catalog \(store.library.catalog.count) · Saved \(store.library.saved.count)")
                         .padding(.vertical, 5)
+                }
+                #elseif os(iOS)
+                if studio {
+                    PhoneStudio.heading("Pass planner", symbol: "globe.americas",
+                                        subtitle: "Catalog \(store.library.catalog.count) · Saved passes \(store.library.saved.count)")
                 }
                 #endif
                 #if os(macOS)
@@ -357,6 +367,11 @@ struct SatelliteDetailView: View {
                     StudioToolHeading(title: record.name, symbol: "satellite",
                                       subtitle: "\(record.category) · Catalog \(record.id) · \(record.downlinks.count) downlinks")
                         .padding(.vertical, 6)
+                } else { satelliteTitle }
+                #elseif os(iOS)
+                if studio {
+                    PhoneStudio.heading("\(record.category) · Catalog \(record.id)", symbol: "globe.americas",
+                                        subtitle: "Downlinks \(record.downlinks.count)")
                 } else { satelliteTitle }
                 #else
                 satelliteTitle
@@ -705,6 +720,14 @@ struct SatelliteProfilesView: View {
     @State private var exporting = false
     @State private var exportDocument = SatelliteProfileDocument(text: "")
     @State private var problem: String?
+
+    private var profileActions: AnyLayout {
+        #if os(iOS)
+        if studio { return AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) }
+        #endif
+        return AnyLayout(HStackLayout())
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -721,7 +744,7 @@ struct SatelliteProfilesView: View {
                             Text("\(profile.bands.count) receive bands · \(profile.memoryCapacity) memories")
                                 .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                         }
-                        HStack {
+                        profileActions {
                             Button("Edit") { editing = profile }
                             Button("Duplicate") { var copy = profile; copy.id = UUID(); copy.name += " copy"; editing = copy }
                             ShareLink(item: String(decoding: (try? JSONEncoder().encode(profile)) ?? Data(), as: UTF8.self)) { Text("Share JSON") }

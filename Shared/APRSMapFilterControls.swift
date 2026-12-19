@@ -50,7 +50,8 @@ struct APRSMapFilterControls: View {
                     }
                 }
                 .pickerStyle(.navigationLink)
-                .navigationTitle("Map Filters")
+                .studioDetailPage("Map Filters", symbol: "line.3.horizontal.decrease.circle",
+                                  subtitle: "Position sources, age and station types")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {

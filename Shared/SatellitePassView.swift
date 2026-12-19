@@ -100,9 +100,9 @@ struct SatellitePassView: View {
     }
 
     // Keep the same controls, map gestures and draft frequency mounted across
-    // layout changes. On iPhone the sections remain direct children of the stack.
+    // layout changes on both platforms.
     @ViewBuilder private func panel<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        #if os(macOS)
+        #if os(macOS) || os(iOS)
         VStack(alignment: .leading, spacing: studio ? 10 : 18) { content() }
             .frame(maxWidth: .infinity, alignment: .leading)
             .studioDetailPanel(studio, padding: 12)
@@ -116,6 +116,8 @@ struct SatellitePassView: View {
         VStack(alignment: .leading, spacing: 5) {
             #if os(macOS)
             if studio { StudioToolHeading(title: satellite.name, symbol: "satellite", subtitle: interval) }
+            #elseif os(iOS)
+            if studio { PhoneStudio.heading(satellite.name, symbol: "globe.americas", subtitle: interval) }
             #endif
             if !studio {
                 Text(satellite.name).font(.title2.bold())
@@ -146,6 +148,8 @@ struct SatellitePassView: View {
         panel {
             #if os(macOS)
             if studio { StudioSectionHeader(title: "Ground track", symbol: "globe.americas") }
+            #elseif os(iOS)
+            if studio { Label("Ground track", systemImage: "globe.americas").font(.headline).foregroundStyle(PhoneStudio.accent) }
             #endif
             if let epoch = satellite.elements.epoch {
                 Text("Orbit epoch: \(clockObserver.format(epoch, time: .shortened)) · Downloaded \(clockObserver.format(satellite.fetchedAt, time: .shortened))")
@@ -268,6 +272,8 @@ struct SatellitePassView: View {
         panel {
             #if os(macOS)
             if studio { StudioSectionHeader(title: "Offline access and reminders", symbol: "bookmark") }
+            #elseif os(iOS)
+            if studio { Label("Offline access and reminders", systemImage: "bookmark").font(.headline).foregroundStyle(PhoneStudio.accent) }
             #endif
             Button("Save for Offline Use", systemImage: "arrow.down.circle") {
                 store.save(.init(satellite: satellite, observer: observer, minimumElevation: minimumElevation, pass: pass))

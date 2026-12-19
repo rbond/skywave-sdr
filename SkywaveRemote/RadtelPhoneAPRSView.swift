@@ -6,20 +6,45 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
     case mac, bbLink, radtel, aprsIS
     var id: Self { self }
     var label: String { switch self { case .mac: "Through Mac"; case .bbLink: "B.B. Link"; case .radtel: "Radtel"; case .aprsIS: "APRS-IS" } }
-}
-
-@MainActor struct RadtelPhoneRadioSetupView: View {
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading) {
-                NavigationLink { RadtelPhoneAPRSView().navigationTitle("Radtel APRS") } label: { Label("Open Radtel APRS", systemImage: "map") }.padding()
-                FerriteRadioPanel(allowsTuning: true).padding()
-            }
+    var symbol: String {
+        switch self {
+        case .mac: "desktopcomputer"
+        case .bbLink: "dot.radiowaves.left.and.right"
+        case .radtel: "radio"
+        case .aprsIS: "globe"
         }
     }
 }
 
+@MainActor struct RadtelPhoneRadioSetupView: View {
+    @Environment(\.studioMapDetail) private var studio
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading) {
+                NavigationLink {
+                    RadtelPhoneAPRSView().studioDetailPage("Radtel APRS", symbol: "radio", subtitle: "Direct Bluetooth KISS")
+                } label: {
+                    if studio {
+                        HStack {
+                            PhoneStudio.heading("Open Radtel APRS", symbol: "map", subtitle: "Direct Bluetooth KISS")
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption).accessibilityHidden(true)
+                        }
+                        .studioDetailPanel(true, padding: 12)
+                    } else { Label("Open Radtel APRS", systemImage: "map") }
+                }
+                .padding(.horizontal).padding(.vertical, studio ? 8 : nil)
+                FerriteRadioPanel(allowsTuning: true).padding()
+            }
+        }
+        .studioDetailCanvas(studio)
+    }
+}
+
 @MainActor struct RadtelPhoneAPRSView: View {
+    @Environment(\.studioMapDetail) private var studio
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var height
     @ObservedObject private var hub = FerriteRadioHub.shared
     @ObservedObject private var manager = RadtelAPRSManager.shared
     @ObservedObject private var route = APRSMessageRoute.shared
@@ -27,13 +52,19 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
     @State private var setup = false
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
+            let layout = studio && typeSize >= .xxLarge && height != .compact
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout())
+            layout {
                 Picker("Radio", selection: $radioID) {
                     Text("Select Radtel").tag("")
                     ForEach(hub.radios) { Text("\($0.name) · \($0.hardwareIdentity.suffix(6).uppercased())").tag($0.id.uuidString) }
                 }.disabled(!manager.activeReceivers.isEmpty)
                 Button("Setup", systemImage: "slider.horizontal.3") { setup = true }
-            }.padding(.horizontal)
+                    .layoutPriority(studio ? 1 : 0)
+            }
+            .padding(.horizontal, studio ? 6 : 0)
+            .studioDetailPanel(studio, padding: 4)
+            .padding(.horizontal).padding(.bottom, studio ? 8 : 0)
             if let id = UUID(uuidString: radioID), let receiver = manager.receiver(for: id) {
                 RadtelPhoneContent(receiver: receiver).id(id)
             } else {
@@ -41,10 +72,11 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
                     description: Text("With KISS off, use Setup → Scan Bluetooth → Connect & Read to identify this radio. Stop that Link session before selecting KISS / Bluetooth."))
             }
         }
+        .studioDetailCanvas(studio)
         .sheet(isPresented: $setup) {
             NavigationStack {
                 ScrollView { FerriteRadioPanel(openAPRS: { id in radioID = id.uuidString; setup = false }).padding() }
-                    .navigationTitle("Radtel Setup")
+                    .studioDetailPage("Radtel Setup", symbol: "slider.horizontal.3", subtitle: "Verify your handheld over Bluetooth")
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { setup = false } } }
             }
         }
@@ -59,6 +91,7 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
 }
 
 @MainActor struct RadtelPhoneContent: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var receiver: RadtelAPRS
     @ObservedObject private var tools: APRSLocalToolsStore
     @ObservedObject private var hub: FerriteRadioHub
@@ -107,7 +140,7 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
     }
     var body: some View {
         List {
-            Section("Direct Radtel · Bluetooth KISS") {
+            Section {
                 Text(receiver.status).foregroundStyle(receiver.phase == .attention ? Color.orange : .secondary)
                 DisclosureGroup("Connection health") { APRSConnectionHealthView { receiver.connectionHealth } }
                 DisclosureGroup("Packet setup summary") { APRSSetupSummaryView { receiver.packetSetupSummary } }
@@ -142,9 +175,15 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
                 Button("Reviewed APRS Setup & Handoff", systemImage: "slider.horizontal.3") { aprsSetup = true }
                 Button("Diagnostics & Support", systemImage: "stethoscope") { diagnostics = true }
                 DisclosureGroup("Radio setup") { Text(RadtelAPRS.bluetoothSetupGuide).font(.caption) }
+            } header: {
+                if studio {
+                    PhoneStudio.heading("Direct Radtel", symbol: PhoneAPRSSource.radtel.symbol, subtitle: "Bluetooth KISS")
+                        .textCase(nil)
+                } else { Text("Direct Radtel · Bluetooth KISS") }
             }
+            .listRowBackground(studio ? PhoneStudio.surface : nil)
             Section {
-                Picker("APRS view", selection: $panel) { ForEach(Panel.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden()
+                PhoneAPRSPanelPicker(items: Panel.allCases, selection: $panel)
                 if !receiver.connected { Text("Saved history · reception is not active.").font(.caption).foregroundStyle(.secondary) }
             }
             switch panel {
@@ -195,6 +234,7 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
                             }
                         }
                         .frame(height: 310).mapControls { MapCompass(); MapScaleView() }
+                        .phoneAPRSMapBorder(studio)
                         Text("\(mapped.count) of \(matching.count) received positions shown\(showAPRSIS ? " · APRS-IS overlay" : "")\(submitted == nil ? "" : " + submitted beacon")")
                             .font(.caption).foregroundStyle(.secondary)
                         APRSMapNavigationControls(navigation: $mapNavigation, camera: $camera, selection: $selectedStation,
@@ -207,7 +247,7 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
                     })
                 }
                 if let station = mapped.first(where: { $0.id == selectedStation }) {
-                            Text(station.id).font(.headline)
+                            PhoneAPRSCallsign(value: station.id)
                             APRSMapSymbolSummary(symbol: station.positionSymbol)
                             APRSMapPositionSummary(positionAt: station.positionAt, lastPacketAt: station.packet.time,
                                 receivedVia: station.positionReceivedVia, at: timeline.date)
@@ -237,7 +277,10 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
                         Button { self.station = station.id; tool = .stations; showTools = true } label: {
                             HStack(alignment: .top, spacing: 8) {
                                 APRSActivitySymbol(symbol: station.positionSymbol)
-                                VStack(alignment: .leading) { Text(station.id).bold(); Text(station.packet.body).font(.caption).lineLimit(2).foregroundStyle(.secondary) }
+                                VStack(alignment: .leading) {
+                                    if studio { PhoneAPRSCallsign(value: station.id) } else { Text(station.id).bold() }
+                                    Text(station.packet.body).font(.caption).lineLimit(2).foregroundStyle(.secondary)
+                                }
                             }
                         }
                     }
@@ -249,7 +292,7 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(spacing: 8) {
                                 APRSActivitySymbol(symbol: APRSActivitySymbolSource.symbol(for: packet), packet: true)
-                                Text(packet.source).bold()
+                                if studio { PhoneAPRSCallsign(value: packet.source) } else { Text(packet.source).bold() }
                             }
                             APRSReceiveGroupLabel(group: group)
                             Text(packet.body).font(.caption.monospaced()).foregroundStyle(.secondary)
@@ -261,7 +304,9 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
                 }
             case .beacon: RadtelPhoneBeaconFields(receiver: receiver)
             }
-        }.listStyle(.inset)
+        }
+        .listStyle(.inset)
+        .studioDetailList(studio)
         .onAppear {
             isVisible = true
             endpoint = receiver.endpointID ?? receiver.packetEndpoints.first { $0.kind == .bluetoothLE }?.id ?? ""
@@ -300,6 +345,7 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
 }
 
 @MainActor private struct RadtelPhoneBeaconFields: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var receiver: RadtelAPRS
     @StateObject private var location = RemoteBeaconLocation()
     @Environment(\.scenePhase) private var scenePhase
@@ -339,6 +385,7 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
             RadtelPhoneRecoveryView(receiver: receiver)
             APRSSentBeaconHistoryButton(store: receiver.sentBeaconHistory, currentCallsign: receiver.beaconDraft.callsign)
         }
+        .listRowBackground(studio ? PhoneStudio.surface : nil)
         .onChange(of: location.fix) { _, fix in
             guard scenePhase != .background, let fix else { return }
             do {
@@ -356,6 +403,7 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
 }
 
 @MainActor struct RadtelPhoneToolsView: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var receiver: RadtelAPRS
     @State var panel = APRSDirectTool.history
     @State var recipient = ""
@@ -364,7 +412,8 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                Picker("APRS tools", selection: $panel) { ForEach(APRSDirectTool.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).padding()
+                PhoneAPRSPanelPicker(items: APRSDirectTool.allCases, selection: $panel, title: "APRS tools")
+                    .padding(.horizontal).padding(.vertical, studio ? 10 : nil)
                 APRSDataToolsButtons(link: receiver.tools).padding(.bottom, 8)
                 switch panel {
                 case .history: APRSDirectHistoryView(link: receiver.tools)
@@ -372,16 +421,23 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
                 case .messages: RadtelPhoneMessagesView(receiver: receiver, recipient: $recipient)
                 case .health: RadtelAPRSHealthView(receiver: receiver)
                 }
-            }.navigationTitle("Radtel APRS Tools").toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            }
+            .studioDetailPage("Radtel APRS Tools", symbol: "tray.full", subtitle: "Direct Bluetooth KISS")
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
     }
 }
 
 @MainActor struct RadtelPhoneRecoveryView: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var receiver: RadtelAPRS
     var body: some View {
         if receiver.beaconRecoveryRequired {
-            Text("An earlier packet write failed or was interrupted. Stop reception, restart the radio and restore KISS / Bluetooth before acknowledging recovery.").font(.caption).foregroundStyle(.orange)
+            let warning: LocalizedStringKey = "An earlier packet write failed or was interrupted. Stop reception, restart the radio and restore KISS / Bluetooth before acknowledging recovery."
+            if studio {
+                Label(warning, systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            } else { Text(warning).font(.caption).foregroundStyle(.orange) }
             Button("I Restarted the Radio and Restored KISS / Bluetooth") { receiver.acknowledgeBeaconRecovery() }.disabled(receiver.active)
         }
     }

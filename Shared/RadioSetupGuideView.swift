@@ -49,7 +49,13 @@ struct RadioSetupGuideView: View {
             Section {
                 Text("This is a reference guide. It does not apply settings or open connections. Menu labels can vary with radio and firmware; match the on-radio label before changing a value.").font(.footnote).foregroundStyle(.secondary)
             }
-        }.navigationTitle("Radio Setup")
+        }
+        #if os(iOS)
+        .studioDetailPage("Radio Setup", symbol: "antenna.radiowaves.left.and.right",
+                          subtitle: "Offline guides for handhelds and USB receivers")
+        #else
+        .navigationTitle("Radio Setup")
+        #endif
     }
 }
 
@@ -79,7 +85,11 @@ struct RadioSetupRadioView: View {
                 ReceiverSupportView(radio: radio)
             }
         }
+        #if os(iOS)
+        .studioDetailPage(radio.title, symbol: "radio", subtitle: "Connections, recommended settings and support")
+        #else
         .navigationTitle(radio.title)
+        #endif
     }
     @ViewBuilder private var rtlSDR: some View {
         Section("What it is") {

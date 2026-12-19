@@ -31,9 +31,19 @@ struct APRSSymbolReferenceView: View {
         return overlay.isEmpty || value.table == .primary ? value : APRSSymbol(rawValue: overlay + value.character)
     }
 
+    // The iOS search field stays in the native navigation bar. Keep all
+    // preview controls with the grid so they can scroll on compact screens.
+    private var desktopHeader: Bool {
+        #if os(macOS)
+        studio
+        #else
+        false
+        #endif
+    }
+
     var body: some View {
         Group {
-            if studio {
+            if desktopHeader {
                 VStack(spacing: 0) {
                     StudioDetailHeader(title: "APRS Symbol Reference", symbol: "square.grid.3x3",
                                        subtitle: "Browse reported symbols and preview overlays.") { dismiss() }
@@ -59,7 +69,12 @@ struct APRSSymbolReferenceView: View {
             } else {
                 NavigationStack {
                     catalog
+                        #if os(iOS)
+                        .studioDetailPage("APRS Symbol Reference", symbol: "square.grid.3x3",
+                                          subtitle: "Browse reported symbols and preview overlays")
+                        #else
                         .navigationTitle("APRS Symbol Reference")
+                        #endif
                         .searchable(text: $query, prompt: Text("Find a name or symbol code"))
                         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
                 }
@@ -103,7 +118,7 @@ struct APRSSymbolReferenceView: View {
     private var catalog: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                if !studio { controls }
+                if !desktopHeader { controls }
                 Text("\(symbols.count) of 94 symbol slots · Reserved slots retain their code")
                     .font(.caption).foregroundStyle(.secondary)
                 if symbols.isEmpty {

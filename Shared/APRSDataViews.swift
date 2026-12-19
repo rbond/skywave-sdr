@@ -28,6 +28,16 @@ import SwiftUI
     @Environment(\.dismiss) private var dismiss
     @Environment(\.studioMapDetail) private var studio
 
+    // On a phone keep search, the bulletin filter and the packet context
+    // scrollable with the results, including when the keyboard is up.
+    private var desktopHeader: Bool {
+        #if os(macOS)
+        studio
+        #else
+        false
+        #endif
+    }
+
     private var searchField: some View {
         TextField(panel == .telemetry ? "Find telemetry station or project" : "Find source, group or bulletin text", text: $search)
             .textFieldStyle(.roundedBorder)
@@ -37,7 +47,7 @@ import SwiftUI
         let snapshot = APRSDataSnapshot(packets: packets)
         NavigationStack {
             VStack(spacing: 0) {
-                if studio {
+                if desktopHeader {
                     StudioDetailHeader(title: panel.rawValue,
                         symbol: panel == .telemetry ? "gauge.with.dots.needle.50percent" : "list.bullet.rectangle",
                         subtitle: "Received data only · \(packets.count) \(packets.count == 1 ? "packet" : "packets")") { dismiss() }
@@ -56,7 +66,13 @@ import SwiftUI
                 results(snapshot)
             }
             .studioDetailCanvas(studio)
+            #if os(iOS)
+            .studioDetailPage(panel.rawValue,
+                              symbol: panel == .telemetry ? "gauge.with.dots.needle.50percent" : "list.bullet.rectangle",
+                              subtitle: "Received data · \(packets.count) retained") { dismiss() }
+            #else
             .navigationTitle(studio ? "" : panel.rawValue)
+            #endif
             .toolbar {
                 if !studio { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             }
@@ -69,7 +85,7 @@ import SwiftUI
     }
     private func results(_ snapshot: APRSDataSnapshot) -> some View {
         List {
-            if !studio {
+            if !desktopHeader {
                 Section {
                     Text(context).font(.caption).foregroundStyle(.secondary)
                     Text("Received data only.").font(.caption).foregroundStyle(.secondary)
@@ -135,7 +151,7 @@ import SwiftUI
     }
     private func bulletins(_ snapshot: APRSDataSnapshot) -> some View {
         Section("Bulletin board") {
-            if !studio { typePicker }
+            if !desktopHeader { typePicker }
             let items = snapshot.bulletins.filter {
                 hidden[$0.id] != $0.packet.id && (kind == "All" || kind == $0.kind.rawValue)
                     && (search.isEmpty || "\($0.source) \($0.group ?? "") \($0.text)".localizedCaseInsensitiveContains(search))

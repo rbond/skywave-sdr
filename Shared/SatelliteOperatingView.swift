@@ -125,7 +125,12 @@ struct SatelliteOperatingView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
             #if os(iOS)
-            Label("Work This Pass", systemImage: "antenna.radiowaves.left.and.right").font(.title2.bold())
+            if studio {
+                PhoneStudio.heading("Work This Pass", symbol: "antenna.radiowaves.left.and.right",
+                                    subtitle: "\(observer.name)\(observer.gridSquare.map { " · \($0)" } ?? "")")
+            } else {
+                Label("Work This Pass", systemImage: "antenna.radiowaves.left.and.right").font(.title2.bold())
+            }
             #else
             if studio {
                 StudioToolHeading(title: "Live Tracking Dashboard", symbol: "antenna.radiowaves.left.and.right",

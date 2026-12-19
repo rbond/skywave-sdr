@@ -6,7 +6,10 @@ import SwiftUI
     @State private var confirmsRadioSettings = false
     var body: some View {
         #if os(iOS)
-        NavigationStack { ScrollView { content }.navigationTitle("Beacon Preview") }
+        NavigationStack {
+            ScrollView { content }
+                .studioDetailPage("Beacon Preview", symbol: "location.circle", subtitle: "Radtel · \(receiver.transportLabel) KISS")
+        }
         #else
         MacAPRSBeaconReviewView(radioLabel: "Radtel RT-950 Pro · \(preview.hardwareIdentity.suffix(6).uppercased()) · \(receiver.transportLabel) KISS",
             radioDetail: "Radio/endpoint identity was verified earlier through Link and selected by you. Current frequency, modem and power are not read over KISS.",

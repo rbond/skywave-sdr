@@ -76,7 +76,12 @@ struct APRSReceptionInspectorView: View {
                 Section("Reading the path") { pathGuide }.font(.caption)
             }
             .formStyle(.grouped)
+            #if os(iOS)
+            .studioDetailPage("Reception Inspector", symbol: "arrow.triangle.branch",
+                              subtitle: record.isSample ? "Sample packet" : "Recorded packet · \(record.header.outer.source)")
+            #else
             .navigationTitle("Reception Inspector")
+            #endif
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
     }
@@ -121,11 +126,17 @@ struct APRSReceptionInspectorView: View {
 
     @ViewBuilder private var matchingCopies: some View {
         if let count = record.matchingCopies {
+            #if os(iOS)
+            LabeledContent("Matching records", value: "\(count)")
+            #else
             if !studio { LabeledContent("Matching records", value: "\(count)") }
+            #endif
             Text("Matches the outer source, destination and stored payload text within ±30 seconds of this copy, ignoring path. Identical payloads can also be separate transmissions or retries; these counts do not prove one transmission or a complete route. The app's stored text is compared, not original RF bits.")
                 .font(.caption).foregroundStyle(.secondary)
             ForEach(record.variants) { variant in
+                #if os(macOS)
                 if studio { Divider() }
+                #endif
                 VStack(alignment: .leading, spacing: 5) {
                     input(variant.receivedVia)
                     HStack {

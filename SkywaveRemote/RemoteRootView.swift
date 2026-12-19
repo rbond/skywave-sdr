@@ -7,6 +7,10 @@ struct RemoteRootView: View {
     @ObservedObject private var aprsRoute = APRSMessageRoute.shared
     @ObservedObject private var internetRoute = APRSISActivityRoute.shared
     @AppStorage("remoteSelectedTab") private var tab = 5
+    @AppStorage(PhoneLayout.key) private var layout = PhoneLayout.classic
+    @AppStorage(PhoneAppearance.key) private var appearance = PhoneAppearance.system
+    @State private var showingAppearance = false
+    private var studio: Bool { layout == .studio }
     @State private var showingConnection = false
     @State private var showingRadioSetup = false
     @State private var showingWidgetHelp = false
@@ -23,7 +27,7 @@ struct RemoteRootView: View {
                 .id(passAlerts.route?.event)
                 .tabItem { Label("Satellites", image: "SatelliteIcon") }.tag(5)
             screen("Radio") {
-                RemoteRadioView(client: client)
+                RemoteRadioView(client: client) { showingConnection = true }
             }
                 .tabItem { Label("Radio", systemImage: "antenna.radiowaves.left.and.right") }.tag(1)
             screen("Spectrum") { RemoteSpectrumView(client: client) }
@@ -33,7 +37,6 @@ struct RemoteRootView: View {
             screen("APRS") { RemoteAPRSView(client: client) }
                 .tabItem { Label("APRS", systemImage: "map") }.tag(3)
         }
-        .tint(.cyan)
         .onOpenURL { url in
             if url.scheme == "skywave-remote", url.host == "radio" {
                 UserDefaults.standard.set(false, forKey: "remoteRadioDirectRadtel")
@@ -73,10 +76,14 @@ struct RemoteRootView: View {
         }
         .sheet(isPresented: $showingConnection) {
             NavigationStack {
-                connectionView.navigationTitle("Connection")
+                connectionView.studioDetailPage("Connection", symbol: "desktopcomputer",
+                    subtitle: client.connected ? "Connected to your Mac" : "Connect on your local network")
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showingConnection = false } } }
             }
             .sheet(item: $pairingMac) { mac in pairingView(mac) }
+        }
+        .sheet(isPresented: $showingAppearance) {
+            PhoneAppearanceView(layout: $layout, appearance: $appearance)
         }
         .sheet(isPresented: $showingWidgetHelp) { SatelliteWidgetHelpView() }
         .sheet(isPresented: $showingRadioSetup) {
@@ -88,9 +95,14 @@ struct RemoteRootView: View {
         .alert("Skywave Remote", isPresented: Binding(get: { client.problem != nil }, set: { if !$0 { client.problem = nil } })) {
             Button("OK") { client.problem = nil }
         } message: { Text(client.problem ?? "") }
+        .modifier(PhoneStudioWindow(layout: layout, appearance: appearance))
     }
 
-    private func dismissReferenceGuides() { showingRadioSetup = false; showingWidgetHelp = false }
+    private func dismissReferenceGuides() {
+        showingRadioSetup = false
+        showingWidgetHelp = false
+        showingAppearance = false
+    }
     private func routeInternetStation() {
         dismissReferenceGuides()
         UserDefaults.standard.set(true, forKey: "remoteAPRSDirect")
@@ -110,6 +122,8 @@ struct RemoteRootView: View {
     private func screen<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         NavigationStack {
             content().navigationTitle(title)
+                .navigationBarTitleDisplayMode(studio ? .inline : .automatic)
+                .studioDetailCanvas(studio)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
                         Menu {
@@ -117,24 +131,34 @@ struct RemoteRootView: View {
                             Button("Home Screen Widget", systemImage: "square.grid.2x2") { showingWidgetHelp = true }
                         } label: {
                             Label("Menu", systemImage: "line.3.horizontal").labelStyle(.iconOnly)
-                                .foregroundStyle(Color(uiColor: .secondaryLabel))
+                                .foregroundStyle(studio ? PhoneStudio.accent : Color(uiColor: .secondaryLabel))
                         }.accessibilityLabel("Menu")
                             .accessibilityHint("Opens Radio Setup, Home Screen Widget help and reference guides.")
                     }
                     ToolbarItemGroup(placement: .topBarTrailing) {
-                        Label(client.connected ? "Mac connected" : client.connecting ? "Mac connecting" : "Mac offline",
-                              systemImage: client.connected ? "wifi" : "wifi.slash")
-                            .font(.caption).foregroundStyle(client.connected ? .cyan : .secondary)
-                            .labelStyle(.titleAndIcon)
-                            .accessibilityLabel(client.connectionStatus)
+                        if studio {
+                            Button { showingConnection = true } label: {
+                                Image(systemName: client.connected ? "wifi" : client.connecting ? "ellipsis.circle" : "wifi.slash")
+                                    .foregroundStyle(client.connected ? PhoneStudio.accent : PhoneStudio.secondary)
+                            }
+                            .accessibilityLabel("Mac connection")
+                            .accessibilityValue(client.connectionStatus)
+                        } else {
+                            Label(client.connected ? "Mac connected" : client.connecting ? "Mac connecting" : "Mac offline",
+                                  systemImage: client.connected ? "wifi" : "wifi.slash")
+                                .font(.caption).foregroundStyle(client.connected ? .cyan : .secondary)
+                                .labelStyle(.titleAndIcon)
+                                .accessibilityLabel(client.connectionStatus)
+                        }
                         Menu {
                             Button("Connect to Mac…", systemImage: "desktopcomputer") { showingConnection = true }
+                            Button("Appearance", systemImage: "circle.lefthalf.filled") { showingAppearance = true }
                         } label: {
                             Label("Settings", systemImage: "gearshape").labelStyle(.iconOnly)
-                                .foregroundStyle(Color(uiColor: .secondaryLabel))
+                                .foregroundStyle(studio ? PhoneStudio.accent : Color(uiColor: .secondaryLabel))
                         }
                         .accessibilityLabel("Settings")
-                        .accessibilityHint("Opens options for the Mac connection.")
+                        .accessibilityHint("Opens Mac connection and appearance options.")
                     }
                 }
         }
@@ -160,7 +184,7 @@ struct RemoteRootView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
-                .navigationTitle("Pair with Mac")
+                .studioDetailPage("Pair with Mac", symbol: "key", subtitle: "Enter the key shown in iPhone Remote on the Mac.")
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { pairingKey = ""; pairingMac = nil } } }
             }
     }
@@ -197,7 +221,7 @@ struct RemoteRootView: View {
                 }
             }
             Section {
-                Text("Satellite planning, saved passes and direct APRS work without a Mac. In APRS, choose B.B. Link for Kenwood, Radtel for Bluetooth, or APRS-IS for a receive-only Internet feed. Connect to the Mac for satellite downloads, receiver controls and live audio. Direct Bluetooth APRS can receive while locked or using another app; Radtel transmit access resets when leaving the foreground. Direct APRS-IS stops when Skywave enters the background.")
+                Text("Satellite planning, saved passes and direct APRS work without a Mac. In APRS, choose B.B. Link for Kenwood, Radtel for Bluetooth, or APRS-IS for a direct Internet connection. The Internet feed through a Mac is receive-only. Connect to the Mac for satellite downloads, receiver controls and live audio. Direct Bluetooth APRS can receive while locked or using another app; Radtel transmit access resets when leaving the foreground. Direct APRS-IS stops when Skywave enters the background.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }
@@ -206,6 +230,8 @@ struct RemoteRootView: View {
 
 private struct RemoteRadioView: View {
     @ObservedObject var client: RemoteClient
+    let connect: () -> Void
+    @Environment(\.studioMapDetail) private var studio
     @AppStorage("remoteRadioDirectRadtel") private var directRadtel = false
     @State private var frequency = ""
     @State private var mode = "Broadcast FM"
@@ -216,7 +242,12 @@ private struct RemoteRadioView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Receiver")
+                if studio {
+                    Label("Receiver", systemImage: "radio").font(.subheadline.weight(.semibold))
+                        .foregroundStyle(PhoneStudio.accent)
+                } else {
+                    Text("Receiver")
+                }
                 Spacer()
                 Picker("Receiver", selection: Binding(get: {
                     directRadtel ? "local:radtel" : (client.connected ? client.radio?.selectedReceiverID ?? "mac" : "mac")
@@ -234,6 +265,7 @@ private struct RemoteRadioView: View {
                     Text("Radtel · Direct Bluetooth").tag("local:radtel")
                 }.labelsHidden()
             }.padding(.horizontal).padding(.vertical, 10)
+                .background { if studio { PhoneStudio.surface } }
             Divider()
             if directRadtel {
                 RadtelPhoneRadioSetupView()
@@ -246,8 +278,14 @@ private struct RemoteRadioView: View {
                             }
                         }
                         HStack(spacing: 12) {
-                            Label(radio.receiver, systemImage: "antenna.radiowaves.left.and.right")
-                                .font(.headline)
+                            if studio {
+                                PhoneStudio.heading(radio.receiver, symbol: "antenna.radiowaves.left.and.right",
+                                                    subtitle: radio.dstarAudio?.phase.rawValue ??
+                                                    (radio.receiving ? "Receiving" : radio.running ? "Starting" : "Stopped"))
+                            } else {
+                                Label(radio.receiver, systemImage: "antenna.radiowaves.left.and.right")
+                                    .font(.headline)
+                            }
                             Spacer(minLength: 0)
                             if showsSongIdentification(radio) {
                                 Button {
@@ -279,16 +317,22 @@ private struct RemoteRadioView: View {
                             Text("D-STAR · USB speaker audio").font(.title3.bold())
                             Text("Channel and DV/DR are set on the handheld. Any band settings below are last-read values.")
                                 .font(.caption).foregroundStyle(.secondary)
+                        } else if studio {
+                            PhoneTuningReadout(frequency: radio.frequency, mode: radio.mode,
+                                               station: PhoneTuningReadout.matchingStation(radio))
                         } else {
                             Text(String(format: "%.6f MHz", Double(radio.frequency) / 1_000_000))
                                 .font(.system(.title2, design: .monospaced).bold())
                                 .minimumScaleFactor(0.65).lineLimit(1)
                         }
-                        Label(radio.dstarAudio?.phase.rawValue ?? (radio.receiving ? "Receiving" : radio.running ? "Starting" : "Stopped"),
-                              systemImage: radio.receiving ? "circle.fill" : "circle")
-                            .foregroundStyle(radio.receiving ? .green : .secondary)
+                        if !studio {
+                            Label(radio.dstarAudio?.phase.rawValue ?? (radio.receiving ? "Receiving" : radio.running ? "Starting" : "Stopped"),
+                                  systemImage: radio.receiving ? "circle.fill" : "circle")
+                                .foregroundStyle(radio.receiving ? .green : .secondary)
+                        }
                         Text(radio.detail).font(.footnote).foregroundStyle(.secondary)
                     }
+                    .listRowBackground(studio ? PhoneStudio.surface : nil)
                     if let connection = radio.packetConnection {
                         Section("Kenwood packet connection") { RemoteAPRSPacketConnectionView(connection: connection) }
                     }
@@ -372,6 +416,7 @@ private struct RemoteRadioView: View {
                       }
                     }
                 }
+                .studioDetailList(studio)
                 .onAppear { sync(radio) }
                 .onChange(of: radio.frequency) { _, _ in if !editingFrequency { sync(radio) } }
                 .onChange(of: radio.mode) { _, _ in if !editingFrequency { sync(radio) } }
@@ -382,6 +427,14 @@ private struct RemoteRadioView: View {
                         Spacer()
                         Button("Done") { editingFrequency = false }
                     }
+                }
+            } else if studio {
+                ContentUnavailableView {
+                    Label("Connect to your Mac", systemImage: "desktopcomputer")
+                } description: {
+                    Text("Listen through a receiver on your Mac, or choose Radtel above for direct Bluetooth.")
+                } actions: {
+                    Button("Connect to Mac", action: connect).buttonStyle(.borderedProminent)
                 }
             } else {
                 ContentUnavailableView("Connect to your Mac", systemImage: "desktopcomputer",
@@ -426,11 +479,13 @@ private struct RemoteRadioView: View {
 
 /// Read-only snapshots relayed by the Mac; this view never opens a radio connection.
 struct RemoteKenwoodBandRows: View {
+    @Environment(\.studioMapDetail) private var studio
     let bands: [RemoteKenwoodBandStatus]
     var body: some View {
         ForEach(bands) { band in
             VStack(alignment: .leading, spacing: 4) {
                 Text(band.title).font(.subheadline.bold())
+                    .foregroundStyle(studio ? PhoneStudio.accent : .primary)
                 Text(band.detail).font(.caption)
                 Text("Last read \(band.readAt.formatted(date: .abbreviated, time: .standard))")
                     .font(.caption2).foregroundStyle(.secondary)

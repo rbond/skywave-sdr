@@ -5,6 +5,7 @@ import SwiftUI
 /// A direct Internet feed with explicit, verified transmission. The app service owns its lifetime;
 /// presenting or leaving this screen never starts or stops a connection.
 @MainActor struct PhoneAPRSISView: View {
+    @Environment(\.studioMapDetail) private var studio
     private let handlesActivityRoute: Bool
     @ObservedObject private var service: PhoneAPRSISService
     @ObservedObject private var client: APRSISSession
@@ -97,7 +98,7 @@ import SwiftUI
             }
             Section {
                 VStack(alignment: .leading, spacing: 10) {
-                    Picker("Show", selection: $panel) {
+                    Picker(studio ? "APRS-IS view" : "Show", selection: $panel) {
                         ForEach(Panel.allCases) { Text($0.rawValue).tag($0) }
                     }.pickerStyle(.menu)
                     if panel == .map { APRSMapFilterControls(filter: $mapFilter) }
@@ -126,6 +127,7 @@ import SwiftUI
         }
         .listStyle(.insetGrouped)
         .listSectionSpacing(.compact)
+        .studioDetailList(studio)
         .scrollDismissesKeyboard(.interactively)
         .onAppear {
             showConnection = !client.running
@@ -169,7 +171,8 @@ import SwiftUI
         .sheet(isPresented: $showHistory) {
             NavigationStack {
                 APRSDirectHistoryView(link: tools)
-                    .navigationTitle("iPhone APRS-IS History")
+                    .studioDetailPage("iPhone APRS-IS History", symbol: "clock.arrow.circlepath",
+                                      subtitle: "Packets retained from this iPhone’s Internet feed")
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showHistory = false } } }
             }
         }
@@ -187,11 +190,14 @@ import SwiftUI
     private var statusSection: some View {
         Section {
             VStack(alignment: .leading, spacing: 5) {
-                Label("Direct APRS-IS · iPhone", systemImage: "globe.americas.fill").font(.headline)
+                if studio {
+                    PhoneStudio.heading("Direct APRS-IS", symbol: "globe.americas.fill", subtitle: "Internet feed on this iPhone")
+                } else { Label("Direct APRS-IS · iPhone", systemImage: "globe.americas.fill").font(.headline) }
                 Label(client.authenticationStatus.label,
                       systemImage: client.transmitReady ? "checkmark.shield" : "lock.shield")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(client.authenticationStatus == .passcodeRejected ? Color.orange : .secondary)
+                    .foregroundStyle(client.authenticationStatus == .passcodeRejected ? Color.orange :
+                                        studio && client.transmitReady ? PhoneStudio.accent : .secondary)
                 Text(client.status).font(.callout)
                     .foregroundStyle(client.phase == .attention ? Color.orange : .secondary)
                 Text(server).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
@@ -212,6 +218,7 @@ import SwiftUI
             Text("No Mac required. Backgrounding stops the Internet connection; reconnect explicitly after returning.")
             Text("Your base callsign and device SSIDs are included in the live feed. Use a distinct SSID on each device and connect before the next beacon; earlier positions are not downloaded.")
         }
+        .listRowBackground(studio ? PhoneStudio.surface : nil)
     }
 
     @ViewBuilder private var connectionFields: some View {
@@ -305,7 +312,7 @@ import SwiftUI
                 .mapStyle(.standard(pointsOfInterest: .excludingAll))
                 .mapControls { MapCompass(); MapScaleView() }
             }
-            .frame(height: 310).listRowInsets(EdgeInsets())
+            .frame(height: 310).phoneAPRSMapBorder(studio).listRowInsets(EdgeInsets())
             VStack(alignment: .leading, spacing: 12) {
                 Text("\(min(200, mapped.count)) received positions shown · \(mapped.count) matching\(submitted == nil ? "" : " + submitted beacon")")
                     .font(.caption).foregroundStyle(.secondary)
@@ -329,7 +336,7 @@ import SwiftUI
                     PhoneAPRSISStationDetail(tools: tools, watchlist: service.watchlist, transmitter: service.transmitter, station: station)
                 } label: {
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(station.id).font(.headline)
+                        PhoneAPRSCallsign(value: station.id)
                         APRSMapSymbolSummary(symbol: station.positionSymbol)
                         APRSMapPositionSummary(positionAt: station.positionAt, lastPacketAt: station.packet.time,
                             receivedVia: station.positionReceivedVia, at: date)
@@ -365,7 +372,7 @@ import SwiftUI
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 8) {
                                 APRSActivitySymbol(symbol: station.positionSymbol)
-                                Text(station.id).font(.headline)
+                                PhoneAPRSCallsign(value: station.id)
                             }
                             Text("Last packet \(APRSConnectionHealth.age(station.packet.time, at: date))")
                                 .font(.caption).foregroundStyle(.secondary)
@@ -388,7 +395,7 @@ import SwiftUI
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 8) {
                         APRSActivitySymbol(symbol: APRSActivitySymbolSource.symbol(for: group.packet), packet: true)
-                        Text(group.packet.station).font(.headline)
+                        PhoneAPRSCallsign(value: group.packet.station)
                     }
                     Text(group.packet.time, style: .time).font(.caption).foregroundStyle(.secondary)
                     APRSReceiveGroupLabel(group: group)
@@ -422,7 +429,9 @@ import SwiftUI
                 .foregroundStyle(.secondary)
             Text("Switching APRS sources while Skywave stays active keeps this direct feed running. Entering the background ends it, and returning permits another explicit Connect. Radio station settings remain separate.")
                 .foregroundStyle(.secondary)
-        }.font(.caption).fixedSize(horizontal: false, vertical: true)
+        }
+        .font(studio ? .footnote : .caption)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func changeConnection() {
@@ -517,6 +526,7 @@ import SwiftUI
 
 /// Internet station tools keep their watchlist independent of RF controls.
 @MainActor private struct PhoneAPRSISStationDetail: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var tools: APRSLocalToolsStore
     @ObservedObject var watchlist: APRSISWatchlist
     @ObservedObject var transmitter: APRSISTransmitController
@@ -538,7 +548,7 @@ import SwiftUI
                                 APRSStationMapIcon(symbol: current.positionSymbol, isWeather: current.weather != nil, isSelected: true)
                             }
                         }
-                    }.frame(height: 220)
+                    }.frame(height: 220).phoneAPRSMapBorder(studio)
                     Text(String(format: "%.5f, %.5f", position.latitude, position.longitude)).font(.caption.monospaced())
                     APRSMapSymbolSummary(symbol: current.positionSymbol)
                     APRSMapPositionSummary(positionAt: current.positionAt, lastPacketAt: current.packet.time,
@@ -565,7 +575,7 @@ import SwiftUI
                 APRSInspectReceptionButton { reception = .init(packet: current.packet, recent: tools.history.recent) }
             }
         }
-        .navigationTitle(station.id)
+        .studioDetailPage(station.id, symbol: "globe", subtitle: "Direct APRS-IS station")
         .sheet(item: $compose) { request in
             APRSISMessageComposerView(transmitter: transmitter, recipient: request.recipient)
         }

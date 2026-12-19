@@ -1,6 +1,43 @@
-# Classic and Studio on Mac
+# Classic and Studio on Mac and iPhone
 
-## Start the comparison
+## Wave 6 on iPhone
+
+**Start in the gallery.** Open **Compare.html** to compare phone-width SwiftUI previews without installing an app or touching your radio. Choose **Studio Dark** or **Studio Light**, then select a screen. The previews use simulated data, a Mac test host and native Mac controls. The Digital map is offline. The screen height varies so you can see more of a form. Navigation bars, the keyboard, map gestures, sheets and system surfaces need a real iPhone check.
+
+**On the phone**, open **Settings** with the gear on any tab, then choose **Appearance → Studio**. Choose **System**, **Light** or **Dark**. Changes take effect on that device. Classic is the initial layout and follows the system appearance. To return, choose **Settings → Appearance → Classic**. Your Mac stays in its own layout. The gear also opens **Connect to Mac**. Changing the layout does not request a connection.
+
+The local development build uses the regular Skywave Remote app identifier. Installing it on a provisioned device may replace an existing copy. It is separate from TestFlight. Quit or finish any active phone sessions before installing. Once installed, use the in-app switch for comparisons. You do not need to reinstall or re-pair for each layout.
+
+### First comparison
+
+1. Start on **Satellites** while disconnected. Switch layouts and return to the same saved pass. Check **Ranked Passes**, **What Can I Work Tonight?**, the map and **Work This Pass**. Check prediction times, location, profile and weather.
+2. In **Radio** choose an available receiver through the Mac. Note the selected receiver and live audio setting. Tune a known pin manually. Studio matches the reported frequency and mode to pins sent by the Mac, including compatible FM and HD Radio pins. Switch layouts without changing those controls. Listen for interruptions.
+3. Open **Spectrum**. Check the dial, plot, waterfall and frequency scale before and after the switch. Compare the view with the phone rotated. A tap on a signal can retune the receiver. Use a receiver available for that test.
+4. On **Digital**, check the active decoder, spectrum, waterfall, station list and heard map. Verify the same session continues through both switches. Check the unavailable or busy state on a second receiver if applicable.
+5. In **APRS**, compare the current source, selected panel, station and connection state. Test an unsubmitted message in the composer and cancel the review. Keep transmit permissions unchanged. Do not send a message, beacon or acknowledgement for this comparison.
+
+### Secondary screens to check on the phone
+
+| Starting point | Details to inspect |
+| --- | --- |
+| **Gear → Connect to Mac** | Phone name, Live Activity preference, discovered Macs, connection status and pairing sheet. You can cancel without changing the saved pairing. |
+| **Menu → Radio Setup** | Kenwood TH-D74, Radtel, RTL-SDR and SDRplay articles. Expand the support links and check the Kenwood manual viewer. |
+| **Radio → Signal Controls** | Gain and channel filter, squelch, processing, hardware options and **About Signal Controls**. Real changes here affect other listeners on that receiver. |
+| **Radio → music note** | Song Identification, listening and matched states, About This Song and the sheet at both heights. The Mac continues to own identification and any optional API key. |
+| **Radio → Kenwood** | Listening band, both last-read snapshots, current tuning, compatible pins and the D-STAR audio view when available. |
+| **Radio → Radtel · Direct Bluetooth** | Device selection, setup, read-only radio status, tuning review, APRS setup, diagnostics and support report preview. Cancel without applying changes. |
+| **APRS → Through Mac** | Radio choice, Kenwood packet band, live and saved Radtel ports, start review, station and packet detail, message history and send review. The Internet relay remains receive-only. |
+| **APRS → B.B. Link / Radtel** | Bluetooth status, recovery, packet setup, tools, map filters, overlay, offline areas, symbol reference, telemetry, bulletins, station watchlist and reception inspector. Review a draft without enabling transmit. |
+| **APRS → APRS-IS** | Connection and presets, retained stations, watchlist, history, conversations, beacon settings and reviews. Avoid logging in or arming features just to compare layouts. |
+| **APRS → Messages** | Contacts, Quick Messages, both editors, recipient, draft, review and Cancel. Verify saved items remain intact. Existing review expiration and background rules still apply. |
+| **Satellites** | Saved and predicted passes, observing locations and editor, radio profiles and editor, pass notifications, rankings, visibility and the tracking screen. |
+| **Menu → Home Screen Widget** | Widget instructions and saved passes. On a device check links from the Home Screen, radio and APRS Live Activities, and Dynamic Island. WidgetKit controls refresh timing. The glance views use a dark background in both Studio appearances. |
+
+Test small and large text, light and dark, and portrait and landscape. Check that settings and drafts stay where you left them, the expected **Done**, **Cancel** or Back action is available, and confirmation controls stay visible. Native permission prompts, share sheets, keyboards and file pickers follow iOS.
+
+The [phone layout checks](../Tests/StudioWave6Check/) render production SwiftUI content with isolated settings, sample radio states, an offline pass library and simulated service providers. The [remote lifecycle checks](../Tests/RemoteLifecycleCheck/) exercise connection, playback and reconnection against a temporary Mac service. The Wave 6 validation used in-memory test pairing storage. Keychain persistence, real audio, hardware, notification delivery and physical iPhone interaction still need a device run.
+
+## Start the comparison on Mac
 
 1. Finish any recordings and intentionally close your running Skywave app before opening the signed **Skywave Studio** test copy. Both use the same preferences, radio access and live data. Do not run them together.
 2. Choose **View → Receiver Layout → Classic** for a starting point. Classic is the default when the preference is missing or unrecognized. Note the selected radio, activity, frequency and audio state.

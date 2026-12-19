@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Phone-native review over the existing Radtel inbox and sender.
 @MainActor struct RadtelPhoneMessagesView: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var receiver: RadtelAPRS
     @ObservedObject private var inbox: APRSMessageInbox
     @ObservedObject private var tools: APRSLocalToolsStore
@@ -35,14 +36,16 @@ import SwiftUI
             ScrollView {
                 APRSMessagesLayout {
                     APRSTransmitRouteView(route: receiver.transmitRoute)
+                        .padding(.vertical, studio ? 3 : 0)
                     LabeledContent("Station", value: receiver.beaconDraft.callsign.isEmpty ? "Not configured" : receiver.beaconDraft.callsign)
+                        .fontWeight(studio ? .semibold : nil)
                     LabeledContent("Path", value: receiver.beaconDraft.path.isEmpty ? "Direct RF" : receiver.beaconDraft.path)
                     if let blocker = receiver.messageBlocker {
                         Text(blocker).font(.callout).foregroundStyle(.orange)
                     } else {
                         Label("Ready to review messages", systemImage: "checkmark.circle").foregroundStyle(.green)
                     }
-                    Text(policy).font(.caption).foregroundStyle(.secondary)
+                    Text(policy).font(studio ? .footnote : .caption).foregroundStyle(.secondary)
                 } conversations: {
                     APRSRadioConversationsView(records: inbox.records, readStatus: inbox.conversations,
                         localCallsign: receiver.beaconDraft.callsign, scope: .radtel(receiver.radioID), showsHeading: false,
@@ -85,8 +88,9 @@ import SwiftUI
                         .font(.caption).foregroundStyle(.secondary)
                     RadtelPhoneRecoveryView(receiver: receiver)
                 }
-                .padding()
+                .padding(.all, studio ? 12 : nil)
             }
+            .studioDetailCanvas(studio)
             .sheet(item: $review) { frozen in
                 APRSMessageReviewPage(station: frozen.station, recipient: frozen.draft.recipient, text: frozen.draft.text,
                     routeSummary: frozen.route?.summary ?? "Radtel · direct Bluetooth KISS", path: frozen.path,

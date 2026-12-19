@@ -16,18 +16,19 @@ struct SkywaveLiveActivityBundle: WidgetBundle {
 }
 
 struct SkywaveRadioWidget: Widget {
+    private var accent: Color { PhoneGlanceStyle.studio ? PhoneGlanceStyle.accent : .cyan }
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: SkywaveRadioActivity.self) { context in
             RadioActivityCard(state: context.state, stale: context.isStale, sessionID: context.attributes.sessionID)
                 .padding(16)
-                .activityBackgroundTint(Color(red: 0.025, green: 0.06, blue: 0.09))
-                .activitySystemActionForegroundColor(.cyan)
+                .activityBackgroundTint(PhoneGlanceStyle.studio ? PhoneGlanceStyle.canvas : Color(red: 0.025, green: 0.06, blue: 0.09))
+                .activitySystemActionForegroundColor(accent)
                 .widgetURL(URL(string: "skywave-remote://radio"))
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     Label("Skywave", systemImage: "antenna.radiowaves.left.and.right")
-                        .font(.caption.weight(.semibold)).foregroundStyle(.cyan)
+                        .font(.caption.weight(.semibold)).foregroundStyle(accent)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     RadioActivityBadge(stale: context.isStale, receiving: context.state.receiving)
@@ -37,22 +38,29 @@ struct SkywaveRadioWidget: Widget {
                 }
             } compactLeading: {
                 Image(systemName: context.isStale ? "clock.arrow.circlepath" : "antenna.radiowaves.left.and.right")
-                    .foregroundStyle(context.isStale ? .gray : .cyan)
+                    .foregroundStyle(context.isStale ? .gray : accent)
                     .accessibilityLabel(context.isStale ? "Skywave display update delayed" : "Skywave live radio")
             } compactTrailing: {
                 RadioActivityCompactFrequency(state: context.state, stale: context.isStale)
             } minimal: {
                 Image(systemName: context.isStale ? "clock.arrow.circlepath" : "antenna.radiowaves.left.and.right")
-                    .foregroundStyle(context.isStale ? .gray : .cyan)
+                    .foregroundStyle(context.isStale ? .gray : accent)
                     .accessibilityLabel(context.isStale ? "Skywave display update delayed" : "Skywave live radio")
             }
             .widgetURL(URL(string: "skywave-remote://radio"))
-            .keylineTint(context.isStale ? .gray : .cyan)
+            .keylineTint(context.isStale ? .gray : accent)
         }
     }
 }
 
 struct RadioActivityCard: View {
+    private var accent: Color {
+        #if os(iOS)
+        PhoneGlanceStyle.studio ? PhoneGlanceStyle.accent : .cyan
+        #else
+        .cyan
+        #endif
+    }
     let state: RadioActivityState
     let stale: Bool
     let sessionID: UUID
@@ -60,7 +68,7 @@ struct RadioActivityCard: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Label("Skywave Remote", systemImage: "antenna.radiowaves.left.and.right")
-                    .font(.caption.weight(.semibold)).foregroundStyle(.cyan)
+                    .font(.caption.weight(.semibold)).foregroundStyle(accent)
                 Spacer()
                 RadioActivityBadge(stale: stale, receiving: state.receiving)
             }

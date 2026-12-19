@@ -3,6 +3,9 @@ import MapKit
 import SwiftUI
 
 struct RemoteAPRSView: View {
+    @Environment(\.studioMapDetail) private var studio
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var height
     @ObservedObject var client: RemoteClient
     @ObservedObject private var direct = BBLinkAPRSSession.shared
     @ObservedObject private var radtel = RadtelAPRSManager.shared
@@ -11,13 +14,11 @@ struct RemoteAPRSView: View {
     @AppStorage("remoteAPRSSource") private var source = PhoneAPRSSource.mac
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("APRS connection").font(.subheadline)
-                Spacer()
+            routePicker("APRS connection", symbol: source.symbol, primary: true) {
                 Picker("APRS connection", selection: $source) {
                     ForEach(PhoneAPRSSource.allCases) { Text($0.label).tag($0) }
                 }.pickerStyle(.menu).labelsHidden()
-            }.padding(.horizontal).padding(.bottom, 8)
+            }.padding(.bottom, 8)
             if source != .radtel, !radtel.activeReceivers.isEmpty {
                 Button("Radtel APRS is still connected · Open") { source = .radtel }.font(.caption).padding(.bottom, 6)
             }
@@ -35,15 +36,13 @@ struct RemoteAPRSView: View {
                 BBLinkAPRSView(model: direct)
             } else {
                 VStack(spacing: 8) {
-                    HStack {
-                        Text("APRS source on Mac")
-                        Spacer()
+                    routePicker("APRS source on Mac", symbol: client.aprsRelaySource == .aprsIS ? "globe" : "radio") {
                         Picker("APRS source on Mac", selection: Binding(get: { client.aprsRelaySource }, set: client.selectAPRSRelaySource)) {
                             ForEach(RemoteAPRSRelaySource.allCases) { source in
                                 Text(source.label).tag(source).disabled(source == .aprsIS && client.connected && !client.aprsISViewSupported)
                             }
                         }.pickerStyle(.menu).labelsHidden()
-                    }.padding(.horizontal)
+                    }
                     if client.connected, !client.aprsSourceChoiceSupported {
                         Text("This Mac follows its own APRS source selection. Update the Mac app to choose either radio here.")
                             .font(.caption).foregroundStyle(.secondary).padding(.horizontal)
@@ -64,6 +63,7 @@ struct RemoteAPRSView: View {
                 }
             }
         }
+        .studioDetailCanvas(studio)
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             if UserDefaults.standard.object(forKey: "remoteAPRSSource") == nil { source = useDirect ? .bbLink : .mac }
@@ -78,11 +78,79 @@ struct RemoteAPRSView: View {
         }
         .onDisappear { client.setAPRSVisible(false); direct.cancelReview() }
     }
+
+    private func routePicker<Options: View>(_ title: String, symbol: String, primary: Bool = false,
+                                            @ViewBuilder options: () -> Options) -> some View {
+        let stacked = studio && typeSize >= .xxLarge && height != .compact
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout())
+        return layout {
+            if studio {
+                Label(primary ? "Connection" : "Mac source", systemImage: symbol)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(PhoneStudio.secondary)
+                    .accessibilityHidden(true)
+            } else {
+                Text(title).font(primary ? .subheadline : .body)
+            }
+            if !stacked { Spacer() }
+            options()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, studio ? 10 : 0)
+        .studioDetailPanel(studio, padding: 4)
+        .padding(.horizontal)
+    }
+}
+
+/// Large text uses a menu instead of squeezing the panel names into segments.
+/// The source still owns the selection and the live panel below the picker.
+struct PhoneAPRSPanelPicker<Item: Hashable & RawRepresentable>: View where Item.RawValue == String {
+    @Environment(\.studioMapDetail) private var studio
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let items: [Item]
+    @Binding var selection: Item
+    var title = "APRS view"
+
+    var body: some View {
+        if studio && typeSize >= .xxLarge {
+            picker.pickerStyle(.menu)
+        } else {
+            picker.pickerStyle(.segmented).labelsHidden()
+        }
+    }
+
+    private var picker: some View {
+        Picker(title, selection: $selection) {
+            ForEach(items, id: \.self) { Text($0.rawValue).tag($0) }
+        }
+    }
+}
+
+struct PhoneAPRSCallsign: View {
+    @Environment(\.studioMapDetail) private var studio
+    let value: String
+
+    var body: some View {
+        if studio {
+            Text(value).font(.headline.monospacedDigit()).foregroundStyle(PhoneStudio.accent)
+        } else { Text(value).font(.headline) }
+    }
+}
+
+extension View {
+    func phoneAPRSMapBorder(_ studio: Bool) -> some View {
+        overlay {
+            if studio {
+                Rectangle().strokeBorder(PhoneStudio.border).allowsHitTesting(false)
+            }
+        }
+    }
 }
 
 private enum APRSPhonePanel: String, CaseIterable { case map = "Map", stations = "Stations", packets = "Packets", beacon = "Beacon" }
 
 struct RemoteAPRSContent: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var model: RemoteAPRSModel
     let prepare: (RemoteBeaconDraft) -> Void
     let transmit: () -> Void
@@ -141,9 +209,13 @@ struct RemoteAPRSContent: View {
             if let state = model.state {
                 List {
                     Section {
-                        Label(state.receiver, systemImage: state.isInternet ? "globe" : state.connected ? "antenna.radiowaves.left.and.right" : "cable.connector.slash")
-                            .font(.headline)
-                        Text(state.status).font(.caption).foregroundStyle(.secondary)
+                        let symbol = state.isInternet ? "globe" : state.connected ? "antenna.radiowaves.left.and.right" : "cable.connector.slash"
+                        if studio {
+                            PhoneStudio.heading(state.receiver, symbol: symbol, subtitle: state.status)
+                        } else {
+                            Label(state.receiver, systemImage: symbol).font(.headline)
+                            Text(state.status).font(.caption).foregroundStyle(.secondary)
+                        }
                         if state.isInternet {
                             Label("Viewing the Mac’s APRS-IS feed", systemImage: "globe")
                             Text("Receive only. Start, stop and configure this Internet feed on the Mac. Viewing it does not connect or transmit through a radio.")
@@ -206,10 +278,10 @@ struct RemoteAPRSContent: View {
                         if !state.connected, !state.stations.isEmpty {
                             Text(state.isInternet ? "Saved Internet history. The Mac feed is not currently connected." : "Saved session history. Reception is stopped.").font(.caption).foregroundStyle(.orange)
                         }
-                        Picker("APRS view", selection: $panel) {
-                            ForEach(APRSPhonePanel.allCases.filter { !state.isInternet || $0 != .beacon }, id: \.self) { Text($0.rawValue).tag($0) }
-                        }.pickerStyle(.segmented).labelsHidden()
+                        PhoneAPRSPanelPicker(items: APRSPhonePanel.allCases.filter { !state.isInternet || $0 != .beacon },
+                                             selection: $panel)
                     }
+                    .listRowBackground(studio ? PhoneStudio.surface : nil)
                     if !state.isInternet {
                         Section {
                             DisclosureGroup("Connection health · Mac radio") {
@@ -244,6 +316,7 @@ struct RemoteAPRSContent: View {
                         Section("Beacon result") { Text(result).font(.callout).textSelection(.enabled) }
                     }
                 }
+                .studioDetailList(studio)
             } else { ProgressView("Waiting for APRS status from the Mac…") }
         }
         .onChange(of: model.state?.origin) { _, _ in resetMapNavigation() }
@@ -266,6 +339,7 @@ struct RemoteAPRSContent: View {
                         if let connection = preview.packetConnection { RemoteAPRSPacketConnectionView(connection: connection) }
                         if let route = preview.route { APRSTransmitRouteView(route: route) }
                         Text(preview.tnc2).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: studio)
                         Text("The position belongs to the callsign in this packet. Your Mac sends it through the radio shown in this session.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
@@ -284,7 +358,7 @@ struct RemoteAPRSContent: View {
                         }
                     }
                 }
-                .navigationTitle("Beacon Preview")
+                .studioDetailPage("Beacon Preview", symbol: "location", subtitle: "Radio transmission through your Mac")
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { model.cancelReview() } } }
             }
         }
@@ -309,7 +383,8 @@ struct RemoteAPRSContent: View {
         .sheet(isPresented: $showMessages) {
             NavigationStack {
                 RemoteAPRSMessagesView(model: model, prepare: prepareMessage, send: sendMessage, cancel: cancelMessage)
-                    .navigationTitle("Messages · Through Mac")
+                    .studioDetailPage("Messages · Through Mac", symbol: "bubble.left.and.bubble.right",
+                                      subtitle: "The Mac controls this radio connection")
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showMessages = false } } }
             }
         }
@@ -338,7 +413,7 @@ struct RemoteAPRSContent: View {
                             .disabled(model.serviceBusy || model.state?.service?.canStart != true)
                     }
                 }
-                .navigationTitle("Start APRS")
+                .studioDetailPage("Start APRS", symbol: "cable.connector", subtitle: "Kenwood KISS over USB on your Mac")
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { showStart = false } } }
             }
         }
@@ -400,7 +475,7 @@ struct RemoteAPRSContent: View {
                         if camera.positionedByUser { mapNavigation.followingID = nil }
                     }
                 }
-                .frame(height: 320).listRowInsets(EdgeInsets())
+                .frame(height: 320).phoneAPRSMapBorder(studio).listRowInsets(EdgeInsets())
                 Text("\(mapped.count) received positions\(submitted == nil ? "" : " + submitted beacon")").font(.caption).foregroundStyle(.secondary)
                 APRSMapNavigationControls(navigation: $mapNavigation, camera: $camera, selection: $selected,
                     targets: targets, visibleRegion: mapVisibleRegion)
@@ -429,12 +504,13 @@ struct RemoteAPRSContent: View {
         Section("Recent stations · \(state.stations.count)") {
             ForEach(state.stations) { station in
                 NavigationLink {
-                    List { RemoteAPRSStationDetail(station: station) }.navigationTitle(station.id)
+                    List { RemoteAPRSStationDetail(station: station) }
+                        .studioDetailPage(station.id, symbol: "desktopcomputer", subtitle: "Station received through your Mac")
                 } label: {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 8) {
                             APRSActivitySymbol(symbol: station.positionSymbol)
-                            Text(station.id).font(.headline)
+                            PhoneAPRSCallsign(value: station.id)
                         }
                         Text(station.heardAt, style: .relative).font(.caption).foregroundStyle(.secondary)
                         if !station.weather.isEmpty { Text(station.weather).font(.caption) }
@@ -469,7 +545,9 @@ struct RemoteAPRSContent: View {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 8) {
                         APRSActivitySymbol(symbol: APRSActivitySymbolSource.symbol(for: packet), packet: true)
-                        Text(packet.source).font(.headline); Spacer(); Text(packet.time, style: .time).font(.caption)
+                        PhoneAPRSCallsign(value: packet.source)
+                        Spacer()
+                        Text(packet.time, style: .time).font(.caption)
                     }
                     APRSReceiveSourceLabel(source: packet.receivedVia)
                     Text(messagesOnly ? packet.message ?? packet.line : packet.line)
@@ -559,7 +637,7 @@ private struct RemoteAPRSStationDetail: View {
     @State private var reception: APRSReceptionRecord?
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(station.id).font(.headline)
+            PhoneAPRSCallsign(value: station.id)
             Text("Last received \(station.heardAt.formatted(date: .abbreviated, time: .standard))").font(.caption)
             APRSReceiveSourceLabel(source: station.receivedVia)
             if let date = station.lastRFHeardAt { Text("Last RF reception: \(date.formatted())").font(.caption) }
@@ -587,10 +665,15 @@ private struct RemoteAPRSStationDetail: View {
 
 
 struct RemoteAPRSPacketConnectionView: View {
+    @Environment(\.studioMapDetail) private var studio
     let connection: RemoteAPRSPacketConnection
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(connection.summary).font(.caption.weight(.semibold))
+            if studio {
+                Label(connection.summary, systemImage: "radio")
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(PhoneStudio.accent)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else { Text(connection.summary).font(.caption.weight(.semibold)) }
             Text("Verified at connection start \(connection.verifiedAt.formatted(date: .abbreviated, time: .standard)); not polled during KISS.")
                 .font(.caption2).foregroundStyle(.secondary)
             Text("Stop and configure the packet band on the Mac before starting another connection.")

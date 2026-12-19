@@ -94,7 +94,9 @@ struct SatelliteSavedPassesWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: SatelliteWidgetFile.kind, provider: SatellitePassWidgetProvider()) { entry in
             SatellitePassWidgetView(entry: entry)
-                .containerBackground(for: .widget) { Color(red: 0.025, green: 0.06, blue: 0.09) }
+                .containerBackground(for: .widget) {
+                    PhoneGlanceStyle.studio ? PhoneGlanceStyle.canvas : Color(red: 0.025, green: 0.06, blue: 0.09)
+                }
         }
         .configurationDisplayName("Saved Satellite Passes")
         .description("Your next saved satellite passes, with site-local times. Tap a pass to open it offline.")
@@ -109,13 +111,20 @@ struct SatellitePassWidgetView: View {
 }
 
 struct SatellitePassWidgetContent: View {
+    private var accent: Color {
+        #if os(iOS)
+        PhoneGlanceStyle.studio ? PhoneGlanceStyle.accent : .cyan
+        #else
+        .cyan
+        #endif
+    }
     let entry: SatellitePassWidgetEntry
     let family: WidgetFamily
     private var limit: Int { family == .systemMedium ? 2 : 1 }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Label("Saved Passes", systemImage: "antenna.radiowaves.left.and.right")
-                .font(.caption.weight(.semibold)).foregroundStyle(.cyan)
+                .font(.caption.weight(.semibold)).foregroundStyle(accent)
             if entry.passes.isEmpty {
                 Spacer(minLength: 0)
                 Text(entry.message ?? "No upcoming saved passes").font(.subheadline.weight(.semibold))
@@ -144,7 +153,7 @@ struct SatellitePassWidgetContent: View {
                 Text(pass.satellite).font(.title3.bold()).lineLimit(1).minimumScaleFactor(0.75)
                 Spacer(minLength: 0)
                 Text(pass.start <= entry.date ? "IN PROGRESS" : "NEXT PASS")
-                    .font(.system(size: 9, weight: .bold)).foregroundStyle(.cyan)
+                    .font(.system(size: 9, weight: .bold)).foregroundStyle(accent)
             }
             Text("\(pass.timestamp(pass.start)) · \(pass.zoneLabel(at: pass.start))")
                 .font(.caption).lineLimit(1).minimumScaleFactor(0.8)
@@ -167,7 +176,7 @@ struct SatellitePassWidgetContent: View {
                 SatelliteWidgetGroundTrack(map: map).frame(maxHeight: .infinity)
             } else {
                 VStack(spacing: 8) {
-                    Image(systemName: "map").font(.largeTitle).foregroundStyle(.cyan)
+                    Image(systemName: "map").font(.largeTitle).foregroundStyle(accent)
                     Text("Open Skywave once to load this pass’s map.").font(.caption).multilineTextAlignment(.center)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -179,7 +188,7 @@ struct SatellitePassWidgetContent: View {
         VStack(alignment: .leading, spacing: 5) {
             Text(pass.satellite).font(.headline).lineLimit(2).minimumScaleFactor(0.8)
             Text(pass.start <= entry.date ? "IN PROGRESS" : "NEXT PASS")
-                .font(.system(size: 9, weight: .bold)).foregroundStyle(.cyan)
+                .font(.system(size: 9, weight: .bold)).foregroundStyle(accent)
             Text(pass.site).font(.caption2).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
             Text(pass.timestamp(pass.start)).font(.caption2).lineLimit(1).minimumScaleFactor(0.75)
             Text("\(pass.zoneLabel(at: pass.start)) · \(Int(pass.maximumElevation))° max")
@@ -195,7 +204,7 @@ struct SatellitePassWidgetContent: View {
             }
             Spacer(minLength: 0)
             VStack(alignment: .trailing, spacing: 2) {
-                if pass.start <= entry.date { Text("IN PROGRESS").font(.system(size: 9, weight: .bold)).foregroundStyle(.cyan) }
+                if pass.start <= entry.date { Text("IN PROGRESS").font(.system(size: 9, weight: .bold)).foregroundStyle(accent) }
                 Text(pass.timestamp(pass.start)).font(.caption2).lineLimit(1).minimumScaleFactor(0.75)
                 Text(pass.zoneLabel(at: pass.start)).font(.caption2).foregroundStyle(.white.opacity(0.7))
             }

@@ -56,6 +56,7 @@ final class RemoteSpectrumModel: ObservableObject {
 }
 
 struct RemoteSpectrumView: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var client: RemoteClient
     var body: some View {
         Group {
@@ -74,12 +75,15 @@ struct RemoteSpectrumView: View {
                     tune: { hz, mode in client.tune(frequency: hz, mode: mode) })
             }
         }
+        .studioDetailCanvas(studio)
         .onAppear { client.setSpectrumVisible(true) }
         .onDisappear { client.setSpectrumVisible(false) }
     }
 }
 
-private struct RemoteSpectrumDisplay: View {
+struct RemoteSpectrumDisplay: View {
+    @Environment(\.studioMapDetail) private var studio
+    @Environment(\.dynamicTypeSize) private var typeSize
     @ObservedObject var model: RemoteSpectrumModel
     let radio: RemoteRadioStatus?
     let listening: Bool
@@ -88,53 +92,84 @@ private struct RemoteSpectrumDisplay: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(radio?.receiver ?? "Listening SDR").font(.headline)
-                        Text("\(String(format: "%.6f", Double(radio?.frequency ?? 0) / 1_000_000)) MHz")
-                            .font(.system(.title2, design: .monospaced).bold()).minimumScaleFactor(0.6).lineLimit(1)
-                        Text(radio?.mode ?? "").font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button { setListening(!listening) } label: {
-                        Label(listening ? "Mute" : "Listen", systemImage: listening ? "speaker.wave.2.fill" : "speaker.slash")
-                    }.buttonStyle(.bordered).disabled(radio?.running != true || radio?.canControl != true)
-                }
+            VStack(alignment: .leading, spacing: studio ? 12 : 16) {
+                receiver.studioDetailPanel(studio, padding: 12)
                 if let frame = model.frame {
+                    // The waterfall shares the plot's measured tap axis. Both surfaces
+                    // must have identical horizontal insets at every text size.
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("RF Spectrum").font(.headline)
-                        RemoteSpectrumPlot(frame: frame).frame(height: 190)
+                        if studio {
+                            RemotePlotHeading(title: "RF Spectrum", symbol: "waveform.path",
+                                              detail: spanLabel(frame))
+                        } else { Text("RF Spectrum").font(.headline) }
+                        RemoteSpectrumPlot(frame: frame).frame(height: studio ? 164 : 190)
+                            .clipShape(RoundedRectangle(cornerRadius: studio ? 8 : 0))
                             .contentShape(Rectangle())
                             .gesture(SpatialTapGesture().onEnded { value in tuneAt(value.location, frame: frame) })
                             .overlay { GeometryReader { proxy in Color.clear.preference(key: PlotWidthKey.self, value: proxy.size.width) }.allowsHitTesting(false) }
                             .onPreferenceChange(PlotWidthKey.self) { plotWidth = $0 }
                         axis(frame)
                     }
+                    .studioDetailPanel(studio, padding: 10)
                     VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("Waterfall").font(.headline)
-                            Spacer()
-                            Text("Newest at top · 32 s").font(.caption).foregroundStyle(.secondary)
-                        }
+                        RemotePlotHeading(title: "Waterfall", symbol: "water.waves", detail: "Newest at top · 32 s")
                         if let image = model.waterfall {
                             Image(decorative: image, scale: 1).resizable().interpolation(.none)
-                                .frame(height: 260).clipped().contentShape(Rectangle())
+                                .frame(height: studio ? 205 : 260)
+                                .clipShape(RoundedRectangle(cornerRadius: studio ? 8 : 0))
+                                .contentShape(Rectangle())
                                 .gesture(SpatialTapGesture().onEnded { value in tuneAt(value.location, frame: frame) })
                                 .accessibilityLabel("Live radio waterfall, newest signal at the top")
                         }
                         axis(frame)
                     }
-                    Text("Tap either display to tune. Levels are relative dBFS, not calibrated signal strength. The Mac supplies up to five frames per second.")
-                        .font(.footnote).foregroundStyle(.secondary)
+                    .studioDetailPanel(studio, padding: 10)
+                    if studio {
+                        if radio?.canControl == true {
+                            Label("Tap the spectrum or waterfall to tune.", systemImage: "hand.tap")
+                                .font(.footnote.weight(.medium)).foregroundStyle(PhoneStudio.accent)
+                        }
+                        Text("Levels are relative dBFS. The Mac supplies up to five frames per second.")
+                            .font(.footnote).foregroundStyle(PhoneStudio.secondary)
+                    } else {
+                        Text("Tap either display to tune. Levels are relative dBFS, not calibrated signal strength. The Mac supplies up to five frames per second.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 } else {
                     ContentUnavailableView("Waiting for signal", systemImage: "waveform.path",
                         description: Text(radio?.canControl == false ? (radio?.detail ?? "The SDR is in use on the Mac.")
                             : "Start the listening SDR in the Radio tab. Live displays appear when samples arrive."))
+                        .studioDetailPanel(studio)
                 }
             }
-            .padding()
+            .padding(.all, studio ? 12 : nil)
         }
+    }
+
+    private var receiver: some View {
+        let vertical = studio && typeSize >= .xxLarge
+        let layout = vertical ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+        return layout {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(radio?.receiver ?? "Listening SDR").font(studio ? .subheadline.weight(.medium) : .headline)
+                Text("\(String(format: "%.6f", Double(radio?.frequency ?? 0) / 1_000_000)) MHz")
+                    .font(.system(.title2, design: .monospaced).bold())
+                    .foregroundStyle(studio ? PhoneStudio.accent : Color.primary)
+                    .minimumScaleFactor(0.6).lineLimit(1)
+                Text(radio?.mode ?? "").font(.caption).foregroundStyle(.secondary)
+            }
+            if !vertical { Spacer() }
+            Button { setListening(!listening) } label: {
+                Label(listening ? "Mute" : "Listen", systemImage: listening ? "speaker.wave.2.fill" : "speaker.slash")
+            }.buttonStyle(.bordered).disabled(radio?.running != true || radio?.canControl != true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func spanLabel(_ frame: RemoteSpectrumFrame) -> String {
+        let width = frame.upperHz - frame.lowerHz
+        return width >= 1_000_000 ? String(format: "%.2f MHz span", width / 1_000_000)
+            : String(format: "%.1f kHz span", width / 1_000)
     }
 
     @State private var plotWidth: CGFloat = 1
@@ -144,12 +179,21 @@ private struct RemoteSpectrumDisplay: View {
         tune(hz, frame.mode)
     }
     private func axis(_ frame: RemoteSpectrumFrame) -> some View {
-        HStack {
-            Text(label(frame.lowerHz, frame))
-            Spacer()
-            Text("MHz").foregroundStyle(.secondary)
-            Spacer()
-            Text(label(frame.upperHz, frame))
+        Group {
+            if studio && typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Lower \(label(frame.lowerHz, frame)) MHz")
+                    Text("Upper \(label(frame.upperHz, frame)) MHz")
+                }
+            } else {
+                HStack {
+                    Text(label(frame.lowerHz, frame))
+                    Spacer()
+                    Text("MHz").foregroundStyle(.secondary)
+                    Spacer()
+                    Text(label(frame.upperHz, frame))
+                }
+            }
         }.font(.caption2.monospacedDigit())
     }
     private func label(_ hz: Double, _ frame: RemoteSpectrumFrame) -> String {
@@ -163,16 +207,19 @@ private struct PlotWidthKey: PreferenceKey {
 }
 
 struct RemoteSpectrumPlot: View {
+    @Environment(\.studioMapDetail) private var studio
     let frame: RemoteSpectrumFrame
     var audio = false
     var body: some View {
         Canvas { context, size in
-            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(red: 0.02, green: 0.03, blue: 0.06)))
+            let floor = studio ? Color(red: 0.042, green: 0.080, blue: 0.137) : Color(red: 0.02, green: 0.03, blue: 0.06)
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(floor))
             for level in stride(from: -120, through: 0, by: 30) {
                 let y = CGFloat(-level) / 120 * size.height
                 var line = Path(); line.move(to: CGPoint(x: 0, y: y)); line.addLine(to: CGPoint(x: size.width, y: y))
                 context.stroke(line, with: .color(.white.opacity(0.15)), lineWidth: 0.5)
-                context.draw(Text("\(level)").font(.system(size: 9, design: .monospaced)).foregroundColor(.gray),
+                context.draw(Text("\(level)").font(.system(size: studio ? 10 : 9, design: .monospaced))
+                    .foregroundColor(studio ? .white.opacity(0.78) : .gray),
                              at: CGPoint(x: 4, y: min(size.height - 8, max(8, y))), anchor: .leading)
             }
             let powers = frame.powers
@@ -182,7 +229,15 @@ struct RemoteSpectrumPlot: View {
                                     y: CGFloat(max(0, min(1, -db / 120))) * size.height)
                 if index == 0 { trace.move(to: point) } else { trace.addLine(to: point) }
             }
-            context.stroke(trace, with: .color(.cyan), lineWidth: 1.2)
+            if studio {
+                var area = trace
+                area.addLine(to: CGPoint(x: size.width, y: size.height))
+                area.addLine(to: CGPoint(x: 0, y: size.height))
+                area.closeSubpath()
+                context.fill(area, with: .linearGradient(Gradient(colors: [.cyan.opacity(0.38), .blue.opacity(0.06)]),
+                                                         startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
+            }
+            context.stroke(trace, with: .color(.cyan), lineWidth: studio ? 1.5 : 1.2)
             let position = (Double(frame.frequency) - frame.lowerHz) / (frame.upperHz - frame.lowerHz)
             if !audio, (0...1).contains(position) {
                 var tuned = Path(); let x = position * size.width
@@ -191,5 +246,33 @@ struct RemoteSpectrumPlot: View {
             }
         }
         .accessibilityLabel(audio ? "Digital audio spectrum from zero to 3200 hertz, in relative dBFS" : "RF spectrum from \(frame.lowerHz / 1_000_000) to \(frame.upperHz / 1_000_000) megahertz, in relative dBFS")
+    }
+}
+
+/// RF and digital displays share a compact label above each plot. At large
+/// text sizes the units move below the title so the axis never widens.
+struct RemotePlotHeading: View {
+    @Environment(\.studioMapDetail) private var studio
+    let title: String
+    let symbol: String
+    let detail: String
+
+    var body: some View {
+        if studio {
+            ViewThatFits(in: .horizontal) {
+                HStack { heading.fixedSize(); Spacer(minLength: 6); units.fixedSize() }
+                VStack(alignment: .leading, spacing: 2) { heading; units }
+            }
+        } else {
+            HStack { Text(title).font(.headline); Spacer(); units }
+        }
+    }
+
+    private var heading: some View {
+        Label(title, systemImage: symbol).font(.headline).accessibilityAddTraits(.isHeader)
+    }
+
+    private var units: some View {
+        Text(detail).font(.caption).foregroundStyle(.secondary)
     }
 }

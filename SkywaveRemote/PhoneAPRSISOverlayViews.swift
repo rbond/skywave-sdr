@@ -4,14 +4,21 @@ import SwiftUI
 /// The toggle changes a host-owned display preference. Managing the listener is
 /// a separate, explicit sheet action and never implicitly opens a connection.
 @MainActor struct PhoneAPRSISOverlayControls: View {
+    @Environment(\.studioMapDetail) private var studio
     @Binding var isOn: Bool
     @ObservedObject var overlay: PhoneAPRSISMapOverlay
     var openInternet: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Toggle("Show APRS-IS", isOn: $isOn)
-                .accessibilityHint("Shows retained positions from this iPhone's direct Internet feed. Radio reception stays independent.")
+            Toggle(isOn: $isOn) {
+                if studio {
+                    Label("Show APRS-IS", systemImage: "globe")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary, .purple)
+                } else { Text("Show APRS-IS") }
+            }
+            .accessibilityHint("Shows retained positions from this iPhone's direct Internet feed. Radio reception stays independent.")
             if isOn {
                 Text(overlay.status).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -19,7 +26,7 @@ import SwiftUI
                 Label("Globe badges mark Internet positions. Input and age filters apply to both layers.", systemImage: "globe")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-        }.font(.caption)
+        }.font(studio ? .footnote : .caption)
     }
 }
 
@@ -33,13 +40,14 @@ import SwiftUI
     var body: some View {
         NavigationStack {
             PhoneAPRSISView(service: service, handlesActivityRoute: false)
-                .navigationTitle("Direct APRS-IS")
+                .studioDetailPage("Direct APRS-IS", symbol: "globe", subtitle: "Manage the iPhone’s Internet feed")
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
     }
 }
 
 @MainActor struct PhoneAPRSOverlayMapIcon: View {
+    @Environment(\.studioMapDetail) private var studio
     let station: APRSStationHistory.Station
     let isSelected: Bool
 
@@ -49,7 +57,10 @@ import SwiftUI
                 if station.positionReceivedVia?.kind == .aprsIS {
                     Image(systemName: "globe").font(.caption2.weight(.semibold))
                         .foregroundStyle(.purple).padding(2)
-                        .background(.background, in: Circle())
+                        .background {
+                            if studio { Circle().fill(PhoneStudio.surface) }
+                            else { Circle().fill(.background) }
+                        }
                         .overlay { Circle().strokeBorder(.purple.opacity(0.5), lineWidth: 1) }
                         .offset(x: 3, y: 3)
                 }
@@ -62,6 +73,7 @@ import SwiftUI
 /// same-ID station in just the radio store: its displayed coordinates and the
 /// newest packet may have arrived through different, independently owned inputs.
 @MainActor struct PhoneAPRSOverlayStationDetail: View {
+    @Environment(\.studioMapDetail) private var studio
     let station: APRSStationHistory.Station
     let recent: [APRSPacket]
     @ObservedObject private var service: PhoneAPRSISService
@@ -91,7 +103,7 @@ import SwiftUI
                                     PhoneAPRSOverlayMapIcon(station: station, isSelected: true)
                                 }
                             }
-                        }.frame(height: 230)
+                        }.frame(height: 230).phoneAPRSMapBorder(studio)
                         Text(String(format: "%.5f, %.5f", position.latitude, position.longitude))
                             .font(.caption.monospaced()).textSelection(.enabled)
                         APRSMapSymbolSummary(symbol: station.positionSymbol)
@@ -130,7 +142,7 @@ import SwiftUI
                 }
             }
         }
-        .navigationTitle(station.id)
+        .studioDetailPage(station.id, symbol: "map", subtitle: "Snapshot of the selected map station")
         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         .sheet(item: $reception) { APRSReceptionInspectorView(record: $0) }
     }

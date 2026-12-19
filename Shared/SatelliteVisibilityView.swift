@@ -4,6 +4,8 @@ enum SatelliteColors {
     static func accent(_ studio: Bool) -> Color {
         #if os(macOS)
         if studio { return StudioDeskColors.highlight }
+        #elseif os(iOS)
+        if studio { return PhoneStudio.accent }
         #endif
         return .cyan
     }

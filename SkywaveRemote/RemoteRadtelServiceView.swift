@@ -8,6 +8,7 @@ struct RemoteRadtelStartReview: Identifiable {
 }
 
 @MainActor struct RemoteRadtelStartView: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var model: RemoteAPRSModel
     let review: RemoteRadtelStartReview
     let start: (RemoteRadtelServiceRequest) -> Void
@@ -38,7 +39,11 @@ struct RemoteRadtelStartReview: Identifiable {
         NavigationStack {
             Form {
                 Section("Start Radtel KISS APRS") {
-                    Text(review.receiver).font(.headline)
+                    if studio {
+                        // A long USB name can be truncated in the native menu.
+                        PhoneStudio.heading(review.receiver, symbol: "desktopcomputer",
+                                            subtitle: endpoint.map { "\($0.transport.rawValue) · \($0.label)" } ?? "")
+                    } else { Text(review.receiver).font(.headline) }
                     Picker("Mac connection", selection: selection) {
                         Text("Select a verified connection").tag("")
                         ForEach(control?.visibleEndpoints(showSaved: showSaved) ?? []) { endpoint in
@@ -62,6 +67,7 @@ struct RemoteRadtelStartReview: Identifiable {
                     Text("Transmit starts off. Each beacon/message needs its existing review and confirmation. Automatic message ACKs and movement beaconing start off. An interrupted packet write must be recovered on the Mac.").font(.caption).foregroundStyle(.secondary)
                     if control == nil { Text("The Mac's radio or connection changed. Cancel and open a fresh Start review.").foregroundStyle(.orange) }
                 }
+                .listRowBackground(studio ? PhoneStudio.surface : nil)
                 Section {
                     Button("Start APRS") {
                         guard let endpoint, confirmsKISS, !model.serviceBusy else { return }
@@ -76,7 +82,7 @@ struct RemoteRadtelStartReview: Identifiable {
                     confirmsKISS = false; allowBeacons = false; allowMessages = false
                 }
                 .onChange(of: control?.transmitBlocker) { _, _ in allowBeacons = false; allowMessages = false }
-                .navigationTitle("Start APRS")
+                .studioDetailPage("Start APRS", symbol: "radio", subtitle: "Radtel KISS through your Mac")
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
         }
     }

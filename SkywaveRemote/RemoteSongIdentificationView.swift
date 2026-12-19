@@ -7,6 +7,7 @@ struct RemoteSongIdentificationView: View {
     @ObservedObject var client: RemoteClient
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.studioMapDetail) private var studio
     @State private var selectedDetent = PresentationDetent.medium
     @State private var showingDetails = false
 
@@ -27,10 +28,10 @@ struct RemoteSongIdentificationView: View {
                             .frame(maxWidth: .infinity, minHeight: 220)
                     }
                 }
-                .padding(compactSheet ? 18 : 24)
+                .padding(studio ? (compactSheet ? 12 : 16) : (compactSheet ? 18 : 24))
                 .frame(maxWidth: .infinity)
             }
-            .navigationTitle("Song Identification")
+            .studioDetailPage("Song Identification", symbol: "music.note", subtitle: "")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -56,17 +57,16 @@ struct RemoteSongIdentificationView: View {
     }
 
     private func songContent(_ state: RemoteSongIdentificationState) -> some View {
-        VStack(spacing: compactSheet ? 14 : 18) {
+        VStack(spacing: studio ? 12 : (compactSheet ? 14 : 18)) {
             sourceHeader(state)
-            if compactSheet {
-                HStack(alignment: .center, spacing: 16) {
-                    artwork(state)
-                    songHeading(state)
-                }
-            } else {
+            let layout = compactSheet
+                ? AnyLayout(HStackLayout(spacing: studio ? 12 : 16))
+                : AnyLayout(VStackLayout(spacing: 18))
+            layout {
                 artwork(state)
                 songHeading(state)
             }
+            .studioDetailPanel(studio, padding: compactSheet ? 10 : 16)
             actions(state)
             if state.result != nil, state.phase == .matched {
                 detailsSection(state)
@@ -80,20 +80,20 @@ struct RemoteSongIdentificationView: View {
         }
     }
 
-    private func sourceHeader(_ state: RemoteSongIdentificationState) -> some View {
-        VStack(spacing: 4) {
-            Label(state.result?.source.receiverName ?? client.radio?.receiver ?? "Selected receiver", systemImage: "radio")
-                .font(.caption.weight(.medium))
-            if let source = state.result?.source {
-                Text(sourceLabel(frequency: source.frequency, mode: source.mode, program: source.program))
-                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-            } else if let radio = client.radio {
-                Text(sourceLabel(frequency: radio.frequency, mode: radio.mode))
-                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+    @ViewBuilder private func sourceHeader(_ state: RemoteSongIdentificationState) -> some View {
+        let receiver = state.result?.source.receiverName ?? client.radio?.receiver ?? "Selected receiver"
+        let tuning = state.result.map { sourceLabel(frequency: $0.source.frequency, mode: $0.source.mode, program: $0.source.program) }
+            ?? client.radio.map { sourceLabel(frequency: $0.frequency, mode: $0.mode) }
+        if studio {
+            PhoneStudio.heading(receiver, symbol: "radio", subtitle: tuning ?? "")
+        } else {
+            VStack(spacing: 4) {
+                Label(receiver, systemImage: "radio").font(.caption.weight(.medium))
+                if let tuning { Text(tuning).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
             }
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .multilineTextAlignment(.center)
-        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func sourceLabel(frequency: UInt32, mode: String, program: UInt32? = nil) -> String {
@@ -126,12 +126,17 @@ struct RemoteSongIdentificationView: View {
 
     private func artworkPlaceholder(listening: Bool) -> some View {
         ZStack {
-            LinearGradient(colors: [.cyan.opacity(0.15), .indigo.opacity(0.22)],
+            LinearGradient(colors: studio
+                           ? [Color(red: 0.06, green: 0.14, blue: 0.24), Color(red: 0.04, green: 0.39, blue: 0.69)]
+                           : [.cyan.opacity(0.15), .indigo.opacity(0.22)],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
             VStack(spacing: 12) {
                 Image(systemName: listening ? "waveform" : "music.note")
-                    .font(.system(size: 36, weight: .light)).foregroundStyle(.secondary)
-                if listening { ProgressView().controlSize(.small) }
+                    .font(.system(size: 36, weight: .light))
+                    .foregroundStyle(studio ? Color.white : Color.secondary)
+                if listening {
+                    ProgressView().controlSize(.small).tint(studio ? Color.white : nil)
+                }
             }
         }
     }
@@ -207,11 +212,12 @@ struct RemoteSongIdentificationView: View {
 
     private func detailsSection(_ state: RemoteSongIdentificationState) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Divider()
+            if !studio { Divider() }
             DisclosureGroup(isExpanded: $showingDetails) {
                 detailsContent(state).padding(.top, 12)
             } label: {
-                Label("About This Song", systemImage: "sparkles").font(.callout.weight(.medium))
+                Label("About This Song", systemImage: "sparkles")
+                    .font(studio ? .headline : .callout.weight(.medium))
             }
             .onChange(of: showingDetails) { _, expanded in
                 if expanded {
@@ -222,6 +228,7 @@ struct RemoteSongIdentificationView: View {
                 }
             }
         }
+        .studioDetailPanel(studio, padding: 12)
     }
 
     @ViewBuilder private func detailsContent(_ state: RemoteSongIdentificationState) -> some View {
@@ -236,7 +243,8 @@ struct RemoteSongIdentificationView: View {
             }.font(.callout)
         } else if let details = state.details {
             VStack(alignment: .leading, spacing: 8) {
-                Text("OPENAI").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                Text("OPENAI").font(.caption.weight(.medium))
+                    .foregroundStyle(studio ? PhoneStudio.accent : Color.secondary)
                 Text(details).font(.callout).textSelection(.enabled)
             }
         } else if let error = state.detailsError {

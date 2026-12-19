@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Phone presentation over the Mac-owned radio inbox and reviewed sender.
 @MainActor struct RemoteAPRSMessagesView: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var model: RemoteAPRSModel
     let prepare: (String, String) -> Void
     let send: () -> Void
@@ -30,6 +31,8 @@ import SwiftUI
                 if let state = model.state, let messaging = state.messageState {
                     APRSMessagesLayout {
                         Label("Send via \(state.receiver)", systemImage: "desktopcomputer")
+                            .fontWeight(studio ? .semibold : nil)
+                            .fixedSize(horizontal: false, vertical: studio)
                         LabeledContent("Station", value: state.callsign.isEmpty ? "Not configured on Mac" : state.callsign)
                         LabeledContent("Path", value: state.path.isEmpty ? "Direct RF" : state.path)
                         if let blocker = messaging.messageBlocker {
@@ -39,7 +42,7 @@ import SwiftUI
                         } else {
                             Label("Ready to review messages through Mac", systemImage: "checkmark.circle").foregroundStyle(.green)
                         }
-                        Text(policy(for: state)).font(.caption).foregroundStyle(.secondary)
+                        Text(policy(for: state)).font(studio ? .footnote : .caption).foregroundStyle(.secondary)
                     } conversations: {
                         let scope: APRSRadioConversationScope = state.radtel.map { .radtel($0.radioID) }
                             ?? (state.origin == "kenwoodBluetooth" ? .bluetooth : .init(id: "kenwood-usb", kinds: [.kenwoodUSB, .usbTNC]))
@@ -70,12 +73,13 @@ import SwiftUI
                         Text("Check the radio's APRS frequency, modem, power and antenna before confirming a message. Only a matching peer APRS acknowledgement confirms receipt.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    .padding()
+                    .padding(.all, studio ? 12 : nil)
                 } else {
                     Text("The Mac's APRS source changed. Close Messages and check the selected session.")
                         .padding()
                 }
             }
+            .studioDetailCanvas(studio)
             .sheet(item: Binding(get: { model.messagePreview }, set: { if $0 == nil, model.messagePreview != nil { model.cancelReview() } })) { preview in
                 APRSMessageReviewPage(station: preview.station, recipient: preview.recipient, text: preview.text,
                     routeSummary: preview.route?.summary ?? "RF radio · Through Mac", path: preview.path,

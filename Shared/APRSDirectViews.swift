@@ -107,7 +107,10 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
                 .padding(.bottom, studio ? 6 : 0)
                 #else
                 picker
-                toolActions
+                VStack(spacing: studio ? 10 : 0) { toolActions }
+                    .frame(maxWidth: studio ? .infinity : nil)
+                    .studioDetailPanel(studio, padding: 9)
+                    .padding(.horizontal, studio ? 14 : 0)
                 #endif
                 switch panel {
                 case .history: APRSDirectHistoryView(link: link)
@@ -118,7 +121,11 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
                 }
             }
             .studioDetailCanvas(studio)
+            #if os(iOS)
+            .studioDetailPage("APRS Tools", symbol: "tray.full", subtitle: "Kenwood · B.B. Link") { dismiss() }
+            #else
             .navigationTitle(studio ? "" : "APRS Tools")
+            #endif
             .formStyle(.grouped)
             .toolbar {
                 if !studio { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
@@ -135,7 +142,12 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
     private var picker: some View {
         Picker("APRS tools", selection: $panel) {
             ForEach(APRSDirectTool.allCases) { Text($0.rawValue).tag($0) }
-        }.pickerStyle(.segmented).padding()
+        }.pickerStyle(.segmented)
+        #if os(iOS)
+        .padding(studio ? 10 : 16)
+        #else
+        .padding()
+        #endif
     }
 
     @ViewBuilder private var toolActions: some View {
@@ -161,10 +173,19 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
     @State private var exportError: String?
     @State private var exportNotice: String?
     @State private var reception: APRSReceptionRecord?
+    // On iPhone these are individual form rows, including the destructive
+    // action. Combining buttons in a single row can dispatch multiple taps.
+    private var desktopSummary: Bool {
+        #if os(macOS)
+        studio
+        #else
+        false
+        #endif
+    }
     var body: some View {
         Form {
             Section("Saved on this device") {
-                if studio {
+                if desktopSummary {
                     #if os(macOS)
                     HStack(spacing: 16) {
                         StudioMapMetric(title: "stations", value: link.history.stations.count, symbol: "antenna.radiowaves.left.and.right")
@@ -182,7 +203,7 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
                 Text("History survives disconnects and app restarts. The archive keeps the latest 400 packets, up to 500 stations and 32 position reports per station. Counts can include earlier connections and frequencies.")
                     .font(.caption).foregroundStyle(.secondary)
                 if let scope = link.historyScopeDescription { Text(scope).font(.caption).foregroundStyle(.secondary) }
-                if studio {
+                if desktopSummary {
                     HStack { archiveActions }.controlSize(.small)
                 } else {
                     if let date = link.lastPacketAt { LabeledContent("Last heard", value: date.formatted()) }
@@ -202,10 +223,15 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
                         HStack(spacing: 8) {
                             APRSActivitySymbol(symbol: APRSActivitySymbolSource.symbol(for: packet), packet: true)
                             Text(packet.source).bold()
+                            #if os(macOS)
                             if studio { APRSReceptionBadge(header: .init(packet: packet)) }
+                            #endif
                             Spacer()
                             Text(packet.time, style: .time).font(.caption)
                         }
+                        #if os(iOS)
+                        if studio { APRSReceptionBadge(header: .init(packet: packet)) }
+                        #endif
                         APRSReceiveSourceLabel(source: packet.receivedVia)
                         if group.copies > 1 { Text("\(group.copies) matching copies · \(group.sourceLabels.joined(separator: ", "))").font(.caption).foregroundStyle(.secondary) }
                         Text(packet.body).font(.caption.monospaced()).textSelection(.enabled)
@@ -242,7 +268,7 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
     @ViewBuilder private var archiveActions: some View {
         Button("Export Recent Packets…") { beginExport(csv: false) }.disabled(link.history.recent.isEmpty)
         Button("Export Stations as CSV…") { beginExport(csv: true) }.disabled(link.history.stations.isEmpty)
-        if studio { Spacer(minLength: 8) }
+        if desktopSummary { Spacer(minLength: 8) }
         Button("Clear Saved Station History", role: .destructive) { clear = true }
             .disabled(link.history.recent.isEmpty && link.history.stations.isEmpty)
     }
@@ -269,7 +295,11 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
     @StateObject private var location = APRSObserverLocation()
 
     private var stationControls: some View {
+        #if os(macOS)
         let actions = studio ? AnyLayout(HStackLayout(spacing: 10)) : AnyLayout(VStackLayout())
+        #else
+        let actions = AnyLayout(VStackLayout())
+        #endif
         return VStack {
             HStack {
                 if studio { Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true) }
@@ -372,13 +402,19 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
     private var current: APRSStationHistory.Station { link.history.stations[station.id] ?? station }
     var body: some View {
         VStack(spacing: 0) {
+            #if os(macOS)
             if studio {
                 StudioDetailHeader(title: station.id, symbol: "mappin.and.ellipse",
                                    subtitle: current.packet.receivedVia?.receptionLabel ?? "Station details") { dismiss() }
             }
+            #endif
             stationDetails.studioDetailList(studio)
         }
+        #if os(iOS)
+        .studioDetailPage(station.id, symbol: "mappin.and.ellipse", subtitle: "Station details") { dismiss() }
+        #else
         .navigationTitle(studio ? "" : station.id)
+        #endif
         .toolbar {
             if !studio { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
@@ -412,7 +448,11 @@ enum APRSDirectTool: String, CaseIterable, Identifiable {
             Section("Station") {
                 APRSMapSymbolSummary(symbol: current.positionSymbol)
                 LabeledContent("Last heard", value: current.packet.time.formatted())
+                #if os(iOS)
+                APRSReceiveSourceLabel(source: current.packet.receivedVia)
+                #else
                 if !studio || current.packet.receivedVia == nil { APRSReceiveSourceLabel(source: current.packet.receivedVia) }
+                #endif
                 if let date = current.lastRFHeardAt { LabeledContent("Last RF reception", value: date.formatted()) }
                 if let date = current.lastInternetHeardAt { LabeledContent("Last Internet reception", value: date.formatted()) }
                 if !current.weatherSummary.isEmpty { Text(current.weatherSummary) }

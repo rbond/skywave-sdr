@@ -1,12 +1,73 @@
 import SwiftUI
 
 struct RemoteSignalControlsView: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var client: RemoteClient
     let controls: RemoteSignalControls
     @State private var showingHelp = false
 
+    private var receiverName: String {
+        if let radio = client.radio, radio.selectedReceiverID == controls.receiverID {
+            return radio.receiver
+        }
+        return controls.sdrplay ? "SDRplay" : "RTL-SDR"
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: studio ? 10 : 14) {
+            if studio {
+                PhoneStudio.heading(receiverName, symbol: "slider.horizontal.3",
+                    subtitle: String(format: "%.6f MHz", Double(controls.frequency) / 1_000_000) + " · " + controls.mode)
+                processingNote
+            }
+            gainControls.studioDetailPanel(studio, padding: 12)
+            if !studio { Divider() }
+            if let minimum = controls.channelMinimum, let maximum = controls.channelMaximum,
+               let fallback = controls.channelDefault {
+                VStack(alignment: .leading, spacing: studio ? 8 : 14) {
+                    Text("Channel Filter").font(.headline).accessibilityAddTraits(.isHeader)
+                    LabeledContent("Width", value: "\(controls.channelBandwidth ?? fallback) Hz")
+                    Slider(value: Binding(get: { Double(controls.channelBandwidth ?? fallback) }, set: { value in
+                        var next = controls; next.channelBandwidth = Int(value); client.setSignalControls(next)
+                    }), in: Double(minimum)...Double(maximum), step: maximum < 4_000 ? 100 : 500) { Text("Channel filter width") }
+                    Button("Use Mode Default") { var next = controls; next.channelBandwidth = nil; client.setSignalControls(next) }
+                }
+                .studioDetailPanel(studio, padding: 12)
+                if !studio { Divider() }
+            }
+            if controls.squelch != nil {
+                ListeningSquelchControls(settings: squelchBinding)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .studioDetailPanel(studio, padding: 12)
+                if !studio { Divider() }
+            } else if controls.blankerSupported {
+                Text("Update the Mac app to adjust squelch from this phone.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            ListeningFilterControls(settings: binding(\.audio), voice: controls.voice, blankerSupported: controls.blankerSupported)
+                .disabled(!controls.blankerSupported)
+                .studioDetailPanel(studio, padding: 12)
+            if !studio { Divider() }
+            hardwareFilters.studioDetailPanel(studio, padding: 12)
+            if !studio { processingNote }
+            Button("Reset Filters") {
+                var next = controls; next.settings = ReceiverSignalSettings(); next.channelBandwidth = nil
+                client.setSignalControls(next)
+            }.disabled(!controls.blankerSupported)
+            Button { showingHelp = true } label: { Label("About Signal Controls", systemImage: "questionmark.circle") }
+        }
+        .listRowInsets(studio ? EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0) : nil)
+        .listRowBackground(studio ? PhoneStudio.canvas : nil)
+        .sheet(isPresented: $showingHelp) { SignalControlsHelpView() }
+    }
+
+    private var processingNote: some View {
+        Text("Processing runs on the Mac and is shared by everyone listening to this receiver.")
+            .font(.caption).foregroundStyle(.secondary)
+    }
+
+    private var gainControls: some View {
+        VStack(alignment: .leading, spacing: studio ? 8 : 14) {
             if let gain = controls.gain {
                 ReceiverGainControlView(settings: gainBinding, sdrplay: controls.sdrplay,
                     maximumLNA: gain.maximumLNA, rtlTunerGains: gain.rtlTunerGains)
@@ -19,28 +80,13 @@ struct RemoteSignalControlsView: View {
                 Text("Update the Mac app to adjust receiver gain from this phone.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Divider()
-            if let minimum = controls.channelMinimum, let maximum = controls.channelMaximum,
-               let fallback = controls.channelDefault {
-                Text("Channel Filter").font(.headline)
-                LabeledContent("Width", value: "\(controls.channelBandwidth ?? fallback) Hz")
-                Slider(value: Binding(get: { Double(controls.channelBandwidth ?? fallback) }, set: { value in
-                    var next = controls; next.channelBandwidth = Int(value); client.setSignalControls(next)
-                }), in: Double(minimum)...Double(maximum), step: maximum < 4_000 ? 100 : 500) { Text("Channel filter width") }
-                Button("Use Mode Default") { var next = controls; next.channelBandwidth = nil; client.setSignalControls(next) }
-                Divider()
-            }
-            if controls.squelch != nil {
-                ListeningSquelchControls(settings: squelchBinding)
-                Divider()
-            } else if controls.blankerSupported {
-                Text("Update the Mac app to adjust squelch from this phone.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            ListeningFilterControls(settings: binding(\.audio), voice: controls.voice, blankerSupported: controls.blankerSupported)
-                .disabled(!controls.blankerSupported)
-            Divider()
-            Text("Receiver Filters").font(.headline)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var hardwareFilters: some View {
+        VStack(alignment: .leading, spacing: studio ? 10 : 14) {
+            Text("Receiver Filters").font(.headline).accessibilityAddTraits(.isHeader)
             Group {
                 if controls.sdrplay {
                     Toggle("MW/FM broadcast notch", isOn: binding(\.hardware.broadcastNotch))
@@ -64,15 +110,7 @@ struct RemoteSignalControlsView: View {
                 }
             }.disabled(!controls.blankerSupported)
             if let error = controls.error { Text(error).font(.caption).foregroundStyle(.orange) }
-            Text("Processing runs on the Mac and is shared by everyone listening to this receiver.")
-                .font(.caption).foregroundStyle(.secondary)
-            Button("Reset Filters") {
-                var next = controls; next.settings = ReceiverSignalSettings(); next.channelBandwidth = nil
-                client.setSignalControls(next)
-            }.disabled(!controls.blankerSupported)
-            Button { showingHelp = true } label: { Label("About Signal Controls", systemImage: "questionmark.circle") }
         }
-        .sheet(isPresented: $showingHelp) { SignalControlsHelpView() }
     }
 
     private func binding<Value>(_ keyPath: WritableKeyPath<ReceiverSignalSettings, Value>) -> Binding<Value> {
