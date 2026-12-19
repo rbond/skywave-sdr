@@ -27,6 +27,7 @@ typealias MacAPRSISSettings = APRSISSettings
         }
     }
     private(set) var activeConfiguration: APRSISConfiguration?
+    private var remoteReceive = false
     private let preferences: UserDefaults
     private var observers: Set<AnyCancellable> = []
     private var revision = 0
@@ -45,20 +46,29 @@ typealias MacAPRSISSettings = APRSISSettings
         return settings.accessMode == .transmit ? credentials.connectionProblem(callsign: settings.callsign) : nil
     }
 
+    // A remote start may use a more restrictive access mode than the saved
+    // Mac draft. Preserve that override across live filter and map updates.
+    private var receiveSettings: MacAPRSISSettings {
+        var draft = settings
+        draft.accessMode = .receiveOnly
+        return draft
+    }
+    private var feedSettings: MacAPRSISSettings { remoteReceive ? receiveSettings : settings }
+
     var liveFeedProblem: String? {
         guard client.connected, let activeConfiguration else { return "Wait until APRS-IS is connected before applying a feed." }
-        do { _ = try settings.liveConfiguration(matching: activeConfiguration); return nil }
+        do { _ = try feedSettings.liveConfiguration(matching: activeConfiguration); return nil }
         catch { return error.localizedDescription }
     }
 
     var hasPendingFeedChanges: Bool {
         guard client.running, let activeConfiguration else { return false }
-        return (try? settings.liveConfiguration(matching: activeConfiguration)) != activeConfiguration
+        return (try? feedSettings.liveConfiguration(matching: activeConfiguration)) != activeConfiguration
     }
 
     var mapAreaProblem: String? {
         guard client.connected, let activeConfiguration else { return "Wait until APRS-IS is connected before receiving this map area." }
-        do { _ = try settings.liveConnection(matching: activeConfiguration); return nil }
+        do { _ = try feedSettings.liveConnection(matching: activeConfiguration); return nil }
         catch { return error.localizedDescription }
     }
 
@@ -123,7 +133,7 @@ typealias MacAPRSISSettings = APRSISSettings
     func applyFeed() throws {
         if let liveFeedProblem { throw APRSISConfigurationError.invalid(liveFeedProblem) }
         guard let activeConfiguration else { return }
-        let configuration = try settings.liveConfiguration(matching: activeConfiguration)
+        let configuration = try feedSettings.liveConfiguration(matching: activeConfiguration)
         try client.updateSubscription(configuration.subscription)
         self.activeConfiguration = configuration
         changed()
@@ -131,7 +141,7 @@ typealias MacAPRSISSettings = APRSISSettings
     func applyMapArea(range: APRSISSubscription.Range) throws {
         if let mapAreaProblem { throw APRSISConfigurationError.invalid(mapAreaProblem) }
         guard let activeConfiguration else { return }
-        let configuration = try settings.mapAreaConfiguration(range: range, matching: activeConfiguration)
+        let configuration = try feedSettings.mapAreaConfiguration(range: range, matching: activeConfiguration)
         let updatedSettings = try settings.applying(range: range)
         try client.updateSubscription(configuration.subscription)
         self.activeConfiguration = configuration
@@ -142,10 +152,25 @@ typealias MacAPRSISSettings = APRSISSettings
         if let connectBlocker { throw APRSOperationError.invalid(connectBlocker) }
         try start(configuration: settings.configuration)
     }
+    /// An explicit request can start a stopped listener. It never replaces
+    /// a Mac login, edits preferences or retrieves a transmit passcode.
+    func startRemoteReceive() -> String {
+        guard !client.running else {
+            return client.connected ? "APRS-IS is already connected on the Mac." : "APRS-IS is already connecting on the Mac."
+        }
+        do {
+            try start(configuration: receiveSettings.configuration)
+            remoteReceive = true
+            return "Starting receive-only APRS-IS on the Mac."
+        } catch {
+            return "Check APRS-IS settings on the Mac. \(error.localizedDescription)"
+        }
+    }
     func start(configuration: APRSISConfiguration) throws {
         guard !client.running else { throw APRSOperationError.invalid("Disconnect the current APRS-IS feed before changing its settings.") }
         let validated = try configuration.validated()
         let passcode = validated.accessMode == .transmit ? try credentials.requiredPasscode(callsign: validated.callsign) : nil
+        remoteReceive = false
         activeConfiguration = validated
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1"
         try client.start(configuration: validated, version: version, passcode: passcode)
@@ -195,7 +220,8 @@ typealias MacAPRSISSettings = APRSISSettings
             origin: "aprsIS", packetsPerMinute: tools.packetsPerMinute(at: .now),
             internet: .init(server: Self.bounded(server, 256), filter: Self.bounded(client.running ? client.filterText : "", 512),
                 loginStatus: Self.bounded(client.loginStatus, 512), lastLineAt: client.lastLineAt, lastPacketAt: client.lastPacketAt,
-                submittedBeacon: submittedBeacon))
+                submittedBeacon: submittedBeacon, running: client.running,
+                receiveBlocker: client.running ? nil : receiveSettings.problem.map { Self.bounded($0, 512) }))
             .boundingReceptionMetadata()
     }
 

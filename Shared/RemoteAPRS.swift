@@ -158,8 +158,12 @@ struct RemoteAPRSISState: Codable, Sendable {
     var lastPacketAt: Date? = nil
     /// Optional display-only submission, never included in received station/packet counts.
     var submittedBeacon: APRSSubmittedBeacon? = nil
+    /// Includes login and retry. Older Mac relays report only connected.
+    var running: Bool? = nil
+    var receiveBlocker: String? = nil
     var valid: Bool {
         (submittedBeacon?.valid ?? true) && server.utf8.count <= 256 && filter.utf8.count <= 512 && loginStatus.utf8.count <= 512
+            && (receiveBlocker?.utf8.count ?? 0) <= 512
             && (lastLineAt?.timeIntervalSince1970.isFinite ?? true)
             && (lastPacketAt?.timeIntervalSince1970.isFinite ?? true)
     }

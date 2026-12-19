@@ -7,15 +7,60 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		0AAA3524CAF422DE4811D555 /* Shared/SatellitePlannerData.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3673DB38F1146A716BCF0F7C /* Shared/SatellitePlannerData.swift */; };
+		10F991802A453617D8958DF8 /* Shared/APRSPosition.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11F1F996D5678E73C4BD8B0 /* Shared/APRSPosition.swift */; };
+		265B5A9F6E8933667053AFBA /* Shared/OrbitVendorTimeUtility.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A8AADC62BC27736744FDE1E /* Shared/OrbitVendorTimeUtility.swift */; };
+		2ED137FC9F049DA9CAE646A7 /* Shared/OrbitVendorMathUtility.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1B799CF40F524C9A0B4C393 /* Shared/OrbitVendorMathUtility.swift */; };
+		400D111687E26D3BCD75018F /* Shared/APRSMessaging.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDA63C989FA4AB820F57F1DC /* Shared/APRSMessaging.swift */; };
+		4797D1A0577316C782012B0C /* SkywaveSDR/AudioBuffer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000020 /* SkywaveSDR/AudioBuffer.swift */; };
+		48A47D7AD675733A649E12ED /* Shared/OrbitVendorElementsJSON.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51E0EF83774F38341FF73751 /* Shared/OrbitVendorElementsJSON.swift */; };
+		4E26F2FBF38316437D2B4A07 /* Shared/APRSRadioConversations.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E7468BB1451CD315940508E /* Shared/APRSRadioConversations.swift */; };
+		5260D338B5073D591E15783E /* Shared/OrbitVendorElementsXML.swift in Sources */ = {isa = PBXBuildFile; fileRef = 800D98C72E3739CC7D4F2794 /* Shared/OrbitVendorElementsXML.swift */; };
+		58D0C2790250E5FB96C6138F /* Shared/SongIdentification.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7235C3717005E442858046D1 /* Shared/SongIdentification.swift */; };
+		672338BD0C70ED3D6386DD47 /* Shared/SatellitePlannerStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1209586145FA0186EB7423DD /* Shared/SatellitePlannerStore.swift */; };
+		680AB11CA922CDBD0267A784 /* Shared/OrbitVendorGeography.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2FC112CB9E08F3EB7494B5C /* Shared/OrbitVendorGeography.swift */; };
+		6B6BD5BB9442AC63AE480EDA /* Shared/OrbitVendorSDP4.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1DEA66E12EB9CC8BFE637B9 /* Shared/OrbitVendorSDP4.swift */; };
+		6DB81C6EC7C7561D3F9AE30A /* Shared/RemotePairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5564A82BDB198173D3810577 /* Shared/RemotePairing.swift */; };
+		6F809D35DA6B4C67C0CAA9E8 /* SkywaveSDR/RadioAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000021 /* SkywaveSDR/RadioAudio.swift */; };
+		700000000000000000000014 /* Shared/APRSMapCamera.swift in Sources */ = {isa = PBXBuildFile; fileRef = 700000000000000000000015 /* Shared/APRSMapCamera.swift */; };
+		7EDF9567EC834CF45261C4E9 /* Shared/RemoteSpectrum.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F3A8451E0903ADD464F7BA2 /* Shared/RemoteSpectrum.swift */; };
+		830831707B497CFA2588936E /* Shared/RemoteConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A0EA2848BBEFC85DBF6BAC5 /* Shared/RemoteConnection.swift */; };
+		92F7B5B707DBD484EE9BF063 /* Shared/RemoteDigital.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10F212869916CD35BC99565B /* Shared/RemoteDigital.swift */; };
+		959B766D9E0EF08EE58614CC /* Shared/OrbitVendorSGP4.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4661E201C2EACC9AB03F4E3 /* Shared/OrbitVendorSGP4.swift */; };
+		95B9DAAC83CD7BCF2F76D24F /* Shared/SatelliteOfflineLand.geojson in Resources */ = {isa = PBXBuildFile; fileRef = E00000000000000000000032 /* Shared/SatelliteOfflineLand.geojson */; };
+		995E3C91A6EF2A192E35652D /* Shared/OrbitVendorPVCoordinates.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB74DBD878616AFE2268125C /* Shared/OrbitVendorPVCoordinates.swift */; };
+		A6A7B9C671A1617F215A8889 /* Shared/APRSMessageInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = A07CB9CEB9C2FC37D6511EC6 /* Shared/APRSMessageInbox.swift */; };
+		AB619CA11995AA0C7DB8936D /* Shared/RemoteProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90E58F4EBD03567AD9981EC9 /* Shared/RemoteProtocol.swift */; };
 		B00000000000000000000010 /* Vendor/receiver-runtime/librtlsdr.0.dylib in Embed receiver runtime */ = {isa = PBXBuildFile; fileRef = B00000000000000000000020 /* Vendor/receiver-runtime/librtlsdr.0.dylib */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 		B00000000000000000000011 /* Vendor/receiver-runtime/libusb-1.0.0.dylib in Embed receiver runtime */ = {isa = PBXBuildFile; fileRef = B00000000000000000000021 /* Vendor/receiver-runtime/libusb-1.0.0.dylib */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 		B00000000000000000000012 /* Vendor/receiver-runtime/libskywavehd.dylib in Embed receiver runtime */ = {isa = PBXBuildFile; fileRef = B00000000000000000000022 /* Vendor/receiver-runtime/libskywavehd.dylib */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
+		B1E70A94EFDB8FFEBCC1A723 /* Shared/SatelliteKit-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = 0969EB65F6A7BE6660673E73 /* Shared/SatelliteKit-LICENSE.txt */; };
+		B2F83614DE15489D962B3DB2 /* Shared/OrbitVendorAstronomy.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC2C2B4653DA6804D9DF5F6F /* Shared/OrbitVendorAstronomy.swift */; };
+		B4A17B5D8594CDDF1243C940 /* Shared/RemoteSongIdentification.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6E4AB3ADFEDF0036B6DF95C /* Shared/RemoteSongIdentification.swift */; };
+		B6B16D084F74EBA3C2D11A79 /* Shared/OrbitVendorDeepSDP4.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70ACEF30C7E47A0BA9C220BD /* Shared/OrbitVendorDeepSDP4.swift */; };
+		B759FE35904AE7864B6C508E /* Shared/OrbitVendorElements.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3153F011C2445F15FC6356FE /* Shared/OrbitVendorElements.swift */; };
+		BCA1064149BAA432AFAE3AF2 /* Shared/APRSConnectionHealth.swift in Sources */ = {isa = PBXBuildFile; fileRef = 722114BA542995B9DE474463 /* Shared/APRSConnectionHealth.swift */; };
 		C00000000000000000000010 /* SkywaveSDR/AudioBuffer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000020 /* SkywaveSDR/AudioBuffer.swift */; };
 		C00000000000000000000011 /* SkywaveSDR/RadioAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000021 /* SkywaveSDR/RadioAudio.swift */; };
+		C4D2BBAE7C93D976CB8D9EBB /* Shared/APRSReception.swift in Sources */ = {isa = PBXBuildFile; fileRef = 488F8086C2E3B8A4F599D984 /* Shared/APRSReception.swift */; };
+		C72AF2290311A8B6CBBCF4E7 /* Shared/OrbitVendorSatellite.swift in Sources */ = {isa = PBXBuildFile; fileRef = 643FC897D35418C6031D4835 /* Shared/OrbitVendorSatellite.swift */; };
+		C8B0BC692BA606136B85EF0B /* Shared/OrbitVendorSatelliteKit.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0D411DCB0CEC1DEB7CE37B3 /* Shared/OrbitVendorSatelliteKit.swift */; };
+		C98E4D43A82D098CB7950E71 /* Shared/APRSMessageLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 745F18BC8F0580FF4E4696B0 /* Shared/APRSMessageLibrary.swift */; };
+		CA111AC9BCBC8491AECF8775 /* Shared/OrbitVendorPropagator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D3061864FDAA3F1F2B02F3E /* Shared/OrbitVendorPropagator.swift */; };
+		CA26655C353AA6A1BAFE2968 /* Shared/RemoteAPRS.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F048B82CC1EAE898746F46F /* Shared/RemoteAPRS.swift */; };
 		D00000000000000000000010 /* SkywaveLiveActivity.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = D00000000000000000000006 /* SkywaveLiveActivity.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		D0E89449ABF452C0D7265B01 /* Shared/OrbitVendorPropagatorStructs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 776A2D2BC74DF63811FF0405 /* Shared/OrbitVendorPropagatorStructs.swift */; };
+		D6FAD868D89E1142DF23D6AF /* Shared/ReceiverSignalSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC1BB8EBE05F45F179EC2424 /* Shared/ReceiverSignalSettings.swift */; };
+		D864E62B006789E6EFFF592F /* Shared/APRSSetupSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 317259C4FF39E3B121619F8E /* Shared/APRSSetupSummary.swift */; };
 		E00000000000000000000031 /* Shared/SatelliteOfflineLand.geojson in Resources */ = {isa = PBXBuildFile; fileRef = E00000000000000000000032 /* Shared/SatelliteOfflineLand.geojson */; };
+		E36DAE0A34C120BD29CA18F4 /* Shared/APRSPacketInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66F39D6E7EB3B3BC0D791A08 /* Shared/APRSPacketInput.swift */; };
+		E3E3C90E306DD37A792B74A8 /* Shared/SatellitePrediction.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F796117E942CF0A5D402BFF /* Shared/SatellitePrediction.swift */; };
+		E6C116FDF1616AA74092DCCE /* SkywaveRemote/RemoteAudioPlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = DFD3DD2F0BDB0460B95155A5 /* SkywaveRemote/RemoteAudioPlayback.swift */; };
+		E818121C1B92EB1A8E20F2F3 /* Shared/SatelliteTransfer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 052B432E40C0C5C222A5B3A2 /* Shared/SatelliteTransfer.swift */; };
+		EE667C8E7621C4B53D7526FB /* Shared/SatelliteVisibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = 767C3C0AB4D5E685EB21BEA3 /* Shared/SatelliteVisibility.swift */; };
 		F00000000000000000000031 /* Shared/PlanningWeatherData.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000032 /* Shared/PlanningWeatherData.swift */; };
 		F00000000000000000000033 /* Shared/PlanningWeatherClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000034 /* Shared/PlanningWeatherClient.swift */; };
+		F14445488224082D3FA783A0 /* Shared/APRSPacket.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04776FAAC38D4F7F022D9257 /* Shared/APRSPacket.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -56,18 +101,61 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		04776FAAC38D4F7F022D9257 /* Shared/APRSPacket.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/APRSPacket.swift; sourceTree = SOURCE_ROOT; };
+		052B432E40C0C5C222A5B3A2 /* Shared/SatelliteTransfer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/SatelliteTransfer.swift; sourceTree = SOURCE_ROOT; };
+		0969EB65F6A7BE6660673E73 /* Shared/SatelliteKit-LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Shared/SatelliteKit-LICENSE.txt"; sourceTree = SOURCE_ROOT; };
+		0F048B82CC1EAE898746F46F /* Shared/RemoteAPRS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/RemoteAPRS.swift; sourceTree = SOURCE_ROOT; };
+		0F796117E942CF0A5D402BFF /* Shared/SatellitePrediction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/SatellitePrediction.swift; sourceTree = SOURCE_ROOT; };
+		10F212869916CD35BC99565B /* Shared/RemoteDigital.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/RemoteDigital.swift; sourceTree = SOURCE_ROOT; };
+		1209586145FA0186EB7423DD /* Shared/SatellitePlannerStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/SatellitePlannerStore.swift; sourceTree = SOURCE_ROOT; };
+		1E7468BB1451CD315940508E /* Shared/APRSRadioConversations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/APRSRadioConversations.swift; sourceTree = SOURCE_ROOT; };
+		3153F011C2445F15FC6356FE /* Shared/OrbitVendorElements.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/OrbitVendorElements.swift; sourceTree = SOURCE_ROOT; };
+		317259C4FF39E3B121619F8E /* Shared/APRSSetupSummary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/APRSSetupSummary.swift; sourceTree = SOURCE_ROOT; };
+		3673DB38F1146A716BCF0F7C /* Shared/SatellitePlannerData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/SatellitePlannerData.swift; sourceTree = SOURCE_ROOT; };
+		488F8086C2E3B8A4F599D984 /* Shared/APRSReception.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/APRSReception.swift; sourceTree = SOURCE_ROOT; };
+		4F3A8451E0903ADD464F7BA2 /* Shared/RemoteSpectrum.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/RemoteSpectrum.swift; sourceTree = SOURCE_ROOT; };
+		51E0EF83774F38341FF73751 /* Shared/OrbitVendorElementsJSON.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/OrbitVendorElementsJSON.swift; sourceTree = SOURCE_ROOT; };
+		5564A82BDB198173D3810577 /* Shared/RemotePairing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/RemotePairing.swift; sourceTree = SOURCE_ROOT; };
+		643FC897D35418C6031D4835 /* Shared/OrbitVendorSatellite.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/OrbitVendorSatellite.swift; sourceTree = SOURCE_ROOT; };
+		66F39D6E7EB3B3BC0D791A08 /* Shared/APRSPacketInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/APRSPacketInput.swift; sourceTree = SOURCE_ROOT; };
+		6A0EA2848BBEFC85DBF6BAC5 /* Shared/RemoteConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/RemoteConnection.swift; sourceTree = SOURCE_ROOT; };
+		6A8AADC62BC27736744FDE1E /* Shared/OrbitVendorTimeUtility.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/OrbitVendorTimeUtility.swift; sourceTree = SOURCE_ROOT; };
+		700000000000000000000006 /* SkywaveTV.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SkywaveTV.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		700000000000000000000015 /* Shared/APRSMapCamera.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/APRSMapCamera.swift; sourceTree = SOURCE_ROOT; };
+		70ACEF30C7E47A0BA9C220BD /* Shared/OrbitVendorDeepSDP4.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/OrbitVendorDeepSDP4.swift; sourceTree = SOURCE_ROOT; };
+		722114BA542995B9DE474463 /* Shared/APRSConnectionHealth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/APRSConnectionHealth.swift; sourceTree = SOURCE_ROOT; };
+		7235C3717005E442858046D1 /* Shared/SongIdentification.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/SongIdentification.swift; sourceTree = SOURCE_ROOT; };
+		745F18BC8F0580FF4E4696B0 /* Shared/APRSMessageLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/APRSMessageLibrary.swift; sourceTree = SOURCE_ROOT; };
+		767C3C0AB4D5E685EB21BEA3 /* Shared/SatelliteVisibility.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/SatelliteVisibility.swift; sourceTree = SOURCE_ROOT; };
+		776A2D2BC74DF63811FF0405 /* Shared/OrbitVendorPropagatorStructs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/OrbitVendorPropagatorStructs.swift; sourceTree = SOURCE_ROOT; };
+		800D98C72E3739CC7D4F2794 /* Shared/OrbitVendorElementsXML.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/OrbitVendorElementsXML.swift; sourceTree = SOURCE_ROOT; };
+		8D3061864FDAA3F1F2B02F3E /* Shared/OrbitVendorPropagator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/OrbitVendorPropagator.swift; sourceTree = SOURCE_ROOT; };
+		90E58F4EBD03567AD9981EC9 /* Shared/RemoteProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/RemoteProtocol.swift; sourceTree = SOURCE_ROOT; };
 		A00000000000000000000006 /* SkywaveSDR.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SkywaveSDR.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A07CB9CEB9C2FC37D6511EC6 /* Shared/APRSMessageInbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/APRSMessageInbox.swift; sourceTree = SOURCE_ROOT; };
+		A11F1F996D5678E73C4BD8B0 /* Shared/APRSPosition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/APRSPosition.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000020 /* Vendor/receiver-runtime/librtlsdr.0.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; path = "Vendor/receiver-runtime/librtlsdr.0.dylib"; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000021 /* Vendor/receiver-runtime/libusb-1.0.0.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; path = "Vendor/receiver-runtime/libusb-1.0.0.dylib"; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000022 /* Vendor/receiver-runtime/libskywavehd.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; path = "Vendor/receiver-runtime/libskywavehd.dylib"; sourceTree = SOURCE_ROOT; };
+		B1B799CF40F524C9A0B4C393 /* Shared/OrbitVendorMathUtility.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/OrbitVendorMathUtility.swift; sourceTree = SOURCE_ROOT; };
+		B2FC112CB9E08F3EB7494B5C /* Shared/OrbitVendorGeography.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/OrbitVendorGeography.swift; sourceTree = SOURCE_ROOT; };
+		B6E4AB3ADFEDF0036B6DF95C /* Shared/RemoteSongIdentification.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/RemoteSongIdentification.swift; sourceTree = SOURCE_ROOT; };
+		BDA63C989FA4AB820F57F1DC /* Shared/APRSMessaging.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/APRSMessaging.swift; sourceTree = SOURCE_ROOT; };
 		C00000000000000000000006 /* SkywaveRemote.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SkywaveRemote.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		C00000000000000000000020 /* SkywaveSDR/AudioBuffer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkywaveSDR/AudioBuffer.swift; sourceTree = SOURCE_ROOT; };
 		C00000000000000000000021 /* SkywaveSDR/RadioAudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkywaveSDR/RadioAudio.swift; sourceTree = SOURCE_ROOT; };
+		C4661E201C2EACC9AB03F4E3 /* Shared/OrbitVendorSGP4.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/OrbitVendorSGP4.swift; sourceTree = SOURCE_ROOT; };
+		CC2C2B4653DA6804D9DF5F6F /* Shared/OrbitVendorAstronomy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/OrbitVendorAstronomy.swift; sourceTree = SOURCE_ROOT; };
 		D00000000000000000000006 /* SkywaveLiveActivity.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = SkywaveLiveActivity.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		DB74DBD878616AFE2268125C /* Shared/OrbitVendorPVCoordinates.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/OrbitVendorPVCoordinates.swift; sourceTree = SOURCE_ROOT; };
+		DFD3DD2F0BDB0460B95155A5 /* SkywaveRemote/RemoteAudioPlayback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkywaveRemote/RemoteAudioPlayback.swift; sourceTree = SOURCE_ROOT; };
 		E00000000000000000000032 /* Shared/SatelliteOfflineLand.geojson */ = {isa = PBXFileReference; lastKnownFileType = text; path = Shared/SatelliteOfflineLand.geojson; sourceTree = SOURCE_ROOT; };
+		E0D411DCB0CEC1DEB7CE37B3 /* Shared/OrbitVendorSatelliteKit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/OrbitVendorSatelliteKit.swift; sourceTree = SOURCE_ROOT; };
 		E1221423A9474604AB5FBB11 /* Config/MacDebug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config/MacDebug.xcconfig; sourceTree = SOURCE_ROOT; };
+		E1DEA66E12EB9CC8BFE637B9 /* Shared/OrbitVendorSDP4.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/OrbitVendorSDP4.swift; sourceTree = SOURCE_ROOT; };
 		F00000000000000000000032 /* Shared/PlanningWeatherData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/PlanningWeatherData.swift; sourceTree = SOURCE_ROOT; };
 		F00000000000000000000034 /* Shared/PlanningWeatherClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/PlanningWeatherClient.swift; sourceTree = SOURCE_ROOT; };
+		FC1BB8EBE05F45F179EC2424 /* Shared/ReceiverSignalSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/ReceiverSignalSettings.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -81,6 +169,7 @@
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
+		700000000000000000000003 /* SkywaveTV */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = SkywaveTV; sourceTree = "<group>"; };
 		A00000000000000000000003 /* SkywaveSDR */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (B00000000000000000000024 /* PBXFileSystemSynchronizedBuildFileExceptionSet */, ); explicitFileTypes = {}; explicitFolders = (); path = SkywaveSDR; sourceTree = "<group>"; };
 		C00000000000000000000003 /* SkywaveRemote */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = SkywaveRemote; sourceTree = "<group>"; };
 		C00000000000000000000004 /* Shared */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Shared; sourceTree = "<group>"; };
@@ -89,12 +178,63 @@
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXGroup section */
+		700000000000000000000004 /* TV shared sources */ = {
+			isa = PBXGroup;
+			children = (
+				90E58F4EBD03567AD9981EC9 /* Shared/RemoteProtocol.swift */,
+				10F212869916CD35BC99565B /* Shared/RemoteDigital.swift */,
+				6A0EA2848BBEFC85DBF6BAC5 /* Shared/RemoteConnection.swift */,
+				5564A82BDB198173D3810577 /* Shared/RemotePairing.swift */,
+				0F048B82CC1EAE898746F46F /* Shared/RemoteAPRS.swift */,
+				700000000000000000000015 /* Shared/APRSMapCamera.swift */,
+				4F3A8451E0903ADD464F7BA2 /* Shared/RemoteSpectrum.swift */,
+				B6E4AB3ADFEDF0036B6DF95C /* Shared/RemoteSongIdentification.swift */,
+				CC2C2B4653DA6804D9DF5F6F /* Shared/OrbitVendorAstronomy.swift */,
+				70ACEF30C7E47A0BA9C220BD /* Shared/OrbitVendorDeepSDP4.swift */,
+				3153F011C2445F15FC6356FE /* Shared/OrbitVendorElements.swift */,
+				51E0EF83774F38341FF73751 /* Shared/OrbitVendorElementsJSON.swift */,
+				800D98C72E3739CC7D4F2794 /* Shared/OrbitVendorElementsXML.swift */,
+				B2FC112CB9E08F3EB7494B5C /* Shared/OrbitVendorGeography.swift */,
+				B1B799CF40F524C9A0B4C393 /* Shared/OrbitVendorMathUtility.swift */,
+				DB74DBD878616AFE2268125C /* Shared/OrbitVendorPVCoordinates.swift */,
+				8D3061864FDAA3F1F2B02F3E /* Shared/OrbitVendorPropagator.swift */,
+				776A2D2BC74DF63811FF0405 /* Shared/OrbitVendorPropagatorStructs.swift */,
+				E1DEA66E12EB9CC8BFE637B9 /* Shared/OrbitVendorSDP4.swift */,
+				C4661E201C2EACC9AB03F4E3 /* Shared/OrbitVendorSGP4.swift */,
+				643FC897D35418C6031D4835 /* Shared/OrbitVendorSatellite.swift */,
+				E0D411DCB0CEC1DEB7CE37B3 /* Shared/OrbitVendorSatelliteKit.swift */,
+				6A8AADC62BC27736744FDE1E /* Shared/OrbitVendorTimeUtility.swift */,
+				052B432E40C0C5C222A5B3A2 /* Shared/SatelliteTransfer.swift */,
+				1209586145FA0186EB7423DD /* Shared/SatellitePlannerStore.swift */,
+				3673DB38F1146A716BCF0F7C /* Shared/SatellitePlannerData.swift */,
+				0F796117E942CF0A5D402BFF /* Shared/SatellitePrediction.swift */,
+				767C3C0AB4D5E685EB21BEA3 /* Shared/SatelliteVisibility.swift */,
+				7235C3717005E442858046D1 /* Shared/SongIdentification.swift */,
+				FC1BB8EBE05F45F179EC2424 /* Shared/ReceiverSignalSettings.swift */,
+				04776FAAC38D4F7F022D9257 /* Shared/APRSPacket.swift */,
+				488F8086C2E3B8A4F599D984 /* Shared/APRSReception.swift */,
+				722114BA542995B9DE474463 /* Shared/APRSConnectionHealth.swift */,
+				317259C4FF39E3B121619F8E /* Shared/APRSSetupSummary.swift */,
+				BDA63C989FA4AB820F57F1DC /* Shared/APRSMessaging.swift */,
+				A07CB9CEB9C2FC37D6511EC6 /* Shared/APRSMessageInbox.swift */,
+				745F18BC8F0580FF4E4696B0 /* Shared/APRSMessageLibrary.swift */,
+				1E7468BB1451CD315940508E /* Shared/APRSRadioConversations.swift */,
+				66F39D6E7EB3B3BC0D791A08 /* Shared/APRSPacketInput.swift */,
+				A11F1F996D5678E73C4BD8B0 /* Shared/APRSPosition.swift */,
+				DFD3DD2F0BDB0460B95155A5 /* SkywaveRemote/RemoteAudioPlayback.swift */,
+				0969EB65F6A7BE6660673E73 /* Shared/SatelliteKit-LICENSE.txt */,
+			);
+			name = "TV shared sources";
+			sourceTree = "<group>";
+		};
 		A00000000000000000000002 = {
 			isa = PBXGroup;
 			children = (
 				E1221423A9474604AB5FBB11 /* Config/MacDebug.xcconfig */,
 				A00000000000000000000003 /* SkywaveSDR */,
 				C00000000000000000000003 /* SkywaveRemote */,
+				700000000000000000000003 /* SkywaveTV */,
+				700000000000000000000004 /* TV shared sources */,
 				D00000000000000000000004 /* LiveActivityShared */,
 				C00000000000000000000004 /* Shared */,
 				D00000000000000000000003 /* SkywaveLiveActivity */,
@@ -109,6 +249,7 @@
 			children = (
 				A00000000000000000000006 /* SkywaveSDR.app */,
 				C00000000000000000000006 /* SkywaveRemote.app */,
+				700000000000000000000006 /* SkywaveTV.app */,
 				D00000000000000000000006 /* SkywaveLiveActivity.appex */,
 			);
 			name = Products;
@@ -139,6 +280,25 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		700000000000000000000005 /* SkywaveTV */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 700000000000000000000009 /* Build configuration list for PBXNativeTarget "SkywaveTV" */;
+			buildPhases = (
+				700000000000000000000007 /* Sources */,
+				700000000000000000000008 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				700000000000000000000003 /* SkywaveTV */,
+			);
+			name = SkywaveTV;
+			productName = SkywaveTV;
+			productReference = 700000000000000000000006 /* SkywaveTV.app */;
+			productType = "com.apple.product-type.application";
+		};
 		A00000000000000000000005 /* SkywaveSDR */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = A00000000000000000000009 /* Build configuration list for PBXNativeTarget "SkywaveSDR" */;
@@ -228,12 +388,22 @@
 			targets = (
 				A00000000000000000000005 /* SkywaveSDR */,
 				C00000000000000000000005 /* SkywaveRemote */,
+				700000000000000000000005 /* SkywaveTV */,
 				D00000000000000000000005 /* SkywaveLiveActivity */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		700000000000000000000008 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B1E70A94EFDB8FFEBCC1A723 /* Shared/SatelliteKit-LICENSE.txt in Resources */,
+				95B9DAAC83CD7BCF2F76D24F /* Shared/SatelliteOfflineLand.geojson in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		B00000000000000000000003 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -278,6 +448,56 @@
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		700000000000000000000007 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AB619CA11995AA0C7DB8936D /* Shared/RemoteProtocol.swift in Sources */,
+				92F7B5B707DBD484EE9BF063 /* Shared/RemoteDigital.swift in Sources */,
+				830831707B497CFA2588936E /* Shared/RemoteConnection.swift in Sources */,
+				6DB81C6EC7C7561D3F9AE30A /* Shared/RemotePairing.swift in Sources */,
+				CA26655C353AA6A1BAFE2968 /* Shared/RemoteAPRS.swift in Sources */,
+				700000000000000000000014 /* Shared/APRSMapCamera.swift in Sources */,
+				7EDF9567EC834CF45261C4E9 /* Shared/RemoteSpectrum.swift in Sources */,
+				B4A17B5D8594CDDF1243C940 /* Shared/RemoteSongIdentification.swift in Sources */,
+				B2F83614DE15489D962B3DB2 /* Shared/OrbitVendorAstronomy.swift in Sources */,
+				B6B16D084F74EBA3C2D11A79 /* Shared/OrbitVendorDeepSDP4.swift in Sources */,
+				B759FE35904AE7864B6C508E /* Shared/OrbitVendorElements.swift in Sources */,
+				48A47D7AD675733A649E12ED /* Shared/OrbitVendorElementsJSON.swift in Sources */,
+				5260D338B5073D591E15783E /* Shared/OrbitVendorElementsXML.swift in Sources */,
+				680AB11CA922CDBD0267A784 /* Shared/OrbitVendorGeography.swift in Sources */,
+				2ED137FC9F049DA9CAE646A7 /* Shared/OrbitVendorMathUtility.swift in Sources */,
+				995E3C91A6EF2A192E35652D /* Shared/OrbitVendorPVCoordinates.swift in Sources */,
+				CA111AC9BCBC8491AECF8775 /* Shared/OrbitVendorPropagator.swift in Sources */,
+				D0E89449ABF452C0D7265B01 /* Shared/OrbitVendorPropagatorStructs.swift in Sources */,
+				6B6BD5BB9442AC63AE480EDA /* Shared/OrbitVendorSDP4.swift in Sources */,
+				959B766D9E0EF08EE58614CC /* Shared/OrbitVendorSGP4.swift in Sources */,
+				C72AF2290311A8B6CBBCF4E7 /* Shared/OrbitVendorSatellite.swift in Sources */,
+				C8B0BC692BA606136B85EF0B /* Shared/OrbitVendorSatelliteKit.swift in Sources */,
+				265B5A9F6E8933667053AFBA /* Shared/OrbitVendorTimeUtility.swift in Sources */,
+				E818121C1B92EB1A8E20F2F3 /* Shared/SatelliteTransfer.swift in Sources */,
+				672338BD0C70ED3D6386DD47 /* Shared/SatellitePlannerStore.swift in Sources */,
+				0AAA3524CAF422DE4811D555 /* Shared/SatellitePlannerData.swift in Sources */,
+				E3E3C90E306DD37A792B74A8 /* Shared/SatellitePrediction.swift in Sources */,
+				EE667C8E7621C4B53D7526FB /* Shared/SatelliteVisibility.swift in Sources */,
+				58D0C2790250E5FB96C6138F /* Shared/SongIdentification.swift in Sources */,
+				D6FAD868D89E1142DF23D6AF /* Shared/ReceiverSignalSettings.swift in Sources */,
+				F14445488224082D3FA783A0 /* Shared/APRSPacket.swift in Sources */,
+				C4D2BBAE7C93D976CB8D9EBB /* Shared/APRSReception.swift in Sources */,
+				BCA1064149BAA432AFAE3AF2 /* Shared/APRSConnectionHealth.swift in Sources */,
+				D864E62B006789E6EFFF592F /* Shared/APRSSetupSummary.swift in Sources */,
+				400D111687E26D3BCD75018F /* Shared/APRSMessaging.swift in Sources */,
+				A6A7B9C671A1617F215A8889 /* Shared/APRSMessageInbox.swift in Sources */,
+				C98E4D43A82D098CB7950E71 /* Shared/APRSMessageLibrary.swift in Sources */,
+				4E26F2FBF38316437D2B4A07 /* Shared/APRSRadioConversations.swift in Sources */,
+				E36DAE0A34C120BD29CA18F4 /* Shared/APRSPacketInput.swift in Sources */,
+				10F991802A453617D8958DF8 /* Shared/APRSPosition.swift in Sources */,
+				E6C116FDF1616AA74092DCCE /* SkywaveRemote/RemoteAudioPlayback.swift in Sources */,
+				6F809D35DA6B4C67C0CAA9E8 /* SkywaveSDR/RadioAudio.swift in Sources */,
+				4797D1A0577316C782012B0C /* SkywaveSDR/AudioBuffer.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		A00000000000000000000007 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -314,6 +534,58 @@
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
+		700000000000000000000012 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = Skywave;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = 44R8K53EEV;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = SkywaveTVInfo.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Skywave TV";
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.skywave.sdr.remote;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = appletvos;
+				SUPPORTED_PLATFORMS = "appletvos appletvsimulator";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DEBUG";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 3;
+				TVOS_DEPLOYMENT_TARGET = 18.0;
+			};
+			name = Debug;
+		};
+		700000000000000000000013 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = Skywave;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = 44R8K53EEV;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = SkywaveTVInfo.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Skywave TV";
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.skywave.sdr.remote;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = appletvos;
+				SUPPORTED_PLATFORMS = "appletvos appletvsimulator";
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 3;
+				TVOS_DEPLOYMENT_TARGET = 18.0;
+			};
+			name = Release;
+		};
 		A00000000000000000000010 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -598,6 +870,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		700000000000000000000009 /* Build configuration list for PBXNativeTarget "SkywaveTV" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				700000000000000000000012 /* Debug */,
+				700000000000000000000013 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		A00000000000000000000008 /* Build configuration list for PBXProject "SkywaveSDR" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

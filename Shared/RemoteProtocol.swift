@@ -8,6 +8,7 @@ enum SkywaveRemote {
     static let aprsCapability = "kenwood-aprs-v1"
     static let aprsSourceChoiceCapability = "aprs-source-choice-v1"
     static let aprsISViewCapability = "aprs-is-view-v1"
+    static let aprsISReceiveCapability = "aprs-is-receive-v1"
     static let radtelAPRSControlCapability = "radtel-aprs-control-v1"
     static let radtelAPRSCapability = "radtel-aprs-relay-v1"
     static let kenwoodMessagesCapability = "kenwood-aprs-messages-v1"
@@ -78,6 +79,8 @@ enum RemoteMessage: Codable, Sendable {
     case cancelRadtelMessage(context: UUID, id: UUID)
     case setRadtelAPRSService(RemoteRadtelServiceRequest)
     case setAPRSService(id: UUID, running: Bool, allowTransmit: Bool)
+    /// Starts only the Mac's configured receive-only Internet feed.
+    case startAPRSISReceive(id: UUID)
     case aprsServiceResult(RemoteBeaconResult)
     case setSignalControls(RemoteSignalControls)
     case selectReceiver(String)

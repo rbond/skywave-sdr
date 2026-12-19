@@ -8,6 +8,24 @@ To compare the two layouts, open the gear on any tab and choose **Appearance →
 
 The Release archive used an isolated copy of Studio commit `9f82f50` with `CURRENT_PROJECT_VERSION=56` for both the iPhone app and widget. The separate Skywave TV and APRS-IS edits were excluded. Verification covered 4,823 source files, 208 linked inputs, signing, provisioning, symbols, background modes, WeatherKit, shared maps and manuals. The [build record](Deliverables/TestFlight/skywave-studio/TestFlight-56/release-56.json) accompanies the archive, verified local distribution export and upload receipt.
 
+## Skywave TV 0.1.0 (2) — December 18, 2026
+
+Xcode uploaded tvOS build 2 to [Skywave Remote TestFlight](https://appstoreconnect.apple.com/apps/6838005560/testflight) at 8:55 PM Eastern with **TestFlight Internal Only** enabled. Apple reported that the package was processing. Group availability and installation on a physical Apple TV remain unverified. The iPhone simulator build passed. No iPhone build was uploaded.
+
+Full-screen paged choices replace the sheets. **Radio Globe** can use an explicit SDR or Auto, **Live Spectrum** selects the listening receiver, and **Audio SDR** on the other two pages selects that same listening receiver. See [TV setup](SKYWAVE_TV.md) and the [device checklist](Deliverables/TestFlight/skywave-tv/TestFlight-2/what-to-test-2.txt).
+
+**APRS Map → APRS-IS → Start Receive** requires the [matching Mac development build](Deliverables/TestFlight/skywave-tv/TestFlight-2/Mac/SkywaveSDR.app) or newer source with the receive capability. The signed local Apple silicon build uses the checkout's existing helper tools. It starts a stopped feed with receive-only access and preserves active sessions and saved transmit settings. The iPhone’s Through Mac Internet view stays read-only. An older Mac can still supply an existing feed.
+
+The [build record](Deliverables/TestFlight/skywave-tv/TestFlight-2) contains the generic archive, a verified local internal-only export, upload log, simulated HD previews and test results. All 91 frozen TV inputs matched across the upload. Eight encrypted client test groups, 73 display checks, the native receive-only start test and 30 Mac APRS-IS integration checks passed. The tests used simulated radios and an injected Internet feed. Siri Remote behavior and live reception still require a device check.
+
+## Skywave TV 0.1.0 (1) — December 18, 2026
+
+Xcode uploaded **Skywave TV** to the existing [Skywave Remote TestFlight record](https://appstoreconnect.apple.com/apps/6838005560/testflight) at 5:56 PM Eastern with **TestFlight Internal Only** enabled. Apple reported that the package was processing. The browser required sign-in, so the Personal Testing group's final status and installation on an Apple TV remain unverified. The iPhone build was unchanged.
+
+The tvOS target supports HD and 4K sets, with Radio Globe, Live Spectrum, APRS Map and Satellite Tracker. See [setup and controls](SKYWAVE_TV.md) and the [device checklist](Deliverables/TestFlight/skywave-tv/TestFlight-1/what-to-test-1.txt). The Mac service uses the existing iPhone Remote protocol. No matching Mac installation is needed for a current Mac that already supplies these feeds.
+
+The team had no registered development Apple TV. The generic arm64 archive used `CODE_SIGNING_ALLOWED=NO` and Xcode automatically applied the tvOS distribution profile at export. A separate local export passed strict signature, beta entitlement, platform, bundle ID, dSYM, icon and resource checks. All 90 frozen TV inputs matched before and after upload. [Distribution records](Deliverables/TestFlight/skywave-tv/TestFlight-1) include the verified local export, unsigned archive, source snapshot and Xcode upload log. The Mac-hosted display checks and encrypted test fixture don't establish on-device audio, focus, Keychain, discovery or reception.
+
 ## Verified Mac build 68 — December 10, 2026
 
 Both **Skywave SDR 0.6.0 (68)** installers were verified from clean source checkpoint **`62d4e3e2d3d0b004a4a993e034556e7a92ded70e`** on `main`. **M1/RSP2pro/ATSC is Developer ID signed only; only the M2/RTL-SDR app was submitted to Apple, notarized, stapled and accepted by Gatekeeper.** Both DMG containers are Developer ID signed. The Apple ticket applies to the M2 app; neither DMG is claimed notarized or stapled. No M1 submission was made.

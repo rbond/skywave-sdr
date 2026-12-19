@@ -42,8 +42,8 @@ struct IPhoneRemoteView<Remote: RemoteSetupStatus>: View {
                 Label(remote.status, systemImage: remote.enabled ? "wifi" : "wifi.slash")
                     .foregroundStyle(.secondary)
             }
-            Section("Pair your iPhone") {
-                Text("Open Skywave Remote on the same Wi-Fi network, select this Mac, and enter its pairing key. The phone remembers the key in Keychain.")
+            Section("Pair your iPhone or Apple TV") {
+                Text("Open Skywave Remote on iPhone or Skywave TV on Apple TV on the same local network. Select this Mac and enter its pairing key. Each device remembers the key in Keychain.")
                 if remote.enabled {
                     Toggle("Show pairing key", isOn: $showingKey)
                     if showingKey {
@@ -51,19 +51,19 @@ struct IPhoneRemoteView<Remote: RemoteSetupStatus>: View {
                         ShareLink("Share Pairing Key", item: remote.pairingKey)
                     }
                     Button("Reset Pairing Key", role: .destructive) { remote.resetPairing() }
-                    Text("Reset disconnects every phone and requires pairing again.").font(.caption).foregroundStyle(.secondary)
+                    Text("Reset disconnects every device and requires pairing again.").font(.caption).foregroundStyle(.secondary)
                 }
             }
-            Section("Connected phones") {
-                if remote.connectedPhones.isEmpty { Text("No phones connected").foregroundStyle(.secondary) }
+            Section("Connected devices") {
+                if remote.connectedPhones.isEmpty { Text("No devices connected").foregroundStyle(.secondary) }
                 ForEach(remote.connectedPhones) { phone in
                     HStack {
-                        Label(phone.name, systemImage: "iphone")
+                        Label(phone.name, systemImage: phone.name == "Skywave TV" ? "tv" : "iphone")
                         Spacer()
                         VStack(alignment: .trailing, spacing: 3) {
                             Label(phone.throughputLabel, systemImage: "arrow.up")
                                 .monospacedDigit()
-                            Text("To iPhone").font(.caption).foregroundStyle(.secondary)
+                            Text("To device").font(.caption).foregroundStyle(.secondary)
                         }
                         .fixedSize()
                         .accessibilityElement(children: .ignore)

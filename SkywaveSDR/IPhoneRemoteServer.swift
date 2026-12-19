@@ -54,6 +54,7 @@ final class IPhoneRemoteServer: ObservableObject {
         var radtelAPRSControlCapable = false
         var aprsSourceChoiceCapable = false
         var aprsISViewCapable = false
+        var aprsISReceiveCapable = false
         var aprsRelaySource: RemoteAPRSRelaySource?
         var watchingAPRS = false
         var lastAPRSRevision: Int?
@@ -225,13 +226,15 @@ final class IPhoneRemoteServer: ObservableObject {
             peer.aprsSourceChoiceCapable = capabilities?.contains(SkywaveRemote.aprsSourceChoiceCapability) == true
             peer.aprsISViewCapable = peer.aprsCapable && peer.aprsSourceChoiceCapable
                 && capabilities?.contains(SkywaveRemote.aprsISViewCapability) == true
+            peer.aprsISReceiveCapable = peer.aprsISViewCapable
+                && capabilities?.contains(SkywaveRemote.aprsISReceiveCapability) == true
             peer.radtelAPRSControlCapable = capabilities?.contains(SkywaveRemote.radtelAPRSControlCapability) == true
             peer.radtelAPRSCapable = capabilities?.contains(SkywaveRemote.radtelAPRSCapability) == true
             peer.kenwoodMessagesCapable = capabilities?.contains(SkywaveRemote.kenwoodMessagesCapability) == true
             peer.aprsControlCapable = capabilities?.contains(SkywaveRemote.aprsControlCapability) == true
             peers[id] = peer
             peer.connection.send(.hello(version: SkywaveRemote.version, name: Host.current().localizedName ?? "Skywave Mac",
-                capabilities: [SkywaveRemote.songIdentificationCapability, SkywaveRemote.signalControlsCapability, SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.aprsControlCapability, SkywaveRemote.kenwoodMessagesCapability, SkywaveRemote.radtelAPRSCapability, SkywaveRemote.radtelAPRSControlCapability, SkywaveRemote.aprsSourceChoiceCapability, SkywaveRemote.aprsISViewCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability, SkywaveRemote.satelliteCapability, SkywaveRemote.satelliteLocationsCapability]))
+                capabilities: [SkywaveRemote.songIdentificationCapability, SkywaveRemote.signalControlsCapability, SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.aprsControlCapability, SkywaveRemote.kenwoodMessagesCapability, SkywaveRemote.radtelAPRSCapability, SkywaveRemote.radtelAPRSControlCapability, SkywaveRemote.aprsSourceChoiceCapability, SkywaveRemote.aprsISViewCapability, SkywaveRemote.aprsISReceiveCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability, SkywaveRemote.satelliteCapability, SkywaveRemote.satelliteLocationsCapability]))
             peer.connection.send(.status(radioStatus(peer)))
             updateAudioTap()
             return
@@ -365,6 +368,16 @@ final class IPhoneRemoteServer: ObservableObject {
             }
             catch { result = error.localizedDescription }
             peer.connection.send(.aprsServiceResult(.init(id: request.id, message: result)))
+            broadcastAPRS()
+        case .startAPRSISReceive(let request):
+            guard peer.aprsISReceiveCapable else { return }
+            let result: String
+            if peer.watchingAPRS, aprsSource(peer) == .aprsIS {
+                result = session.aprsIS.startRemoteReceive()
+            } else {
+                result = "Select APRS-IS before starting reception."
+            }
+            peer.connection.send(.aprsServiceResult(.init(id: request, message: result)))
             broadcastAPRS()
         case .setAPRSService(let request, let running, let allowTransmit):
             guard peer.aprsControlCapable, peer.watchingAPRS else { return }
