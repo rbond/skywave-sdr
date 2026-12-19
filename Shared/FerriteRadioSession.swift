@@ -819,6 +819,17 @@ struct FerriteAudioActivity: Equatable {
     let stopping: Bool
 }
 
+/// A display choice, separate from the durable radio/cable association.
+struct FerriteConnectionChoice: Identifiable, Equatable {
+    let endpoint: RadioEndpoint
+    let name: String
+    let status: String
+    let savedOnly: Bool
+    var id: String { endpoint.id }
+    var detailTitle: String { "\(name) — \(status)" }
+    var title: String { (endpoint.kind == .usbSerial ? "USB " : "Bluetooth ") + detailTitle }
+}
+
 @MainActor final class FerriteRadioHub: ObservableObject {
     static let shared = FerriteRadioHub()
     let registry: RadioRegistry
@@ -830,6 +841,34 @@ struct FerriteAudioActivity: Equatable {
     @Published private(set) var packetActivities: [String: FerritePacketActivity] = [:]
     @Published private(set) var gpsActivities: [String: FerriteGPSActivity] = [:]
     @Published private(set) var audioActivities: [String: FerriteAudioActivity] = [:]
+
+    /// Bluetooth can reconnect by verified ID without a scan. USB needs a
+    /// current port, unless an existing owner still needs its controls.
+    func connectionChoices(_ endpoints: [RadioEndpoint], detectedUSB: Set<String>? = nil,
+                           activeEndpointID: String? = nil) -> [FerriteConnectionChoice] {
+        let discovered = Set(candidates.map(\.id))
+        var seen = Set<String>()
+        let distinct = endpoints.filter { seen.insert($0.id).inserted }
+        var current = [FerriteConnectionChoice](), saved = [FerriteConnectionChoice]()
+        for kind in [RadioEndpointKind.usbSerial, .bluetoothLE] {
+            let group = distinct.filter { $0.kind == kind }
+            for (index, endpoint) in group.enumerated() {
+                let id = endpoint.id, usb = kind == .usbSerial
+                let detected = (usb ? detectedUSB ?? discovered : discovered).contains(id)
+                let active = activeEndpointID == id || sessions[id]?.active == true || packetActivities[id] != nil
+                    || audioActivities[id] != nil || gpsActivities[id] != nil
+                let savedOnly = usb && !detected && !active
+                var name = usb ? "Programming Cable" : "LE"
+                // Number before filtering so showing history never renames a visible cable.
+                if group.count > 1 { name += usb ? " · Port \(index + 1)" : " · Device \(index + 1)" }
+                let status = active ? "In use" : savedOnly ? "Disconnected" : detected ? (usb ? "Detected" : "Available") : "Verified"
+                let choice = FerriteConnectionChoice(endpoint: endpoint, name: name, status: status, savedOnly: savedOnly)
+                if savedOnly { saved.append(choice) } else { current.append(choice) }
+            }
+        }
+        return current + saved
+    }
+
     private var gpsStopActions: [String: (ownerID: UUID, stop: () -> Void)] = [:]
     func setAudioActivity(_ activity: FerriteAudioActivity?, endpointID: String, ownerID: UUID) {
         if let activity { audioActivities[endpointID] = activity }

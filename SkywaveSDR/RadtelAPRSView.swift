@@ -51,7 +51,7 @@ import SwiftUI
                 }
             }
             if let id = UUID(uuidString: selectedRadioID), let receiver = packets.receiver(for: id) {
-                RadtelAPRSContent(session: session, receiver: receiver).id(id)
+                RadtelAPRSContent(session: session, receiver: receiver, refreshUSB: refresh).id(id)
             } else {
                 ContentUnavailableView("Verify the Radtel first", systemImage: "cable.connector",
                     description: Text("Turn KISS off, then verify USB or Bluetooth with Connect & Read in Receiver Setup. Stop that endpoint's Link session before selecting it as the KISS port for APRS."))
@@ -76,6 +76,8 @@ import SwiftUI
     @StateObject private var internetOverlay: MacAPRSISMapOverlay
     @AppStorage("radtelAPRSShowInternetOverlay") private var showAPRSIS = false
     @State private var endpointID = ""
+    @State private var showSavedConnections = false
+    private let refreshUSB: @MainActor () -> Void
     @State private var confirmsKISS = false
     @State private var allowTransmit = false
     @State private var camera: MapCameraPosition = .automatic
@@ -93,8 +95,9 @@ import SwiftUI
     @State private var mapDate = Date.now
     @AppStorage("aprsStationCallsign") private var callsign = ""
     @Environment(\.openWindow) private var openWindow
-    init(session: RadioSession, receiver: RadtelAPRS) {
+    init(session: RadioSession, receiver: RadtelAPRS, refreshUSB: @escaping @MainActor () -> Void = {}) {
         self.session = session; self.receiver = receiver; tools = receiver.tools; hub = receiver.hub
+        self.refreshUSB = refreshUSB
         _internetOverlay = StateObject(wrappedValue: MacAPRSISMapOverlay(service: session.aprsIS))
     }
     private var mapped: [APRSStationHistory.Station] {
@@ -115,6 +118,9 @@ import SwiftUI
     }
     private var mapInspectionPackets: [APRSPacket] {
         (tools.history.recent + (showAPRSIS ? internetOverlay.history.recent : [])).sorted { $0.time > $1.time }
+    }
+    private var choices: [FerriteConnectionChoice] {
+        hub.connectionChoices(receiver.packetEndpoints, activeEndpointID: receiver.active ? receiver.endpointID : nil)
     }
     private var selectedBluetooth: Bool { receiver.packetEndpoints.first { $0.id == endpointID }?.kind == .bluetoothLE }
     private var selectedTransport: String { selectedBluetooth ? "Bluetooth" : "USB" }
@@ -227,8 +233,20 @@ import SwiftUI
             }
         }
         .onAppear {
-            endpointID = receiver.endpointID ?? receiver.radio?.preferredEndpointID ?? receiver.packetEndpoints.first?.id ?? ""
             internetOverlay.setEnabled(showAPRSIS)
+        }
+        .onChange(of: choices.filter { !$0.savedOnly }.map(\.id), initial: true) { old, current in
+            if receiver.active {
+                endpointID = receiver.endpointID ?? ""
+            } else if !current.contains(endpointID) {
+                // Never carry KISS confirmation or transmit permission over to a different port.
+                confirmsKISS = false
+                allowTransmit = false
+                let preferred = receiver.endpointID ?? receiver.radio?.preferredEndpointID
+                if let preferred, current.contains(preferred) { endpointID = preferred }
+                else if old.isEmpty && preferred == nil { endpointID = current.first ?? "" }
+                else { endpointID = "" }
+            }
         }
         .onChange(of: showAPRSIS) { _, enabled in internetOverlay.setEnabled(enabled) }
         .onChange(of: receiver.connectionID) { _, _ in
@@ -274,22 +292,36 @@ import SwiftUI
             }
             DisclosureGroup("Connection health") { APRSConnectionHealthView { receiver.connectionHealth } }
             DisclosureGroup("Packet setup summary") { APRSSetupSummaryView { receiver.packetSetupSummary } }
+            let options = choices
+            let current = options.first { !$0.savedOnly && $0.id == endpointID }
             HStack {
-                Picker("Connection", selection: $endpointID) {
+                Picker("Connection", selection: Binding(get: { current?.id ?? "" }, set: { endpointID = $0 })) {
                     Text("Select a verified connection").tag("")
-                    ForEach(receiver.packetEndpoints) { Text("\($0.kind == .bluetoothLE ? "Bluetooth" : "USB") · \($0.label)").tag($0.id) }
+                    ForEach(options.filter { showSavedConnections || !$0.savedOnly }) { choice in
+                        Text(choice.title).tag(choice.id).disabled(choice.savedOnly)
+                    }
                 }.disabled(receiver.active)
+                Button("Check USB", action: refreshUSB).disabled(receiver.active)
                 if selectedBluetooth { Button("Scan Bluetooth") { hub.scanBluetooth() }.disabled(receiver.active) }
-                else { Button("Check USB") { FerriteMacDiscovery.refresh() }.disabled(receiver.active) }
-                Button(receiver.active ? "Stop Radtel" : "Start \(selectedTransport) KISS", systemImage: receiver.active ? "stop.fill" : "dot.radiowaves.left.and.right") {
+                Button(receiver.active ? "Stop Radtel" : current == nil ? "Start KISS" : "Start \(selectedTransport) KISS", systemImage: receiver.active ? "stop.fill" : "dot.radiowaves.left.and.right") {
                     if receiver.active { receiver.stop() }
-                    else { receiver.start(endpointID: endpointID, confirmsCableAndKISS: confirmsKISS,
+                    else if let current { receiver.start(endpointID: current.id, confirmsCableAndKISS: confirmsKISS,
                         allowBeaconTransmit: allowTransmit, allowMessageTransmit: allowTransmit) }
                 }.buttonStyle(.borderedProminent)
                 .tint(studio ? (receiver.active ? Color.red : StudioDeskColors.accent) : nil)
-                .disabled(receiver.phase == .stopping || (!receiver.active && (endpointID.isEmpty || !confirmsKISS)))
+                .disabled(receiver.phase == .stopping || (!receiver.active && (current == nil || !confirmsKISS)))
             }
-            if !receiver.active {
+            if options.contains(where: \.savedOnly) {
+                Toggle("Show saved connections", isOn: $showSavedConnections)
+                    .help("Also list disconnected programming cables. Connect the cable and choose Check USB to use it.")
+            }
+            if current == nil && !receiver.active {
+                Text(options.allSatisfy(\.savedOnly)
+                     ? "No verified cable detected. Connect the cable and choose Check USB, or verify a new port in Receiver Setup."
+                     : "Select a connection to review the KISS settings. To find a reconnected cable, choose Check USB.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            if !receiver.active && current != nil {
                 Toggle("This is the selected Radtel, with KISS / \(selectedBluetooth ? "Bluetooth" : "Cable") enabled on that radio", isOn: $confirmsKISS)
                 if hub.sessions[endpointID]?.active == true {
                     HStack {
@@ -299,16 +331,20 @@ import SwiftUI
                 }
             }
             Toggle("Enable APRS transmit", sources: transmitPermissions, isOn: \.self)
-                .disabled(receiver.beaconRecoveryRequired || (receiver.active && (!receiver.connected || !receiver.beaconWriteCapable || receiver.beaconSending)))
+                .disabled(current == nil || receiver.beaconRecoveryRequired || (receiver.active && (!receiver.connected || !receiver.beaconWriteCapable || receiver.beaconSending)))
             if receiver.active, !receiver.beaconWriteCapable {
                 Text("Stop and reconnect with Enable APRS transmit selected to allow beacons and messages.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Text("\(selectedBluetooth ? "Direct Bluetooth LE" : "USB · 115200 baud") · \(receiver.accessLabel) · Radio identity last verified during Link setup; KISS cannot verify identity or read frequency.")
-                .font(.caption).foregroundStyle(.secondary)
+            if current != nil {
+                Text("\(selectedBluetooth ? "Direct Bluetooth LE" : "USB · 115200 baud") · \(receiver.accessLabel) · Radio identity last verified during Link setup; KISS cannot verify identity or read frequency.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Text(receiver.status).font(.callout).foregroundStyle(receiver.phase == .attention ? Color.orange : .secondary)
-            DisclosureGroup("Ferrite \(selectedTransport) KISS setup") {
-                Text(selectedBluetooth ? RadtelAPRS.bluetoothSetupGuide : RadtelAPRS.setupGuide).font(.callout).foregroundStyle(.secondary).padding(.top, 6)
+            if current != nil {
+                DisclosureGroup("Ferrite \(selectedTransport) KISS setup") {
+                    Text(selectedBluetooth ? RadtelAPRS.bluetoothSetupGuide : RadtelAPRS.setupGuide).font(.callout).foregroundStyle(.secondary).padding(.top, 6)
+                }
             }
         }
     }

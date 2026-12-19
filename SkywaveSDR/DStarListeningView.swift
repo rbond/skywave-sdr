@@ -46,14 +46,14 @@ struct DStarListeningView: View {
                         }
                         Picker("USB radio", selection: $portID) {
                             Text("Select TH-D74").tag("")
-                            ForEach(ports) { Text($0.name).tag($0.id) }
+                            ForEach(ports) { Text($0.pickerName(in: ports)).tag($0.id) }
                             if !portID.isEmpty && !ports.contains(where: { $0.id == portID }) {
                                 Text("Saved radio unavailable").tag(portID)
                             }
                         }.disabled(model.active)
                         Picker("Audio input", selection: $audioID) {
                             Text("Select Kenwood audio").tag("")
-                            ForEach(devices) { Text("\($0.name) · \(Int($0.sampleRate)) Hz").tag($0.id) }
+                            ForEach(devices) { Text("\($0.pickerName(in: devices)) · \(Int($0.sampleRate)) Hz").tag($0.id) }
                             if !audioID.isEmpty && !devices.contains(where: { $0.id == audioID }) {
                                 Text("Saved audio input unavailable").tag(audioID)
                             }

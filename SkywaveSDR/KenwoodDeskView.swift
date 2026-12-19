@@ -199,6 +199,24 @@ struct KenwoodDeskInventory: Equatable {
     let audioDevices: [KenwoodAudioDevice]
 }
 
+extension SerialPacketPort {
+    func pickerName(in ports: [Self]) -> String {
+        guard ports.contains(where: { $0.name == name && $0.id != id }) else { return name }
+        return "\(name) · \(URL(fileURLWithPath: path).lastPathComponent)"
+    }
+}
+
+extension KenwoodAudioDevice {
+    func pickerName(in devices: [Self]) -> String {
+        // Core Audio inputs lack a serial path. Keep their numbering independent
+        // of discovery order and avoid implying a pairing to a control port.
+        let matching = devices.filter { $0.name == name }
+        guard matching.count > 1 else { return name }
+        let number = matching.filter { $0.id < id }.count + 1
+        return "\(name) · Input \(number)"
+    }
+}
+
 extension EnvironmentValues {
     /// The Desk can use a simulated inventory without enumerating the Mac's USB devices.
     @Entry var kenwoodDeskInventory: KenwoodDeskInventory? = nil
@@ -543,12 +561,12 @@ struct KenwoodDeskView: View {
             KenwoodBandStatusView(portID: externalActivity?.portID ?? portID)
         }
         if let activity = externalActivity {
-            LabeledContent(activity.usesBluetooth ? "Bluetooth radio" : "USB radio", value: ports.first(where: { $0.id == activity.portID })?.name ?? "Kenwood TH-D74")
+            LabeledContent(activity.usesBluetooth ? "Bluetooth radio" : "USB radio", value: ports.first(where: { $0.id == activity.portID })?.pickerName(in: ports) ?? "Kenwood TH-D74")
             LabeledContent("Activity", value: activity.title)
             LabeledContent("Status", value: activity.phase)
             if let packets = activity.packetActivity { LabeledContent("Packets", value: "\(packets.packetCount)") }
             if activity.audioActivity != nil {
-                LabeledContent("USB audio", value: audioDevices.first(where: { $0.id == sharedSignal.audioID })?.name ?? "Kenwood USB AF")
+                LabeledContent("USB audio", value: audioDevices.first(where: { $0.id == sharedSignal.audioID })?.pickerName(in: audioDevices) ?? "Kenwood USB AF")
             }
         } else {
             Picker("USB radio", selection: $portID) {
@@ -557,7 +575,7 @@ struct KenwoodDeskView: View {
             }.disabled(model.busy)
             Picker("USB audio", selection: $audioID) {
                 Text("Select Kenwood audio").tag("")
-                ForEach(audioDevices) { Text($0.name).tag($0.id) }
+                ForEach(audioDevices) { Text($0.pickerName(in: audioDevices)).tag($0.id) }
             }.disabled(model.busy)
         }
         if layout == .studio {

@@ -25,11 +25,11 @@ struct KenwoodDigitalControls: View {
             HStack {
                 Picker("USB radio", selection: Binding(get: { input.active ? input.portID : portID }, set: { portID = $0 })) {
                     Text("Select TH-D74").tag("")
-                    ForEach(ports) { Text($0.name + (usage.use(for: $0.id).map { " · Busy: \($0.owner.rawValue)" } ?? "")).tag($0.id) }
+                    ForEach(ports) { Text($0.pickerName(in: ports) + (usage.use(for: $0.id).map { " · Busy: \($0.owner.rawValue)" } ?? "")).tag($0.id) }
                 }
                 Picker("USB audio", selection: Binding(get: { input.active ? input.audioID : audioID }, set: { audioID = $0 })) {
                     Text("Select Kenwood audio").tag("")
-                    ForEach(devices) { Text($0.name + (usage.use(for: $0.id).map { " · Busy: \($0.owner.rawValue)" } ?? "")).tag($0.id) }
+                    ForEach(devices) { Text($0.pickerName(in: devices) + (usage.use(for: $0.id).map { " · Busy: \($0.owner.rawValue)" } ?? "")).tag($0.id) }
                 }
                 Button("Refresh", action: refresh)
                 KenwoodBatteryIndicator(portID: input.active ? input.portID : portID, current: input.receiving)

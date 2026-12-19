@@ -113,14 +113,30 @@ import Foundation
     }
     private func controlState(_ receiver: RadtelAPRS) -> RemoteRadtelControlState {
         let bound = KenwoodRemoteAPRS.bounded
-        let endpoints = receiver.packetEndpoints.prefix(16).map { endpoint in
-            RemoteRadtelEndpoint(id: endpoint.id, label: bound(endpoint.label, 256),
+        // Enumerate hardware once per snapshot. Reserve space for the running
+        // connection before applying the wire limit, even in a large inventory.
+        var choices = receiver.packetConnectionChoices
+        if receiver.active, let index = choices.firstIndex(where: { $0.id == receiver.endpointID }) {
+            let active = choices.remove(at: index)
+            choices.insert(active, at: 0)
+        }
+        let detected = Set(choices.filter { $0.endpoint.kind == .usbSerial && !$0.savedOnly }.map(\.id))
+        let endpoints = choices.prefix(16).map { choice in
+            let endpoint = choice.endpoint
+            return RemoteRadtelEndpoint(id: endpoint.id, label: bound(choice.detailTitle, 256),
                 transport: endpoint.kind == .bluetoothLE ? .bluetooth : .usb,
-                blocker: receiver.startBlocker(endpointID: endpoint.id).map { bound($0, 512) })
+                blocker: receiver.startBlocker(endpointID: endpoint.id, detectedUSBIDs: detected).map { bound($0, 512) },
+                savedOnly: choice.savedOnly ? true : nil)
         }.filter(\.valid)
         let previous = receiver.endpointID ?? receiver.radio?.preferredEndpointID
-        let preferred = previous.flatMap { id in endpoints.contains { $0.id == id } ? id : nil }
-            ?? (endpoints.count == 1 ? endpoints.first?.id : nil)
+        let preferred: String?
+        if let previous {
+            // A missing cable must not silently route a new review to Bluetooth.
+            preferred = endpoints.first { $0.id == previous && ($0.selectable || receiver.active) }?.id
+        } else {
+            let available = endpoints.filter(\.selectable)
+            preferred = available.count == 1 ? available.first?.id : nil
+        }
         return .init(running: receiver.active, canStop: receiver.active && receiver.phase != .stopping,
             endpoints: endpoints, preferredEndpointID: preferred,
             transmitBlocker: receiver.beaconRecoveryRequired ? "Resolve the uncertain packet write on the Mac before enabling transmit. Receive-only Start remains available." : nil)

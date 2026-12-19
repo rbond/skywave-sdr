@@ -23,7 +23,7 @@ let fixturePort = SerialPacketPort(id: "wave4-port", name: "Kenwood TH-D74 · Si
         }
     }
     let inventory = session.registry.inventory
-    try await render(ScrollView { RadioConnectionsSetupView(registry: session.registry, expanded: true).padding() },
+    try await render(ScrollView { RadioConnectionsSetupView(registry: session.registry, ferrite: hub, expanded: true).padding() },
                      "connections", width: 750, height: 930, compare: true)
     guard session.registry.inventory == inventory, session.registry.leases.isEmpty else {
         throw RadioError.message("Radio identities or access changed while inspecting connections")

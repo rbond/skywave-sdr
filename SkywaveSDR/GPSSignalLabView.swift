@@ -32,20 +32,35 @@ struct GPSSignalLabView: View {
     @AppStorage("gnssKenwoodBluetoothID") private var kenwoodBluetoothID = ""
     @AppStorage("gnssRadtelUSBEndpointID") private var radtelUSBEndpointID = ""
     @AppStorage("gnssRadtelBluetoothEndpointID") private var radtelBluetoothEndpointID = ""
+    @State private var showSavedRadtelConnections = false
     private var usesBluetooth: Bool { liveSource == .kenwoodBluetooth }
     private var usesKenwood: Bool { liveSource.isKenwood }
     private var usesRadtel: Bool { liveSource.isRadtel }
     private var usesRadio: Bool { liveSource.isRadio }
     private var radtelKind: RadioEndpointKind { liveSource == .radtelBluetooth ? .bluetoothLE : .usbSerial }
-    private var radtelEndpoints: [RadioEndpoint] {
-        ferrite.radios.filter(\.hasFerriteHardwareIdentity).flatMap(\.endpoints)
-            .filter { $0.kind == radtelKind }.sorted { $0.id < $1.id }
+    private var radtelChoices: [FerriteConnectionChoice] {
+        let activeID = receiver.radtelGPS.active ? receiver.radtelGPS.endpoint?.id : nil
+        return ferrite.radios.filter(\.hasFerriteHardwareIdentity).flatMap { radio in
+            ferrite.connectionChoices(radio.endpoints, activeEndpointID: activeID).filter { $0.endpoint.kind == radtelKind }
+        }
     }
     private var radtelSelection: Binding<String> {
-        Binding(get: { liveSource == .radtelBluetooth ? radtelBluetoothEndpointID : radtelUSBEndpointID },
-                set: { if liveSource == .radtelBluetooth { radtelBluetoothEndpointID = $0 } else { radtelUSBEndpointID = $0 } })
+        Binding(get: { radtelEndpoint?.id ?? "" }, set: { id in
+            guard !receiver.busy else { return }
+            if liveSource == .radtelBluetooth { radtelBluetoothEndpointID = id }
+            else { radtelUSBEndpointID = id }
+        })
     }
-    private var radtelEndpoint: RadioEndpoint? { radtelEndpoints.first { $0.id == radtelSelection.wrappedValue } }
+    private var radtelEndpoint: RadioEndpoint? {
+        if receiver.radtelGPS.active { return receiver.radtelGPS.endpoint }
+        let savedID = liveSource == .radtelBluetooth ? radtelBluetoothEndpointID : radtelUSBEndpointID
+        let available = radtelChoices.filter { !$0.savedOnly }
+        if let saved = available.first(where: { $0.id == savedID }) { return saved.endpoint }
+        // Suggest a sole port only for the same handheld. Discovery never changes the stored selection.
+        guard available.count == 1, let only = available.first,
+              savedID.isEmpty || ferrite.radio(for: savedID)?.id == ferrite.radio(for: only.id)?.id else { return nil }
+        return only.endpoint
+    }
     private var radtelBlocker: String? { receiver.radtelGPS.blocker(for: radtelEndpoint) }
     private var bluetoothDevice: BBLinkDevice? { receiver.bluetoothGPS.devices.first { $0.id.uuidString == kenwoodBluetoothID } }
     private var kenwoodBlocker: String? {
@@ -105,7 +120,7 @@ struct GPSSignalLabView: View {
                         selected = nil
                         receiver.select(source.isRadio ? .gps : constellation)
                         if source == .kenwoodBluetooth { refreshKenwoodBluetooth() }
-                        if source.isRadtel { refreshRadtelSelection() }
+                        if source == .radtel { refreshRadtelUSB() }
                     })) {
                         ForEach(GNSSLiveSource.allCases) { Text($0.rawValue).tag($0) }
                     }
@@ -156,13 +171,12 @@ struct GPSSignalLabView: View {
             refreshKenwoodPorts()
             if usesBluetooth { refreshKenwoodBluetooth() }
             if usesRadio { receiver.select(.gps) }
-            if usesRadtel { refreshRadtelSelection() }
+            if liveSource == .radtel { refreshRadtelUSB() }
         }
         .onChange(of: antenna) { _, input in
             if usesSDRplay && input != .b { biasT = false }
         }
         .onChange(of: selectedReceiver?.identity) { _, _ in biasT = false }
-        .onChange(of: ferrite.revision) { _, _ in if usesRadtel, !receiver.busy { refreshRadtelSelection() } }
         .onChange(of: constellation) { _, mode in
             selected = nil
             let preferSDRplay = mode == .glonass || usesSDRplay
@@ -280,16 +294,26 @@ struct GPSSignalLabView: View {
     }
 
     private var radtelControls: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let choices = radtelChoices
+        return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Picker("\(radtelKind == .usbSerial ? "USB" : "Bluetooth") radio", selection: radtelSelection) {
-                    Text("Select Radtel").tag("")
-                    ForEach(radtelEndpoints) { endpoint in
-                        let radio = ferrite.radio(for: endpoint.id)
-                        Text("\(radio?.name ?? "Radtel") · \(radio?.hardwareIdentity.suffix(6).uppercased() ?? "")").tag(endpoint.id)
+                    Text("Select Radtel").tag("").disabled(true)
+                    ForEach(choices.filter { showSavedRadtelConnections || !$0.savedOnly }) { choice in
+                        let radio = ferrite.radio(for: choice.id)
+                        Text("\(radio?.name ?? "Radtel") · \(radio?.hardwareIdentity.suffix(6).uppercased() ?? "") · \(choice.title)")
+                            .tag(choice.id).disabled(choice.savedOnly)
                     }
                 }.disabled(receiver.busy)
                 Button("Open Receiver Setup") { openWindow(id: "receiver-setup") }
+            }
+            if radtelKind == .usbSerial {
+                HStack(spacing: 12) {
+                    Button("Check USB", action: refreshRadtelUSB).disabled(receiver.busy)
+                    if choices.contains(where: \.savedOnly) {
+                        Toggle("Show saved connections", isOn: $showSavedRadtelConnections)
+                    }
+                }
             }
             Text(radtelKind == .usbSerial
                  ? "In Receiver Setup, open the Radtel USB Link. On the handheld select Cable Port → Link, and keep KISS off this cable. Bluetooth KISS may remain active on the other endpoint."
@@ -301,10 +325,9 @@ struct GPSSignalLabView: View {
         }
     }
 
-    private func refreshRadtelSelection() {
-        if !radtelEndpoints.contains(where: { $0.id == radtelSelection.wrappedValue }) {
-            radtelSelection.wrappedValue = radtelEndpoints.first?.id ?? ""
-        }
+    private func refreshRadtelUSB() {
+        // A supplied test hub owns its own discovery and transport.
+        if ferrite === FerriteRadioHub.shared { FerriteMacDiscovery.refresh(ferrite) }
     }
 
     private var radtelNavigationPanel: some View {

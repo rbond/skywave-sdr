@@ -16,6 +16,7 @@ struct DiagnosticReportDocument: FileDocument {
 @MainActor struct RadioDiagnosticTarget: Identifiable {
     let id: String
     let title: String
+    var savedOnly = false
     let capture: () -> RadioDiagnosticSnapshot
 }
 
@@ -27,20 +28,30 @@ struct DiagnosticReportDocument: FileDocument {
     var showsDone = false
     var refresh: (() -> Void)? = nil
     @State private var selectedID = ""
+    @State private var showSavedConnections = false
     @State private var symptom = DiagnosticSymptom.overview
     @State private var report: RadioDiagnosticReport?
     @State private var preview = false
     @Environment(\.dismiss) private var dismiss
 
-    private var target: RadioDiagnosticTarget? { targets.first { $0.id == selectedID } ?? targets.first }
+    private var visibleTargets: [RadioDiagnosticTarget] {
+        showSavedConnections ? targets : targets.filter { !$0.savedOnly }
+    }
+    private var target: RadioDiagnosticTarget? {
+        let visible = visibleTargets
+        return visible.first { $0.id == selectedID } ?? visible.first { $0.id == initialID } ?? visible.first
+    }
     var body: some View {
         NavigationStack {
             Form {
                 Section {
                     Text("Check a connection and get guided next steps. Checks inspect existing sessions without interrupting reception, opening a second connection or transmitting.")
                         .font(.callout).foregroundStyle(.secondary)
-                    Picker("Radio connection", selection: $selectedID) {
-                        ForEach(targets) { Text($0.title).tag($0.id) }
+                    Picker("Radio connection", selection: Binding(get: { target?.id ?? "" }, set: { selectedID = $0 })) {
+                        ForEach(visibleTargets) { Text($0.title).tag($0.id) }
+                    }
+                    if targets.contains(where: { $0.savedOnly }) {
+                        Toggle("Show saved connections", isOn: $showSavedConnections)
                     }
                     Picker("What needs attention?", selection: $symptom) {
                         ForEach(DiagnosticSymptom.allCases) { Text($0.rawValue).tag($0) }
@@ -80,16 +91,16 @@ struct DiagnosticReportDocument: FileDocument {
                 if showsDone { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             }
             .onAppear {
-                if selectedID.isEmpty { selectedID = targets.first { $0.id == initialID }?.id ?? targets.first?.id ?? "" }
+                selectedID = target?.id ?? ""
                 runChecks()
             }
             .onChange(of: selectedID) { _, _ in runChecks() }
             .onChange(of: initialID) { _, id in
-                if let id, targets.contains(where: { $0.id == id }) { selectedID = id }
+                if let id, visibleTargets.contains(where: { $0.id == id }) { selectedID = id }
             }
             .onChange(of: symptom) { _, _ in runChecks() }
-            .onChange(of: targets.map(\.id)) { _, ids in
-                if !ids.contains(selectedID) { selectedID = ids.first { $0 == initialID } ?? ids.first ?? "" }
+            .onChange(of: visibleTargets.map(\.id)) { _, ids in
+                if !ids.contains(selectedID) { selectedID = target?.id ?? "" }
             }
             .sheet(isPresented: $preview) {
                 if let report { DiagnosticReportPreview(text: report.text()) }

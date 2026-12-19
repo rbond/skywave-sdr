@@ -97,6 +97,18 @@ import Foundation
     var radio: PhysicalRadio? { hub.radios.first { $0.id == radioID } }
     var usbEndpoints: [RadioEndpoint] { radio?.endpoints.filter { $0.kind == .usbSerial } ?? [] }
     var packetEndpoints: [RadioEndpoint] { radio?.endpoints.filter { [.usbSerial, .bluetoothLE].contains($0.kind) } ?? [] }
+    /// Remote can ask about connections before any Mac setup window has opened.
+    /// Enumerate serial ports once per snapshot, independent of saved inventory size.
+    var packetConnectionChoices: [FerriteConnectionChoice] {
+        let endpoints = packetEndpoints
+        var detected = Set<String>()
+        if let usbProvider, endpoints.contains(where: { $0.kind == .usbSerial }) {
+            detected = usbProvider.detectedIDs?() ?? Set(endpoints.filter {
+                $0.kind == .usbSerial && usbProvider.available($0.id)
+            }.map(\.id))
+        }
+        return hub.connectionChoices(endpoints, detectedUSB: detected, activeEndpointID: active ? endpointID : nil)
+    }
     var usesBluetooth: Bool { packetEndpoints.first { $0.id == endpointID }?.kind == .bluetoothLE }
     var transportLabel: String { usesBluetooth ? "Bluetooth" : "USB" }
     var transmitRoute: APRSTransmitRoute? {
@@ -213,7 +225,7 @@ import Foundation
         }
     }
 
-    func startBlocker(endpointID: String) -> String? {
+    func startBlocker(endpointID: String, detectedUSBIDs: Set<String>? = nil) -> String? {
         guard !active else { return "Stop the existing Radtel APRS session before changing connections." }
         guard !hub.inventoryProblem else { return RadioRegistryError.inventory.localizedDescription }
         guard let radio, radio.hasFerriteHardwareIdentity,
@@ -225,7 +237,7 @@ import Foundation
             guard endpoint.id.hasPrefix("ble:"), UUID(uuidString: String(endpoint.id.dropFirst(4))) != nil else {
                 return "Scan and verify the radio's Bluetooth endpoint in Receiver Setup first."
             }
-        } else if usbProvider?.available(endpointID) != true {
+        } else if (detectedUSBIDs?.contains(endpointID) ?? usbProvider?.available(endpointID)) != true {
             return "The previously verified programming cable is not connected. Check USB in Receiver Setup."
         }
         if hub.registry.blocker(endpointID: endpointID, driver: .ferrite, access: .observation) != nil {

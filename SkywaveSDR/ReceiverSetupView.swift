@@ -122,7 +122,7 @@ struct ReceiverSetupView: View {
                         sdrFeatures.groupBoxStyle(StudioRadioSectionStyle(studio: studio))
                     }
                 }
-                RadioConnectionsSetupView(registry: session.registry)
+                RadioConnectionsSetupView(registry: session.registry, ferrite: ferrite)
                 DisclosureGroup("Try a demo without hardware", isExpanded: $showDemo) {
                     if showDemo { ReceiverDemoView() }
                 }
@@ -183,7 +183,7 @@ struct ReceiverSetupView: View {
                     receiverTile("sdr:\(device.id)", title: device.name, symbol: "radio", detail: receiverRole(device))
                 }
                 ForEach(kenwoodHardware.ports) { port in
-                    receiverTile("kenwood:\(port.id)", title: port.name, symbol: "cable.connector",
+                    receiverTile("kenwood:\(port.id)", title: port.pickerName(in: kenwoodHardware.ports), symbol: "cable.connector",
                                  detail: kenwoodUse.use(for: port.id).map { "\($0.owner.rawValue) · \($0.phase.rawValue)" } ?? "USB detected")
                 }
                 if kenwoodHardware.ports.isEmpty {
@@ -237,7 +237,7 @@ struct ReceiverSetupView: View {
                 }
                 ForEach(kenwoodHardware.ports) { port in
                     HStack {
-                        Text(port.name)
+                        Text(port.pickerName(in: kenwoodHardware.ports))
                         Spacer()
                         Text(kenwoodUse.use(for: port.id).map { "\($0.owner.rawValue) · \($0.phase.rawValue)" } ?? "USB detected")
                             .foregroundStyle(.secondary)
@@ -323,7 +323,7 @@ struct ReceiverSetupView: View {
                 }
                 if kenwoodHardware.ports.isEmpty { Text("Kenwood TH-D74 · USB not detected").tag("kenwood:\(kenwoodPortID)") }
                 else if kenwoodPort == nil { Text("Select Kenwood TH-D74").tag("kenwood:") }
-                ForEach(kenwoodHardware.ports) { port in Text(port.name).tag("kenwood:\(port.id)") }
+                ForEach(kenwoodHardware.ports) { port in Text(port.pickerName(in: kenwoodHardware.ports)).tag("kenwood:\(port.id)") }
                 Text("Kenwood TH-D74 · Bluetooth").tag("kenwood-bluetooth")
                 Text("Radtel RT-950 Pro · Ferrite · USB / Bluetooth").tag("ferrite")
         }
@@ -386,7 +386,7 @@ struct ReceiverSetupView: View {
                     .font(.callout).foregroundStyle(.secondary)
             } else {
                 ForEach(kenwoodHardware.audio) { device in
-                    Label("USB audio detected · \(device.name) · \(Int(device.sampleRate / 1_000)) kHz", systemImage: "waveform")
+                    Label("USB audio detected · \(device.pickerName(in: kenwoodHardware.audio)) · \(Int(device.sampleRate / 1_000)) kHz", systemImage: "waveform")
                         .font(.callout)
                 }
             }

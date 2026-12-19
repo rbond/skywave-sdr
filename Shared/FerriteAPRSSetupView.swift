@@ -9,16 +9,24 @@ import SwiftUI
     var openAPRS: ((UUID) -> Void)? = nil
     @ObservedObject var packets: RadtelAPRSManager = .shared
     @State private var control = ""
+    @State private var showSavedConnections = false
     @Environment(\.dismiss) private var dismiss
     private var radio: PhysicalRadio? { hub.radios.first { $0.id == radioID } }
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 10) {
                 if let radio {
+                    let choices = hub.connectionChoices(radio.endpoints)
+                    let visible = choices.filter { showSavedConnections || !$0.savedOnly }
+                    let links = choices.filter { hub.sessions[$0.id]?.phase == .live }
                     Text("\(radio.name) · \(radio.hardwareIdentity.suffix(6).uppercased())").font(.headline)
-                    ForEach(radio.endpoints.filter { [.usbSerial, .bluetoothLE].contains($0.kind) }) { endpoint in
+                    if choices.contains(where: \.savedOnly) {
+                        Toggle("Show saved connections", isOn: $showSavedConnections)
+                    }
+                    ForEach(visible) { choice in
+                        let endpoint = choice.endpoint
                         HStack {
-                            Text(endpoint.kind == .usbSerial ? "USB" : "Bluetooth").bold()
+                            Text(choice.title).bold()
                             Spacer()
                             Text(hub.packetActivities[endpoint.id] != nil ? "KISS packet owner" : hub.sessions[endpoint.id]?.status ?? (hub.kissSelected(endpoint) ? "Last selected KISS · not current" : "Not connected"))
                                 .foregroundStyle(.secondary).lineLimit(2)
@@ -27,10 +35,11 @@ import SwiftUI
                             }
                         }.font(.caption).studioDetailPanel(studio, padding: 8)
                     }
-                    Picker("Control Link", selection: $control) {
+                    Picker("Control Link", selection: Binding(get: { links.contains { $0.id == control } ? control : "" },
+                                                               set: { control = $0 })) {
                         Text("Select an existing Link session").tag("")
-                        ForEach(radio.endpoints.filter { hub.sessions[$0.id]?.phase == .live }) {
-                            Text($0.kind == .usbSerial ? "USB Link" : "Bluetooth Link").tag($0.id)
+                        ForEach(links) {
+                            Text($0.title).tag($0.id)
                         }
                     }
                     if let session = hub.sessions[control], session.phase == .live {
@@ -41,8 +50,9 @@ import SwiftUI
                                 Text("APRS settings need Link, not KISS.").font(.headline)
                                 Text("Connect & Read in Receiver Setup with KISS off on that endpoint, or keep a separate Link endpoint while the other port carries KISS. No automatic probe is sent here.")
                                 Text("A KISS-owned endpoint cannot switch itself back to Link. Reviewed switching through a separate Link additionally requires firmware command support; standard user builds omit it. With only the iPhone's Bluetooth KISS connection, change KISS on the handheld before reading Link again.")
-                                ForEach(radio.endpoints.filter { [.usbSerial, .bluetoothLE].contains($0.kind) }) { endpoint in
-                                    Button("Connect \(endpoint.kind == .usbSerial ? "USB" : "Bluetooth") Link") { hub.connect(endpoint); control = endpoint.id }
+                                ForEach(visible.filter { !$0.savedOnly }) { choice in
+                                    let endpoint = choice.endpoint
+                                    Button("Connect Link · \(choice.title)") { hub.connect(endpoint); control = endpoint.id }
                                         .disabled(hub.kissSelected(endpoint) || hub.packetActivities[endpoint.id] != nil || hub.sessions[endpoint.id]?.active == true || !hub.candidates.contains { $0.id == endpoint.id })
                                 }
                                 Text("For USB Link, use Cable Port → Link explicitly. Bluetooth Link needs KISS off Bluetooth and other clients closed. Complete any PIN request in Receiver Setup.").font(.caption).foregroundStyle(.secondary)

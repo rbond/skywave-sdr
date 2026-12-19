@@ -35,8 +35,10 @@ import Foundation
     }
     static func provider(discover: @escaping @Sendable () -> [SerialPacketPort] = { SerialPacketPort.discover() },
         connect: @escaping @Sendable (SerialPacketPort, Int, Bool) throws -> any SerialPacketTransport = { try SerialPacketConnection(port: $0, baud: $1, allowWrites: $2) }) -> RadtelUSBProvider {
-        .init(available: { id in discover().contains { "usb:\($0.id)" == id && $0.usbVendorID == 0x1A86 } },
-              make: { RadtelUSBPacketConnection(endpoint: $0, writable: $1, discover: discover, connect: connect) })
+        let detected = { Set(discover().filter { $0.usbVendorID == 0x1A86 }.map { "usb:\($0.id)" }) }
+        return .init(available: { detected().contains($0) },
+                     make: { RadtelUSBPacketConnection(endpoint: $0, writable: $1, discover: discover, connect: connect) },
+                     detectedIDs: detected)
     }
 }
 

@@ -25,12 +25,15 @@ enum MacRadioConnectionDiscovery {
 @MainActor struct RadioConnectionsSetupView: View {
     @Environment(\.studioMapDetail) private var studio
     @StateObject private var model: RadioRegistryObserver
+    @ObservedObject private var ferrite: FerriteRadioHub
     @State private var expanded = false
+    @State private var showSavedConnections = false
     @State private var primary = ""
     @State private var secondary = ""
     @State private var confirming = false
     @State private var problem: String?
-    init(registry: RadioRegistry, expanded: Bool = false) {
+    init(registry: RadioRegistry, ferrite: FerriteRadioHub? = nil, expanded: Bool = false) {
+        self.ferrite = ferrite ?? .shared
         _model = StateObject(wrappedValue: .init(registry: registry))
         _expanded = State(initialValue: expanded)
     }
@@ -41,7 +44,16 @@ enum MacRadioConnectionDiscovery {
             VStack(alignment: .leading, spacing: 12) {
                 Text("One physical radio can have several connections. Ferrite hardware IDs match automatically. Kenwood USB, audio and Bluetooth need your explicit association; names alone are not evidence.")
                     .font(.callout).foregroundStyle(.secondary)
-                ForEach(model.radios) { radio in
+                let radios = model.radios
+                let radtel = Dictionary(uniqueKeysWithValues: radios
+                    .filter { $0.driver == PhysicalRadioDriver.ferrite.rawValue }
+                    .map { ($0.id, ferrite.connectionChoices($0.endpoints)) })
+                if radtel.values.joined().contains(where: \.savedOnly) {
+                    Toggle("Show saved connections", isOn: $showSavedConnections)
+                }
+                ForEach(radios) { radio in
+                    let choices = radtel[radio.id]?.filter { showSavedConnections || !$0.savedOnly }
+                    let endpoints = choices?.map(\.endpoint) ?? radio.endpoints
                     GroupBox {
                         VStack(alignment: .leading, spacing: 6) {
                             if studio {
@@ -49,7 +61,10 @@ enum MacRadioConnectionDiscovery {
                             } else { Text(title(radio)).font(.headline) }
                             Text(radio.evidence == .explicitAssociation ? "Connections explicitly associated" : radio.evidence == .connectionIdentity ? "Connection identity · Physical association unverified" : "Reported hardware identity")
                                 .font(.caption).foregroundStyle(.secondary)
-                            ForEach(radio.endpoints) { endpoint in
+                            if endpoints.isEmpty {
+                                Text("No connections detected").font(.callout).foregroundStyle(.secondary)
+                            }
+                            ForEach(endpoints) { endpoint in
                                 HStack {
                                     if studio {
                                         Image(systemName: endpoint.kind == .usbAudio ? "waveform" :
@@ -57,7 +72,7 @@ enum MacRadioConnectionDiscovery {
                                             .foregroundStyle(StudioDeskColors.highlight).frame(width: 26)
                                     }
                                     VStack(alignment: .leading, spacing: 3) {
-                                        Text(label(endpoint))
+                                        Text(choices?.first { $0.id == endpoint.id }?.title ?? label(endpoint))
                                         Text(endpoint.label).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                                     }
                                     Spacer()

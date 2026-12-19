@@ -72,10 +72,19 @@ import SwiftUI
         throw RadioError.message("Simulated Radtel Link did not initialize")
     }
     let bluetooth = RadioEndpoint(id: "ble:studio-simulation", kind: .bluetoothLE, label: "Demo handheld")
+    let previous = RadioEndpoint(id: "usb:previous-port", kind: .usbSerial, label: usb.label)
+    _ = try hub.registry.identify(endpoint: previous, driver: .ferrite, identity: radio.hardwareIdentity,
+        name: radio.name, firmware: radio.firmware, evidence: .reportedHardware)
     _ = try hub.registry.identify(endpoint: bluetooth, driver: .ferrite, identity: radio.hardwareIdentity,
         name: radio.name, firmware: radio.firmware, evidence: .reportedHardware)
     hub.updateCandidates([bluetooth], kind: .bluetoothLE)
     hub.prefer(bluetooth, radioID: radio.id)
+    let connections = hub.connectionChoices(receiver.packetEndpoints)
+    guard connections.filter({ !$0.savedOnly }).map(\.id) == [usb.id, bluetooth.id],
+          connections.filter(\.savedOnly).map(\.id) == [previous.id],
+          Set(connections.map(\.title)).count == 3 else {
+        throw RadioError.message("The simulated handheld needs one USB Link, one Bluetooth option and one hidden cable")
+    }
     prefs.set(radio.id.uuidString, forKey: "radtelAPRSRadioID")
     let maps = APRSOfflineMapStore(directory: root.appendingPathComponent("radtel-maps"), preferences: prefs)
     let library = APRSMessageLibrary(preferences: prefs)
@@ -94,6 +103,7 @@ import SwiftUI
     Fixtures.checkFrame = {
         try originalFrame()
         guard link.phase == .live, hub.sessions[usb.id] === link, wire.opens == 1,
+              receiver.radio?.preferredEndpointID == bluetooth.id, hub.connectionChoices(receiver.packetEndpoints) == connections,
               !receiver.active, !receiver.beaconTransmitEnabled, !receiver.messageTransmitEnabled,
               receiver.beaconDraft == draft, receiver.tools.history.recent.count == 3 else {
             throw RadioError.message("Layout switch disturbed the simulated Link, APRS access, draft or packets")

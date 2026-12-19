@@ -12,6 +12,7 @@ import SwiftUI
     var openSetup: (() -> Void)? = nil
     var openAPRS: ((UUID) -> Void)? = nil
     @State private var diagnostics = false
+    @State private var showSavedConnections = false
     @State private var aprsSetupRadio: PhysicalRadio?
     private var radios: [PhysicalRadio] { hub.radios.filter { radioID == nil || $0.id == radioID } }
     private var unverified: [RadioEndpoint] { hub.candidates.filter { hub.radio(for: $0.id) == nil } }
@@ -39,7 +40,12 @@ import SwiftUI
             if hub.inventoryProblem {
                 Text("The saved radio inventory could not be read. It has been preserved; connections are disabled until it is recovered.").foregroundStyle(.orange)
             }
+            if hub.connectionChoices(radios.flatMap(\.endpoints)).contains(where: \.savedOnly) {
+                Toggle("Show saved connections", isOn: $showSavedConnections)
+            }
             ForEach(radios) { radio in
+                let choices = hub.connectionChoices(radio.endpoints)
+                let visible = choices.filter { showSavedConnections || !$0.savedOnly }
                 GroupBox {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
@@ -48,18 +54,24 @@ import SwiftUI
                             Button("APRS Setup…") { aprsSetupRadio = radio }.controlSize(.small)
                         }
                         Text("\(radio.firmware) · Verified radio identity").font(.caption).foregroundStyle(.secondary)
-                        ForEach(radio.endpoints) { endpoint in
-                            FerriteEndpointRow(hub: hub, endpoint: endpoint, allowsSetup: allowsSetup, openAPRS: aprsAction(for: radio.id))
+                        ForEach(visible) { choice in
+                            FerriteEndpointRow(hub: hub, choice: choice, allowsSetup: allowsSetup, openAPRS: aprsAction(for: radio.id))
                         }
-                        if allowsSetup, radio.endpoints.count > 1 {
+                        if visible.isEmpty {
+                            Text("No cable detected. Reconnect it and choose Check USB in Receiver Setup.").foregroundStyle(.secondary)
+                        }
+                        if allowsSetup, choices.count > 1, !visible.isEmpty {
+                            let preference = radio.preferredEndpointID ?? radio.endpoints.first?.id
+                            let hidden = !visible.contains { $0.id == preference }
                             Picker("Preferred connection", selection: Binding(
-                                get: { radio.preferredEndpointID.flatMap { id in radio.endpoints.contains(where: { $0.id == id }) ? id : nil } ?? radio.endpoints[0].id },
+                                get: { hidden ? "" : preference ?? "" },
                                 set: { id in if let endpoint = radio.endpoints.first(where: { $0.id == id }) { hub.prefer(endpoint, radioID: radio.id) } })) {
-                                ForEach(radio.endpoints) { Text($0.kind == .usbSerial ? "USB programming cable" : "Bluetooth LE").tag($0.id) }
+                                if hidden { Text("Saved preference unavailable").tag("").disabled(true) }
+                                ForEach(visible) { Text($0.title).tag($0.id) }
                             }
                             Text("Preference only. Switching or reconnecting is manual.").font(.caption).foregroundStyle(.secondary)
                         }
-                        let ordered = radio.endpoints.sorted { a, b in
+                        let ordered = visible.map(\.endpoint).sorted { a, b in
                             if a.id == radio.preferredEndpointID { return true }
                             if b.id == radio.preferredEndpointID { return false }
                             return a.id < b.id
@@ -67,16 +79,16 @@ import SwiftUI
                         if let session = ordered.compactMap({ hub.sessions[$0.id] }).first(where: { $0.phase == .live })
                             ?? ordered.compactMap({ hub.sessions[$0.id] }).first(where: { $0.state != nil }) {
                             FerriteStateView(session: session, allowsTuning: allowsTuning)
-                        } else if radio.endpoints.contains(where: { hub.packetActivities[$0.id] != nil || hub.usbKISSSelected($0) }) {
+                        } else if ordered.contains(where: { hub.packetActivities[$0.id] != nil || hub.usbKISSSelected($0) }) {
                             Text("USB KISS supplies packets. Use a separate Bluetooth Link connection for live radio state, or return USB to Link after turning KISS off.").font(.caption).foregroundStyle(.secondary)
-                        } else { Text("Connect an available endpoint to read the radio.").foregroundStyle(.secondary) }
+                        } else if !visible.isEmpty { Text("Connect an available endpoint to read the radio.").foregroundStyle(.secondary) }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             if allowsSetup, !unverified.isEmpty {
                 GroupBox("Unverified connection candidates") {
                     VStack(alignment: .leading, spacing: 10) {
-                        ForEach(unverified) { FerriteEndpointRow(hub: hub, endpoint: $0) }
+                        ForEach(hub.connectionChoices(unverified)) { FerriteEndpointRow(hub: hub, choice: $0) }
                         Text("A cable or Bluetooth name does not identify a radio. Connect to verify Ferrite and its hardware identity.")
                             .font(.caption).foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity, alignment: .leading)
@@ -129,7 +141,8 @@ private struct FerriteRadioCardStyle: GroupBoxStyle {
 @MainActor private struct FerriteEndpointRow: View {
     @Environment(\.studioMapDetail) private var studio
     @ObservedObject var hub: FerriteRadioHub
-    let endpoint: RadioEndpoint
+    let choice: FerriteConnectionChoice
+    private var endpoint: RadioEndpoint { choice.endpoint }
     var allowsSetup = true
     var openAPRS: (() -> Void)? = nil
     @State private var pin = ""
@@ -142,11 +155,11 @@ private struct FerriteRadioCardStyle: GroupBoxStyle {
             let transport = endpoint.kind == .usbSerial ? "USB" : "Bluetooth"
             let present = hub.candidates.contains(where: { $0.id == endpoint.id })
             HStack(alignment: .firstTextBaseline) {
-                Label(endpoint.kind == .usbSerial ? "USB programming cable" : "Bluetooth LE", systemImage: endpoint.kind == .usbSerial ? "cable.connector" : "antenna.radiowaves.left.and.right")
+                Label(choice.title, systemImage: endpoint.kind == .usbSerial ? "cable.connector" : "antenna.radiowaves.left.and.right")
                 Spacer()
                 #if os(macOS)
-                if studio {
-                    StudioStatus(label: packets != nil ? "KISS" : session?.phase == .live ? "Link" : present ? "Detected" : "Offline",
+                if studio, packets != nil || session?.phase == .live {
+                    StudioStatus(label: packets != nil ? "KISS" : "Link",
                                  color: packets?.connected == true || session?.phase == .live ? .green : .secondary)
                 }
                 #endif

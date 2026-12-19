@@ -7,6 +7,13 @@ private final class RelayWire: SerialPacketTransport, @unchecked Sendable {
     private var incoming: [[UInt8]] = []
     private var output: [[UInt8]] = []
     private var openCount = 0
+    private var scans = 0
+    var scanCount: Int { lock.withLock { scans } }
+    private var attached = true
+    func setCableAttached(_ value: Bool) { lock.withLock { attached = value } }
+    func discover(_ port: SerialPacketPort) -> [SerialPacketPort] {
+        lock.withLock { scans += 1; return attached ? [port] : [] }
+    }
     var opens: Int { lock.withLock { openCount } }
     func open() { lock.withLock { openCount += 1 } }
     var frames: [[UInt8]] { lock.withLock { output } }
@@ -34,9 +41,19 @@ private final class RelayWire: SerialPacketTransport, @unchecked Sendable {
     let hub = FerriteRadioHub(defaults: prefs)
     let port = SerialPacketPort(id: "relay-cable", name: "Simulated cable", path: "/no-physical-radio", isKenwood: false, usbVendorID: 0x1A86)
     let endpoint = RadioEndpoint(id: "usb:\(port.id)", kind: .usbSerial, label: "Simulated cable")
-    let id = try hub.registry.identify(endpoint: endpoint, driver: .ferrite, identity: "6162636465666768696a6b6c", name: "Radtel", evidence: .reportedHardware)
+    // Fill the old wire limit with previous locations of an identical cable.
+    // The current port and verified Bluetooth connection must still be offered.
+    let identity = "6162636465666768696a6b6c"
+    for index in 1...16 {
+        let old = RadioEndpoint(id: "usb:old-\(index)", kind: .usbSerial, label: endpoint.label)
+        try hub.registry.identify(endpoint: old, driver: .ferrite, identity: identity, name: "Radtel", evidence: .reportedHardware)
+    }
+    let id = try hub.registry.identify(endpoint: endpoint, driver: .ferrite, identity: identity, name: "Radtel", evidence: .reportedHardware)
+    let bluetooth = RadioEndpoint(id: "ble:\(UUID().uuidString)", kind: .bluetoothLE, label: "Simulated Bluetooth")
+    try hub.registry.identify(endpoint: bluetooth, driver: .ferrite, identity: identity, name: "Radtel", evidence: .reportedHardware)
+    hub.prefer(endpoint, radioID: id)
     let wire = RelayWire()
-    let receiver = RadtelAPRS(radioID: id, hub: hub, preferences: prefs, discover: { [port] }, connect: { _, _, _ in wire.open(); return wire },
+    let receiver = RadtelAPRS(radioID: id, hub: hub, preferences: prefs, discover: { wire.discover(port) }, connect: { _, _, _ in wire.open(); return wire },
         isForeground: { true }, minimumBeaconInterval: 0, messageRetryDelays: [.seconds(30)], packetWriteInterval: .milliseconds(10))
     receiver.beaconDraft = .init(callsign: "N0USER-9", path: "", latitude: "", longitude: "")
     let manager = RadtelAPRSManager(hub: hub, preferences: prefs, receiverFactory: { _ in receiver })
@@ -50,7 +67,27 @@ private final class RelayWire: SerialPacketTransport, @unchecked Sendable {
     }
     prefs.set(APRSInputSource.radtel.rawValue, forKey: "aprsInputSource"); prefs.set(id.uuidString, forKey: "radtelAPRSRadioID")
     let server = IPhoneRemoteServer(session: macSession, radtelRelay: relay)
+    let before = wire.scanCount
     var state = relay.snapshot()
+    check(wire.scanCount == before + 1, "The relay enumerates USB once for the entire inventory")
+    let initial = state.radtel!.control!
+    check(initial.visibleEndpoints(showSaved: false).map(\.id) == [endpoint.id, bluetooth.id] && initial.preferredEndpointID == endpoint.id,
+          "Detected USB and verified Bluetooth appear before any saved ports")
+    let all = initial.visibleEndpoints(showSaved: true)
+    check(all.count == 16 && Set(all.map(\.label)).count == all.count && all.dropFirst(2).allSatisfy { $0.savedOnly == true && $0.blocker != nil && !$0.selectable },
+          "Historical USB rows are distinct, blocked and bounded by the relay limit")
+    let legacy = try JSONDecoder().decode(RemoteRadtelEndpoint.self, from: Data(#"{"id":"usb:legacy","label":"Cable","transport":"USB"}"#.utf8))
+    check(legacy.savedOnly == nil && legacy.valid && legacy.selectable, "A previous Mac's endpoint decodes without the optional marker")
+    var invalid = legacy
+    invalid.savedOnly = true
+    check(!invalid.valid && !invalid.selectable, "Saved USB requires a blocker for older clients")
+    wire.setCableAttached(false)
+    let unplugged = relay.snapshot().radtel!.control!
+    check(unplugged.visibleEndpoints(showSaved: false).map(\.id) == [bluetooth.id] && unplugged.preferredEndpointID == nil,
+          "Removing the preferred cable does not switch the review to Bluetooth")
+    check(receiver.radio?.preferredEndpointID == endpoint.id && receiver.packetEndpoints.count == 18 && wire.opens == 0,
+          "The relay preserves saved preferences and all USB locations without opening a connection")
+    wire.setCableAttached(true)
     check(RemoteAPRSRelaySource.allCases == [.kenwood, .radtel, .aprsIS], "All APRS source options are independent of radio connection state")
     check(server.aprsSnapshot(source: .radtel, supportsRadtel: true).origin == "radtel" && !receiver.active && wire.opens == 0,
           "Stopped Radtel is available through the production server without opening an endpoint")
@@ -63,7 +100,11 @@ private final class RelayWire: SerialPacketTransport, @unchecked Sendable {
     prefs.set("kenwoodBluetooth", forKey: "aprsInputSource")
     receiver.start(endpointID: endpoint.id, confirmsCableAndKISS: true)
     try await wait("read only") { receiver.connected }
+    wire.setCableAttached(false)
     state = relay.snapshot()
+    check(state.radtel?.control?.visibleEndpoints(showSaved: false).first?.id == endpoint.id && receiver.connected && wire.opens == 1,
+          "An active KISS session remains visible through a missing USB discovery result")
+    wire.setCableAttached(true)
     check(relay.selected && state.radtel?.radioID == id, "Explicit Mac Start selects this radio for Through Mac, like Kenwood Connect")
     check(prefs.string(forKey: "aprsInputSource").flatMap(APRSInputSource.init(rawValue:)) == .radtel,
           "Mac Start saves a source the real APRS picker can decode")
@@ -122,7 +163,11 @@ private final class RelayWire: SerialPacketTransport, @unchecked Sendable {
     check(state.packets.count == 1 && state.packets.first?.message != nil, "Received message packet relays with metadata")
     let encoded = try SkywaveRemote.frame(.aprs(state))
     let decoded = try JSONDecoder().decode(RemoteMessage.self, from: encoded.dropFirst(4))
-    if case .aprs(let copy) = decoded { check(copy.valid && copy.radtel?.context == state.radtel?.context && copy.radtel?.messages.count == state.radtel?.messages.count, "Wire round trip preserves Radtel context and inbox") }
+    if case .aprs(let copy) = decoded {
+        check(copy.valid && copy.radtel?.context == state.radtel?.context && copy.radtel?.messages.count == state.radtel?.messages.count, "Wire round trip preserves Radtel context and inbox")
+        check(copy.radtel?.control == state.radtel?.control && copy.radtel?.control?.endpoints.last?.savedOnly == true,
+              "Saved USB availability survives the wire round trip")
+    }
     else { preconditionFailure("Wrong relay frame") }
     let queuedPreview = try relay.prepareMessage(message, owner: owner)
     _ = relay.sendMessage(queuedPreview.token, owner: owner)
@@ -162,6 +207,11 @@ private final class RelayWire: SerialPacketTransport, @unchecked Sendable {
         .init(id: UUID(), context: context, running: running, endpointID: selected, confirmsKISS: confirmed, allowBeacons: beacons, allowMessages: messages)
     }
     let startContext = state.radtel!.context
+    wire.setCableAttached(false)
+    refused("A stale review cannot open a USB endpoint disconnected since the last snapshot") {
+        _ = try relay.setRunning(service(true, context: startContext, endpoint: endpoint.id, confirmed: true), owner: owner)
+    }
+    wire.setCableAttached(true)
     refused("Remote Start requires explicit handheld/KISS confirmation") {
         _ = try relay.setRunning(service(true, context: startContext, endpoint: endpoint.id), owner: owner)
     }

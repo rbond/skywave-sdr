@@ -9,7 +9,20 @@
 
 ## Wave 4 handhelds and radio management
 
+From **Radtel APRS Map**, open **Receiver Setup** at the top right.
+
+- Scroll down to **Radio identities & connections**, just above **Try a demo without hardware**.
+- For **Saved Radio Configurations**, select the **Kenwood TH-D74** USB tile. The button is below **Configure Radio** and requires a detected Kenwood USB connection. Snapshots are specific to Kenwood USB.
+- Open **Diagnostics & Support** at the top right of Receiver Setup or use **Help → Diagnostics & Support**.
+
 Start with **Receiver Setup** while an SDR is playing. Select a different receiver in the availability grid, then switch layouts. The same device should remain selected for inspection and the original SDR should keep playing at the same frequency. Compare at the smallest window size and again with room to expand the details.
+
+### Radtel cable choices
+
+1. In **Radtel APRS Map → Connection**, look for the detected cable and any verified Bluetooth option. **In use** identifies an existing session. **Detected** means macOS sees the adapter. Confirm the attached radio and its KISS setting before starting reception.
+2. If the same radio has old USB connections, enable **Show saved connections** to reveal them. **Disconnected** entries stay saved. Port numbers distinguish connections in Skywave and may differ from markings on a physical hub.
+3. With the cable idle, unplug it and reconnect it to the same port. Check that an open picker updates. Use **Check USB** to refresh manually. Expect a fresh KISS confirmation before starting. A new USB location may need verification in Receiver Setup.
+4. Check **Receiver Setup**, **Radio identities & connections**, **APRS Setup**, **GNSS Lab** and **Diagnostics & Support**. On an updated iPhone, compare **Through Mac → Radtel → Start Radtel APRS → Mac connection** when a connection is available. Cancel the review. Direct iPhone reception uses Bluetooth.
 
 ### Compare without changing a radio
 
@@ -31,7 +44,7 @@ Start with **Receiver Setup** while an SDR is playing. Select a different receiv
 | Radtel APRS Map → APRS Tools | Compare the selected radio, KISS endpoint, received packet details, messages, health and beacon review. Retain the same Link and KISS assignments. |
 | APRS-IS Map | Check the feed and saved presets, station list, History & Export, watchlist, message composer, beacon symbol, sent history and connection details. The Internet feed is independent of the handheld radio route. Leave pending feed changes unapplied. |
 | Amateur, CB, FRS, GMRS, MURS, Marine VHF and Railroad Radio | Compare channel groups, guides, selected frequency, pin menu, monitor, audio, squelch and plots where supported. Test resizing with the same channel selected. |
-| Nearby Amateur Repeaters and Nearby Public Safety Radio | Select a result and compare frequency, mode, distance, details and available listening actions. Keep the search and selected result through the switch. |
+| Nearby → FCC Radio Listings (Nearby Public Safety Radio) and Nearby → Amateur Repeaters | Search the Receiver Desk sidebar for **FCC** to find public safety. Select a result and compare frequency, mode, distance, details and available listening actions. Keep the search and selected result through the switch. |
 | Meshtastic Explorer and Digital Voice Hotspot | Inspect RF Activity and Decoded Packets, then check the hotspot's Last Heard, Handheld Signal Check, Activity History and Connection Timeline. Check the current monitor, endpoint and selection after a switch. |
 
 Keep transmit permissions unchanged. No transmission, restore, tuning change or association is required for a layout comparison. Reviews still expire on their original timers. File panels, system prompts and confirmation dialogs retain native controls. On iPhone, check that the existing Remote connection and radio ownership survive Mac layout changes. The iPhone interface retains its own layout.

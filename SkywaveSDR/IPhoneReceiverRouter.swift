@@ -85,7 +85,8 @@ final class IPhoneReceiverRouter {
             let key = "kenwood:\(port.id)"
             let issue = kenwoods[key]?.closing == true ? "Waiting for the Kenwood to restore its settings…" : kenwoods[key]?.model.busy == true ? nil : KenwoodUseMonitor.shared.startBlocker(for: port.id)
                 ?? (audio(for: port) == nil ? "Select this radio's Kenwood USB audio input in Receiver Desk on the Mac." : nil)
-            var choice = RemoteReceiverChoice(id: key, name: String(port.name.prefix(80)), kind: "kenwood",
+            let portName = port.pickerName(in: ports)
+            var choice = RemoteReceiverChoice(id: key, name: String(portName.prefix(80)), kind: "kenwood",
                 available: issue == nil, detail: String((issue ?? "Kenwood selectable A/B USB audio; temporary settings restored on Stop").prefix(200)))
             let endpoint = RadioConnectionIdentity.kenwoodPort(port.id)
             choice.physicalRadioID = try? session.registry.registerKenwood(endpoint)
@@ -99,7 +100,7 @@ final class IPhoneReceiverRouter {
                 let detail = ready ? "Shared Mac D-STAR USB audio; tuning and replay stay on the Mac/handheld."
                     : model?.active == true || model?.phase == .failed ? model?.status ?? "D-STAR is unavailable."
                     : "Start D-STAR → Kenwood Listening on the Mac, then enable Live Audio here."
-                result.append(.init(id: dataKey, name: String(port.name.prefix(64)) + " · D-STAR", kind: "kenwood-dstar",
+                result.append(.init(id: dataKey, name: String(portName.prefix(64)) + " · D-STAR", kind: "kenwood-dstar",
                     available: ready, detail: String(detail.prefix(200))))
             }
         }

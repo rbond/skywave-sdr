@@ -151,15 +151,37 @@ enum Fixtures {
         let firstSession = hub.sessions[usb.id]
         hub.connect(usb)
         check(firstSession === hub.sessions[usb.id], "Second view cannot duplicate an active endpoint session")
+        let spare = RadioEndpoint(id: "usb:previous-location", kind: .usbSerial, label: usb.label)
+        let endpoints = [spare, usb, ble, usb]
+        let initial = hub.connectionChoices(endpoints)
+        check(initial.map(\.id) == [usb.id, ble.id, spare.id] && initial.map(\.savedOnly) == [false, false, true],
+              "List each detected port once, before saved USB history")
+        check(Set(initial.map(\.title)).count == 3 && initial.last?.title.contains("Disconnected") == true,
+              "Identically named cables get distinct labels and disconnected status")
+        hub.updateCandidates([], kind: .usbSerial)
+        check(hub.connectionChoices(endpoints) == initial, "A missing discovery record must not hide active Link controls")
         hub.stop(usb.id)
+        check(hub.connectionChoices(endpoints).filter { !$0.savedOnly }.map(\.id) == [ble.id],
+              "Once Link closes, leave only Bluetooth when both cables are absent")
+        check(hub.diagnosticTargets.first { $0.id == "ferrite:\(usb.id)" }?.savedOnly == true,
+              "Keep unplugged diagnostic history behind Show saved connections")
         check(hub.sessions[usb.id]?.phase == .stopped && hub.sessions[ble.id]?.phase == .live, "Stopping one endpoint leaves the other radio session active")
         hub.setPacketActivity(.init(connected: true, stopping: false, packetCount: 2, lastDataAt: now, lastPacketAt: now, status: "USB KISS"), endpointID: usb.id)
+        check(hub.connectionChoices(endpoints).first?.id == usb.id && hub.diagnosticTargets.first?.savedOnly == false,
+              "Keep an active KISS receiver visible until it finishes closing")
         let requestsBeforeKISS = firstTransport.requests.count
         hub.connect(usb); hub.connectUSBLinkAfterModeChange(usb)
         check(firstTransport.requests.count == requestsBeforeKISS && hub.usbKISSSelected(usb), "Active KISS ownership blocks normal and confirmed Link reads without sending bytes")
         hub.setPacketActivity(nil, endpointID: usb.id)
         let savedKISS = FerriteRadioHub(defaults: prefs)
         check(savedKISS.usbKISSSelected(usb) && savedKISS.sessions.isEmpty && !savedKISS.usbKISSSelected(ble), "KISS selection survives relaunch as a USB-only hint without auto-connecting")
+        check(savedKISS.connectionChoices(endpoints).filter { !$0.savedOnly }.map(\.id) == [ble.id],
+              "A saved KISS hint is not evidence of a live cable, and BLE does not require a new scan")
+        hub.updateCandidates([spare, usb], kind: .usbSerial)
+        let both = hub.connectionChoices(endpoints)
+        check(both.allSatisfy { !$0.savedOnly } && both.prefix(2).allSatisfy { $0.title.contains("Detected") }
+              && both[0].title != both[1].title, "Two detected ports with identical names remain distinguishable")
+        hub.updateCandidates([usb], kind: .usbSerial)
         hub.connect(usb)
         check(firstTransport.requests.count == requestsBeforeKISS, "Stopped KISS receiver does not imply the handheld returned to Link")
         hub.connectUSBLinkAfterModeChange(usb)

@@ -512,7 +512,14 @@ struct RemoteRadtelEndpoint: Codable, Equatable, Identifiable, Sendable {
     let label: String
     let transport: Transport
     let blocker: String?
-    var valid: Bool { !id.isEmpty && id.utf8.count <= 512 && label.utf8.count <= 256 && (blocker?.utf8.count ?? 0) <= 512 }
+    // Older Macs omit this field. The blocker also protects older phone clients
+    // that do not understand the optional saved-connection filter.
+    var savedOnly: Bool? = nil
+    var selectable: Bool { savedOnly != true && blocker == nil }
+    var valid: Bool {
+        !id.isEmpty && id.utf8.count <= 512 && label.utf8.count <= 256 && (blocker?.utf8.count ?? 0) <= 512
+            && (savedOnly != true || (transport == .usb && blocker != nil))
+    }
 }
 struct RemoteRadtelControlState: Codable, Equatable, Sendable {
     let running: Bool
@@ -520,7 +527,10 @@ struct RemoteRadtelControlState: Codable, Equatable, Sendable {
     let endpoints: [RemoteRadtelEndpoint]
     let preferredEndpointID: String?
     let transmitBlocker: String?
-    var canStart: Bool { !running && endpoints.contains { $0.blocker == nil } }
+    var canStart: Bool { !running && endpoints.contains(where: \.selectable) }
+    func visibleEndpoints(showSaved: Bool) -> [RemoteRadtelEndpoint] {
+        endpoints.filter { showSaved || $0.savedOnly != true }
+    }
     var valid: Bool {
         endpoints.count <= 16 && endpoints.allSatisfy(\.valid) && Set(endpoints.map(\.id)).count == endpoints.count
             && (!canStop || running) && (transmitBlocker?.utf8.count ?? 0) <= 512

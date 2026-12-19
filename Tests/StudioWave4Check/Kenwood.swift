@@ -4,6 +4,7 @@ import SwiftUI
 @MainActor func checkKenwood(_ session: RadioSession, _ root: URL) async throws {
     let port = SerialPacketPort(id: "wave4-usb", name: "TH-D74 · Simulated", path: "simulated-usb", isKenwood: true)
     let audio = KenwoodAudioDevice(id: "wave4-audio", name: "TH-D74 AF · Simulated", sampleRate: 48_000)
+    try checkKenwoodPickerLabels(port, audio)
     let inventory = KenwoodDeskInventory(ports: [port], audioDevices: [audio])
     let radio = TestKenwoodTransport()
     let setup = KenwoodSetupModel(discover: { [port] }, connect: { _, _ in radio },
@@ -51,6 +52,20 @@ import SwiftUI
     defer { isolated.removePersistentDomain(forName: suite) }
     try await checkBluetooth(isolated)
     try await checkConfiguration(session, root: root, prefs: isolated)
+}
+
+private func checkKenwoodPickerLabels(_ port: SerialPacketPort, _ audio: KenwoodAudioDevice) throws {
+    let ports = [port, SerialPacketPort(id: "other-port", name: port.name, path: "/dev/cu.second", isKenwood: true)]
+    let inputs = [audio, KenwoodAudioDevice(id: "other-input", name: audio.name, sampleRate: audio.sampleRate)]
+    let data = ports.map { DStarDataEndpoint(id: $0.id, name: $0.name, path: $0.path, kind: .usb) }
+    guard port.pickerName(in: [port]) == port.name, audio.pickerName(in: [audio]) == audio.name,
+          data[0].pickerName(in: [data[0]]) == "\(port.name) · USB",
+          ports[1].pickerName(in: ports) == "\(port.name) · cu.second",
+          data[1].pickerName(in: data) == "\(port.name) · USB · cu.second",
+          inputs[0].pickerName(in: inputs) != inputs[1].pickerName(in: inputs),
+          audio.pickerName(in: inputs) == audio.pickerName(in: Array(inputs.reversed())) else {
+        throw RadioError.message("Kenwood USB labels changed a single device or failed to distinguish live inputs")
+    }
 }
 
 @MainActor private func checkDStar(_ session: RadioSession, _ port: SerialPacketPort, _ audio: KenwoodAudioDevice,

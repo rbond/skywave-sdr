@@ -3,19 +3,26 @@ import Foundation
 
 extension FerriteRadioHub {
     var diagnosticTargets: [RadioDiagnosticTarget] {
-        var endpoints = candidates
-        for endpoint in radios.flatMap(\.endpoints) where !endpoints.contains(where: { $0.id == endpoint.id }) { endpoints.append(endpoint) }
-        if endpoints.isEmpty {
-            endpoints = [.init(id: "ferrite-usb", kind: .usbSerial, label: "USB"), .init(id: "ferrite-ble", kind: .bluetoothLE, label: "Bluetooth")]
-            #if os(iOS)
-            endpoints.removeAll { $0.kind == .usbSerial }
+        let active = sessions.values.compactMap { $0.active ? $0.endpoint : nil }
+        // Keep verified port numbers stable as detected cables come and go.
+        let choices = connectionChoices(radios.flatMap(\.endpoints) + candidates + active)
+        var targets: [RadioDiagnosticTarget] = []
+        // Keep general troubleshooting available even if every known cable is unplugged.
+        if choices.allSatisfy(\.savedOnly) {
+            #if os(macOS)
+            targets.append(diagnosticTarget(.init(id: "ferrite-usb", kind: .usbSerial, label: "USB"), title: "USB · Not detected"))
             #endif
+            targets.append(diagnosticTarget(.init(id: "ferrite-ble", kind: .bluetoothLE, label: "Bluetooth"), title: "Bluetooth LE"))
         }
-        return endpoints.enumerated().map { index, endpoint in
-            .init(id: "ferrite:\(endpoint.id)", title: "Radtel / Ferrite · \(endpoint.kind == .usbSerial ? "USB" : "Bluetooth LE") · \(index + 1)", capture: { [weak self] in
-                self?.diagnosticSnapshot(endpoint) ?? .init(connection: endpoint.kind == .usbSerial ? .ferriteUSB : .ferriteBluetooth)
-            })
+        for choice in choices {
+            targets.append(diagnosticTarget(choice.endpoint, title: choice.title, savedOnly: choice.savedOnly))
         }
+        return targets
+    }
+    private func diagnosticTarget(_ endpoint: RadioEndpoint, title: String, savedOnly: Bool = false) -> RadioDiagnosticTarget {
+        .init(id: "ferrite:\(endpoint.id)", title: "Radtel / Ferrite · \(title)", savedOnly: savedOnly, capture: { [weak self] in
+            self?.diagnosticSnapshot(endpoint) ?? .init(connection: endpoint.kind == .usbSerial ? .ferriteUSB : .ferriteBluetooth)
+        })
     }
     func diagnosticSnapshot(_ endpoint: RadioEndpoint) -> RadioDiagnosticSnapshot {
         if let packets = packetActivities[endpoint.id] {

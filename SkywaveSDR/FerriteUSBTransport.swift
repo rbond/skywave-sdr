@@ -1,4 +1,5 @@
 import Foundation
+import IOKit
 
 /// One worker owns the descriptor for its entire lifetime. Main-actor writes
 /// enter a bounded queue; Stop waits for the worker to restore/close the port.
@@ -79,15 +80,52 @@ private final class FerriteSerialQueue: @unchecked Sendable {
     }
 }
 
+/// Watch macOS serial device arrivals and removals without opening any port.
+/// The shared hub owns discovery for the app lifetime. Test hubs inject ports.
+private final class FerriteUSBNotifications {
+    private let port: IONotificationPortRef
+    private var iterators: [io_iterator_t] = []
+
+    init?() {
+        guard let port = IONotificationPortCreate(kIOMainPortDefault) else { return nil }
+        self.port = port
+        IONotificationPortSetDispatchQueue(port, .main)
+        for event in [kIOFirstMatchNotification, kIOTerminatedNotification] {
+            var iterator: io_iterator_t = 0
+            let result = IOServiceAddMatchingNotification(port, event, IOServiceMatching("IOSerialBSDClient"), { _, changes in
+                FerriteUSBNotifications.drain(changes)
+                Task { @MainActor in FerriteMacDiscovery.refresh() }
+            }, nil, &iterator)
+            guard result == KERN_SUCCESS else { continue }
+            iterators.append(iterator)
+            Self.drain(iterator)  // Arm delivery without treating existing devices as a change.
+        }
+    }
+
+    private static func drain(_ iterator: io_iterator_t) {
+        while case let service = IOIteratorNext(iterator), service != 0 { IOObjectRelease(service) }
+    }
+
+    deinit {
+        for iterator in iterators { IOObjectRelease(iterator) }
+        IONotificationPortDestroy(port)
+    }
+}
+
 @MainActor enum FerriteMacDiscovery {
+    private static let notifications = FerriteUSBNotifications()
     static func refresh(_ target: FerriteRadioHub? = nil) {
         let hub = target ?? .shared
+        if hub === FerriteRadioHub.shared { _ = notifications }
         // CH340 identifies a programming-cable candidate, never its attached radio.
         let ports = SerialPacketPort.discover().filter { $0.usbVendorID == 0x1A86 }
         hub.makeUSB = { endpoint in
             guard let port = SerialPacketPort.discover().first(where: { "usb:\($0.id)" == endpoint.id && $0.usbVendorID == 0x1A86 }) else { return nil }
             return FerriteUSBTransport(port: port)
         }
-        hub.updateCandidates(ports.map { .init(id: "usb:\($0.id)", kind: .usbSerial, label: "Programming cable · \($0.name)") }, kind: .usbSerial)
+        let detected = ports.map { RadioEndpoint(id: "usb:\($0.id)", kind: .usbSerial, label: "Programming cable · \($0.name)") }
+        if hub.candidates.filter({ $0.kind == .usbSerial }) != detected {
+            hub.updateCandidates(detected, kind: .usbSerial)
+        }
     }
 }

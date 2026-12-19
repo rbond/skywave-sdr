@@ -1,5 +1,13 @@
 import SwiftUI
 
+extension DStarDataEndpoint {
+    func pickerName(in endpoints: [Self]) -> String {
+        let title = "\(name) · \(kind.rawValue)"
+        guard endpoints.contains(where: { $0.kind == kind && $0.name == name && $0.id != id }) else { return title }
+        return "\(title) · \(URL(fileURLWithPath: path).lastPathComponent)"
+    }
+}
+
 struct DStarDataView: View {
     @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
     private var studio: Bool { layout == .studio }
@@ -95,7 +103,7 @@ struct DStarDataView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Picker("Port", selection: $endpointID) {
                     Text("Select TH-D74 data port").tag("")
-                    ForEach(endpoints) { Text("\($0.name) · \($0.kind.rawValue)").tag($0.id) }
+                    ForEach(endpoints) { Text($0.pickerName(in: endpoints)).tag($0.id) }
                     if !endpointID.isEmpty && endpoint == nil { Text("Saved port unavailable").tag(endpointID) }
                 }.disabled(model.active)
                 Picker("Radio setting", selection: $mode) {

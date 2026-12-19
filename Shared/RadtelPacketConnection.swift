@@ -18,4 +18,5 @@ extension RadtelPacketConnection {
 @MainActor struct RadtelUSBProvider {
     var available: (String) -> Bool
     var make: (RadioEndpoint, Bool) -> any RadtelPacketConnection
+    var detectedIDs: (() -> Set<String>)? = nil
 }
