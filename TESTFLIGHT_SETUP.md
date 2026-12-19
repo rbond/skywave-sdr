@@ -1,5 +1,13 @@
 # Skywave Remote: from idea to TestFlight
 
+## Skywave Remote 0.1.0 (56) for iPhone — December 18, 2026
+
+Xcode uploaded build 56 to [internal TestFlight](https://appstoreconnect.apple.com/apps/6838005560/testflight) at 10:09 PM Eastern. Apple confirmed processing. Availability in Personal Testing and installation on a physical iPhone remain unverified.
+
+To compare the two layouts, open the gear on any tab and choose **Appearance → Classic** or **Studio**. Classic is the default. Studio has System, Light and Dark options. The iPhone and Mac remember their choices independently. The [device checklist](Deliverables/TestFlight/skywave-studio/TestFlight-56/what-to-test-56.txt) covers all five tabs, the widget and Live Activity.
+
+The Release archive used an isolated copy of Studio commit `9f82f50` with `CURRENT_PROJECT_VERSION=56` for both the iPhone app and widget. The separate Skywave TV and APRS-IS edits were excluded. Verification covered 4,823 source files, 208 linked inputs, signing, provisioning, symbols, background modes, WeatherKit, shared maps and manuals. The [build record](Deliverables/TestFlight/skywave-studio/TestFlight-56/release-56.json) accompanies the archive, verified local distribution export and upload receipt.
+
 ## Verified Mac build 68 — December 10, 2026
 
 Both **Skywave SDR 0.6.0 (68)** installers were verified from clean source checkpoint **`62d4e3e2d3d0b004a4a993e034556e7a92ded70e`** on `main`. **M1/RSP2pro/ATSC is Developer ID signed only; only the M2/RTL-SDR app was submitted to Apple, notarized, stapled and accepted by Gatekeeper.** Both DMG containers are Developer ID signed. The Apple ticket applies to the M2 app; neither DMG is claimed notarized or stapled. No M1 submission was made.
