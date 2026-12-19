@@ -3,10 +3,17 @@ set -euo pipefail
 
 usage() {
     echo "Usage: $0 [--both|--with-atsc|--without-atsc] [version] [build-number]"
+    echo "       $0 --deliver version build-number [--dry-run]"
+    echo "Delivery saves a verified release and keeps DMGs for the newest two builds."
     echo "Developer ID signing is required. Notarization uses Xcode or SKYWAVE_NOTARY_PROFILE."
 }
+root="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 variant="${1:---both}"
 case "$variant" in
+    --deliver)
+        [[ $# == 3 || ( $# == 4 && "$4" == --dry-run ) ]] || { usage >&2; exit 2; }
+        exec python3 "$root/Tools/deliver_installers.py" "$2-build-$3" "${@:4}"
+        ;;
     --both|--with-atsc|--without-atsc) ;;
     --help|-h) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
@@ -22,7 +29,6 @@ fi
 if [[ "$skip_notarization" == 1 && -n "${SKYWAVE_NOTARIZED_APP:-}" ]]; then
     echo "Do not combine notarized-app repackaging with skipped notarization." >&2; exit 2
 fi
-root="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$root"
 source_commit="$(git rev-parse HEAD)"
 work="$root/.build/installer-current"
@@ -447,3 +453,4 @@ if [[ "$variant" != --with-atsc ]]; then
     package without-ATSC "$work/xcode-lite" Skywave-SDR-M2-RTL-SDR-without-ATSC \
         "The RTL-SDR Blog V4 uses the receiver libraries bundled with Skywave SDR."
 fi
+printf 'After all requested editions and their verification records are complete, deliver with %s --deliver %s %s\n' "$0" "$version" "$build"

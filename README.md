@@ -513,6 +513,14 @@ Xcode processing is asynchronous. The notarization helper waits for the result; 
 
 `Config/MacRelease.entitlements` authorizes WeatherKit and permits Kenwood audio input, location lookup, and loading the separately installed SDRplay API signed by SDRplay's team. Bundled decoder hosts retain library validation. Only WSJT-X's `jt9` receives the unsigned executable memory exception in `Config/WSJTXDecoder.entitlements`, required by GCC's nested Fortran callback trampolines; the app and other helpers receive no such exception. No JIT or debugger exceptions are enabled. Developer ID distribution does not enable App Sandbox. Signing does not change shared remote commands, iPhone models, or pairing identifiers; normal macOS audio, location, network, and first-open prompts may still appear. The packaged app and installation notes record the source commit, version, and build number. Both editions include the iPhone remote service and bundled FT8/FT4/WSPR helpers.
 
+### Delivering verified Mac installers
+
+Once all requested editions have passed verification, finish the release from the checkout that built it. Run `Tools/package_skywave.sh --deliver <version> <build-number>`. Append `--dry-run` to preview the files that would be removed.
+
+The command reads the completed release in `.build/releases/<version>-build-<number>/`, including `RELEASE-NOTES.txt`, the source and release manifests, checksums, and an `installer-verification-<edition>.json` receipt for each DMG. It verifies the copies in the main checkout’s `Deliverables/Installers/` before removing older installer images. A delivery conflict stops cleanup.
+
+The two highest verified build numbers retain all their editions. For example, once build 71 is delivered, builds 70 and 71 keep their installers even if both are M2 only. Earlier folders keep the original notes, manifests, recorded checksums, verification and notarization evidence, and all other files. Mounted or unverified sets are skipped and checked again on the next delivery.
+
 ## Apple TV companion
 
 [Skywave TV](SKYWAVE_TV.md) uses the same Mac **Workspace → iPhone Remote** service as the phone. On tvOS 18 or later, pair with the Mac on your local network to use Radio Globe, Live Spectrum with TV audio, APRS Map and Satellite Tracker. TV build 2 adds full-screen receiver choices and a receive-only APRS-IS start button for updated Mac companions. The **SkywaveTV** scheme shares the Skywave Remote TestFlight record. HD televisions are supported.
