@@ -31,6 +31,12 @@ struct WiFiChannel: Equatable, Sendable {
     let number: Int?
     let width: Int?
 
+    init(band: WiFiBand, number: Int?, width: Int?) {
+        self.band = band
+        self.number = number
+        self.width = width
+    }
+
     init(_ channel: CWChannel?) {
         band = WiFiBand(channel)
         number = channel?.channelNumber

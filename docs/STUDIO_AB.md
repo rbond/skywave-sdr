@@ -7,6 +7,33 @@
 3. Choose **View → Receiver Layout → Studio** in the same app and window. Repeat the same task. Return to Classic without closing the Desk. **Settings → Appearance** also switches the layout and remembers your choice on this Mac.
 4. For each layout, note the window size, radio and connection, what took extra steps, anything hard to read, and any interruption. To return to the installed version, finish recording, choose Classic, quit the test app and open the installed copy. Switching layouts does not undo changes to pins, profiles, radio settings or recordings.
 
+## Wave 5 settings, help and Mac utilities
+
+Open **Compare.html** beside the test copy to see the same examples in Classic, Studio Dark and Studio Light. The example devices, pairings, listening results and messages are simulated. The app itself uses your actual Mac settings and data.
+
+### Five-minute comparison
+
+1. Open **Settings** with **⌘,** and use **Appearance** to switch layouts. Check the inspector and sidebar controls. Scroll down to **OpenAI** and the song settings. You can check key status without entering, testing, saving or removing a key.
+2. Open **Help → Skywave Help**, search for **waterfall** and switch layouts with the results visible. Check that the search stays in place. Open a result, switch again and try Back and Forward. Then open **How the Core ML classifier works**.
+3. In **Receiver Desk**, open **Signal Controls → About Signal Controls**. Compare the gain and filter explanations and the Squelch help popover. Check **Receiver Details**, the pinned station count and the details of a running activity if one is available.
+4. In **Workspace → iPhone Remote**, compare the connection status and any connected phones. Keep the pairing key hidden. Leave remote access as it is. This window controls the Mac side of the connection.
+5. Press **⌘K** on the Desk and search for **Public Safety**. Choose **FCC Radio Listings** to open **Nearby Public Safety Radio**. Then open **Software Credits → Behind the Signal** and search for **Core ML**. Try a search with no matches and clear it.
+
+### Secondary screens
+
+| Where to look | What to compare |
+| --- | --- |
+| **Channel Lists → Wi-Fi** and **Bluetooth** | Expand the antenna guides. Check channel history and nearby networks, then inspect a Bluetooth advertisement. With an already connected device, check service details and readings. The gallery also shows restricted access and hidden names. |
+| **Receiver Desk → music note** | Find the receiver and frequency in Song Identification. Compare the listening, cancel and **About This Song** states in the gallery without sending a request. |
+| **Channel Lists → HF Aviation** and **Broadcast TV** | Compare aviation filters, channel details and squelch. In the TV edition check scan results, program selection and the player. Switching layouts should leave an active player running. |
+| **Positioning → ACARS Inbox** and **Aircraft Data Inbox** | Search the message list and select a report. Compare aircraft details and decoded text. Check the selection after switching layouts. |
+| **Workspace → Local Listening Guide** | Check **Receiver Results**, **Licensed Nearby** and **Channel Presets → Weather**. Compare the FCC listing shortcut when there is no local index. No scan or retune is needed. |
+| **Emcom → Emergency Frequencies** | Check the three charts. Open **Add Entry** and **Edit**, then cancel each without changing the reference list. |
+| **Emcom → AUXFOG Field Guide** | Check the import and download options. If a PDF is already available, search it and compare the page, zoom and bookmarks before and after switching. |
+| **FCC and Radio News → FCC Daily Digest** and **ARRL News** | Check search, timestamps and publisher links. The gallery includes offline examples with and without saved headlines. |
+
+The gallery uses a three-page sample in the AUXFOG reader. Look for the saved bookmark on page 2 and the two search results for **field** on pages 1 and 3. The offline checks verify that changing layouts preserves the document, bookmarks and zoom. File dialogs, permission prompts and system menus use macOS controls.
+
 ## Wave 4 handhelds and radio management
 
 From **Radtel APRS Map**, open **Receiver Setup** at the top right.
@@ -185,7 +212,7 @@ The dedicated Kenwood, Radtel and APRS-IS map windows retain their existing layo
 
 ## Validation record
 
-The development builds use their own Xcode output under `.build/Studio/`. The A/B copy uses the signed arm64 Debug configuration with Broadcast TV. The second compile uses `SKYWAVE_WITHOUT_ATSC` for compatibility. Neither build creates an installer or changes the saved Classic copy. The iPhone keeps its existing interface. The change is local to the Mac and leaves remote models, commands, pairing and connection handling unchanged.
+The development builds use their own Xcode output under `.build/Studio/`. The A/B copy uses the signed arm64 Debug configuration with Broadcast TV. The second compile uses `SKYWAVE_WITHOUT_ATSC` for compatibility. Neither build creates an installer or changes the saved Classic copy. The iPhone keeps its own interface. Wave 5 shares Signal Controls help text and accessibility headings with iPhone. It leaves remote models, commands, pairing and connection handling unchanged.
 
 | Check | Coverage |
 | --- | --- |
@@ -195,6 +222,7 @@ The development builds use their own Xcode output under `.build/Studio/`. The A/
 | [Wave 2 signal tools](../Tests/StudioToolCheck/) | Production Mac views in hidden windows with simulated reception, a second SDR for scanning, temporary journals, recordings, local references and training samples. Checks include appearance changes, nonempty detections, playback, ownership, scan progress, stopping on close and preservation of saved data. Sheets and popovers are rendered directly. Check their opening actions, focus and dismissal by hand. |
 | [Wave 3 digital, weather and satellite tools](../Tests/StudioWave3Check/) | Production views in isolated windows with simulated radios, local forecast responses, sample orbits, temporary archives and a fake notification client. Checks cover appearance changes, retained maps and data, active NOAA reception alongside FM, and release on close. Detail fixtures render the views directly. Manual checks cover opening and dismissing sheets, keyboard focus, physical radios, online layers and live decoders. |
 | [Wave 4 radio management](../Tests/StudioWave4Check/) | Uses simulated receivers, serial ports, audio, radio links and an in-memory Internet feed. Checks USB and Bluetooth reviews, D-STAR, map identity, radio ownership, channel and mesh monitoring, setup drafts, manual zoom and direct message controls. No real radio is connected or commanded. |
+| [Wave 5 settings and utilities](../Tests/StudioWave5Check/) | Renders Classic and both Studio appearances with isolated preferences, fake credentials and offline fixtures. Checks help history, wireless readings, saved guides, news, player and receiver state while a simulated Desk stays on 94.9 MHz. |
 | [GNSS antenna selection](../Tests/StudioAntennaCheck/) | Checks the native A/B control in Classic and both Studio appearances at compact and standard widths. Includes automatic and named choices, an SDRplay in use by another service, release, and a simulated GNSS assignment. Verifies that changing the pending input leaves simulated FM playback and receiver ownership intact. |
 | [Digital Modes stress check](../Tests/FTActivityStressCheck/run.sh) | Run with **--switch-layout** for Classic, Studio Dark, Classic, Studio Light and back. The graph must keep advancing with 500 decodes, 300 waterfall rows and concurrent simulated receiver updates. The check also verifies the assigned radio and unrelated receiver activity. |
 | [Wide Capture](../Tests/WideCaptureDSPCheck/) and [receiver tests](../Tests/SignalControlsCheck/) | Synthetic local and distant signals in all 19 listening modes on both SDR types. Checks cover frequency placement, decoder isolation, manual and automatic filters, scan restoration and fallback. The Desk harness exercises the frequency selection code and renders the two tunings without sending a mouse event. |

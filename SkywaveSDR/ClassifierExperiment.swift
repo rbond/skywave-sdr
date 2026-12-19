@@ -56,6 +56,7 @@ struct ClassifierExamples: Decodable, Sendable {
 }
 
 struct ClassifierExperiment: View {
+    @Environment(\.studioMapDetail) private var studio
     typealias Example = ClassifierExamples.Example
     @State private var source = ClassifierExamples.Source.sweep
     @State private var depth = 48.0
@@ -90,7 +91,12 @@ struct ClassifierExperiment: View {
                 }
                 Text(explanation(sample)).font(.callout).fixedSize(horizontal: false, vertical: true)
             }
-            .padding(12).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+            .padding(12)
+            .background {
+                let shape = RoundedRectangle(cornerRadius: 10)
+                if studio { shape.fill(StudioDeskColors.workArea) }
+                else { shape.fill(.quaternary.opacity(0.5)) }
+            }
         } else {
             Text("The recorded examples are unavailable. See the 48% example below for the score calculation.")
                 .foregroundStyle(.secondary)

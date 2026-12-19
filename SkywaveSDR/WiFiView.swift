@@ -1,11 +1,40 @@
 import Charts
 import SwiftUI
 
-struct WiFiView: View {
-    @StateObject private var monitor = WiFiMonitor()
+// Keep the adapter and location manager outside the presentation contract.
+@MainActor protocol WiFiMonitoring: ObservableObject {
+    var link: WiFiLink? { get }
+    var history: [WiFiSample] { get }
+    var networks: [WiFiAccessPoint] { get }
+    var scanning: Bool { get }
+    var scanError: String? { get }
+    var scannedAt: Date? { get }
+    var awaitingPermission: Bool { get }
+    var hasLocationAccess: Bool { get }
+    func sampleWhileVisible() async
+    func scanNearby()
+    func stopScan()
+}
+
+extension WiFiMonitor: WiFiMonitoring {}
+
+struct WiFiView<Monitor: WiFiMonitoring>: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
+    @StateObject private var monitor: Monitor
     @State private var band: WiFiBand = .two
     @State private var sort = [KeyPathComparator(\WiFiAccessPoint.signal, order: .reverse)]
     @State private var selection: WiFiAccessPoint.ID?
+
+    init() where Monitor == WiFiMonitor {
+        _monitor = StateObject(wrappedValue: WiFiMonitor())
+    }
+
+    init(monitor: Monitor, selected: WiFiAccessPoint? = nil) {
+        _monitor = StateObject(wrappedValue: monitor)
+        _selection = State(initialValue: selected?.id)
+        _band = State(initialValue: selected?.channel.band ?? .two)
+    }
 
     private var plotted: [WiFiAccessPoint] {
         monitor.networks.filter { $0.channel.band == band && $0.channel.number != nil }
@@ -13,17 +42,17 @@ struct WiFiView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                header
+            VStack(alignment: .leading, spacing: studio ? 10 : 16) {
+                header.studioToolPanel(studio)
                 AntennaGuideView(topic: .wifi)
                 connection
-                HStack(alignment: .top, spacing: 14) {
+                HStack(alignment: .top, spacing: studio ? 10 : 14) {
                     channelChart.frame(maxWidth: .infinity)
                     historyChart.frame(maxWidth: .infinity)
                 }
-                networkTable
+                networkTable.studioToolPanel(studio, padding: 12)
             }
-            .padding(22)
+            .padding(studio ? 14 : 22)
         }
         .frame(minWidth: 940, minHeight: 640)
         .task { await monitor.sampleWhileVisible() }
@@ -35,19 +64,24 @@ struct WiFiView: View {
                 band = first
             }
         }
+        .studioToolWindow()
     }
 
     private var header: some View {
         HStack(spacing: 12) {
-            Image(systemName: "wifi")
-                .font(.system(size: 24, weight: .semibold))
-                .foregroundStyle(.cyan)
-                .frame(width: 46, height: 46)
-                .background(.cyan.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Wi-Fi").font(.title.bold())
-                Text("Channel explorer · Mac Wi-Fi adapter").foregroundStyle(.secondary)
+            if studio {
+                StudioToolHeading(title: "Wi-Fi", symbol: "wifi", subtitle: "Channel explorer · Mac Wi-Fi adapter")
+            } else {
+                Image(systemName: "wifi")
+                    .font(.system(size: 24, weight: .semibold))
+                    .foregroundStyle(.cyan)
+                    .frame(width: 46, height: 46)
+                    .background(.cyan.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Wi-Fi").font(.title.bold())
+                    Text("Channel explorer · Mac Wi-Fi adapter").foregroundStyle(.secondary)
+                }
             }
             Spacer()
             if monitor.scanning { ProgressView().controlSize(.small) }
@@ -55,6 +89,7 @@ struct WiFiView: View {
                 monitor.scanNearby()
             }
             .buttonStyle(.borderedProminent)
+            .tint(studio ? StudioDeskColors.accent : nil)
             .disabled(monitor.scanning || monitor.awaitingPermission)
         }
     }
@@ -62,17 +97,21 @@ struct WiFiView: View {
     private var connection: some View {
         let link = monitor.link
         let connected = link?.connected == true
+        let status = connected ? "Connected" : link?.powerOn == false ? "Wi-Fi off" : "No active connection"
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Label("Current Connection", systemImage: "link").font(.headline)
                 Spacer()
-                Text(connected ? "Connected" : link?.powerOn == false ? "Wi-Fi off" : "No active connection")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(connected ? Color.green : Color.secondary)
+                if studio {
+                    StudioStatus(label: status, color: connected ? .green : .secondary)
+                } else {
+                    Text(status).font(.caption.weight(.medium))
+                        .foregroundStyle(connected ? Color.green : Color.secondary)
+                }
             }
             Text(connected ? link?.name ?? "Network name unavailable" : "Join a Wi-Fi network to see live link stats.")
                 .font(.title2.weight(.semibold)).lineLimit(1)
-            HStack(spacing: 12) {
+            HStack(spacing: studio ? 8 : 12) {
                 metric("Channel", connected ? channelLabel(link?.channel) : "—")
                 metric("Width", connected ? link?.channel.widthLabel ?? "—" : "—")
                 metric("Signal", dBm(connected ? link?.signal : nil))
@@ -81,14 +120,16 @@ struct WiFiView: View {
                 metric("Link rate", connected ? link?.rate.map { String(format: "%.0f Mb/s", $0) } ?? "—" : "—")
             }
         }
-        .padding(15)
-        .background(.cyan.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
+        .padding(studio ? 12 : 15)
+        .background(Color.cyan.opacity(studio ? 0 : 0.07), in: RoundedRectangle(cornerRadius: 12))
+        .studioToolPanel(studio, padding: 0)
     }
 
     private var channelChart: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Text("Channel Map").font(.headline)
+                if studio { StudioSectionHeader(title: "Channel Map", symbol: "chart.bar.xaxis") }
+                else { Text("Channel Map").font(.headline) }
                 Spacer()
                 Picker("Band", selection: $band) {
                     ForEach(WiFiBand.allCases.filter { $0 != .unknown }) { band in
@@ -107,7 +148,7 @@ struct WiFiView: View {
                     if let channel = accessPoint.channel.number {
                         PointMark(x: .value("Primary channel", channel), y: .value("Signal", accessPoint.signal))
                             .symbolSize(selection == accessPoint.id ? 120 : 45)
-                            .foregroundStyle(selection == accessPoint.id ? Color.orange : Color.cyan.opacity(0.8))
+                            .foregroundStyle(selection == accessPoint.id ? Color.orange : signalColor.opacity(0.8))
                             .accessibilityLabel(accessPoint.displayName)
                             .accessibilityValue("Channel \(channel), \(accessPoint.signal) dBm")
                     }
@@ -122,12 +163,13 @@ struct WiFiView: View {
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding(13)
-        .background(.quaternary.opacity(0.22), in: RoundedRectangle(cornerRadius: 12))
+        .studioInsetBackground(studio, opacity: 0.22, radius: 12)
     }
 
     private var historyChart: some View {
         VStack(alignment: .leading, spacing: 9) {
-            Text("Connection History").font(.headline).frame(height: 24, alignment: .leading)
+            if studio { StudioSectionHeader(title: "Connection History", symbol: "waveform.path.ecg").frame(height: 24) }
+            else { Text("Connection History").font(.headline).frame(height: 24, alignment: .leading) }
             if monitor.history.isEmpty {
                 chartPlaceholder("Waiting for a connected Wi-Fi link.")
             } else {
@@ -141,7 +183,7 @@ struct WiFiView: View {
                         }
                     }
                 }
-                .chartForegroundStyleScale(["Signal": Color.cyan, "Noise": Color.orange])
+                .chartForegroundStyleScale(["Signal": signalColor, "Noise": Color.orange])
                 .chartYScale(domain: signalRange(monitor.history.flatMap { [$0.signal, $0.noise].compactMap { $0 } }))
                 .chartXScale(domain: historyRange)
                 .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { AxisGridLine(); AxisTick(); AxisValueLabel(format: .dateTime.hour().minute().second()) } }
@@ -152,13 +194,14 @@ struct WiFiView: View {
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding(13)
-        .background(.quaternary.opacity(0.22), in: RoundedRectangle(cornerRadius: 12))
+        .studioInsetBackground(studio, opacity: 0.22, radius: 12)
     }
 
     private var networkTable: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Text("Nearby Networks").font(.headline)
+                if studio { StudioSectionHeader(title: "Nearby Networks", symbol: "wifi") }
+                else { Text("Nearby Networks").font(.headline) }
                 Spacer()
                 if let time = monitor.scannedAt {
                     Text("\(monitor.networks.count) access points · \(time.formatted(date: .omitted, time: .standard))")
@@ -203,6 +246,7 @@ struct WiFiView: View {
                     }.width(min: 127, ideal: 145)
                 }
                 .frame(height: 228)
+                .studioDetailList(studio)
                 .onChange(of: selection) {
                     guard let point = monitor.networks.first(where: { $0.id == selection }),
                           point.channel.band != .unknown else { return }
@@ -212,12 +256,17 @@ struct WiFiView: View {
         }
     }
 
+    private var signalColor: Color { studio ? StudioDeskColors.highlight : .cyan }
+
     private func metric(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(label).font(.caption).foregroundStyle(.secondary)
             Text(value).font(.subheadline.weight(.semibold)).monospacedDigit().lineLimit(1)
+                .foregroundStyle(studio ? StudioDeskColors.highlight : Color.primary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(studio ? 8 : 0)
+        .background { if studio { RoundedRectangle(cornerRadius: 7).fill(StudioDeskColors.workArea) } }
     }
 
     private func chartPlaceholder(_ text: String) -> some View {

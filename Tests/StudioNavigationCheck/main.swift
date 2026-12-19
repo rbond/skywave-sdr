@@ -52,6 +52,8 @@ check(search("DSTAR") == ["dstar-listening", "dstar-data"], "Category search and
 check(search(" WiFi ") == ["wifi"], "Wi-Fi spelling")
 check(search("aprs LOCAL") == ["aprs-map"], "Unordered words")
 check(search("scan pins") == ["scan-pins"], "Scan search")
+check(search("public safety") == ["nearby-radio"] && search("FCC radio listings") == ["nearby-radio"],
+      "FCC directory is searchable by both its window title and sidebar label")
 check(search("WORKSPACE") == categories[0].apps.map(\.id), "Workspace search")
 check(search("broadcast tv") == (hasTV ? ["broadcast-tv"] : []), "Edition-specific search")
 check(search("...").isEmpty && search("No match").isEmpty, "Invalid results")

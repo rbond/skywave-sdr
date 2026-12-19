@@ -1210,7 +1210,9 @@ struct ReceiverView: View {
 
     private var receiverDetails: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Receiver Details").font(.headline)
+            if layout == .studio {
+                StudioToolHeading(title: "Receiver Details", symbol: "radio", subtitle: session.listeningReceiver?.name ?? "Receiver Desk")
+            } else { Text("Receiver Details").font(.headline) }
             HStack {
                 compactReceiverSelector
                 Button("Refresh") { session.refreshReceiverDiscovery() }
@@ -1238,6 +1240,7 @@ struct ReceiverView: View {
         }
         .padding(16)
         .frame(width: 360, alignment: .leading)
+        .studioDetailCanvas(layout == .studio)
     }
 
     @ViewBuilder private var stationDetails: some View {
@@ -2794,9 +2797,9 @@ private extension ReceiverView {
                         StudioIconButton("Close activity", "xmark") { studioActivityID = nil }
                     }
                     activityDetail(current)
-                }.padding(14).frame(width: 780)
+                }.padding(14).frame(width: 780).background(StudioDeskColors.workArea)
             } else {
-                Text("This activity has ended.").padding()
+                Text("This activity has ended.").padding().background(StudioDeskColors.workArea)
             }
         }
     }
@@ -2911,7 +2914,11 @@ private extension ReceiverView {
         .help("Tune, edit or remove a pinned station")
         .popover(isPresented: $studioAllPins) {
             VStack(alignment: .leading, spacing: 10) {
-                StudioSectionHeader(title: "Pinned Stations", symbol: "pin")
+                HStack {
+                    StudioSectionHeader(title: "Pinned Stations", symbol: "pin")
+                    Spacer()
+                    Text("\(session.pinnedStations.count)").monospacedDigit().foregroundStyle(StudioDeskColors.secondary)
+                }
                 if session.pinnedStations.isEmpty { Text("No pinned stations in this profile.").foregroundStyle(.secondary) }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
@@ -2930,7 +2937,7 @@ private extension ReceiverView {
                         }
                     }
                 }.frame(height: min(320, CGFloat(session.pinnedStations.count) * 38))
-            }.padding(16).frame(width: 490)
+            }.padding(16).frame(width: 490).background(StudioDeskColors.workArea)
         }
     }
 

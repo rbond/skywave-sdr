@@ -1,24 +1,47 @@
 import SwiftUI
 
 struct RadioSoftwareCreditsView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
     @State private var query = ""
 
+    init(query: String = "") { _query = State(initialValue: query) }
+
     var body: some View {
+        let groups = visibleGroups
         VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 7) {
-                Label("Behind the Signal", systemImage: "waveform.path")
-                    .font(.title.bold()).accessibilityAddTraits(.isHeader)
-                Text("The radio tools, decoders, and libraries Skywave uses.")
-                    .foregroundStyle(.secondary)
-                TextField("Find a tool or Skywave feature", text: $query, prompt: Text("Find a tool or Skywave feature"))
-                    .textFieldStyle(.roundedBorder)
-                    .frame(maxWidth: 300)
+            VStack(alignment: .leading, spacing: studio ? 12 : 7) {
+                if studio {
+                    StudioToolHeading(title: "Behind the Signal", symbol: "waveform.path",
+                                      subtitle: "The radio tools, decoders and libraries Skywave uses.")
+                } else {
+                    Label("Behind the Signal", systemImage: "waveform.path")
+                        .font(.title.bold()).accessibilityAddTraits(.isHeader)
+                    Text("The radio tools, decoders, and libraries Skywave uses.")
+                        .foregroundStyle(.secondary)
+                }
+                HStack {
+                    if studio { Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true) }
+                    TextField("Find a tool or Skywave feature", text: $query, prompt: Text("Find a tool or Skywave feature"))
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: studio ? 420 : 300)
+                    if studio {
+                        if !query.isEmpty {
+                            Button("Clear search", systemImage: "xmark.circle.fill") { query = "" }
+                                .labelStyle(.iconOnly).buttonStyle(.plain)
+                        }
+                        Spacer(minLength: 4)
+                        let count = groups.reduce(0) { $0 + $1.entries.count }
+                        Text(count == 1 ? "1 project" : "\(count) projects")
+                            .font(.callout.monospacedDigit()).foregroundStyle(StudioDeskColors.secondary)
+                    }
+                }
             }
             .padding(15)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.tint.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
+            .background { if !studio { RoundedRectangle(cornerRadius: 10).fill(.tint.opacity(0.09)) } }
+            .studioToolPanel(studio, padding: 0)
 
-            let groups = visibleGroups
             if groups.isEmpty {
                 ContentUnavailableView.search(text: query)
             } else {
@@ -27,6 +50,7 @@ struct RadioSoftwareCreditsView: View {
                         ForEach(groups) { group in
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(group.name).font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                                    .foregroundStyle(studio ? StudioDeskColors.highlight : Color.primary)
                                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 10)], spacing: 10) {
                                     ForEach(group.entries) { entry in
                                         credit(entry)
@@ -38,8 +62,9 @@ struct RadioSoftwareCreditsView: View {
                 }
             }
         }
-        .padding(20)
+        .padding(studio ? 14 : 20)
         .frame(minWidth: 540, minHeight: 470)
+        .studioToolWindow()
     }
 
     private var visibleGroups: [RadioSoftwareGroup] {
@@ -73,7 +98,7 @@ struct RadioSoftwareCreditsView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(.quaternary.opacity(0.24), in: RoundedRectangle(cornerRadius: 8))
+        .studioInsetBackground(studio, opacity: 0.24, radius: 8)
     }
 }
 

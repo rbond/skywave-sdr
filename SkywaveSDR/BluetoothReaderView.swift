@@ -6,15 +6,30 @@ private func bluetoothByteCount(_ count: Int) -> String {
 }
 
 struct BluetoothDevicePreview: View {
+    @Environment(\.studioMapDetail) private var studio
     let device: NearbyBluetoothDevice
     let canConnect: Bool
     let connect: () -> Void
+    @State private var showsPayloads: Bool
+
+    init(device: NearbyBluetoothDevice, canConnect: Bool, showsPayloads: Bool = false, connect: @escaping () -> Void) {
+        self.device = device
+        self.canConnect = canConnect
+        self.connect = connect
+        _showsPayloads = State(initialValue: showsPayloads)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(device.label).font(.headline).lineLimit(1)
+                    HStack(spacing: 8) {
+                        Text(device.label).font(.headline).lineLimit(1)
+                        if studio, let signal = device.signal {
+                            Text("\(signal) dBm").font(.callout.monospacedDigit())
+                                .foregroundStyle(StudioDeskColors.highlight)
+                        }
+                    }
                     Text(device.services.isEmpty ? "No advertised services" : device.serviceLabels)
                         .foregroundStyle(.secondary).textSelection(.enabled)
                 }
@@ -25,10 +40,11 @@ struct BluetoothDevicePreview: View {
                     Button(device.advertisesHeartRate ? "Connect & Read Heart Rate" : "Connect & Inspect",
                            systemImage: device.advertisesHeartRate ? "heart.fill" : "link", action: connect)
                         .buttonStyle(.borderedProminent)
+                        .tint(studio ? StudioDeskColors.accent : nil)
                 }
             }
             if device.manufacturerData != nil || !device.serviceData.isEmpty {
-                DisclosureGroup("Advertisement payloads") {
+                DisclosureGroup("Advertisement payloads", isExpanded: $showsPayloads) {
                     VStack(alignment: .leading, spacing: 6) {
                         if let bytes = device.manufacturerData {
                             payload("Manufacturer", bytes)
@@ -45,8 +61,9 @@ struct BluetoothDevicePreview: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
-        .padding(14)
-        .background(.purple.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+        .padding(studio ? 12 : 14)
+        .background(Color.purple.opacity(studio ? 0 : 0.08), in: RoundedRectangle(cornerRadius: 12))
+        .studioToolPanel(studio, padding: 0)
     }
 
     private func payload(_ label: String, _ data: Data) -> some View {
@@ -56,10 +73,13 @@ struct BluetoothDevicePreview: View {
                 .font(.body.monospaced()).textSelection(.enabled)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(studio ? 8 : 0)
+        .background { if studio { RoundedRectangle(cornerRadius: 8).fill(StudioDeskColors.workArea) } }
     }
 }
 
 struct BluetoothReaderPanel: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var reader: BluetoothReader
     let device: NearbyBluetoothDevice
 
@@ -81,7 +101,8 @@ struct BluetoothReaderPanel: View {
                     ProgressView().controlSize(.small)
                 }
                 Text(device.label).font(.title3.bold()).lineLimit(1)
-                Text(status).foregroundStyle(.secondary)
+                if studio { StudioStatus(label: status, color: reader.phase == .ready ? .green : .secondary) }
+                else { Text(status).foregroundStyle(.secondary) }
                 Spacer()
                 Button(reader.phase == .ready ? "Disconnect" : "Cancel") { reader.disconnect() }
             }
@@ -94,7 +115,7 @@ struct BluetoothReaderPanel: View {
             if reader.phase == .ready {
                 VStack(alignment: .leading, spacing: 9) {
                     ForEach(reader.services) { service in
-                        Divider()
+                        if !studio { Divider() }
                         BluetoothServiceSection(reader: reader, service: service)
                     }
                 }
@@ -103,11 +124,12 @@ struct BluetoothReaderPanel: View {
             }
         }
         .padding(14)
-        .background(.quaternary.opacity(0.24), in: RoundedRectangle(cornerRadius: 12))
+        .studioInsetBackground(studio, opacity: 0.24, radius: 12)
     }
 }
 
 private struct BluetoothServiceSection: View {
+    @Environment(\.studioMapDetail) private var studio
     @ObservedObject var reader: BluetoothReader
     let service: BluetoothService
     @State private var expanded: Bool
@@ -133,10 +155,13 @@ private struct BluetoothServiceSection: View {
                 Spacer()
                 let count = service.characteristics.filter { reader.values[$0.id]?.subscribed == true }.count
                 if count > 0 {
-                    Label("\(count) subscribed", systemImage: "waveform").font(.caption).foregroundStyle(.tint)
+                    Label("\(count) subscribed", systemImage: "waveform").font(.caption)
+                        .foregroundStyle(studio ? StudioDeskColors.highlight : Color.accentColor)
                 }
             }
         }
+        .padding(studio ? 10 : 0)
+        .background { if studio { RoundedRectangle(cornerRadius: 8).fill(StudioDeskColors.workArea) } }
     }
 
     private func characteristic(_ item: BluetoothCharacteristic, state: BluetoothValueState) -> some View {
@@ -169,6 +194,7 @@ private struct BluetoothServiceSection: View {
                 VStack(alignment: .leading, spacing: 3) {
                     if decoded.summary != raw {
                         Text(decoded.summary).font(.body.weight(.medium)).textSelection(.enabled)
+                            .foregroundStyle(studio ? StudioDeskColors.highlight : Color.primary)
                     }
                     if !bytes.isEmpty {
                         Text(raw).font(.callout.monospaced()).textSelection(.enabled)
@@ -184,6 +210,7 @@ private struct BluetoothServiceSection: View {
 }
 
 private struct BluetoothHeartRateChart: View {
+    @Environment(\.studioMapDetail) private var studio
     let state: BluetoothValueState
 
     var body: some View {
@@ -201,7 +228,12 @@ private struct BluetoothHeartRateChart: View {
                         Text("bpm").foregroundStyle(.secondary)
                     }
                     .accessibilityElement(children: .combine)
-                    Text(status(live)).font(.callout).foregroundStyle(.secondary)
+                    if studio {
+                        StudioStatus(label: status(live), color: live == nil ? .secondary : live?.contactDetected == false ? .orange : .green)
+                            .help(status(live))
+                    } else {
+                        Text(status(live)).font(.callout).foregroundStyle(.secondary)
+                    }
                 }
                 .frame(width: 168, alignment: .leading)
                 VStack(alignment: .leading, spacing: 4) {
@@ -217,7 +249,8 @@ private struct BluetoothHeartRateChart: View {
             }
             .frame(height: 116)
             .padding(14)
-            .background(.pink.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
+            .background(studio ? StudioDeskColors.workArea : Color.pink.opacity(0.07),
+                        in: RoundedRectangle(cornerRadius: 10))
         }
     }
 

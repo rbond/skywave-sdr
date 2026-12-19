@@ -2,7 +2,9 @@ import SwiftUI
 
 @MainActor
 struct SkywaveSettingsView: View {
-    @ObservedObject private var store = SongIdentificationStore.shared
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    @ObservedObject private var store: SongIdentificationStore
+    private var studio: Bool { layout == .studio }
     @State private var keyDraft = ""
     @State private var feedback: String?
     @State private var feedbackIsError = false
@@ -11,30 +13,40 @@ struct SkywaveSettingsView: View {
 
     private var trimmedKey: String { keyDraft.trimmingCharacters(in: .whitespacesAndNewlines) }
 
+    init(store: SongIdentificationStore? = nil) { self.store = store ?? .shared }
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: studio ? 14 : 24) {
                 VStack(alignment: .leading, spacing: 12) {
-                    Label("Appearance", systemImage: "rectangle.3.group")
-                        .font(.title2.weight(.medium))
+                    if studio {
+                        StudioToolHeading(title: "Appearance", symbol: "rectangle.3.group",
+                                          subtitle: "Layout, inspector and sidebar on this Mac")
+                    } else {
+                        Label("Appearance", systemImage: "rectangle.3.group")
+                            .font(.title2.weight(.medium))
+                    }
                     ReceiverDeskLayoutPicker()
                         .pickerStyle(.segmented)
                     StudioAppearanceSettings()
-                    Text("Applies to Receiver Desk, live aircraft, APRS and ship maps, Signal Discovery, Signal ID, scanning, spectrum tools, digital modes, weather, satellite tools and Diagnostics & Support on this Mac. Your connected radios keep running.")
+                    Text("Switch layouts in open Skywave windows on this Mac. Your connected radios keep running.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
-                Divider()
+                .studioToolPanel(studio, padding: 16)
+                if !studio { Divider() }
                 openAIHeading
                 credentialForm
                 Text("Used only when you choose About This Song. OpenAI receives the matched title and artist, and API usage applies. The key stays in this Mac’s Keychain.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                Divider()
+                if !studio { Divider() }
                 recognitionSettings
+                    .studioToolPanel(studio, padding: 16)
             }
-            .padding(28)
+            .padding(studio ? 16 : 28)
         }
         .frame(minWidth: 480, idealWidth: 590, minHeight: 450)
+        .studioToolWindow()
         .onAppear { store.refreshCredentials() }
         .onDisappear {
             testTask?.cancel()
@@ -44,7 +56,14 @@ struct SkywaveSettingsView: View {
         }
     }
 
-    private var openAIHeading: some View {
+    @ViewBuilder private var openAIHeading: some View {
+        if studio {
+            StudioToolHeading(title: "OpenAI", symbol: "sparkles", subtitle: "Optional song details")
+                .padding(.leading, 4)
+        } else { classicOpenAIHeading }
+    }
+
+    private var classicOpenAIHeading: some View {
         HStack(alignment: .top, spacing: 13) {
             Image(systemName: "sparkles")
                 .font(.title2)
@@ -110,12 +129,15 @@ struct SkywaveSettingsView: View {
             }
         }
         .padding(18)
-        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 10))
+        .studioInsetBackground(studio, opacity: 0.3, radius: 10)
     }
 
     private var recognitionSettings: some View {
         VStack(alignment: .leading, spacing: 13) {
-            Text("Song Identification").font(.headline)
+            if studio {
+                StudioSectionHeader(title: "Song Identification", symbol: "music.note")
+                    .foregroundStyle(StudioDeskColors.highlight)
+            } else { Text("Song Identification").font(.headline) }
             LabeledContent("Recognition", value: "ShazamKit")
             LabeledContent("Starts", value: "When you click Identify Song")
             Label {

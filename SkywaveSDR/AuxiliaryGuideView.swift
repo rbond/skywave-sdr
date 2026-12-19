@@ -5,6 +5,8 @@ import UniformTypeIdentifiers
 
 
 struct AuxiliaryGuideView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
     @ObservedObject var store: AuxiliaryGuideStore
     @StateObject private var reader = AuxiliaryGuideReader()
     @State private var query = ""
@@ -22,10 +24,17 @@ struct AuxiliaryGuideView: View {
     @State private var removingCopy = false
     private var currentBookmark: AuxiliaryGuideBookmark? { store.reading.bookmarks.first { $0.page == reader.page } }
     private var searchKey: String { "\(store.copy?.digest ?? "")|\(query)" }
+
+    init(store: AuxiliaryGuideStore, query: String = "") {
+        self.store = store
+        _query = State(initialValue: query)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            header
-            Divider()
+            header.studioToolPanel(studio, padding: 0)
+                .padding(studio ? 10 : 0)
+            if !studio { Divider() }
             if store.busy {
                 HStack {
                     ProgressView(value: store.progress).frame(maxWidth: 260)
@@ -39,9 +48,10 @@ struct AuxiliaryGuideView: View {
                 HSplitView {
                     if sidebar { navigation.frame(minWidth: 220, idealWidth: 280, maxWidth: 370) }
                     VStack(spacing: 0) {
-                        pageControls
+                        pageControls.studioToolPanel(studio, padding: 0)
                         Divider()
                         AuxiliaryGuideCanvas(reader: reader, document: document, initialPage: store.reading.page, pageChanged: readingCallback(for: store.copy?.digest))
+                            .studioToolPanel(studio, padding: 1)
                     }.frame(minWidth: 390)
                 }
             } else {
@@ -82,12 +92,18 @@ struct AuxiliaryGuideView: View {
         .task(id: searchKey) { await search() }
         .onChange(of: reader.page) { _, page in pageNumber = String(page + 1) }
         .onDisappear { reader.flush() }
+        .studioToolWindow()
     }
     private var header: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Auxiliary Communications Field Operations Guide").font(.headline)
+                    if studio {
+                        StudioToolHeading(title: "AUXFOG Field Guide", symbol: "book.closed",
+                                          subtitle: "Auxiliary Communications Field Operations Guide")
+                    } else {
+                        Text("Auxiliary Communications Field Operations Guide").font(.headline)
+                    }
                     if let copy = store.copy {
                         Text("\(copy.edition) · \(copy.pages) PDF pages · \(ByteCountFormatter.string(fromByteCount: Int64(copy.bytes), countStyle: .file))")
                             .font(.caption).foregroundStyle(.secondary)
@@ -96,6 +112,10 @@ struct AuxiliaryGuideView: View {
                     } else { Text("CISA / DHS · Official download: June 2016 edition").font(.caption).foregroundStyle(.secondary) }
                 }
                 Spacer()
+                if studio, store.copy != nil {
+                    StudioMapMetric(title: store.reading.bookmarks.count == 1 ? "bookmark" : "bookmarks",
+                                    value: store.reading.bookmarks.count, symbol: "bookmark")
+                }
                 Menu {
                     Button(store.copy == nil ? "Download Official PDF" : "Download Official Copy Again") { reader.flush(); store.download() }
                         .disabled(store.busy)
@@ -117,7 +137,7 @@ struct AuxiliaryGuideView: View {
             Text(store.message).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             Text("This is a dated reference guide. Check current CISA guidance and your agency’s communications plan before relying on frequencies or procedures. Newer eFOG updates are distributed through CISA’s Public Safety Library.")
                 .font(.caption).foregroundStyle(.secondary)
-        }.padding(14)
+        }.padding(studio ? 10 : 14)
     }
     private var pageControls: some View {
         HStack(spacing: 10) {
@@ -126,7 +146,8 @@ struct AuxiliaryGuideView: View {
             Text("PDF page").font(.caption)
             TextField("Page", text: $pageNumber).frame(width: 45).onSubmit { goToPage() }
                 .accessibilityLabel("PDF page number")
-            Text("of \(store.copy?.pages ?? 0)").font(.caption).foregroundStyle(.secondary)
+            Text("of \(store.copy?.pages ?? 0)").font(.caption)
+                .foregroundStyle(studio ? StudioDeskColors.highlight : Color.secondary)
             Button { reader.go(to: reader.page + 1) } label: { Image(systemName: "chevron.right") }
                 .disabled(reader.page + 1 >= (store.copy?.pages ?? 0)).help("Next PDF page")
             Spacer(minLength: 5)
@@ -154,6 +175,7 @@ struct AuxiliaryGuideView: View {
                             Button { reader.go(to: hit.page, query: query) } label: {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text("PDF page \(hit.page + 1)").font(.headline)
+                                        .foregroundStyle(studio ? StudioDeskColors.highlight : Color.primary)
                                     Text(hit.snippet).font(.caption).lineLimit(4).foregroundStyle(.secondary)
                                 }.frame(maxWidth: .infinity, alignment: .leading)
                             }.buttonStyle(.plain)
@@ -167,7 +189,8 @@ struct AuxiliaryGuideView: View {
                             Button { reader.go(to: bookmark.page) } label: {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(bookmark.title)
-                                    Text("PDF page \(bookmark.page + 1)").font(.caption).foregroundStyle(.secondary)
+                                    Text("PDF page \(bookmark.page + 1)").font(.caption)
+                                        .foregroundStyle(studio ? StudioDeskColors.highlight : Color.secondary)
                                 }.frame(maxWidth: .infinity, alignment: .leading)
                             }.buttonStyle(.plain)
                                 .contextMenu { Button("Remove Bookmark", role: .destructive) { store.removeBookmark(bookmark.id) } }
@@ -180,15 +203,17 @@ struct AuxiliaryGuideView: View {
                                 HStack(alignment: .top) {
                                     Text(entry.title).lineLimit(3)
                                     Spacer()
-                                    Text("\(entry.page + 1)").font(.caption).foregroundStyle(.secondary)
+                                    Text("\(entry.page + 1)").font(.caption)
+                                        .foregroundStyle(studio ? StudioDeskColors.highlight : Color.secondary)
                                 }.padding(.leading, CGFloat(min(entry.depth, 4)) * 10)
                             }.buttonStyle(.plain)
                         }
                         if reader.contents.isEmpty { Text("This PDF has no embedded contents. Search by text or enter a PDF page number.").font(.caption).foregroundStyle(.secondary) }
                     }
                 }
-            }.listStyle(.sidebar)
+            }.listStyle(.sidebar).studioDetailList(studio)
         }
+        .studioToolPanel(studio, padding: 0)
     }
     private func readingCallback(for digest: String?) -> (Int) -> Void {
         let store = store

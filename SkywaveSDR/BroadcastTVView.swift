@@ -2,6 +2,8 @@ import AVKit
 import SwiftUI
 
 struct BroadcastTVView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
     @ObservedObject var session: RadioSession
     @AppStorage("BroadcastTVRFChannel") private var savedChannel = 34
     @AppStorage("BroadcastTVRuntime") private var runtimePath = ""
@@ -21,6 +23,12 @@ struct BroadcastTVView: View {
     @State private var showingScanResults = false
     @State private var closing = false
     @State private var status = "Choose an RF channel and capture a short TV preview."
+
+    init(session: RadioSession, scanResults: [BroadcastTVChannel] = []) {
+        self.session = session
+        _scanResults = State(initialValue: scanResults)
+        _showingScanResults = State(initialValue: !scanResults.isEmpty)
+    }
 
     private let owner = "Broadcast TV"
     private var channel: Int { BroadcastTV.channels.contains(savedChannel) ? savedChannel : 34 }
@@ -42,19 +50,33 @@ struct BroadcastTVView: View {
     }
     private var canUseReceiver: Bool { receiverBlocker == nil }
 
+    private var activity: String {
+        if scannedCount != nil { return "Scanning" }
+        if watchingLive { return "Live session" }
+        if job != nil { return "Preparing" }
+        return player.currentItem == nil ? "Idle" : "Preview"
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 15) {
+        VStack(alignment: .leading, spacing: studio ? 10 : 15) {
             HStack {
-                Label(owner, systemImage: "tv").font(.title2.bold())
-                Text("ATSC 1.0").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                if studio {
+                    StudioMapTitle(title: owner, symbol: "tv",
+                                   subtitle: "ATSC 1.0 · " + (scanResults.isEmpty ? "Over-the-air television" : scanResultCount),
+                                   status: activity, active: job != nil || player.currentItem != nil)
+                } else {
+                    Label(owner, systemImage: "tv").font(.title2.bold())
+                    Text("ATSC 1.0").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                }
                 Spacer()
                 Button("Scan Channels", systemImage: "magnifyingglass", action: requestScan)
                     .disabled(job != nil || !canUseReceiver)
                     .help("Scan physical RF channels 2–36 using the selected receiver and antenna.")
                 Button("Decoder Folder…", action: chooseRuntime).disabled(job != nil)
             }
+            .studioToolPanel(studio)
 
-            HStack(spacing: 14) {
+            HStack(spacing: studio ? 9 : 14) {
                 ServiceReceiverPicker(session: session, choice: $choice, assigned: session.externalReceiver(for: owner),
                                       compatible: BroadcastTV.compatible)
                 Picker("Input", selection: $antenna) {
@@ -80,9 +102,11 @@ struct BroadcastTVView: View {
                         .disabled(!canUseReceiver)
                     Button("Watch Live") { requestCapture(live: true) }
                         .buttonStyle(.borderedProminent)
+                        .tint(studio ? StudioDeskColors.accent : nil)
                         .disabled(!canUseReceiver)
                 }
             }
+            .studioToolPanel(studio)
 
             if job == nil, let receiverBlocker {
                 HStack(alignment: .top, spacing: 10) {
@@ -98,7 +122,7 @@ struct BroadcastTVView: View {
                 .font(.callout)
             }
 
-            HStack(alignment: .top, spacing: 15) {
+            HStack(alignment: .top, spacing: studio ? 10 : 15) {
                 VStack(alignment: .leading, spacing: 10) {
                     Picker("TV channel list", selection: $showingScanResults) {
                         Text("Programs").tag(false)
@@ -106,9 +130,12 @@ struct BroadcastTVView: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    TextField("Live program", text: $liveProgram, prompt: Text("Auto"))
-                        .help("Enter a program number for Watch Live, or leave blank to use the current preview program or Auto.")
-                        .disabled(job != nil)
+                    HStack {
+                        if studio { Text("Live program").font(.callout) }
+                        TextField("Live program", text: $liveProgram, prompt: Text("Auto"))
+                            .help("Enter a program number for Watch Live, or leave blank to use the current preview program or Auto.")
+                            .disabled(job != nil)
+                    }
                     ScrollView {
                         if showingScanResults {
                             scanResultList
@@ -134,29 +161,22 @@ struct BroadcastTVView: View {
                     Button("Open IQ Capture…", action: openCapture).disabled(job != nil || !decoder.isAvailable)
                 }
                 .frame(width: 200)
+                .studioToolPanel(studio)
 
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12).fill(.black)
-                    if player.currentItem != nil {
-                        BroadcastTVPlayerView(player: player).clipShape(RoundedRectangle(cornerRadius: 12))
-                    } else {
-                        VStack(spacing: 10) {
-                            Image(systemName: "tv").font(.system(size: 34))
-                            Text("Over-the-air TV").font(.headline)
-                            Text("Watch continuously from a USB receiver, or capture a short preview.")
-                                .multilineTextAlignment(.center)
-                        }
-                        .foregroundStyle(.white.opacity(0.75))
-                        .padding()
-                    }
-                }
-                .frame(minHeight: 320)
+                BroadcastTVScreen(player: player)
+                    .frame(minHeight: studio ? 230 : 320)
             }
 
             HStack(alignment: .top, spacing: 10) {
+                if studio {
+                    Image(systemName: "antenna.radiowaves.left.and.right")
+                        .foregroundStyle(StudioDeskColors.highlight)
+                        .accessibilityHidden(true)
+                }
                 if job != nil && scannedCount == nil { ProgressView().controlSize(.small) }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(watchingLive && livePlayback.streamURL != nil ? livePlayback.status : status)
+                        .fontWeight(studio ? .medium : nil)
                     if let scannedCount {
                         ProgressView(value: Double(scannedCount), total: Double(BroadcastTV.channels.count)) {
                             Text("\(scannedCount) of \(BroadcastTV.channels.count) RF channels checked")
@@ -183,8 +203,9 @@ struct BroadcastTVView: View {
                 Spacer()
             }
             .font(.callout)
+            .studioToolPanel(studio)
         }
-        .padding(20)
+        .padding(studio ? 12 : 20)
         .frame(minWidth: 880, minHeight: 535)
         .onAppear {
             closing = false
@@ -210,6 +231,7 @@ struct BroadcastTVView: View {
             player.replaceCurrentItem(with: nil)
             if job == nil { clearCapture() }
         }
+        .studioToolWindow()
     }
 
     private var scanResultList: some View {
@@ -223,6 +245,7 @@ struct BroadcastTVView: View {
                 ForEach(scanResults) { result in
                     VStack(alignment: .leading, spacing: 4) {
                         Text("RF \(result.number) · \(result.frequencyMHz) MHz").font(.caption.bold())
+                            .foregroundStyle(studio ? StudioDeskColors.highlight : Color.primary)
                         ForEach(result.programs) { program in
                             Button {
                                 selectChannel(result.number, program: program.id)
@@ -512,5 +535,39 @@ struct BroadcastTVView: View {
         programs = []
         if let folder { try? FileManager.default.removeItem(at: folder) }
         folder = nil
+    }
+}
+
+/// Layout changes decorate the player without replacing the AVPlayerView that
+/// owns the transport controls, fullscreen presentation and picture in picture.
+struct BroadcastTVScreen: View {
+    @Environment(\.studioMapDetail) private var studio
+    let player: AVPlayer
+    // AVPlayer changes its current item in place while the owner publishes status.
+    let hasItem: Bool
+
+    init(player: AVPlayer) {
+        self.player = player
+        hasItem = player.currentItem != nil
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 12)
+        ZStack {
+            shape.fill(studio && !hasItem ? StudioDeskColors.scope : Color.black)
+            if hasItem {
+                BroadcastTVPlayerView(player: player).clipShape(shape)
+            } else {
+                VStack(spacing: 10) {
+                    Image(systemName: "tv").font(.system(size: 34))
+                    Text("Over-the-air TV").font(.headline)
+                    Text("Watch continuously from a USB receiver, or capture a short preview.")
+                        .multilineTextAlignment(.center)
+                }
+                .foregroundStyle(.white.opacity(0.75))
+                .padding()
+            }
+        }
+        .overlay { if studio { shape.strokeBorder(StudioDeskColors.border).allowsHitTesting(false) } }
     }
 }

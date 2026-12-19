@@ -131,7 +131,8 @@ enum ReceiverAppCatalog {
     // Match names, category titles and window aliases, including "wifi" and "dstar".
     private static let index = categories.flatMap { category in
         category.apps.map { app in
-            (app, normalized(app.title) + " " + normalized(category.title) + " " + normalized(app.id))
+            let windowTitle = app.id == "nearby-radio" ? "Nearby Public Safety Radio" : ""
+            return (app, [app.title, category.title, app.id, windowTitle].map(normalized).joined(separator: " "))
         }
     }
 

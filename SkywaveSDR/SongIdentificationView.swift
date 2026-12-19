@@ -3,8 +3,15 @@ import SwiftUI
 /// A companion window keeps song discovery independent of Receiver Desk layout.
 @MainActor
 struct SongIdentificationView: View {
-    @ObservedObject private var store = SongIdentificationStore.shared
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
+    @ObservedObject private var store: SongIdentificationStore
     @State private var showingDetails = false
+
+    init(store: SongIdentificationStore? = nil, showingDetails: Bool = false) {
+        self.store = store ?? .shared
+        _showingDetails = State(initialValue: showingDetails)
+    }
 
     private var isListening: Bool {
         if case .listening = store.phase { return true }
@@ -23,21 +30,22 @@ struct SongIdentificationView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                sourceHeader
-                VStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: studio ? 12 : 20) {
+                sourceHeader.studioToolPanel(studio, padding: 12)
+                VStack(spacing: studio ? 12 : 16) {
                     artwork
                     recognitionStatus
                     songHeading
                 }
+                .studioToolPanel(studio, padding: 16)
                 actions
-                if matchedResult != nil { detailsSection }
+                if matchedResult != nil { detailsSection.studioToolPanel(studio, padding: 12) }
             }
-            .padding(24)
+            .padding(studio ? 14 : 24)
             .frame(maxWidth: .infinity)
         }
         .frame(minWidth: 350, idealWidth: 390, minHeight: 480)
-        .background(.background)
+        .background { if !studio { Rectangle().fill(.background) } }
         .toolbar {
             ToolbarItem(placement: .automatic) {
                 SettingsLink {
@@ -50,18 +58,29 @@ struct SongIdentificationView: View {
         .onAppear { store.refreshCredentials() }
         .onDisappear { store.cancel() }
         .onChange(of: store.result?.requestID) { _, _ in showingDetails = false }
+        .studioToolWindow()
     }
 
     private var sourceHeader: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Label(store.source?.receiverName ?? "No live receiver selected", systemImage: "radio")
-                .font(.callout.weight(.medium))
-                .lineLimit(2)
-            if let source = store.source {
-                Text(sourceLabel(source))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .padding(.leading, 23)
+            if studio {
+                StudioToolHeading(title: "Song Identification", symbol: "music.note",
+                                  subtitle: store.source?.receiverName ?? "No live receiver selected")
+                if let source = store.source {
+                    Text(sourceLabel(source))
+                        .font(.callout.monospacedDigit().weight(.medium))
+                        .foregroundStyle(StudioDeskColors.highlight).padding(.leading, 46)
+                }
+            } else {
+                Label(store.source?.receiverName ?? "No live receiver selected", systemImage: "radio")
+                    .font(.callout.weight(.medium))
+                    .lineLimit(2)
+                if let source = store.source {
+                    Text(sourceLabel(source))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 23)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -94,18 +113,19 @@ struct SongIdentificationView: View {
 
     private var artworkPlaceholder: some View {
         ZStack {
-            LinearGradient(colors: [.cyan.opacity(0.17), .indigo.opacity(0.22)], startPoint: .topLeading, endPoint: .bottomTrailing)
+            LinearGradient(colors: studio ? [StudioDeskColors.scope, StudioDeskColors.accent] :
+                [.cyan.opacity(0.17), .indigo.opacity(0.22)], startPoint: .topLeading, endPoint: .bottomTrailing)
             if isListening {
                 VStack(spacing: 14) {
                     Image(systemName: "waveform")
                         .font(.system(size: 42, weight: .light))
-                        .foregroundStyle(.secondary)
-                    ProgressView().controlSize(.small)
+                        .foregroundStyle(studio ? Color.white : .secondary)
+                    ProgressView().controlSize(.small).tint(studio ? Color.white : nil)
                 }
             } else {
                 Image(systemName: matchedResult == nil ? "waveform" : "music.note")
                     .font(.system(size: 48, weight: .light))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(studio ? Color.white : .secondary)
             }
         }
     }
@@ -118,7 +138,11 @@ struct SongIdentificationView: View {
                 Text("·")
                 Text(result.matchedAt, format: .dateTime.hour().minute())
             } else {
-                Text(isListening ? "Matching live receiver audio" : "Powered by ShazamKit")
+                if studio, isListening {
+                    StudioStatus(label: "Matching live receiver audio", color: StudioDeskColors.accent)
+                } else {
+                    Text(isListening ? "Matching live receiver audio" : "Powered by ShazamKit")
+                }
             }
         }
         .font(.caption)
@@ -196,12 +220,16 @@ struct SongIdentificationView: View {
 
     private var detailsSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Divider()
+            if !studio { Divider() }
             DisclosureGroup(isExpanded: $showingDetails) {
                 detailsContent.padding(.top, 12)
             } label: {
-                Label("About This Song", systemImage: "sparkles")
-                    .font(.callout.weight(.medium))
+                if studio {
+                    StudioSectionHeader(title: "About This Song", symbol: "sparkles")
+                } else {
+                    Label("About This Song", systemImage: "sparkles")
+                        .font(.callout.weight(.medium))
+                }
             }
             .onChange(of: showingDetails) { _, expanded in
                 if expanded, store.hasOpenAIKey, store.details == nil, !store.detailsLoading, store.detailsError == nil {

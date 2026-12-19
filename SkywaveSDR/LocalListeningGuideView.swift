@@ -2,10 +2,12 @@ import Combine
 import SwiftUI
 
 struct LocalListeningGuideView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
     @ObservedObject var session: RadioSession
     @ObservedObject var refresh: FCCIndexRefreshController
     @Environment(\.openWindow) private var openWindow
-    @StateObject private var location = NearbyLocation()
+    @StateObject private var location: NearbyLocation
     @State private var page = Source.receiver
     @State private var query = ""
     @State private var presetGroup = PresetGroup.weather
@@ -18,22 +20,42 @@ struct LocalListeningGuideView: View {
     @State private var lookup: Task<Void, Never>?
     @State private var lookupError: String?
 
-    private enum Source: String, CaseIterable {
+    enum Source: String, CaseIterable {
         case receiver = "Receiver Results"
         case licensed = "Licensed Nearby"
         case presets = "Channel Presets"
     }
 
+    init(session: RadioSession, refresh: FCCIndexRefreshController,
+         source: Source = .receiver, location: NearbyLocation? = nil, initialSearch: NearbySearch? = nil) {
+        self.session = session
+        self.refresh = refresh
+        _location = StateObject(wrappedValue: location ?? NearbyLocation())
+        _page = State(initialValue: source)
+        _nearby = State(initialValue: initialSearch)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            header
+        VStack(alignment: .leading, spacing: studio ? 10 : 16) {
+            header.studioToolPanel(studio)
             HStack {
-                Picker("Source", selection: $page) {
-                    ForEach(Source.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                if studio {
+                    StudioToolTabs("Source", selection: $page, items: Source.allCases,
+                                   title: { $0.rawValue }, symbol: {
+                        switch $0 {
+                        case .receiver: "waveform"
+                        case .licensed: "location"
+                        case .presets: "list.bullet.rectangle"
+                        }
+                    })
+                } else {
+                    Picker("Source", selection: $page) {
+                        ForEach(Source.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(maxWidth: 460)
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(maxWidth: 460)
 
                 Spacer()
                 TextField("Filter by name or frequency", text: $query)
@@ -41,13 +63,16 @@ struct LocalListeningGuideView: View {
                     .frame(width: 250)
             }
 
-            switch page {
-            case .receiver: receiverResults
-            case .licensed: licensedResults
-            case .presets: presetResults
+            Group {
+                switch page {
+                case .receiver: receiverResults
+                case .licensed: licensedResults
+                case .presets: presetResults
+                }
             }
+            .studioToolPanel(studio)
         }
-        .padding(22)
+        .padding(studio ? 14 : 22)
         .frame(minWidth: 830, minHeight: 520)
         .onAppear {
             updateReceiverAvailability()
@@ -70,25 +95,35 @@ struct LocalListeningGuideView: View {
             lookup?.cancel()
             lookup = nil
         }
+        .studioToolWindow()
     }
 
     private var header: some View {
         HStack(spacing: 13) {
-            Image(systemName: "antenna.radiowaves.left.and.right")
-                .font(.title2.weight(.semibold))
-                .foregroundStyle(.cyan)
-                .frame(width: 48, height: 48)
-                .background(.cyan.opacity(0.13), in: RoundedRectangle(cornerRadius: 12))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Local Listening Guide").font(.title2.bold())
-                Text("Find a signal, try it on your receiver, and pin it for later.")
-                    .foregroundStyle(.secondary)
+            if studio {
+                StudioToolHeading(title: "Local Listening Guide", symbol: "antenna.radiowaves.left.and.right",
+                                  subtitle: "Find a signal, try it on your receiver, and pin it for later.")
+            } else {
+                Image(systemName: "antenna.radiowaves.left.and.right")
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(.cyan)
+                    .frame(width: 48, height: 48)
+                    .background(.cyan.opacity(0.13), in: RoundedRectangle(cornerRadius: 12))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Local Listening Guide").font(.title2.bold())
+                    Text("Find a signal, try it on your receiver, and pin it for later.")
+                        .foregroundStyle(.secondary)
+                }
             }
             Spacer()
             if hasReceiver {
-                Label("Receiver available", systemImage: "checkmark.circle")
-                    .font(.caption).foregroundStyle(.green)
+                if studio {
+                    StudioStatus(label: "Receiver available", color: .green)
+                } else {
+                    Label("Receiver available", systemImage: "checkmark.circle")
+                        .font(.caption).foregroundStyle(.green)
+                }
             } else {
                 Button("Check Receiver", systemImage: "arrow.clockwise") { session.radio.discover() }
                     .disabled(session.scanning)
@@ -177,6 +212,7 @@ struct LocalListeningGuideView: View {
                     }
                 }
                 .listStyle(.inset)
+                .studioDetailList(studio)
                 Text("A scan hit measures a signal above the surrounding spectrum. Listen to check for clear audio.")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -245,6 +281,7 @@ struct LocalListeningGuideView: View {
                     licensedRow(candidate)
                 }
                 .listStyle(.inset)
+                .studioDetailList(studio)
             }
             Text("FCC records describe licensed sites and frequencies. Reception and current use need to be checked on air.")
                 .font(.caption).foregroundStyle(.secondary)
@@ -340,6 +377,7 @@ struct LocalListeningGuideView: View {
                     }
                 }
                 .listStyle(.inset)
+                .studioDetailList(studio)
             }
         }
         .frame(maxHeight: .infinity, alignment: .topLeading)
@@ -353,7 +391,10 @@ struct LocalListeningGuideView: View {
                 Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
             }
             Spacer()
-            Text(frequency).font(.callout.monospacedDigit()).fixedSize()
+            Text(frequency)
+                .font(studio ? .callout.monospaced().weight(.semibold) : .callout.monospacedDigit())
+                .foregroundStyle(studio ? StudioDeskColors.highlight : Color.primary)
+                .fixedSize()
             actions()
         }
         .padding(.vertical, 6)

@@ -1,7 +1,11 @@
 import SwiftUI
 
 struct RadioNewsView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
     let source: RadioNewsSource
+    var cached: (RadioNewsSource) -> RadioNewsSnapshot? = { RadioNewsSnapshot.cached(for: $0) }
+    var fetch: (RadioNewsSource) async throws -> RadioNewsSnapshot = { try await RadioNewsSnapshot.fetch($0) }
     @State private var snapshot: RadioNewsSnapshot?
     @State private var loading = false
     @State private var failed = false
@@ -17,7 +21,7 @@ struct RadioNewsView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: studio ? 10 : 14) {
             header
             if snapshot != nil {
                 HStack {
@@ -25,7 +29,12 @@ struct RadioNewsView: View {
                         .textFieldStyle(.roundedBorder)
                         .frame(maxWidth: 300)
                     Spacer()
-                    Text("\(visibleItems.count) items").monospacedDigit().foregroundStyle(.secondary)
+                    if studio {
+                        StudioMapMetric(title: visibleItems.count == 1 ? "headline" : "headlines",
+                                        value: visibleItems.count, symbol: "newspaper")
+                    } else {
+                        Text("\(visibleItems.count) items").monospacedDigit().foregroundStyle(.secondary)
+                    }
                 }
             }
             if failed && snapshot != nil {
@@ -34,23 +43,28 @@ struct RadioNewsView: View {
             }
             headlines
         }
-        .padding(20)
+        .padding(studio ? 14 : 20)
         .frame(minWidth: 510, minHeight: 470)
         .task {
-            if snapshot == nil { snapshot = RadioNewsSnapshot.cached(for: source) }
+            if snapshot == nil { snapshot = cached(source) }
             await refresh()
         }
+        .studioToolWindow()
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label(source.title, systemImage: source.icon)
-                        .font(.title.bold())
-                        .foregroundStyle(.primary)
-                        .accessibilityAddTraits(.isHeader)
-                    Text(source.publisher).foregroundStyle(.secondary)
+                if studio {
+                    StudioToolHeading(title: source.title, symbol: source.icon, subtitle: source.publisher)
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label(source.title, systemImage: source.icon)
+                            .font(.title.bold())
+                            .foregroundStyle(.primary)
+                            .accessibilityAddTraits(.isHeader)
+                        Text(source.publisher).foregroundStyle(.secondary)
+                    }
                 }
                 Spacer(minLength: 12)
                 Button("Refresh", systemImage: "arrow.clockwise") {
@@ -72,8 +86,9 @@ struct RadioNewsView: View {
             }
             .font(.callout)
         }
-        .padding(15)
-        .background(.tint.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
+        .padding(studio ? 10 : 15)
+        .background { if !studio { RoundedRectangle(cornerRadius: 10).fill(.tint.opacity(0.09)) } }
+        .studioToolPanel(studio, padding: 0)
     }
 
     @ViewBuilder private var headlines: some View {
@@ -114,6 +129,7 @@ struct RadioNewsView: View {
                         .accessibilityHidden(true)
                 }
             }
+            .tint(studio ? StudioDeskColors.highlight : nil)
             if !item.excerpt.isEmpty {
                 Text(item.excerpt)
                     .font(.callout).foregroundStyle(.secondary)
@@ -122,7 +138,7 @@ struct RadioNewsView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.24), in: RoundedRectangle(cornerRadius: 8))
+        .studioInsetBackground(studio, opacity: 0.24, radius: 8)
     }
 
     @MainActor private func refresh() async {
@@ -130,7 +146,7 @@ struct RadioNewsView: View {
         loading = true
         defer { loading = false }
         do {
-            snapshot = try await RadioNewsSnapshot.fetch(source)
+            snapshot = try await fetch(source)
             failed = false
         } catch {
             if !Task.isCancelled { failed = true }

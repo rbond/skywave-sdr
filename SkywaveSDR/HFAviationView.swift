@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct HFAviationView: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
     @ObservedObject var session: RadioSession
     @StateObject private var kenwood = KenwoodDigitalInput(monitorAudio: true)
     @ObservedObject private var usage = KenwoodUseMonitor.shared
@@ -23,6 +25,11 @@ struct HFAviationView: View {
     @State private var audio = KenwoodDeskAudioState()
     @State private var audioSessionID: UUID?
     @State private var lastStatus = "Choose a region and channel, then Tune."
+
+    init(session: RadioSession, selectedID: String? = nil) {
+        self.session = session
+        _selection = State(initialValue: selectedID)
+    }
 
     private var usesKenwood: Bool { source == .kenwood }
     private var assigned: RadioDevice? { session.assignedReceiver(for: .hfAviation) }
@@ -47,21 +54,23 @@ struct HFAviationView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                header
-                filters
+            VStack(alignment: .leading, spacing: studio ? 10 : 14) {
+                header.studioToolPanel(studio)
+                filters.studioToolPanel(studio)
                 HSplitView {
-                    regionMap.frame(minWidth: 320, idealWidth: 400)
-                    channelTable.frame(minWidth: 610)
+                    regionMap.environment(\.colorScheme, .dark).frame(minWidth: 320, idealWidth: 400)
+                    channelTable.studioDetailList(studio)
+                        .studioToolPanel(studio, padding: 5)
+                        .padding(.leading, studio ? 6 : 0).frame(minWidth: 610)
                 }.frame(height: 330)
-                if let selected { channelDetails(selected) }
+                if let selected { channelDetails(selected).studioToolPanel(studio) }
                 receiverControls
-                signal
+                signal.studioToolPanel(studio)
                 Text("Region markers identify broad air-route areas, not exact boundaries or reception range. HF reception depends on antenna, propagation and time of day. Published hours describe station service, not detected activity.")
                     .font(.caption).foregroundStyle(.secondary)
-            }.padding(20)
+            }.padding(studio ? 12 : 20)
         }
-        .frame(minWidth: 1060, minHeight: 850).preferredColorScheme(.dark)
+        .frame(minWidth: 1060, minHeight: 850).preferredColorScheme(studio ? nil : .dark)
         .onAppear {
             do {
                 directory = try HFAviationDirectory.load()
@@ -76,13 +85,19 @@ struct HFAviationView: View {
         .onChange(of: network) { _, _ in selection = nil }
         .onReceive(Timer.publish(every: 0.2, on: .main, in: .common).autoconnect()) { _ in refreshSignal() }
         .onDisappear(perform: stop)
+        .studioToolWindow()
     }
 
     private var header: some View {
         HStack {
-            VStack(alignment: .leading, spacing: 4) {
-                Label("HF Aviation", systemImage: "airplane.circle").font(.title2.bold())
-                Text("Worldwide air-ground voice & VOLMET · Upper sideband · Receive only").foregroundStyle(.secondary)
+            if studio {
+                StudioToolHeading(title: "HF Aviation", symbol: "airplane.circle",
+                                  subtitle: "Air-ground voice & VOLMET · Upper sideband · Receive only")
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("HF Aviation", systemImage: "airplane.circle").font(.title2.bold())
+                    Text("Worldwide air-ground voice & VOLMET · Upper sideband · Receive only").foregroundStyle(.secondary)
+                }
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 4) {
@@ -107,7 +122,11 @@ struct HFAviationView: View {
                     ForEach(networks, id: \.self) { Text($0).tag($0) }
                 }.frame(maxWidth: 290)
                 Spacer()
-                Text("\(rows.count) listings").font(.caption).foregroundStyle(.secondary)
+                if studio {
+                    StudioMapMetric(title: rows.count == 1 ? "listing" : "listings", value: rows.count, symbol: "list.bullet")
+                } else {
+                    Text("\(rows.count) listings").font(.caption).foregroundStyle(.secondary)
+                }
             }
             TextField("Search station, network or frequency in kHz", text: $query).textFieldStyle(.roundedBorder)
         }
@@ -129,7 +148,8 @@ struct HFAviationView: View {
             }.width(min: 180, ideal: 235)
             TableColumn("Service / hours") { channel in
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(channel.group.service.rawValue).foregroundStyle(channel.group.service == .volmet ? Color.orange : .cyan)
+                    Text(channel.group.service.rawValue)
+                        .foregroundStyle(channel.group.service == .volmet ? Color.orange : studio ? StudioDeskColors.highlight : .cyan)
                     Text(channel.group.hours).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }.help(channel.group.hours)
             }.width(min: 160, ideal: 190)
@@ -148,7 +168,13 @@ struct HFAviationView: View {
     private func channelDetails(_ channel: HFAviationChannel) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Text("\(channel.title) · \(channel.frequencyLabel) USB").font(.headline)
+                if studio {
+                    StudioSectionHeader(title: channel.title, symbol: "antenna.radiowaves.left.and.right")
+                    Text("\(channel.frequencyLabel) USB").font(.headline.monospacedDigit())
+                        .foregroundStyle(StudioDeskColors.highlight)
+                } else {
+                    Text("\(channel.title) · \(channel.frequencyLabel) USB").font(.headline)
+                }
                 Spacer()
                 StationPinButton(session: session, station: PinnedStation(frequency: channel.frequency, mode: .aviationHF, name: "\(channel.title) · \(channel.group.network)"), showLabel: true)
                 Button("Tune Selected") { requestTune(channel) }.disabled(!canTune(channel))
@@ -206,7 +232,7 @@ struct HFAviationView: View {
             }.font(.caption)
             Text("Use an HF antenna. An RTL-SDR needs HF-capable hardware such as the Blog V4. Allocations and schedules do not guarantee a signal here.")
                 .font(.caption).foregroundStyle(.secondary)
-        }.padding(12).background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
+        }.padding(12).studioInsetBackground(studio, opacity: 0.25, radius: 8)
     }
 
     private var signal: some View {

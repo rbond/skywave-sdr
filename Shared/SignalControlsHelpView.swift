@@ -2,11 +2,12 @@ import SwiftUI
 
 struct SignalControlsHelpView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.studioMapDetail) private var studio
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: studio ? 10 : 18) {
                     Text("Signal controls shape what reaches your ears. Some adjust the receiver before samples reach Skywave; others process the signal or audio on your Mac.")
                     topic("Receiver gain", "LNA or tuner gain controls amplification near the antenna input. More gain can help weak reception, but too much overloads the receiver and creates distortion or unwanted signals. SDRplay LNA state 0 gives maximum RF gain; higher states reduce it. IF gain reduction works the other way around too: more reduction means less gain. Automatic IF gain lets the SDRplay API adjust IF gain for you. The iPhone’s Receiver Gain section adjusts the same saved settings as the Mac, including RTL-SDR Automatic/manual tuner gain and SDRplay LNA state, Automatic IF gain and 20–59 dB manual IF reduction. Gain is shared by everyone using that receiver and remains available in HD Radio. Older Mac versions show an update hint instead.")
                     topic("Channel filter · Skywave software", "This is the software filter around the tuned radio channel, before audio playback. Narrow it to exclude nearby stations; widen it if the wanted signal sounds muffled or distorted. Its useful range depends on the mode. Skywave creates the FIR filter coefficients and applies them in its native demodulators. Use Mode Default restores the normal width.")
@@ -29,10 +30,13 @@ struct SignalControlsHelpView: View {
                         Text("SpeexDSP 1.2.1 is bundled under its BSD-style license. Full notices are included with the Mac app. Behind the Signal lists Skywave’s radio software and how it is used.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .studioDetailPanel(studio, padding: 12)
                 }
                 .padding(20).frame(maxWidth: 680, alignment: .leading).frame(maxWidth: .infinity)
             }
-            .navigationTitle("About Signal Controls")
+            .studioDetailPage("About Signal Controls", symbol: "slider.horizontal.3",
+                              subtitle: "Receiver gain, channel filters and audio processing")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         #if os(macOS)
@@ -41,6 +45,11 @@ struct SignalControlsHelpView: View {
     }
 
     private func topic(_ title: String, _ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 5) { Text(title).font(.headline); Text(text).foregroundStyle(.secondary) }
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+            Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .studioDetailPanel(studio, padding: 12)
     }
 }

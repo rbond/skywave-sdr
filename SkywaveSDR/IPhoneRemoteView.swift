@@ -1,9 +1,41 @@
 import SwiftUI
 
-struct IPhoneRemoteView: View {
-    @ObservedObject var remote: IPhoneRemoteServer
+@MainActor protocol RemoteSetupStatus: ObservableObject {
+    var enabled: Bool { get }
+    var status: String { get }
+    var pairingKey: String { get }
+    var connectedPhones: [IPhoneRemoteServer.ConnectedPhone] { get }
+    func setEnabled(_ value: Bool)
+    func resetPairing()
+}
+
+extension IPhoneRemoteServer: RemoteSetupStatus {}
+
+struct IPhoneRemoteView<Remote: RemoteSetupStatus>: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
+    @ObservedObject var remote: Remote
     @State private var showingKey = false
     var body: some View {
+        VStack(spacing: 0) {
+            if studio {
+                HStack {
+                    StudioToolHeading(title: "iPhone Remote", symbol: "iphone",
+                                      subtitle: "Pairing and local network access")
+                    Spacer()
+                    StudioStatus(label: remote.enabled ? "\(remote.connectedPhones.count) connected" : "Off",
+                                 color: remote.enabled ? .green : .secondary)
+                }
+                .studioToolPanel(true, padding: 12)
+                .padding([.horizontal, .top], 16)
+            }
+            controls
+        }
+        .frame(minWidth: 520, minHeight: 520)
+        .studioToolWindow()
+    }
+
+    private var controls: some View {
         Form {
             Section {
                 Toggle("Enable iPhone Remote", isOn: Binding(get: { remote.enabled }, set: remote.setEnabled))
@@ -15,7 +47,7 @@ struct IPhoneRemoteView: View {
                 if remote.enabled {
                     Toggle("Show pairing key", isOn: $showingKey)
                     if showingKey {
-                        Text(remote.pairingKey).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                        Text(remote.pairingKey).font(.system(.body, design: .monospaced)).textSelection(.enabled).privacySensitive()
                         ShareLink("Share Pairing Key", item: remote.pairingKey)
                     }
                     Button("Reset Pairing Key", role: .destructive) { remote.resetPairing() }
@@ -49,7 +81,7 @@ struct IPhoneRemoteView: View {
             }
         }
         .formStyle(.grouped)
-        .padding(12)
-        .frame(minWidth: 520, minHeight: 520)
+        .studioDetailList(studio)
+        .padding(studio ? 0 : 12)
     }
 }

@@ -1,12 +1,12 @@
 import SwiftUI
 
-private struct HelpPage: Hashable {
+struct HelpPage: Hashable {
     let topic: SkywaveHelpTopic
     var section: Int?
 }
 
 @MainActor @Observable
-private final class HelpReader {
+final class HelpReader {
     var query = ""
     private(set) var page: HelpPage
     private(set) var back = [HelpPage]()
@@ -36,7 +36,7 @@ private final class HelpReader {
 
 /// A snapshot keeps the panel still when signals come and go. The closure is
 /// evaluated on click only. No radio or editor is handed to the reader.
-private struct HelpContext: Identifiable {
+struct HelpContext: Identifiable {
     let id: SkywaveHelpTopic
     let status: String?
 }
@@ -82,7 +82,7 @@ struct SkywaveHelpButton: View {
     private var title: String { SkywaveHelpCatalog.bundled.articles[topic]?.title ?? "this screen" }
 }
 
-private struct QuickHelp: View {
+struct QuickHelp: View {
     @Environment(\.receiverDeskLayout) private var layout
     private var studio: Bool { layout == .studio }
     let context: HelpContext
@@ -137,11 +137,13 @@ private struct QuickHelp: View {
 
 /// A separate, resizable window so the guide can sit next to the receiver.
 struct SkywaveHelpGuide: View {
+    @AppStorage(ReceiverDeskLayout.preferenceKey) private var layout = ReceiverDeskLayout.classic
+    private var studio: Bool { layout == .studio }
     static let windowID = "skywave-help"
     private static let guide = HelpReader(HelpPage(topic: .start))
     private let reader: HelpReader
 
-    init() { reader = Self.guide }
+    init(reader: HelpReader? = nil) { self.reader = reader ?? Self.guide }
 
     static func home() { show(HelpPage(topic: .start), query: "") }
 
@@ -152,11 +154,18 @@ struct SkywaveHelpGuide: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                if studio {
+                    StudioToolHeading(title: "Skywave Help", symbol: "book",
+                                      subtitle: "\(SkywaveHelpCatalog.bundled.articles.count) offline topics")
+                        .padding([.top, .horizontal], 14)
+                }
                 HelpSearch(reader: reader).padding(14)
                 Divider()
                 HelpContents(reader: reader)
-            }.frame(width: 256).background(.bar)
+            }
+            .frame(width: 256)
+            .background { if studio { StudioDeskColors.rail } else { Rectangle().fill(.bar) } }
             Divider()
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
@@ -164,13 +173,19 @@ struct SkywaveHelpGuide: View {
                     Button { reader.visit(HelpPage(topic: .start)) } label: { Image(systemName: "house") }
                         .buttonStyle(.plain).help("Getting started").accessibilityLabel("Getting started")
                     Spacer()
-                    Label("Available offline", systemImage: "book.closed")
-                        .font(.callout).foregroundStyle(.secondary)
+                    if studio {
+                        Text(reader.page.topic.group).font(.callout.weight(.medium)).foregroundStyle(StudioDeskColors.highlight)
+                    } else {
+                        Label("Available offline", systemImage: "book.closed")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
                 }.padding(.horizontal, 20).frame(height: 54)
+                    .background(studio ? StudioDeskColors.surface : Color.clear)
                 Divider()
                 HelpArticleView(reader: reader, full: true)
             }
         }.frame(minWidth: 720, minHeight: 476)
+            .studioToolWindow()
     }
 }
 
@@ -217,6 +232,7 @@ private struct HelpSearch: View {
 }
 
 private struct HelpContents: View {
+    @Environment(\.studioMapDetail) private var studio
     let reader: HelpReader
     private let catalog = SkywaveHelpCatalog.bundled
 
@@ -254,7 +270,7 @@ private struct HelpContents: View {
     }
 
     private func header(_ title: String) -> some View {
-        Text(title).font(.callout.bold()).foregroundStyle(.secondary)
+        Text(title).font(.callout.bold()).foregroundStyle(studio ? StudioDeskColors.secondary : Color.secondary)
             .padding(.leading, 9).padding(.top, 14).padding(.bottom, 4).accessibilityAddTraits(.isHeader)
     }
 
@@ -271,7 +287,8 @@ private struct HelpContents: View {
                 }.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 9).padding(.vertical, 6)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(active ? Color.accentColor.opacity(0.17) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                    .foregroundStyle(active && studio ? StudioDeskColors.highlight : Color.primary)
+                    .background(active ? (studio ? StudioDeskColors.accent : Color.accentColor).opacity(0.17) : .clear, in: RoundedRectangle(cornerRadius: 6))
                     .contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
         }
@@ -296,6 +313,7 @@ private struct HelpArticleView: View {
 }
 
 private struct HelpArticleBody: View {
+    @Environment(\.studioMapDetail) private var studio
     let reader: HelpReader
     let article: SkywaveHelpArticle
     let status: String?
@@ -314,8 +332,10 @@ private struct HelpArticleBody: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(article.id.group.uppercased()).font(.caption.bold()).tracking(1.2)
-                        .foregroundStyle(Color.accentColor)
+                    if !studio || !full {
+                        Text(article.id.group.uppercased()).font(.caption.bold()).tracking(1.2)
+                            .foregroundStyle(studio ? StudioDeskColors.highlight : Color.accentColor)
+                    }
                     Text(article.title).font(full ? .largeTitle.bold() : .title2.bold())
                         .accessibilityAddTraits(.isHeader)
                     paragraph(article.intro)
@@ -338,8 +358,10 @@ private struct HelpArticleBody: View {
                         }.buttonStyle(.link)
                     }
                     ForEach(article.sections.indices, id: \.self) { i in
-                        Divider()
-                        section(article.sections[i], index: i).id(i)
+                        if !studio { Divider() }
+                        section(article.sections[i], index: i)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .studioToolPanel(studio, padding: full ? 14 : 10).id(i)
                     }
                     Divider()
                     Text("Related topics").font(.headline).accessibilityAddTraits(.isHeader)
