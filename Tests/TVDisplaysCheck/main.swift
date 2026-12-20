@@ -158,7 +158,7 @@ struct TVDisplaysCheck {
         func track(_ id: UInt32, _ lon: Double?, seconds: Double = 0) -> RemoteAircraftTrack {
             let time = start.addingTimeInterval(seconds)
             return RemoteAircraftTrack(id: id, callsign: id == 1 ? "TEST1234" : id == 2 ? "AAL0123" : nil, lastSeen: time,
-                altitudeFeet: 35_000, altitudeIsGNSS: false, groundSpeedKnots: 430, trueTrackDegrees: 270,
+                altitudeFeet: id == 1 ? 9_600 : 35_000, altitudeIsGNSS: id == 2, groundSpeedKnots: 430, trueTrackDegrees: 270,
                 verticalRateFeetPerMinute: -1280, verticalRateIsGNSS: true,
                 position: lon.map { .init(latitude: 28, longitude: $0, receivedAt: time) })
         }

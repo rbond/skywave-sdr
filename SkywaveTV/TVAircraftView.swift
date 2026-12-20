@@ -442,7 +442,9 @@ struct TVAircraftDetails: View {
                 Text("Heard  \(track.lastSeen.formatted(date: .omitted, time: .standard))").padding(.leading, 16)
             }
             HStack {
-                if let feet = track.altitudeFeet { Text("\(track.altitudeIsGNSS ? "GNSS" : "Pressure")  \(feet) ft") }
+                if let feet = track.altitudeFeet {
+                    Text("Altitude \(feet) ft (\(track.altitudeIsGNSS ? "GNSS" : "Barometric"))")
+                }
                 if let knots = track.groundSpeedKnots { Spacer(); Text("Speed  \(Int(knots.rounded())) kt") }
                 if let degrees = track.trueTrackDegrees { Spacer(); Text("Track  \(Int(degrees.rounded()) % 360)°") }
                 if let rate = track.verticalRateFeetPerMinute {
