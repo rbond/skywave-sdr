@@ -1462,6 +1462,20 @@ final class RadioSession: ObservableObject {
     @Published private(set) var cellularStatus = "Ready to sweep."
     @Published private(set) var cellularProgress = 0.0
     @Published private(set) var aircraftStatus = "Start tracking to listen for aircraft on 1090 MHz."
+    // Keep the run bound to the original SDR even if the Desk switches engines.
+    // The decoder can outlive a companion's subscription to its map.
+    struct AircraftReception {
+        let device: RadioDevice
+        let antenna: ReceiverAntenna?
+        let owner: UUID?
+        var sample: (epoch: Int, frame: Int, time: ContinuousClock.Instant)?
+    }
+    private(set) var aircraftReception: AircraftReception?
+    private(set) var aircraftReceptionFailed = false
+    var aircraftStopping: Bool {
+        guard aircraftReception != nil else { return false }
+        return (activeBand == .aircraft ? task : concurrentTask)?.isCancelled == true
+    }
     private var recentAircraft: [UInt32: AircraftTrack] = [:]
 
     func recentAircraft(at address: UInt32) -> AircraftTrack? {
@@ -1503,22 +1517,27 @@ final class RadioSession: ObservableObject {
         }
     }
 
-    func startAircraftTracking(receiverID: UInt32? = nil, antenna: ReceiverAntenna? = nil) {
+    func startAircraftTracking(receiverID: UInt32? = nil, antenna: ReceiverAntenna? = nil,
+                               remote: (owner: UUID, receiverID: String)? = nil) {
         guard canScheduleDigitalReception(.aircraft) else { return }
         let frequency = AircraftSignalDecoder.frequency
         guard let device = receiverForDigitalReception(.aircraft, frequency: frequency, mode: .adsb,
-                                                       requestedID: receiverID, antenna: antenna) else {
+                                                       requestedID: receiverID, antenna: antenna),
+              remote == nil || remote?.receiverID == device.discoveryKey else {
             aircraftStatus = "Choose an available receiver and antenna input that can tune 1090 MHz."
             return
         }
         let background = serviceRadio(device)
         let radio = background ?? self.radio
         let serviceAntenna = device.family == .sdrplay ? antenna : nil
+        aircraftReception = AircraftReception(device: device, antenna: serviceAntenna, owner: remote?.owner)
+        aircraftReceptionFailed = false
         aircraftStatus = "Tuning to 1090 MHz…"
         startMeasurementScan(.aircraft, measureRF: false, receiver: background, backgroundDevice: background == nil ? nil : device,
                              antenna: serviceAntenna, gain: aircraftGain(for: device),
                              concurrentDevice: primaryScanning ? device : nil) { [self] in
             defer {
+                aircraftReception?.sample = nil
                 let snapshot = radio.snapshot()
                 if snapshot.mode == .adsb, !snapshot.aircraft.isEmpty {
                     recentAircraft = Dictionary(uniqueKeysWithValues: snapshot.aircraft.map { ($0.id, $0) })
@@ -1527,15 +1546,20 @@ final class RadioSession: ObservableObject {
             do {
                 let initial = try await tuneForMeasurement(frequency, mode: .adsb, receiver: radio, device: device,
                                                            antenna: serviceAntenna)
+                aircraftReception?.sample = (initial.tuneEpoch, initial.frame, .now)
                 aircraftStatus = "Listening for ADS-B on 1090 MHz."
                 while true {
                     try await pause(0.25)
-                    _ = try measurementSnapshot(epoch: initial.tuneEpoch, receiver: radio)
+                    let next = try measurementSnapshot(epoch: initial.tuneEpoch, receiver: radio)
+                    if next.frame != aircraftReception?.sample?.frame {
+                        aircraftReception?.sample = (initial.tuneEpoch, next.frame, .now)
+                    }
                 }
             } catch is CancellationError {
                 aircraftStatus = background == nil ? "Tracking stopped · previous tuning restored." : "Tracking stopped."
             } catch {
                 SkywaveLog.failure(.scan, "Aircraft tracking failed.", error)
+                aircraftReceptionFailed = true
                 aircraftStatus = error.localizedDescription
             }
         }
@@ -1697,6 +1721,7 @@ final class RadioSession: ObservableObject {
                     radio.start(device: listeningID, frequency: saved.frequency)
                 }
                 if band == .aircraft {
+                    aircraftReception = nil
                     // This task has drained the old USB handle before reaching
                     // cleanup. A restored listening route still owns its SDR.
                     if backgroundDevice != nil || parkedAircraftRadio != nil,

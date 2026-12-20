@@ -16,6 +16,7 @@ struct TVDisplaysCheck {
         try checkGlobe()
         try checkPicker()
         checkCamera()
+        try checkAircraft()
         try checkSpectrum()
         print("Skywave TV displays passed \(count) checks. Mac renders are in .build/tv/displays.")
     }
@@ -150,6 +151,60 @@ struct TVDisplaysCheck {
         check(tight.span.longitudeDelta == APRSMapCameraPolicy.minimumSpan, "zoom in bounded")
         check(APRSMapCameraPolicy.zoomed(region, factor: .nan) == nil, "nonfinite zoom rejected")
         check(APRSMapCameraPolicy.zoomed(region, factor: 0) == nil, "zero zoom rejected")
+    }
+
+    private static func checkAircraft() throws {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        func track(_ id: UInt32, _ lon: Double?, seconds: Double = 0) -> RemoteAircraftTrack {
+            let time = start.addingTimeInterval(seconds)
+            return RemoteAircraftTrack(id: id, callsign: id == 1 ? "TEST1234" : id == 2 ? "AAL0123" : nil, lastSeen: time,
+                altitudeFeet: 35_000, altitudeIsGNSS: false, groundSpeedKnots: 430, trueTrackDegrees: 270,
+                verticalRateFeetPerMinute: -1280, verticalRateIsGNSS: true,
+                position: lon.map { .init(latitude: 28, longitude: $0, receivedAt: time) })
+        }
+        var nav = TVAircraftNavigation()
+        let east = track(1, 179.99), west = track(2, -178), unknown = track(3, nil)
+        check(unknown.title == "000003" && east.title == "TEST1234", "ICAO fallback and callsign")
+        check(west.flight?.title == "American Airlines · AA123" && west.title == "AAL0123", "Airline and broadcast callsign")
+        check(nav.region(for: [unknown]) == nil, "no invented aircraft coordinates")
+        nav.update([east, west, unknown])
+        check(nav.region(for: [east, west, unknown])!.span.longitudeDelta < 3, "aircraft span the date line")
+        nav.select(east.id)
+        let single = nav.region(for: [east, west])!
+        check(abs(single.center.longitude - 179.99) < 0.001 && single.span.latitudeDelta >= 0.8, "follow one aircraft at regional scale")
+        nav.scale(by: 0.5)
+        let next = track(1, 179.995, seconds: 1)
+        nav.update([next, west])
+        let followed = nav.region(for: [next, west])!
+        check(abs(followed.center.longitude - 179.995) < 0.001 && followed.span.latitudeDelta == single.span.latitudeDelta / 2,
+              "follow moving fix at chosen zoom")
+        check(nav.trail(for: next).count == 2, "trail ends at latest report")
+        let across = track(1, -179.999, seconds: 3)
+        nav.update([across])
+        check(nav.trail(for: across).count == 1, "no line across the date line")
+        for i in 1...80 { nav.update([track(1, -179.99, seconds: Double(i * 4 + 3))]) }
+        check(nav.trail(for: track(1, -179.99, seconds: 323)).count == 75, "aircraft trail bounded")
+        nav.update([track(1, nil), west])
+        check(nav.zoom == 1 && nav.region(for: [track(1, nil), west])?.center.longitude == -178,
+              "lost fix returns to overview")
+        nav.update([west])
+        check(nav.selection == nil && nav.trail(for: east).count == 1, "expired aircraft clears selection and trail")
+        try render(TVAircraftDetails(track: east), name: "aircraft-details", width: 1222, height: 120)
+        try render(TVAircraftDetails(track: west), name: "aircraft-airline", width: 1222, height: 120)
+        try render(TVFlightArrivalBanner(track: west, follow: {}, dismiss: {}),
+                   name: "aircraft-arrival", width: 1186, height: 115)
+        try render(HStack(spacing: 18) {
+            ForEach([32, 40, 42, 54], id: \.self) { size in
+                FlightAlertMarker(title: west.title, trackDegrees: size == 32 ? nil : west.trueTrackDegrees,
+                                  diameter: CGFloat(size))
+            }
+        }, name: "aircraft-markers", width: 280, height: 82)
+        let state = RemoteAircraftState(running: true, receiving: true, canStop: true,
+            receiver: "SDRplay RSP2pro · 123456 · Antenna A", status: "Receiving", receivers: [],
+            messages: 0, tracks: [])
+        try render(TVAircraftDashboard(state: state, pending: false, message: "", stop: {},
+                                       watch: FlightWatch(input: "AA123")),
+                   name: "aircraft-waiting", width: 1728, height: 841)
     }
 
     private static func checkSpectrum() throws {

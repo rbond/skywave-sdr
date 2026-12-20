@@ -50,7 +50,8 @@ private final class MapRadio: ScanRadio, @unchecked Sendable {
                 let angle = Double(heading) * .pi / 180
                 let start = AircraftPosition(latitude: point.latitude - cos(angle) * 0.13,
                     longitude: point.longitude - sin(angle) * 0.13, receivedAt: time.addingTimeInterval(-45))
-                let track = AircraftTrack(id: 0xA12341 + UInt32(n), callsign: "SIM\(218 + 61*n)",
+                let callsign = ["AAL0123", "DAL279", "SWA340", "N8123", "JBU462", "UAL523"][n]
+                let track = AircraftTrack(id: 0xA12341 + UInt32(n), callsign: callsign,
                     altitudeFeet: 3_700 + 5_800*n, groundSpeedKnots: Double(180 + n*39),
                     trueTrackDegrees: Double(heading), lastSeen: time, position: point, trail: [start, point])
                 result.aircraft.append(track)
@@ -127,6 +128,7 @@ struct Failure: Error, CustomStringConvertible {
     switch band {
     case .aircraft:
         name = "aircraft"; compact = NSSize(width: 860, height: 590)
+        prefs.set("AAL123", forKey: "Aircraft.flightWatch")
         session.startAircraftTracking(receiverID: device.id, antenna: .a)
         view = AnyView(AircraftMapView(session: session))
     case .ais:
@@ -231,6 +233,24 @@ struct Failure: Error, CustomStringConvertible {
               (radio.epoch, radio.frequency, radio.mode, radio.starts, radio.stops) == original else {
             throw Failure("The detail windows changed the APRS session")
         }
+    }
+    if band == .aircraft {
+        let matchesFlight: (MKAnnotation) -> Bool = {
+            abs($0.coordinate.latitude - 33.641) < 0.0001 && abs($0.coordinate.longitude + 84.425) < 0.0001
+        }
+        guard let plane = map.annotations.first(where: matchesFlight) else { throw Failure("Watched aircraft missing") }
+        map.selectAnnotation(plane, animated: false)
+        try await waitFor("Watched plane cannot be selected") { map.selectedAnnotations.contains(where: matchesFlight) }
+        try await Task.sleep(for: .milliseconds(750))
+        try capture(host, to: output.appendingPathComponent("aircraft-selected.png"))
+        prefs.removeObject(forKey: "Aircraft.flightWatch")
+        try await Task.sleep(for: .milliseconds(700))
+        guard mapView(host) === map, map.annotations.contains(where: matchesFlight), radio.running,
+              (radio.epoch, radio.frequency, radio.mode, radio.starts, radio.stops) == original else {
+            throw Failure("Clearing the flight watch interrupted tracking")
+        }
+        try capture(host, to: output.appendingPathComponent("aircraft-cleared.png"))
+        print("PASS  Watched aircraft selection and clearing the alert without retuning")
     }
     if band == .ais {
         // Select a simulated ship in MapKit, then let the bound SwiftUI

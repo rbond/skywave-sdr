@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import MapKit
 import SwiftUI
@@ -16,6 +17,10 @@ struct AircraftMapView: View {
     @State private var fittedFirstPosition = false
     @State private var showingSignalControls = false
     @State private var registryResult: RegistryResult?
+    @AppStorage("Aircraft.flightWatch") private var watchCode = ""
+    @State private var editingWatch = false
+    @State private var arrivals = FlightArrivals()
+    private var watch: FlightWatch? { FlightWatch(input: watchCode) }
 
     private struct RegistryResult {
         let address: UInt32
@@ -79,12 +84,6 @@ struct AircraftMapView: View {
                         let input = antenna
                         receiverChoice.run(on: device, session: session) { id in
                             session.startAircraftTracking(receiverID: id, antenna: input)
-                            if running {
-                                tracks = []
-                                messageCount = 0
-                                selected = nil
-                                fittedFirstPosition = false
-                            }
                         }
                     }
                 }
@@ -97,13 +96,31 @@ struct AircraftMapView: View {
                     let assigned = session.assignedReceiver(for: .aircraft)
                     ServiceReceiverPicker(session: session, choice: $receiverChoice, assigned: assigned)
                     if receiverChoice.showsSDRplayInput(in: session, assigned: assigned, candidate: device) {
-                        SDRplayAntennaPicker(antenna: $antenna).disabled(running)
+                        let input = session.aircraftReception?.antenna
+                        SDRplayAntennaPicker(antenna: input.map { Binding.constant($0) } ?? $antenna)
+                            .disabled(running)
                     }
                 }
                 HStack {
                     Text(session.aircraftStatus).font(.callout).foregroundStyle(.secondary)
+                    if session.aircraftReception?.owner != nil {
+                        Label("Started on TV", systemImage: "tv").font(.callout)
+                            .help("Closing the map keeps TV tracking active. Stop Tracking ends it on both screens.")
+                    }
+                    Spacer(minLength: 8)
+                    Button(watch.map { "Watching \($0.label)" } ?? "Flight alert",
+                           systemImage: watch == nil ? "bell" : "bell.fill") {
+                        editingWatch = true
+                    }
+                    .fixedSize()
+                    .help(watch == nil ? "Set a flight alert" : "Edit or clear the flight alert")
+                    .popover(isPresented: $editingWatch, arrowEdge: .bottom) {
+                        AircraftWatchEditor(watch: watch) { newWatch in
+                            watchCode = newWatch?.code ?? ""
+                            editingWatch = false
+                        }
+                    }
                     if studio {
-                        Spacer(minLength: 8)
                         StudioMapGuide { AntennaGuideView(topic: .aircraft).contents }
                     }
                 }
@@ -115,8 +132,7 @@ struct AircraftMapView: View {
                 if !studio || showsAircraft {
                     VStack(alignment: .leading, spacing: 10) {
                         if let selectedTrack {
-                            if studio { StudioMapDetails { aircraftDetails(selectedTrack) } }
-                            else { aircraftDetails(selectedTrack) }
+                            StudioMapDetails { aircraftDetails(selectedTrack) }
                         }
                         aircraftList
                     }
@@ -144,27 +160,41 @@ struct AircraftMapView: View {
         .studioMapWindow(studio)
         .onAppear { antenna = session.selectedAntenna == .highZ ? .a : session.selectedAntenna }
         .onReceive(refresh) { _ in refreshTracks() }
+        .onChange(of: watchCode) { _, _ in
+            arrivals = FlightArrivals()
+            refreshTracks()
+        }
         .onChange(of: running) { _, active in
-            if !active { showingSignalControls = false }
+            arrivals = FlightArrivals()
+            guard active else { showingSignalControls = false; return }
+            tracks = []
+            messageCount = 0
+            selected = nil
+            fittedFirstPosition = false
         }
         .onChange(of: selected) { _, value in
-            if let track = tracks.first(where: { $0.id == value }), let position = track.position {
-                camera = .region(MKCoordinateRegion(center: position.coordinate, latitudinalMeters: 100_000,
-                                                    longitudinalMeters: 100_000))
-            }
+            if let position = tracks.first(where: { $0.id == value })?.position { center(on: position) }
         }
         .task(id: selected) { await lookupRegistration(selected) }
-        .onDisappear { session.stopAircraftTracking() }
+        .onDisappear {
+            if session.aircraftReception?.owner == nil { session.stopAircraftTracking() }
+        }
+    }
+
+    private func center(on position: AircraftPosition) {
+        camera = .region(MKCoordinateRegion(center: position.coordinate, latitudinalMeters: 100_000,
+                                            longitudinalMeters: 100_000))
     }
 
     private func aircraftDetails(_ track: AircraftTrack) -> some View {
+        let flight = track.flight
         let lookup = registryResult.flatMap { $0.address == track.id ? $0.result : nil }
         let registration = lookup.flatMap { try? $0.get() }
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Aircraft Details").font(.caption).foregroundStyle(.secondary)
-                    MapSelectionTitle(title: track.title, symbol: "airplane")
+                    MapSelectionTitle(title: flight?.title ?? track.title, symbol: "airplane")
                 }
                 Spacer()
                 Button {
@@ -175,6 +205,7 @@ struct AircraftMapView: View {
                 .buttonStyle(.borderless)
             }
             VStack(spacing: 4) {
+                if let flight, flight.number != track.title { detailRow("ADS-B callsign", track.title) }
                 detailRow("ICAO address", track.address)
                 if let altitude = track.altitudeFeet {
                     detailRow(track.altitudeIsGNSS ? "GNSS altitude" : "Pressure altitude", "\(altitude.formatted()) ft")
@@ -248,7 +279,8 @@ struct AircraftMapView: View {
     }
 
     private var map: some View {
-        Map(position: $camera, selection: $selected) {
+        let watch = self.watch
+        return Map(position: $camera, selection: $selected) {
             ForEach(positioned) { track in
                 if let position = track.position {
                     let route = route(for: track, endingAt: position)
@@ -256,9 +288,18 @@ struct AircraftMapView: View {
                         MapPolyline(coordinates: route)
                             .stroke(track.id == selected ? Color.orange : Color.cyan.opacity(0.65), lineWidth: 2)
                     }
-                    Marker(track.title, systemImage: "airplane", coordinate: position.coordinate)
-                        .tint(track.id == selected ? .orange : .blue)
+                    let title = track.flight?.title ?? track.title
+                    if watch?.matches(track.callsign) == true {
+                        Annotation(title, coordinate: position.coordinate) {
+                            FlightAlertMarker(title: title, trackDegrees: track.trueTrackDegrees,
+                                              diameter: track.id == selected ? 40 : 32)
+                        }
                         .tag(track.id)
+                    } else {
+                        Marker(title, systemImage: "airplane", coordinate: position.coordinate)
+                            .tint(track.id == selected ? .orange : .blue)
+                            .tag(track.id)
+                    }
                 }
             }
         }
@@ -268,6 +309,18 @@ struct AircraftMapView: View {
             MapScaleView()
         }
         .clipShape(RoundedRectangle(cornerRadius: 9))
+        .overlay(alignment: .top) {
+            if running, let id = arrivals.pending.first,
+               let track = tracks.first(where: { $0.id == id }), let fix = track.position {
+                AircraftArrivalBanner(title: track.flight?.title ?? track.title, show: {
+                    showsAircraft = true
+                    if selected == id { center(on: fix) }
+                    else { selected = id }
+                    arrivals.dismiss(id)
+                }, dismiss: { arrivals.dismiss(id) })
+                .padding(12)
+            }
+        }
         .overlay(alignment: .topLeading) {
             if positioned.isEmpty {
                 Text(running ? "Waiting for matching airborne position messages…" : "Start tracking to see aircraft near your receiver.")
@@ -288,7 +341,8 @@ struct AircraftMapView: View {
     }
 
     private var aircraftList: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let watch = self.watch
+        return VStack(alignment: .leading, spacing: 8) {
             if studio { StudioMapListHeader(title: "Aircraft Heard", count: tracks.count, symbol: "airplane") }
             else { Text("Aircraft Heard").font(.headline) }
             if tracks.isEmpty {
@@ -297,9 +351,14 @@ struct AircraftMapView: View {
                     .frame(maxHeight: .infinity)
             } else {
                 List(tracks, selection: $selected) { track in
+                    let flight = track.flight
                     VStack(alignment: .leading, spacing: 3) {
                         HStack {
-                            Text(track.title).fontWeight(.semibold)
+                            if track.position != nil && watch?.matches(track.callsign) == true {
+                                Image(systemName: "bell.fill").foregroundStyle(.red)
+                                    .accessibilityLabel("Watched flight")
+                            }
+                            Text(flight?.number ?? track.title).fontWeight(.semibold)
                             Spacer(minLength: 4)
                             if let feet = track.altitudeFeet {
                                 Text("\(feet.formatted()) ft")
@@ -307,6 +366,7 @@ struct AircraftMapView: View {
                                     .help(track.altitudeIsGNSS ? "GNSS height above the ellipsoid" : "Reported barometric pressure altitude")
                             }
                         }
+                        if let flight { Text(flight.airline).font(.callout).lineLimit(1) }
                         Text(track.position == nil ? "\(track.address) · position unavailable" : "\(track.address) · \(track.altitudeIsGNSS ? "GNSS" : "ADS-B")")
                             .font(.caption).foregroundStyle(.secondary)
                     }
@@ -320,11 +380,22 @@ struct AircraftMapView: View {
     }
 
     private func refreshTracks() {
-        guard running else { return }
+        guard running, !session.aircraftStopping else { return }
         let snapshot = session.snapshot(for: .aircraft)
-        guard snapshot.mode == .adsb else { return }
+        guard session.isLiveAircraftSnapshot(snapshot) else {
+            tracks = []
+            arrivals = FlightArrivals()
+            return
+        }
         tracks = snapshot.aircraft
         messageCount = snapshot.aircraftMessages
+        if let watch {
+            let matches = arrivals.update(watch: watch, mapped: positioned.map { (id: $0.id, callsign: $0.callsign) })
+            if !matches.isEmpty {
+                NSSound(named: "Glass")?.play()
+                NSApp.requestUserAttention(.informationalRequest)
+            }
+        }
         if let selected, !tracks.contains(where: { $0.id == selected }) { self.selected = nil }
         if !fittedFirstPosition && !positioned.isEmpty {
             fittedFirstPosition = true
@@ -340,6 +411,70 @@ struct AircraftMapView: View {
             trail = Array(trail[crossing...])
         }
         return trail.map(\.coordinate)
+    }
+}
+
+private extension AircraftTrack {
+    var flight: AirlineFlight? { AirlineFlight(callsign: callsign) }
+}
+
+private struct AircraftWatchEditor: View {
+    let watch: FlightWatch?
+    let save: (FlightWatch?) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        let candidate = FlightWatch(input: draft)
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Flight alert", systemImage: "bell.fill").font(.headline)
+            Text("Keep this map open and tracking active. You’ll hear a chime and see a red plane when the flight appears.")
+            TextField("Flight number or callsign", text: $draft, prompt: Text("AA123 or AAL123"))
+                .textFieldStyle(.roundedBorder).focused($focused)
+                .onSubmit { if let candidate { save(candidate) } }
+            if candidate == nil && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text("Check the flight number. Try AA123, AAL123 or 123.").foregroundStyle(.orange)
+            } else if let candidate {
+                Label(candidate.summary, systemImage: "checkmark.circle").foregroundStyle(.secondary)
+            } else {
+                Text("Enter just the number to match any airline.").foregroundStyle(.secondary)
+            }
+            HStack {
+                if watch != nil { Button("Clear alert") { save(nil) } }
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save alert") { if let candidate { save(candidate) } }
+                    .disabled(candidate == nil).keyboardShortcut(.defaultAction)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(width: 330).padding(16)
+        .onAppear { draft = watch?.label ?? ""; focused = true }
+    }
+}
+
+private struct AircraftArrivalBanner: View {
+    let title: String
+    let show: () -> Void
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "bell.badge.fill").font(.title2).foregroundStyle(.red)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Flight on the map").font(.caption).foregroundStyle(.secondary)
+                Text(title).font(.headline)
+            }
+            .accessibilityElement(children: .combine)
+            Button("Show", action: show).buttonStyle(.borderedProminent)
+            Button("Dismiss", systemImage: "xmark.circle.fill", action: dismiss)
+                .buttonStyle(.plain).labelStyle(.iconOnly).help("Dismiss alert")
+        }
+        .padding(12)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(.red, lineWidth: 1.5))
+        .shadow(radius: 4)
     }
 }
 

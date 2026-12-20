@@ -9,8 +9,12 @@ import Network
     var peer: RemoteConnection?
     var messages: [RemoteMessage] = []
     var supportsAPRSISReceive = true
+    var supportsAircraft = true
     var aprsStarts: [UUID] = []
     var digitalStarts: [RemoteDigitalRequest] = []
+    var aircraftSubscriptions: [Bool] = []
+    var aircraftStarts: [(id: UUID, receiver: String)] = []
+    var aircraftStops: [UUID] = []
     var library = SatelliteLibrary(locations: [.init(observer: .init(name: "Example", latitude: 34, longitude: -115))])
     var status = RemoteRadioStatus(receiver: "Test SDR", detail: "Receiving", running: true, receiving: true,
         canControl: true, frequency: 94_900_000, mode: "Broadcast FM", minimumFrequency: 100_000,
@@ -42,7 +46,11 @@ import Network
                 precondition(capabilities?.contains(SkywaveRemote.aprsControlCapability) == false)
                 precondition(capabilities?.contains(SkywaveRemote.radtelAPRSControlCapability) == false)
                 precondition(capabilities?.contains(SkywaveRemote.aprsISReceiveCapability) == true)
-                let supported = capabilities?.filter { self.supportsAPRSISReceive || $0 != SkywaveRemote.aprsISReceiveCapability }
+                precondition(capabilities?.contains(SkywaveRemote.aircraftCapability) == true)
+                let supported = capabilities?.filter {
+                    (self.supportsAPRSISReceive || $0 != SkywaveRemote.aprsISReceiveCapability) &&
+                    (self.supportsAircraft || $0 != SkywaveRemote.aircraftCapability)
+                }
                 peer.send(.hello(version: SkywaveRemote.version, name: "Mac", capabilities: supported))
                 peer.send(.status(status))
             case .listen(true):
@@ -59,6 +67,15 @@ import Network
                 aprsStarts.append(id)
             case .startDigital(let request):
                 digitalStarts.append(request)
+            case .watchAircraft(let enabled):
+                precondition(supportsAircraft)
+                aircraftSubscriptions.append(enabled)
+            case .startAircraft(let id, let receiverID):
+                precondition(supportsAircraft && aircraftSubscriptions.last == true)
+                aircraftStarts.append((id, receiverID))
+            case .stopAircraft(let id):
+                precondition(supportsAircraft && aircraftSubscriptions.last == true)
+                aircraftStops.append(id)
             case .watchSpectrum, .watchDigital, .watchAPRS, .selectAPRSRelaySource, .listen(false),
                  .selectReceiver, .tune, .stopDigital: break
             default: preconditionFailure("Unexpected control or transmission command")
@@ -88,6 +105,98 @@ import Network
             guard Date() < deadline else { throw NSError(domain: "Timeout: " + label, code: 1) }
             try await Task.sleep(for: .milliseconds(20))
         }
+    }
+
+    private static func checkAircraft(_ tv: TVClient, server: TestMac) async throws {
+        try await wait("aircraft subscription on reconnect") { server.aircraftSubscriptions == [true] }
+        precondition(tv.supportsAircraft)
+        let peer = server.peer!
+        let receiver = RemoteAircraftReceiver(id: "sdr:second", name: "Second SDR")
+        let idle = RemoteAircraftState(running: false, receiving: false, canStop: false, receiver: "",
+            status: "Ready", receivers: [receiver], messages: 0, tracks: [])
+        let now = Date()
+        func track(_ id: UInt32, latitude: Double = 37.51234567890123) -> RemoteAircraftTrack {
+            .init(id: id, callsign: "TEST1234", lastSeen: now, altitudeFeet: 32_500, altitudeIsGNSS: false,
+                  groundSpeedKnots: 409.3421567890123, trueTrackDegrees: 312.1234567890123,
+                  verticalRateFeetPerMinute: -1024, verticalRateIsGNSS: false,
+                  position: .init(latitude: latitude, longitude: -122.01234567890123, receivedAt: now))
+        }
+        func active(_ tracks: [RemoteAircraftTrack], owner: Bool = false) -> RemoteAircraftState {
+            .init(running: true, receiving: true, canStop: owner, receiver: receiver.name,
+                  status: "Receiving", receivers: [], messages: 8000, tracks: tracks)
+        }
+        let tracks = (0..<512).map { track(0xA00001 + UInt32($0)) }
+        let full = active(tracks)
+        let frame = try SkywaveRemote.frame(.aircraft(full))
+        precondition(full.valid && frame.count - 4 <= SkywaveRemote.maximumFrameSize)
+        let duplicate = active([tracks[0], tracks[0]])
+        precondition(!duplicate.valid && !active(tracks + [track(1)]).valid)
+        precondition(!active([track(1, latitude: 91)]).valid)
+        peer.send(.aircraft(full))
+        try await wait("full aircraft snapshot") { tv.aircraft?.tracks.count == 512 }
+        precondition(tv.aircraft?.tracks.first?.position?.latitude == tracks[0].position?.latitude)
+        tv.stopAircraft()
+        tv.startAircraft(receiverID: receiver.id)
+        precondition(!tv.aircraftPending)
+        print("PASS 512 aircraft in one frame, invalid track rejection and observer controls")
+
+        peer.send(.aircraft(idle))
+        try await wait("idle aircraft") { tv.aircraft?.running == false }
+        tv.stopAircraft()
+        tv.startAircraft(receiverID: "sdr:test") // Available for audio only.
+        precondition(!tv.aircraftPending)
+        tv.startAircraft(receiverID: receiver.id)
+        tv.startAircraft(receiverID: receiver.id)
+        try await wait("aircraft start") { !server.aircraftStarts.isEmpty }
+        let first = server.aircraftStarts[0]
+        precondition(first.receiver == receiver.id && tv.aircraftPending)
+        peer.send(.aircraftResult(.init(id: first.id, success: false, message: "Busy")))
+        try await wait("aircraft start failed") { !tv.aircraftPending && tv.aircraftMessage == "Busy" }
+        tv.startAircraft(receiverID: receiver.id)
+        try await wait("aircraft retry") { server.aircraftStarts.count >= 2 }
+        let retry = server.aircraftStarts[1]
+        precondition(retry.id != first.id && retry.receiver == receiver.id)
+        peer.send(.aircraftResult(.init(id: first.id, success: false, message: "Late")))
+        server.status.detail = "Retrying"
+        peer.send(.status(server.status))
+        try await wait("old aircraft reply delivered") { tv.radio?.detail == "Retrying" }
+        precondition(tv.aircraftPending && tv.aircraftMessage != "Late")
+        peer.send(.aircraftResult(.init(id: retry.id, success: true, message: "OK")))
+        let owned = active([tracks[0]], owner: true)
+        peer.send(.aircraft(owned))
+        try await wait("aircraft owner") { tv.aircraft?.canStop == true && !tv.aircraftPending }
+        tv.stopAircraft()
+        tv.stopAircraft()
+        try await wait("aircraft stop") { !server.aircraftStops.isEmpty }
+        let stop = server.aircraftStops[0]
+        precondition(tv.aircraftPending && stop != retry.id)
+        peer.send(.aircraftResult(.init(id: stop, success: true, message: "Stopped")))
+        peer.send(.aircraft(idle))
+        try await wait("aircraft stopped") { tv.aircraft?.running == false && !tv.aircraftPending }
+        print("PASS aircraft receiver checks, duplicate suppression, matched replies and owner stop")
+
+        tv.startAircraft(receiverID: receiver.id)
+        try await wait("pending aircraft start") { server.aircraftStarts.count >= 3 }
+        tv.watch(.spectrum)
+        try await wait("aircraft unsubscribe") { server.aircraftSubscriptions == [true, false] }
+        precondition(server.aircraftStarts.count == 3 && server.aircraftStops == [stop])
+        peer.send(.aircraftResult(.init(id: server.aircraftStarts[2].id, success: false, message: "Late")))
+        peer.send(.aircraft(owned))
+        // The next status confirms both late messages have arrived.
+        server.status.detail = "Updated"
+        peer.send(.status(server.status))
+        try await wait("post-aircraft status") { tv.radio?.detail == "Updated" }
+        precondition(tv.aircraft == nil && !tv.aircraftPending && tv.aircraftMessage.isEmpty)
+        tv.watch(.aircraft)
+        try await wait("aircraft resubscribe") { server.aircraftSubscriptions == [true, false, true] }
+        peer.send(.aircraft(owned))
+        try await wait("aircraft restored") { tv.aircraft?.canStop == true }
+        tv.stopAircraft()
+        try await wait("pending aircraft stop") { server.aircraftStops.count == 2 }
+        peer.send(.aircraft(duplicate))
+        try await wait("invalid aircraft snapshot disconnect") { !tv.connected }
+        precondition(!tv.supportsAircraft && tv.aircraft == nil && !tv.aircraftPending && tv.aircraftMessage.isEmpty)
+        print("PASS offscreen aircraft cleanup, late frame rejection and invalid snapshot disconnect")
     }
 
     static func main() async throws {
@@ -272,9 +381,19 @@ import Network
 
         tv.suspend()
         precondition(!tv.connected && tv.radio == nil && tv.library.observer == nil && !tv.listening && !tv.digitalPending && tv.hasKey(for: mac))
+        tv.watch(.aircraft)
+        tv.connect(to: mac, key: "")
+        try await checkAircraft(tv, server: server)
+
+        server.supportsAircraft = false
         server.supportsAPRSISReceive = false
+        tv.watch(.satellites)
         tv.connect(to: mac, key: "")
         try await wait("reconnect") { tv.connected && tv.library.observer?.name == "Example" }
+        tv.watch(.aircraft)
+        tv.startAircraft(receiverID: "sdr:second")
+        tv.stopAircraft()
+        precondition(!tv.supportsAircraft && tv.aircraft == nil && !tv.aircraftPending)
         tv.watch(.aprs)
         tv.selectAPRSSource(.aprsIS)
         server.peer!.send(.aprs(internet))
@@ -289,7 +408,7 @@ import Network
             }
         }
         precondition(server.aprsStarts.count == 3)
-        print("PASS older Mac supports APRS-IS viewing without receive control")
+        print("PASS older Mac receives no aircraft commands and supports APRS-IS viewing without receive control")
         tv.forget(mac)
         precondition(!tv.connected && !tv.hasKey(for: mac))
         print("PASS suspend, paired reconnect and forget")

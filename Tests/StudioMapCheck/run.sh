@@ -27,7 +27,8 @@ cat > "$bundle/Info.plist" <<'PLIST'
     <key>LSUIElement</key><true/>
 </dict></plist>
 PLIST
-cp "$resources/Assets.car" "$resources/APRSSymbolNames.json" "$resources/APRSSymbols-CREDITS.txt" "$bundle/Resources/"
+cp "$resources/Assets.car" "$resources/APRSSymbolNames.json" "$resources/APRSSymbols-CREDITS.txt" \
+    "$resources/AircraftRegistry.sqlite" "$bundle/Resources/"
 xcrun swiftc -parse-as-library -module-cache-path "$out/module-cache" \
     -I "$derived/Build/Products/Debug" \
     -import-objc-header SkywaveSDR/SkywaveSDR-Bridging-Header.h \

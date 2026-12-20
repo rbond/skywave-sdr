@@ -22,7 +22,7 @@ cat >> "$out/Pairing.swift" <<'PAIRING'
 PAIRING
 
 xcrun swiftc -swift-version 5 -module-cache-path "$out/host-cache" -parse-as-library -whole-module-optimization \
-    Shared/Remote{Protocol,Digital,Connection,APRS,Spectrum,SongIdentification}.swift \
+    Shared/Remote{Aircraft,Protocol,Digital,Connection,APRS,Spectrum,SongIdentification}.swift \
     Shared/{OrbitVendor*,SatelliteTransfer,SatellitePlannerStore,SatellitePlannerData,SatellitePrediction,SatelliteVisibility}.swift \
     Shared/{SongIdentification,ReceiverSignalSettings,APRSPacket,APRSReception,APRSConnectionHealth,APRSSetupSummary}.swift \
     Shared/{APRSMessaging,APRSMessageInbox,APRSMessageLibrary,APRSRadioConversations,APRSPacketInput,APRSPosition}.swift \

@@ -23,6 +23,9 @@
 		6DB81C6EC7C7561D3F9AE30A /* Shared/RemotePairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5564A82BDB198173D3810577 /* Shared/RemotePairing.swift */; };
 		6F809D35DA6B4C67C0CAA9E8 /* SkywaveSDR/RadioAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000021 /* SkywaveSDR/RadioAudio.swift */; };
 		700000000000000000000014 /* Shared/APRSMapCamera.swift in Sources */ = {isa = PBXBuildFile; fileRef = 700000000000000000000015 /* Shared/APRSMapCamera.swift */; };
+		700000000000000000000016 /* Shared/RemoteAircraft.swift in Sources */ = {isa = PBXBuildFile; fileRef = 700000000000000000000017 /* Shared/RemoteAircraft.swift */; };
+		700000000000000000000018 /* Shared/FlightWatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 700000000000000000000019 /* Shared/FlightWatch.swift */; };
+		70000000000000000000001A /* Shared/FlightAlertMarker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70000000000000000000001B /* Shared/FlightAlertMarker.swift */; };
 		7EDF9567EC834CF45261C4E9 /* Shared/RemoteSpectrum.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F3A8451E0903ADD464F7BA2 /* Shared/RemoteSpectrum.swift */; };
 		830831707B497CFA2588936E /* Shared/RemoteConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A0EA2848BBEFC85DBF6BAC5 /* Shared/RemoteConnection.swift */; };
 		92F7B5B707DBD484EE9BF063 /* Shared/RemoteDigital.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10F212869916CD35BC99565B /* Shared/RemoteDigital.swift */; };
@@ -122,6 +125,9 @@
 		6A8AADC62BC27736744FDE1E /* Shared/OrbitVendorTimeUtility.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/OrbitVendorTimeUtility.swift; sourceTree = SOURCE_ROOT; };
 		700000000000000000000006 /* SkywaveTV.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SkywaveTV.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		700000000000000000000015 /* Shared/APRSMapCamera.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/APRSMapCamera.swift; sourceTree = SOURCE_ROOT; };
+		700000000000000000000017 /* Shared/RemoteAircraft.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/RemoteAircraft.swift; sourceTree = SOURCE_ROOT; };
+		700000000000000000000019 /* Shared/FlightWatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/FlightWatch.swift; sourceTree = SOURCE_ROOT; };
+		70000000000000000000001B /* Shared/FlightAlertMarker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/FlightAlertMarker.swift; sourceTree = SOURCE_ROOT; };
 		70ACEF30C7E47A0BA9C220BD /* Shared/OrbitVendorDeepSDP4.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/OrbitVendorDeepSDP4.swift; sourceTree = SOURCE_ROOT; };
 		722114BA542995B9DE474463 /* Shared/APRSConnectionHealth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/APRSConnectionHealth.swift; sourceTree = SOURCE_ROOT; };
 		7235C3717005E442858046D1 /* Shared/SongIdentification.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/SongIdentification.swift; sourceTree = SOURCE_ROOT; };
@@ -182,6 +188,9 @@
 			isa = PBXGroup;
 			children = (
 				90E58F4EBD03567AD9981EC9 /* Shared/RemoteProtocol.swift */,
+				700000000000000000000017 /* Shared/RemoteAircraft.swift */,
+				700000000000000000000019 /* Shared/FlightWatch.swift */,
+				70000000000000000000001B /* Shared/FlightAlertMarker.swift */,
 				10F212869916CD35BC99565B /* Shared/RemoteDigital.swift */,
 				6A0EA2848BBEFC85DBF6BAC5 /* Shared/RemoteConnection.swift */,
 				5564A82BDB198173D3810577 /* Shared/RemotePairing.swift */,
@@ -453,6 +462,9 @@
 			buildActionMask = 2147483647;
 			files = (
 				AB619CA11995AA0C7DB8936D /* Shared/RemoteProtocol.swift in Sources */,
+				700000000000000000000016 /* Shared/RemoteAircraft.swift in Sources */,
+				700000000000000000000018 /* Shared/FlightWatch.swift in Sources */,
+				70000000000000000000001A /* Shared/FlightAlertMarker.swift in Sources */,
 				92F7B5B707DBD484EE9BF063 /* Shared/RemoteDigital.swift in Sources */,
 				830831707B497CFA2588936E /* Shared/RemoteConnection.swift in Sources */,
 				6DB81C6EC7C7561D3F9AE30A /* Shared/RemotePairing.swift in Sources */,
@@ -539,7 +551,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = Skywave;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 4;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 44R8K53EEV;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -565,7 +577,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = Skywave;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 4;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 44R8K53EEV;
 				GENERATE_INFOPLIST_FILE = YES;

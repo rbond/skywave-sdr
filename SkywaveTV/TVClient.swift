@@ -16,7 +16,7 @@ struct TVMac: Identifiable {
     }
 }
 
-enum TVFeed { case none, globe, spectrum, aprs, satellites }
+enum TVFeed { case none, globe, spectrum, aprs, aircraft, satellites }
 
 /// One foreground, paired Mac per TV. The server owns the receivers and gives
 /// this peer its own subscriptions. APRS-IS can only be started in receive-only mode.
@@ -39,6 +39,12 @@ final class TVClient: ObservableObject {
     var canStopDigital: Bool {
         connected && feed == .globe && !digitalPending && digital?.running == true && digital?.canControl == true
     }
+    @Published private(set) var aircraft: RemoteAircraftState?
+    @Published private(set) var aircraftMessage = ""
+    @Published private var aircraftCommandID: UUID?
+    private var aircraftCommandTime = Date.distantPast
+    var aircraftPending: Bool { aircraftCommandID != nil }
+    var supportsAircraft: Bool { capabilities.contains(SkywaveRemote.aircraftCapability) }
     @Published private(set) var aprs: RemoteAPRSState?
     @Published private(set) var aprsSource: RemoteAPRSRelaySource = .kenwood
     @Published private(set) var aprsSources: [RemoteAPRSRelaySource] = []
@@ -174,7 +180,7 @@ final class TVClient: ObservableObject {
                     SkywaveRemote.digitalCapability, SkywaveRemote.aprsCapability,
                     SkywaveRemote.aprsSourceChoiceCapability, SkywaveRemote.radtelAPRSCapability,
                     SkywaveRemote.aprsISViewCapability, SkywaveRemote.aprsISReceiveCapability,
-                    SkywaveRemote.satelliteCapability,
+                    SkywaveRemote.aircraftCapability, SkywaveRemote.satelliteCapability,
                     SkywaveRemote.satelliteLocationsCapability
                 ]))
             }
@@ -229,6 +235,7 @@ final class TVClient: ObservableObject {
         radio = nil
         spectrum.clear()
         resetAPRS()
+        resetAircraft()
         aprsSources = []
         digital = nil
         commandID = nil
@@ -255,6 +262,10 @@ final class TVClient: ObservableObject {
             commandID = nil
             digitalMessage = "No reply. Check Digital Modes on your Mac."
         }
+        if aircraftPending && now.timeIntervalSince(aircraftCommandTime) > 15 {
+            aircraftCommandID = nil
+            aircraftMessage = "No reply. Check Live Aircraft Map on your Mac."
+        }
         if aprsStarting && now.timeIntervalSince(aprsStartTime) > 15 {
             aprsStartID = nil
             aprsStartMessage = "No reply. Check APRS-IS on your Mac."
@@ -272,6 +283,7 @@ final class TVClient: ObservableObject {
         feed = next
         spectrum.clear()
         resetAPRS()
+        resetAircraft()
         digital = nil
         digitalMessage = ""
         if connected { subscribe(next, enabled: true) }
@@ -288,6 +300,8 @@ final class TVClient: ObservableObject {
         case .aprs:
             if capabilities.contains(SkywaveRemote.aprsCapability) { peer?.send(.watchAPRS(enabled)) }
             else if enabled { problem = "Update Skywave on the Mac for APRS." }
+        case .aircraft:
+            if supportsAircraft { peer?.send(.watchAircraft(enabled)) }
         case .satellites:
             if enabled && !downloaded { downloadSatellites() }
         case .none: break
@@ -397,6 +411,36 @@ final class TVClient: ObservableObject {
         digitalMessage = "Stopping reception…"
     }
 
+    // MARK: - Aircraft
+
+    private func resetAircraft() {
+        aircraft = nil
+        aircraftCommandID = nil
+        aircraftMessage = ""
+    }
+
+    func startAircraft(receiverID: String) {
+        guard let aircraft, !aircraft.running, aircraft.receivers.contains(where: { $0.id == receiverID }) else { return }
+        sendAircraftCommand { .startAircraft(id: $0, receiverID: receiverID) }
+    }
+
+    func stopAircraft() {
+        guard aircraft?.canStop == true else { return }
+        sendAircraftCommand { .stopAircraft($0) }
+    }
+
+    private func sendAircraftCommand(_ command: (UUID) -> RemoteMessage) {
+        guard connected, supportsAircraft, feed == .aircraft, !aircraftPending else { return }
+        let id = UUID()
+        guard peer?.send(command(id)) == true else {
+            aircraftMessage = "Could not reach the Mac. Reconnect and try again."
+            return
+        }
+        aircraftCommandID = id
+        aircraftCommandTime = Date()
+        aircraftMessage = ""
+    }
+
     // MARK: - Satellite catalog
 
     func downloadSatellites() {
@@ -503,6 +547,15 @@ final class TVClient: ObservableObject {
             guard result.id == aprsStartID, feed == .aprs, aprsSource == .aprsIS else { return }
             aprsStartID = nil
             aprsStartMessage = String(result.message.prefix(512))
+        case .aircraft(let state):
+            guard feed == .aircraft, supportsAircraft else { return }
+            guard state.valid else { peer?.close("Invalid aircraft data."); return }
+            if aircraft?.running != state.running { aircraftMessage = "" }
+            aircraft = state
+        case .aircraftResult(let result):
+            guard feed == .aircraft, result.id == aircraftCommandID else { return }
+            aircraftCommandID = nil
+            aircraftMessage = result.success ? "" : String(result.message.prefix(512))
         case .digital(let state):
             guard feed == .globe else { return }
             guard state.valid else { peer?.close("Invalid digital reception data."); return }

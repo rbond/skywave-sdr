@@ -200,7 +200,7 @@ struct TVListeningPicker: View {
             TVPickerScreen(title: "Listening receiver", options: (client.radio?.receivers ?? []).map {
                 TVChoice(id: $0.id, title: $0.name, detail: $0.detail, enabled: $0.available)
             }, selectedID: client.radio?.selectedReceiverID,
-            note: compact ? "Choose the receiver for TV audio and Live Spectrum. Press Play/Pause to listen. This leaves APRS and satellite tracking unchanged." :
+            note: compact ? "Choose the receiver for TV audio and Live Spectrum. Press Play/Pause to listen. This leaves the map source unchanged." :
                 "Choose an SDR for the spectrum and TV audio. Switching receivers mutes the TV until you select Listen.",
             choose: { id in
                 client.selectReceiver(id)

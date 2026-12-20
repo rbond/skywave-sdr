@@ -15,6 +15,7 @@ enum SkywaveRemote {
     static let aprsControlCapability = "kenwood-aprs-control-v1"
     static let receiverCapability = "receiver-choice-v1"
     static let digitalCapability = "digital-v1"
+    static let aircraftCapability = "aircraft-v1"
     static let kenwoodListeningCapability = "kenwood-listening-band-v1"
     static let dstarListeningCapability = "kenwood-dstar-audio-v1"
     static let signalControlsCapability = "signal-controls-v1"
@@ -92,6 +93,11 @@ enum RemoteMessage: Codable, Sendable {
     case digital(RemoteDigitalState)
     case digitalSpectrum(RemoteDigitalSpectrum?)
     case digitalResult(RemoteDigitalResult)
+    case watchAircraft(Bool)
+    case aircraft(RemoteAircraftState)
+    case startAircraft(id: UUID, receiverID: String)
+    case stopAircraft(UUID)
+    case aircraftResult(RemoteDigitalResult)
     case satelliteCatalogRequest(id: UUID, index: Int)
     case satelliteCatalogChunk(SatelliteCatalogChunk)
     case watchSongIdentification(RemoteSongIdentificationRequest?)

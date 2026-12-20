@@ -13,12 +13,13 @@ cp Shared/SatelliteOfflineLand.geojson "$out/"
     sed -e '/^struct TVListeningPicker:/,$d' -e '/\.prefersDefaultFocus/d' -e '/\.focusScope(choices)/d' \
         -e '/let preferred = options/d' SkywaveTV/TVChoices.swift
     sed '/^struct TVSpectrumView: /,/^}/d' SkywaveTV/TVSpectrumView.swift
+    sed '/^struct TVAircraftView: /,/^}/d' SkywaveTV/TVAircraftView.swift
     sed -n '/^private struct TVOrbitDashboard: /,$p' SkywaveTV/TVSatelliteView.swift |
         sed 's/^private struct TVOrbitDashboard:/struct TVOrbitDashboard:/'
 } > "$out/Displays.swift"
 
 xcrun --sdk macosx swiftc -swift-version 5 -module-cache-path "$out/cache" -parse-as-library -whole-module-optimization \
-    Shared/Remote{Protocol,Digital,APRS,Spectrum,SongIdentification}.swift \
+    Shared/Flight{Watch,AlertMarker}.swift Shared/Remote{Aircraft,Protocol,Digital,APRS,Spectrum,SongIdentification}.swift \
     Shared/{OrbitVendor*,SatellitePlannerStore,SatellitePlannerData,SatellitePrediction,SatelliteVisibility}.swift \
     Shared/{SongIdentification,ReceiverSignalSettings,APRSPacket,APRSReception,APRSConnectionHealth,APRSSetupSummary}.swift \
     Shared/{APRSMessaging,APRSMessageInbox,APRSMessageLibrary,APRSRadioConversations,APRSPacketInput,APRSPosition,APRSMapCamera}.swift \

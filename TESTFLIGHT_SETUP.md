@@ -1,5 +1,21 @@
 # Skywave Remote: from idea to TestFlight
 
+## Skywave TV 0.1.0 (4) — December 19, 2026
+
+Xcode uploaded tvOS build 4 to [internal TestFlight](https://appstoreconnect.apple.com/apps/6838005560/testflight) at 6:30 PM Eastern. Apple [confirmed the upload and began processing](Deliverables/TestFlight/skywave-tv/TestFlight-4/upload-4.log). Availability in Personal Testing and installation on Apple TV remain unverified. The iPhone build stayed at 56.
+
+In **Aircraft → Flight alert**, save an expected flight before starting reception or while viewing the map. Try `AA123` or `AAL123` for one operating carrier, or `123` across airlines. Keep Aircraft open with tracking active. When a matching flight has a current position, choose **Follow** or **Dismiss** on the banner. The plane stays red while it matches. Choose **Watching** to change or clear the alert. See the [Apple TV checklist](Deliverables/TestFlight/skywave-tv/TestFlight-4/what-to-test-4.txt).
+
+The TV uses existing aircraft reports. The [matching Mac development build](Deliverables/TestFlight/skywave-tv/TestFlight-4/Mac/SkywaveSDR.app) adds its own independent watch and airline labels. The [release record](Deliverables/TestFlight/skywave-tv/TestFlight-4/release-4.json) covers the 95 verified inputs, signing, crash symbols, six flight-watch test groups, 11 TV client groups, 89 display checks and simulated Mac reception.
+
+## Skywave TV 0.1.0 (3) — December 19, 2026
+
+Xcode uploaded tvOS build 3 to [Skywave Remote TestFlight](https://appstoreconnect.apple.com/apps/6838005560/testflight) at 11:13 AM Eastern with **TestFlight Internal Only** enabled. Apple confirmed [upload and processing](Deliverables/TestFlight/skywave-tv/TestFlight-3/upload-3.log). App Store Connect required sign-in, so availability in Personal Testing remains unverified. The iPhone build stayed at 56. Only tvOS was uploaded.
+
+For live ADS-B, run the [matching Apple silicon Mac development build](Deliverables/TestFlight/skywave-tv/TestFlight-3/Mac/SkywaveSDR.app) with this checkout’s helper tools. Enable **Workspace → iPhone Remote** and pair the TV. On the TV, choose a free 1090 MHz receiver in **Aircraft → Start Tracking** or watch a session already running in the Mac’s **Live Aircraft Map**. **Mac → Keep screen awake** defaults to on while Skywave TV is active. Leaving the app restores the normal Apple TV idle timer.
+
+The [build record](Deliverables/TestFlight/skywave-tv/TestFlight-3/release-3.json) covers the archive, signed local export and matching Mac companion. All 93 frozen TV inputs matched across the upload. Eleven encrypted client test groups, 85 display checks, simulated Mac receiver sharing tests and iPhone build and lifecycle checks passed. Installation, live reception, Siri Remote focus and screen saver behavior still need [checks on an Apple TV](Deliverables/TestFlight/skywave-tv/TestFlight-3/what-to-test-3.txt).
+
 ## Skywave Remote 0.1.0 (56) for iPhone — December 18, 2026
 
 Xcode uploaded build 56 to [internal TestFlight](https://appstoreconnect.apple.com/apps/6838005560/testflight) at 10:09 PM Eastern. Apple confirmed processing. Availability in Personal Testing and installation on a physical iPhone remain unverified.

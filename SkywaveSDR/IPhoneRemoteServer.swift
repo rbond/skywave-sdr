@@ -35,6 +35,9 @@ final class IPhoneRemoteServer: ObservableObject {
         var watchingDigital = false
         var lastDigitalState: RemoteDigitalState?
         var lastDigitalFrame: Date?
+        var aircraftCapable = false
+        var watchingAircraft = false
+        var lastAircraftState: RemoteAircraftState?
         var kenwoodListeningCapable = false
         var dstarListeningCapable = false
         var dstarSessionID: UUID?
@@ -165,7 +168,13 @@ final class IPhoneRemoteServer: ObservableObject {
         connectedPhones = []
         session.phoneReceiverAudiences = [:]
         session.kenwoodRemoteAPRS.cancelApprovals()
-        owners.forEach { kenwoodMessages.forget($0); radtelRelay.forget($0); receivers.release($0); session.digitalReception.forget($0) }
+        for owner in owners {
+            kenwoodMessages.forget(owner)
+            radtelRelay.forget(owner)
+            receivers.release(owner)
+            session.digitalReception.forget(owner)
+            _ = session.stopRemoteAircraft(owner: owner)
+        }
         status = "Remote access is off"
     }
 
@@ -182,6 +191,7 @@ final class IPhoneRemoteServer: ObservableObject {
             self?.radtelRelay.forget(peer.id)
             self?.session.kenwoodRemoteAPRS.forget(peer.id)
             self?.session.digitalReception.forget(peer.id)
+            _ = self?.session.stopRemoteAircraft(owner: peer.id)
             self?.songIdentification.forget(peer.id)
             self?.receivers.release(peer.id)
             self?.peers.removeValue(forKey: peer.id)
@@ -211,6 +221,7 @@ final class IPhoneRemoteServer: ObservableObject {
             let label = name.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
             peer.name = label.isEmpty ? "iPhone" : String(label.prefix(80))
             peer.digitalCapable = capabilities?.contains(SkywaveRemote.digitalCapability) == true
+            peer.aircraftCapable = capabilities?.contains(SkywaveRemote.aircraftCapability) == true
             peer.satelliteCapable = capabilities?.contains(SkywaveRemote.satelliteCapability) == true
             peer.satelliteLocationsCapable = capabilities?.contains(SkywaveRemote.satelliteLocationsCapability) == true
             peer.kenwoodListeningCapable = capabilities?.contains(SkywaveRemote.kenwoodListeningCapability) == true
@@ -234,7 +245,7 @@ final class IPhoneRemoteServer: ObservableObject {
             peer.aprsControlCapable = capabilities?.contains(SkywaveRemote.aprsControlCapability) == true
             peers[id] = peer
             peer.connection.send(.hello(version: SkywaveRemote.version, name: Host.current().localizedName ?? "Skywave Mac",
-                capabilities: [SkywaveRemote.songIdentificationCapability, SkywaveRemote.signalControlsCapability, SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.aprsControlCapability, SkywaveRemote.kenwoodMessagesCapability, SkywaveRemote.radtelAPRSCapability, SkywaveRemote.radtelAPRSControlCapability, SkywaveRemote.aprsSourceChoiceCapability, SkywaveRemote.aprsISViewCapability, SkywaveRemote.aprsISReceiveCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability, SkywaveRemote.satelliteCapability, SkywaveRemote.satelliteLocationsCapability]))
+                capabilities: [SkywaveRemote.songIdentificationCapability, SkywaveRemote.signalControlsCapability, SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.aprsControlCapability, SkywaveRemote.kenwoodMessagesCapability, SkywaveRemote.radtelAPRSCapability, SkywaveRemote.radtelAPRSControlCapability, SkywaveRemote.aprsSourceChoiceCapability, SkywaveRemote.aprsISViewCapability, SkywaveRemote.aprsISReceiveCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability, SkywaveRemote.satelliteCapability, SkywaveRemote.satelliteLocationsCapability, SkywaveRemote.aircraftCapability]))
             peer.connection.send(.status(radioStatus(peer)))
             updateAudioTap()
             return
@@ -272,6 +283,27 @@ final class IPhoneRemoteServer: ObservableObject {
             peers[id]?.nextSatelliteChunk = index + 1
             if index + 1 == chunks.count { peers[id]?.satelliteTransfer = nil }
         case .ping: break
+        case .watchAircraft(let enabled):
+            guard peer.aircraftCapable else { return }
+            peers[id]?.watchingAircraft = enabled
+            peers[id]?.lastAircraftState = nil
+            if enabled { broadcastAircraft() }
+        case .startAircraft(let request, let receiverID):
+            guard peer.aircraftCapable, peer.watchingAircraft else { return }
+            guard (1...512).contains(receiverID.utf8.count) else { peer.connection.close("Invalid aircraft receiver."); return }
+            do {
+                try session.startRemoteAircraft(receiverID: receiverID, owner: id)
+                peer.connection.send(.aircraftResult(.init(id: request, success: true, message: "Starting tracking…")))
+            } catch {
+                peer.connection.send(.aircraftResult(.init(id: request, success: false, message: error.localizedDescription)))
+            }
+            broadcastAircraft()
+        case .stopAircraft(let request):
+            guard peer.aircraftCapable, peer.watchingAircraft else { return }
+            let stopped = session.stopRemoteAircraft(owner: id)
+            peer.connection.send(.aircraftResult(.init(id: request, success: stopped,
+                message: stopped ? "Stopping tracking…" : "Stop tracking on the device that started it.")))
+            broadcastAircraft()
         case .watchDigital(let enabled):
             guard peer.digitalCapable else { return }
             peers[id]?.watchingDigital = enabled
@@ -511,6 +543,7 @@ final class IPhoneRemoteServer: ObservableObject {
         broadcastStatus()
         broadcastAPRS()
         broadcastDigital()
+        broadcastAircraft()
         broadcastSongIdentification()
         updateAudioTap()
     }
@@ -525,6 +558,14 @@ final class IPhoneRemoteServer: ObservableObject {
             let state = session.digitalReception.remoteState(for: id)
             guard state != peer.lastDigitalState else { continue }
             if peer.connection.send(.digital(state), droppingIfBusy: true) { peers[id]?.lastDigitalState = state }
+        }
+    }
+
+    private func broadcastAircraft() {
+        for (id, peer) in peers where peer.aircraftCapable && peer.watchingAircraft && peer.name != nil {
+            let state = session.remoteAircraftState(for: id)
+            guard state != peer.lastAircraftState, state.valid else { continue }
+            if peer.connection.send(.aircraft(state), droppingIfBusy: true) { peers[id]?.lastAircraftState = state }
         }
     }
 

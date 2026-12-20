@@ -329,6 +329,10 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swiftc -O -parse-
 
 **Positioning → Live Aircraft Map** tracks local 1090 MHz ADS-B broadcasts on its selected receiver. Using a spare receiver leaves Receiver Desk and other reception on a separate radio running. If tracking takes over Receiver Desk's radio, stopping restores its previous tuning. Select an aircraft on the map or in the list for received position, altitude, and motion details when available. The bundled FAA index adds tail number, make, model, and year for matching U.S. aircraft. Open Flight Tracker opens FlightAware in your browser when a callsign or tail number is available.
 
+**Flight alert** lets you save a flight before you start tracking. Enter `AA123` or its broadcast callsign `AAL123`, or enter `123` to watch that number across airlines. Check the preview, then choose **Save alert**. Keep Live Aircraft Map open and tracking. When a matching aircraft has a current position, the Mac chimes, displays a banner and marks the plane in red. Choose **Show** to center it. Dismissing the banner keeps the red plane and the watch. Choose **Watching** to change or clear the alert.
+
+The Mac and Apple TV each remember one watch independently. A flight already on the map alerts immediately. Each matching aircraft can alert again after leaving and returning. Skywave identifies known operating airlines offline and keeps the original callsign in the details. For codeshares, regional partners or alphanumeric callsigns, use the flight ID the operator broadcasts. It may differ from the number on a ticket.
+
 **Activity Calendar** builds from the time **Scan My Pins** actually spends observing each channel. Quiet and unmonitored hours are distinct. Select an hour to inspect the readings and open any matching Transmission Inbox clips.
 
 ## Satellite Pass Planner and offline iPhone passes
@@ -523,7 +527,7 @@ The two highest verified build numbers retain all their editions. For example, o
 
 ## Apple TV companion
 
-[Skywave TV](SKYWAVE_TV.md) uses the same Mac **Workspace → iPhone Remote** service as the phone. On tvOS 18 or later, pair with the Mac on your local network to use Radio Globe, Live Spectrum with TV audio, APRS Map and Satellite Tracker. TV build 2 adds full-screen receiver choices and a receive-only APRS-IS start button for updated Mac companions. The **SkywaveTV** scheme shares the Skywave Remote TestFlight record. HD televisions are supported.
+[Skywave TV](SKYWAVE_TV.md) uses the same Mac **Workspace → iPhone Remote** service as the phone. On tvOS 18 or later, pair with the Mac on your local network to use Radio Globe, Live Spectrum with TV audio, APRS Map, Aircraft and Satellite Tracker. The Aircraft tab can follow the Mac’s live 1090 MHz ADS-B reception or start tracking on a free SDR with an updated Mac companion. **Mac → Keep screen awake** is on by default while Skywave TV is active. TV build 2 added full-screen receiver choices and a receive-only APRS-IS start button. The **SkywaveTV** scheme shares the Skywave Remote TestFlight record. HD televisions are supported.
 
 ## iPhone companion
 
