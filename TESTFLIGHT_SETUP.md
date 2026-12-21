@@ -1,5 +1,15 @@
 # Skywave Remote: from idea to TestFlight
 
+## Skywave Remote 0.1.0 (57) and Skywave TV 0.1.0 (5) — December 20, 2026
+
+Apple accepted both [internal TestFlight uploads](https://appstoreconnect.apple.com/apps/6838005560/testflight) and reported processing. The [Apple TV upload](Deliverables/TestFlight/skywave-tv/TestFlight-5/upload-5.log) finished at 9:25 AM Eastern and the [iPhone upload](Deliverables/TestFlight/skywave-studio/TestFlight-57/upload-57.log) at 9:26 AM Eastern. Availability in Personal Testing and installation on physical devices remain unverified.
+
+**iPhone and Live Activity, build 57.** Test the APRS position source, reviewed beacon controls and automatic acknowledgements in Classic and Studio. Compare APRS-IS status with the connected Mac. The [iPhone checklist](Deliverables/TestFlight/skywave-studio/TestFlight-57/what-to-test-57.txt) uses receive-only checks. Both targets passed signature, provisioning, App Group, WeatherKit, symbol and App Intents checks. As in build 56, Xcode skipped stripping the signed extension when copying it into the app.
+
+**Apple TV, build 5.** Select an aircraft with a reported altitude and check the reading in feet and its Barometric or GNSS label. The [Apple TV checklist](Deliverables/TestFlight/skywave-tv/TestFlight-5/what-to-test-5.txt) also covers flight alerts and keeping the screen awake. All 89 display checks and 11 client test groups passed on the Mac test host.
+
+Both Release archives used a frozen copy of `main` at `5bd3238` plus the local warning fixes, Xcode settings updates and build numbers. The [iPhone record](Deliverables/TestFlight/skywave-studio/TestFlight-57/release-57.json) and [TV record](Deliverables/TestFlight/skywave-tv/TestFlight-5/release-5.json) include receipt and local export checksums. The archived products and symbols matched their pre-upload checksums after each upload.
+
 ## Skywave TV 0.1.0 (4) — December 19, 2026
 
 Xcode uploaded tvOS build 4 to [internal TestFlight](https://appstoreconnect.apple.com/apps/6838005560/testflight) at 6:30 PM Eastern. Apple [confirmed the upload and began processing](Deliverables/TestFlight/skywave-tv/TestFlight-4/upload-4.log). Availability in Personal Testing and installation on Apple TV remain unverified. The iPhone build stayed at 56.

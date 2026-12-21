@@ -164,7 +164,7 @@ Signal ID runs on the Mac. Skywave Remote retains its existing protocol and disp
 
 **Journal → Export…** creates a new folder at the chosen location. It contains a text summary and JSON metadata, plus a WAV preview and PNG waterfall when available. Review notes, receiver information and recordings before sharing.
 
-**Internal TestFlight uploads** — Skywave Remote 0.1.0 (56) for iPhone adds Studio under **Settings → Appearance**. Skywave TV 0.1.0 (4) adds airline labels and flight alerts under **Aircraft**. See the [upload records](TESTFLIGHT_SETUP.md) and [Apple TV setup guide](SKYWAVE_TV.md).
+**Internal TestFlight uploads** — Skywave Remote 0.1.0 (57) for iPhone updates APRS controls in Classic and Studio. Skywave TV 0.1.0 (5) shows the altitude source alongside the reading in **Aircraft**. See the [upload records](TESTFLIGHT_SETUP.md) and [Apple TV setup guide](SKYWAVE_TV.md).
 
 **Mac installers** — Skywave SDR 0.6.0 (70) includes Classic and Studio in the notarized M2 edition without ATSC. Choose **View → Receiver Layout → Studio** to switch from the Classic default. Build 69 is the pre-Studio baseline with both the signed-only M1 edition with ATSC and the notarized M2 edition. Both builds predate Mac flight alerts and Apple TV aircraft tracking. See the [layout comparison guide](docs/STUDIO_AB.md).
 

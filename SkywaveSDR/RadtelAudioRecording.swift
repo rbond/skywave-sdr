@@ -23,12 +23,21 @@ final class RadtelAudioRecording: @unchecked Sendable {
         var endedBecause: String?
     }
     struct Manifest: Codable {
-        let sampleRate = 12_000
-        let channels = 1
-        let encoding = "16-bit PCM decoded from Ferrite G.711 mu-law"
-        let timing = "Host receipt times; parts contain received samples, not a continuous wall-clock timeline. Frequencies are last-read radio state."
+        let sampleRate: Int
+        let channels: Int
+        let encoding: String
+        let timing: String
         let parts: [Part]
         let issue: String?
+
+        init(parts: [Part], issue: String?) {
+            sampleRate = FerriteAudioBlock.sampleRate
+            channels = 1
+            encoding = "16-bit PCM decoded from Ferrite G.711 mu-law"
+            timing = "Host receipt times; parts contain received samples, not a continuous wall-clock timeline. Frequencies are last-read radio state."
+            self.parts = parts
+            self.issue = issue
+        }
     }
     let folder: URL
     private let queue = DispatchQueue(label: "skywave.radtel-audio-recording", qos: .utility)
@@ -65,7 +74,7 @@ final class RadtelAudioRecording: @unchecked Sendable {
                         let name = String(format: "part-%03d.wav", parts.count + 1)
                         let url = folder.appendingPathComponent(name)
                         file = try AVAudioFile(forWriting: url, settings: [AVFormatIDKey:kAudioFormatLinearPCM,
-                            AVSampleRateKey:12_000, AVNumberOfChannelsKey:1, AVLinearPCMBitDepthKey:16],
+                            AVSampleRateKey:FerriteAudioBlock.sampleRate, AVNumberOfChannelsKey:1, AVLinearPCMBitDepthKey:16],
                             commonFormat: .pcmFormatFloat32, interleaved: false)
                         try FileManager.default.setAttributes([.posixPermissions:0o600], ofItemAtPath: url.path)
                         parts.append(.init(file: name, source: source, receivedFrom: date, receivedThrough: date, frames: 0))

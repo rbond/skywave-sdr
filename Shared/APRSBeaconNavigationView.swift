@@ -9,7 +9,7 @@ import SwiftUI
     var body: some View {
         GroupBox("Position Source & Movement") {
             VStack(alignment: .leading, spacing: 10) {
-                Picker("Position source", selection: Binding(get: { navigation.source }, set: navigation.select)) {
+                Picker("Position source", selection: Binding(get: { navigation.source }, set: { navigation.select($0) })) {
                     ForEach(APRSPositionSource.allCases) { source in
                         Text(source.rawValue).tag(source).disabled(source == .radio && navigation.radioProvider == nil)
                     }

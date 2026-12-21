@@ -353,7 +353,7 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
     var body: some View {
         Section("Reviewed position beacon") {
             APRSTransmitRouteView(route: receiver.transmitRoute)
-            Toggle("Enable reviewed beacons", isOn: Binding(get: { receiver.beaconTransmitEnabled }, set: receiver.setBeaconAccess))
+            Toggle("Enable reviewed beacons", isOn: Binding(get: { receiver.beaconTransmitEnabled }, set: { receiver.setBeaconAccess($0) }))
                 .disabled(!receiver.connected || !receiver.beaconWriteCapable || receiver.beaconRecoveryRequired)
             TextField("My callsign / SSID", text: $receiver.beaconDraft.callsign).autocorrectionDisabled().textInputAutocapitalization(.characters).disabled(receiver.messageStationLocked)
             TextField("Path · blank for direct RF", text: $receiver.beaconDraft.path).autocorrectionDisabled().textInputAutocapitalization(.characters).disabled(receiver.messageStationLocked)

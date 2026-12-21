@@ -51,7 +51,7 @@
 		C98E4D43A82D098CB7950E71 /* Shared/APRSMessageLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 745F18BC8F0580FF4E4696B0 /* Shared/APRSMessageLibrary.swift */; };
 		CA111AC9BCBC8491AECF8775 /* Shared/OrbitVendorPropagator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D3061864FDAA3F1F2B02F3E /* Shared/OrbitVendorPropagator.swift */; };
 		CA26655C353AA6A1BAFE2968 /* Shared/RemoteAPRS.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F048B82CC1EAE898746F46F /* Shared/RemoteAPRS.swift */; };
-		D00000000000000000000010 /* SkywaveLiveActivity.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = D00000000000000000000006 /* SkywaveLiveActivity.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		D00000000000000000000010 /* SkywaveLiveActivity.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = D00000000000000000000006 /* SkywaveLiveActivity.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		D0E89449ABF452C0D7265B01 /* Shared/OrbitVendorPropagatorStructs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 776A2D2BC74DF63811FF0405 /* Shared/OrbitVendorPropagatorStructs.swift */; };
 		D6FAD868D89E1142DF23D6AF /* Shared/ReceiverSignalSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC1BB8EBE05F45F179EC2424 /* Shared/ReceiverSignalSettings.swift */; };
 		D864E62B006789E6EFFF592F /* Shared/APRSSetupSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 317259C4FF39E3B121619F8E /* Shared/APRSSetupSummary.swift */; };
@@ -90,15 +90,15 @@
 			name = "Embed receiver runtime";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		D00000000000000000000001 /* Embed App Extensions */ = {
+		D00000000000000000000001 /* Embed Foundation Extensions */ = {
 			isa = PBXCopyFilesBuildPhase;
 			buildActionMask = 2147483647;
 			dstPath = "";
 			dstSubfolderSpec = 13;
 			files = (
-				D00000000000000000000010 /* SkywaveLiveActivity.appex in Embed App Extensions */,
+				D00000000000000000000010 /* SkywaveLiveActivity.appex in Embed Foundation Extensions */,
 			);
-			name = "Embed App Extensions";
+			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXCopyFilesBuildPhase section */
@@ -336,7 +336,7 @@
 			buildPhases = (
 				C00000000000000000000007 /* Sources */,
 				C00000000000000000000008 /* Resources */,
-				D00000000000000000000001 /* Embed App Extensions */,
+				D00000000000000000000001 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
@@ -380,7 +380,7 @@
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = YES;
-				LastUpgradeCheck = 2720;
+				LastUpgradeCheck = 2730;
 			};
 			buildConfigurationList = A00000000000000000000008 /* Build configuration list for PBXProject "SkywaveSDR" */;
 			compatibilityVersion = "Xcode 16.0";
@@ -550,8 +550,9 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = Skywave;
+				CLANG_ENABLE_OBJC_WEAK = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 44R8K53EEV;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -560,6 +561,7 @@
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				LM_SKIP_METADATA_EXTRACTION = YES;
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.skywave.sdr.remote;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -576,8 +578,9 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = Skywave;
+				CLANG_ENABLE_OBJC_WEAK = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 44R8K53EEV;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -586,6 +589,7 @@
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				LM_SKIP_METADATA_EXTRACTION = YES;
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.skywave.sdr.remote;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -685,6 +689,7 @@
 				CLANG_ENABLE_OBJC_WEAK = YES;
 				CODE_SIGN_ENTITLEMENTS = Config/MacWeather.entitlements;
 				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
 				CURRENT_PROJECT_VERSION = 68;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_APP_SANDBOX = NO;
@@ -706,6 +711,7 @@
 				INFOPLIST_KEY_NSLocationUsageDescription = "Skywave uses location for centering APRS maps, nearby radio information, explicitly reviewed APRS-IS Internet beacon positions, and radio APRS beacon positions or movement-aware beaconing after you start position updates.";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Skywave uses location for centering APRS maps, nearby radio information, explicitly reviewed APRS-IS Internet beacon positions, and radio APRS beacon positions or movement-aware beaconing after you start position updates.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Skywave captures the selected Kenwood USB receiver audio for listening and audio spectrum displays.";
+				LM_SKIP_METADATA_EXTRACTION = YES;
 				MARKETING_VERSION = 0.6.0;
 				OTHER_LDFLAGS = "-lsqlite3";
 				PRODUCT_BUNDLE_IDENTIFIER = com.skywave.sdr;
@@ -725,6 +731,7 @@
 				CODE_SIGN_ENTITLEMENTS = Config/MacRelease.entitlements;
 				CODE_SIGN_IDENTITY = "Developer ID Application";
 				CODE_SIGN_STYLE = Manual;
+				COPY_PHASE_STRIP = NO;
 				CURRENT_PROJECT_VERSION = 68;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
@@ -749,6 +756,7 @@
 				INFOPLIST_KEY_NSLocationUsageDescription = "Skywave uses location for centering APRS maps, nearby radio information, explicitly reviewed APRS-IS Internet beacon positions, and radio APRS beacon positions or movement-aware beaconing after you start position updates.";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Skywave uses location for centering APRS maps, nearby radio information, explicitly reviewed APRS-IS Internet beacon positions, and radio APRS beacon positions or movement-aware beaconing after you start position updates.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Skywave captures the selected Kenwood USB receiver audio for listening and audio spectrum displays.";
+				LM_SKIP_METADATA_EXTRACTION = YES;
 				MARKETING_VERSION = 0.6.0;
 				OTHER_LDFLAGS = "-lsqlite3";
 				PRODUCT_BUNDLE_IDENTIFIER = com.skywave.sdr;
@@ -762,9 +770,10 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CLANG_ENABLE_OBJC_WEAK = YES;
 				CODE_SIGN_ENTITLEMENTS = Config/RemoteWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 56;
+				CURRENT_PROJECT_VERSION = 57;
 				DEVELOPMENT_TEAM = 44R8K53EEV;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = SkywaveRemoteInfo.plist;
@@ -791,9 +800,10 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CLANG_ENABLE_OBJC_WEAK = YES;
 				CODE_SIGN_ENTITLEMENTS = Config/RemoteWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 56;
+				CURRENT_PROJECT_VERSION = 57;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 44R8K53EEV;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -821,9 +831,10 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
 				CODE_SIGN_ENTITLEMENTS = Config/RemoteWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 56;
+				CURRENT_PROJECT_VERSION = 57;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 44R8K53EEV;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -852,9 +863,10 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
 				CODE_SIGN_ENTITLEMENTS = Config/RemoteWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 56;
+				CURRENT_PROJECT_VERSION = 57;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 44R8K53EEV;
 				GENERATE_INFOPLIST_FILE = YES;

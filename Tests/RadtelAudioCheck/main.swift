@@ -173,10 +173,10 @@ private final class NoRadio: ScanRadio,@unchecked Sendable {
     try bitmap.representation(using: .png, properties: [:])!.write(to: outputDirectory.appendingPathComponent(name + ".png"))
 }
 
-@MainActor private func checkLayoutSwitch() async throws {
+@MainActor private func checkLayoutSwitch(in scratch: URL) async throws {
     let rig = Rig()
     defer { rig.close() }
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(rig.suite)
+    let root = scratch.appendingPathComponent(rig.suite)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     let model = RadtelCableAudio(radioID: rig.id, hub: rig.hub, monitor: false,
                                  recordingRoot: outputDirectory.appendingPathComponent("layout-recordings"))
@@ -319,7 +319,12 @@ private final class NoRadio: ScanRadio,@unchecked Sendable {
 @_cdecl("radtel_audio_check_main")func radtelAudioCheckMain()->Int32 {
     MainActor.assumeIsolated {
         let layoutOnly = CommandLine.arguments.contains("--layout")
-        for url in [URL.applicationSupportDirectory, FileManager.default.temporaryDirectory] {
+        // Foundation can return the system temporary directory even when run.sh sets TMPDIR.
+        guard let path = ProcessInfo.processInfo.environment["TMPDIR"], path.hasPrefix("/") else {
+            preconditionFailure("Use the isolated test runner")
+        }
+        let scratch = URL(fileURLWithPath: path, isDirectory: true).resolvingSymlinksInPath()
+        for url in [URL.applicationSupportDirectory, scratch] {
             precondition(url.resolvingSymlinksInPath().path.hasPrefix(outputDirectory.path + "/"), "Use the isolated test runner")
         }
         _=NSApplication.shared;NSApp.appearance = NSAppearance(named: .darkAqua)
@@ -328,7 +333,7 @@ private final class NoRadio: ScanRadio,@unchecked Sendable {
         Task { @MainActor in
             do {
                 if layoutOnly {
-                    try await checkLayoutSwitch()
+                    try await checkLayoutSwitch(in: scratch)
                     done = true
                     return
                 }
@@ -383,6 +388,14 @@ private final class NoRadio: ScanRadio,@unchecked Sendable {
                 check(parts.count==3,"Sources/gaps/quiet were concatenated into one WAV")
                 let first=try AVAudioFile(forReading:saved.appendingPathComponent(parts[0]["file"] as! String))
                 check(first.processingFormat.sampleRate==12_000 && first.processingFormat.channelCount==1 && first.length==8*192,"WAV sample rate/channel/frame accounting")
+                check(manifest["sampleRate"] as? Int == Int(first.processingFormat.sampleRate) &&
+                      manifest["channels"] as? Int == Int(first.processingFormat.channelCount),
+                      "Manifest format disagrees with the recorded WAV")
+                // A reader must use the metadata on disk, even when it differs from today's writer.
+                let fixture = Data(#"{"sampleRate":8000,"channels":2,"encoding":"PCM","timing":"sample clock","parts":[]}"#.utf8)
+                let decoded = try JSONDecoder().decode(RadtelAudioRecording.Manifest.self, from: fixture)
+                check(decoded.sampleRate == 8000 && decoded.channels == 2 && decoded.encoding == "PCM" &&
+                      decoded.timing == "sample clock", "Manifest decoder replaced saved metadata with defaults")
                 let buffer=AVAudioPCMBuffer(pcmFormat:first.processingFormat,frameCapacity:AVAudioFrameCount(first.length))!;try first.read(into:buffer)
                 check((0..<Int(buffer.frameLength)).contains{abs(buffer.floatChannelData![0][$0])>0.1},"Mute/volume changed recording samples")
                 model.tick()

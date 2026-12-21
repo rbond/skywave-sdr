@@ -145,7 +145,7 @@ struct BBLinkAPRSView: View {
                 Text("\(model.packetCount) packets · \(model.transmitEnabled ? "Reviewed beacons enabled" : "Receive only")")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("Stop B.B. Link APRS", role: .destructive) { model.stop() }
-                Toggle("Enable APRS transmit", isOn: Binding(get: { model.transmitEnabled }, set: model.setBeaconAccess))
+                Toggle("Enable APRS transmit", isOn: Binding(get: { model.transmitEnabled }, set: { model.setBeaconAccess($0) }))
                     .disabled(model.configuringRadio || model.sending)
             } else {
                 TextField("My callsign / SSID", text: $model.callsign).autocorrectionDisabled().textInputAutocapitalization(.characters)

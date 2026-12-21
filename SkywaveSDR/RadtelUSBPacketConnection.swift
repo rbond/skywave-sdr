@@ -43,7 +43,7 @@ import Foundation
 }
 
 extension RadtelAPRS {
-    convenience init(radioID: UUID, hub: FerriteRadioHub = .shared, preferences: UserDefaults = .standard,
+    convenience init(radioID: UUID, hub: FerriteRadioHub? = nil, preferences: UserDefaults = .standard,
         discover: @escaping @Sendable () -> [SerialPacketPort],
         connect: @escaping @Sendable (SerialPacketPort, Int, Bool) throws -> any SerialPacketTransport = { try SerialPacketConnection(port: $0, baud: $1, allowWrites: $2) },
         makeBluetooth: @escaping @MainActor (RadioEndpoint) -> any RadioByteTransport = { FerriteBLETransport(identifier: String($0.id.dropFirst(4)), waitsForConfirmedClose: true, maximumWriteBytes: 1_100) },

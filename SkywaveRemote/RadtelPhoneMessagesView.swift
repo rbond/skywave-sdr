@@ -72,7 +72,7 @@ import SwiftUI
                 } settings: {
                     Toggle("Enable message sending", isOn: Binding(get: { receiver.messageTransmitEnabled }, set: { receiver.setMessageAccess($0) }))
                         .disabled(!receiver.connected || !receiver.beaconWriteCapable || receiver.beaconRecoveryRequired)
-                    Toggle("Automatically acknowledge messages to me", isOn: Binding(get: { receiver.automaticAcknowledgements }, set: receiver.setAutomaticAcknowledgements))
+                    Toggle("Automatically acknowledge messages to me", isOn: Binding(get: { receiver.automaticAcknowledgements }, set: { receiver.setAutomaticAcknowledgements($0) }))
                         .disabled(receiver.messageBlocker != nil)
                     Toggle("Notify for new messages to my callsign", isOn: Binding(get: { tools.messageNotifications }, set: { enabled in Task { await tools.setMessageNotifications(enabled) } }))
                     if let notice = tools.notificationNotice { Text(notice).font(.caption).foregroundStyle(.orange) }

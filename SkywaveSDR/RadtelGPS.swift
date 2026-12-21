@@ -30,10 +30,10 @@ import Foundation
     private let startsTimer: Bool
     var onUpdate: (() -> Void)?
 
-    init(hub: FerriteRadioHub = .shared, startsTimer: Bool = true,
+    init(hub: FerriteRadioHub? = nil, startsTimer: Bool = true,
          now: @escaping () -> Date = Date.init,
          clockNow: @escaping () -> ContinuousClock.Instant = { .now }) {
-        self.hub = hub; self.startsTimer = startsTimer; self.now = now; self.clockNow = clockNow
+        self.hub = hub ?? .shared; self.startsTimer = startsTimer; self.now = now; self.clockNow = clockNow
         sleepObserver = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)
             .sink { [weak self] _ in self?.stop(reason: "Mac sleep ended Radtel GPS listening. Start Listening again when ready.") }
     }

@@ -161,7 +161,7 @@ import Foundation
             peerReceipt: inbox.peerReceipt.flatMap { $0.localStation == (try? APRSAddress(beaconDraft.callsign))?.text ? $0 : nil })
     }
 
-    init(radioID: UUID, hub: FerriteRadioHub = .shared, preferences: UserDefaults = .standard,
+    init(radioID: UUID, hub: FerriteRadioHub? = nil, preferences: UserDefaults = .standard,
          usbProvider: RadtelUSBProvider? = nil,
          makeBluetooth: @escaping @MainActor (RadioEndpoint) -> any RadioByteTransport = {
              FerriteBLETransport(identifier: String($0.id.dropFirst(4)), waitsForConfirmedClose: true, maximumWriteBytes: 1_100)
@@ -171,6 +171,7 @@ import Foundation
          reviewLifetime: TimeInterval = 60, minimumBeaconInterval: TimeInterval = 10,
          messageRetryDelays: [Duration] = [.seconds(30), .seconds(60), .seconds(120), .seconds(120)],
          messageWriteLifetime: Duration = .seconds(30), packetWriteInterval: Duration = .seconds(6)) {
+        let hub = hub ?? .shared
         self.radioID = radioID; self.hub = hub; self.preferences = preferences; registry = hub.registry
         navigation = APRSBeaconNavigation(now: now)
         self.usbProvider = usbProvider
@@ -786,9 +787,9 @@ import Foundation
     private var foreground = true
     private let receiverFactory: ((UUID) -> RadtelAPRS)?
     private var foregroundObservation: AnyCancellable?
-    init(hub: FerriteRadioHub = .shared, preferences: UserDefaults = .standard,
+    init(hub: FerriteRadioHub? = nil, preferences: UserDefaults = .standard,
          receiverFactory: ((UUID) -> RadtelAPRS)? = nil) {
-        self.hub = hub; self.preferences = preferences
+        self.hub = hub ?? .shared; self.preferences = preferences
         self.receiverFactory = receiverFactory
         #if os(macOS)
         // Repair the value written by the first relay implementation. The
