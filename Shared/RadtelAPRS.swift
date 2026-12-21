@@ -856,7 +856,9 @@ import Foundation
     }
     static var isForeground: Bool {
         #if os(iOS)
-        UIApplication.shared.applicationState == .active
+        UIApplication.shared.connectedScenes.contains {
+            $0.session.role == .windowApplication && $0.activationState == .foregroundActive
+        }
         #else
         NSApplication.shared.isActive
         #endif

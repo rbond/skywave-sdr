@@ -47,37 +47,54 @@ struct SkywaveRemoteApp: App {
     @UIApplicationDelegateAdaptor(SkywaveRemoteAppDelegate.self) private var appDelegate
     @StateObject private var client = RemoteClient()
     @StateObject private var aprsActivity = RemoteAPRSLiveActivity.shared
-    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.scenePhase) private var appPhase
+
     var body: some Scene {
         WindowGroup {
             RemoteRootView(client: client)
                 .task { client.activate(startDiscovery: false) }
-                .onChange(of: scenePhase) { _, phase in
-                    if phase != .active { FerriteRadioHub.shared.cancelTuningReviews() }
-                    if phase == .active {
-                        APRSOfflineMapStore.shared.setForeground(true)
-                        PhoneAPRSISService.shared.setForeground(true)
-                        RadtelAPRSManager.shared.setForeground(true)
-                        BBLinkAPRSSession.shared.setForeground(true)
-                        aprsActivity.refresh()
-                        client.activate(startDiscovery: false); SatellitePassAlerts.shared.refresh()
-                        SatelliteWidgetPublisher.shared.refresh()
-                    }
-                    if phase == .background {
-                        APRSOfflineMapStore.shared.setForeground(false)
-                        PhoneAPRSISService.shared.setForeground(false)
-                        RadtelAPRSManager.shared.setForeground(false)
-                        FerriteRadioHub.shared.stopAll()
-                        client.suspend()
-                        BBLinkAPRSSession.shared.setForeground(false)
-                        aprsActivity.refresh()
-                    }
-                    if phase == .inactive {
-                        RadtelAPRSManager.shared.cancelReviews()
-                        BBLinkAPRSSession.shared.navigation.stop("iPhone is inactive; movement beaconing and location tracking stopped.")
-                        BBLinkAPRSSession.shared.cancelReview(); BBLinkAPRSSession.shared.packetSetup.cancelPreview()
-                    }
-                }
+                .modifier(PhoneLifecycle(client: client, aprsActivity: aprsActivity, appPhase: appPhase))
         }
+    }
+}
+
+// Read the phone window's phase. The aggregate App phase can remain active
+// while only CarPlay is visible, which must never extend radio permissions.
+private struct PhoneLifecycle: ViewModifier {
+    let client: RemoteClient
+    let aprsActivity: RemoteAPRSLiveActivity
+    let appPhase: ScenePhase
+    @Environment(\.scenePhase) private var scenePhase
+
+    func body(content: Content) -> some View {
+        // Preserve the aggregate phase across multiple iPad windows.
+        let phase = UIDevice.current.userInterfaceIdiom == .phone ? scenePhase : appPhase
+        content
+            .onChange(of: phase) { _, phase in
+                if phase != .active { FerriteRadioHub.shared.cancelTuningReviews() }
+                if phase == .active {
+                    APRSOfflineMapStore.shared.setForeground(true)
+                    PhoneAPRSISService.shared.setForeground(true)
+                    RadtelAPRSManager.shared.setForeground(true)
+                    BBLinkAPRSSession.shared.setForeground(true)
+                    aprsActivity.refresh()
+                    client.activate(startDiscovery: false); SatellitePassAlerts.shared.refresh()
+                    SatelliteWidgetPublisher.shared.refresh()
+                }
+                if phase == .background {
+                    APRSOfflineMapStore.shared.setForeground(false)
+                    PhoneAPRSISService.shared.setForeground(false)
+                    RadtelAPRSManager.shared.setForeground(false)
+                    FerriteRadioHub.shared.stopAll()
+                    client.suspend()
+                    BBLinkAPRSSession.shared.setForeground(false)
+                    aprsActivity.refresh()
+                }
+                if phase == .inactive {
+                    RadtelAPRSManager.shared.cancelReviews()
+                    BBLinkAPRSSession.shared.navigation.stop("iPhone is inactive; movement beaconing and location tracking stopped.")
+                    BBLinkAPRSSession.shared.cancelReview(); BBLinkAPRSSession.shared.packetSetup.cancelPreview()
+                }
+            }
     }
 }

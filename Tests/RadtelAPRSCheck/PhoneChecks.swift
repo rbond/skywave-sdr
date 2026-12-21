@@ -18,7 +18,7 @@ import Foundation
 }
 
 @MainActor func checkRadtelPhonePolicy() async throws -> Int {
-    var checks = 0
+    var checks = checkRadtelTrip()
     func check(_ condition: @autoclosure () -> Bool, _ label: String) { checks += 1; precondition(condition(), label) }
     func wait(_ label: String, _ condition: () -> Bool) async throws {
         for _ in 0..<800 { if condition() { return }; try await Task.sleep(for: .milliseconds(5)) }
@@ -35,12 +35,17 @@ import Foundation
         isForeground: { foreground }, requiresForegroundTransmit: true,
         messageRetryDelays: [.milliseconds(120), .milliseconds(120)], packetWriteInterval: .milliseconds(150))
     model.beaconDraft = .init(callsign: "N0USER-9", path: "", latitude: "33.5", longitude: "-84.5")
+    let manager = RadtelAPRSManager(hub: hub, preferences: prefs, receiverFactory: { _ in model })
+    check(manager.tripReceiver(defaults: prefs) == nil && manager.receivers.isEmpty, "A cold CarPlay launch cannot create a session")
+    _ = manager.receiver(for: id)
     model.start(endpointID: endpoint.id, confirmsCableAndKISS: true, allowBeaconTransmit: true, allowMessageTransmit: true)
     try await wait("Open") { model.connected }
     check(wire.frames.isEmpty && model.requiresForegroundTransmit && model.beaconTransmitEnabled && model.messageTransmitEnabled && !model.automaticAcknowledgements, "Phone shares core KISS session with explicit TX permissions and no startup bytes")
     let position = try APRSOutboundPacket.beacon(from: "N0PEER-7", path: "", latitude: 33.4, longitude: -84.4, symbol: ">", comment: "Phone")
     wire.onEvent?(.bytes(KISSFrame.data(position.ax25)))
     check(model.packetCount == 1 && model.tools.history.stations["N0PEER-7"]?.position != nil, "Notification callback updates actual shared packet history synchronously without a polling tick")
+    check(manager.tripReceiver(defaults: prefs) === model && model.trip(options: .init(), now: .now)?.pins.first?.id == "N0PEER-7",
+          "Trip map reads the verified receiver and actual BLE packet")
 
     // The phone's one-fix button imports provenance, not just coordinate text.
     // Keep this on the real Radtel BLE beacon path with synthetic GPS only.
@@ -73,6 +78,8 @@ import Foundation
     let oldSender = model.messageSender()!
     foreground = false; model.setForeground(false)
     check(model.connected && model.active && !model.beaconTransmitEnabled && !model.messageTransmitEnabled && !model.automaticAcknowledgements, "Backgrounding keeps settled reception while revoking all phone RF permissions")
+    check(model.trip(options: .init(), now: .now)?.pins.count == 1 && wire.opens == 1 && wire.frames.isEmpty,
+          "Reading the map in the background uses the same connection without sending")
     check(model.beaconPreview == nil && model.messageSender() == nil, "Backgrounding invalidates reviewed beacon and message sender")
     model.setBeaconAccess(true); model.setMessageAccess(true); model.setAutomaticAcknowledgements(true)
     check(!model.beaconTransmitEnabled && !model.messageTransmitEnabled && !model.automaticAcknowledgements, "Background code cannot rearm phone transmit permissions")
@@ -114,6 +121,7 @@ import Foundation
     check(model.inbox.records.first { $0.id == sent }?.delivery == .acknowledged, "Incoming notification matches peer ACK and cancels phone message retries immediately")
     await model.stopAndWait()
     check(!model.active && hub.registry.leases.isEmpty && wire.closes == 1, "Phone Stop closes Bluetooth and releases control/observation owners")
+    check(manager.tripReceiver(defaults: prefs) == nil && model.trip(options: .init(), now: .now) == nil, "Stop retires the map")
     foreground = false; model.setForeground(false)
     model.start(endpointID: endpoint.id, confirmsCableAndKISS: true)
     check(!model.active && wire.opens == 1, "Phone cannot initiate a new connection while backgrounded")
@@ -123,6 +131,7 @@ import Foundation
     foreground = true; model.setForeground(true)
     model.start(endpointID: endpoint.id, confirmsCableAndKISS: true, allowMessageTransmit: true)
     try await wait("Second phone connection") { model.connected }
+    check(model.trip(options: .init(), now: .now)?.pins.isEmpty == true, "Restart cannot reuse the previous trip's positions")
     wire.holdWrite = true
     _ = try model.inbox.sendMessage(from: "N0USER-9", to: "N0PEER-7", path: "", text: "Interrupted", send: model.messageSender()!)
     try await wait("In-progress write") { wire.completion != nil }

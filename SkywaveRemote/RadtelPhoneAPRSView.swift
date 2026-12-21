@@ -117,6 +117,7 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
     @State private var diagnostics = false
     @State private var aprsSetup = false
     @State private var showInternetSettings = false
+    @State private var showCarPlay = false
     @State private var isVisible = false
     @State private var mapInspection: MapInspection?
     private enum Panel: String, CaseIterable { case map = "Map", stations = "Stations", packets = "Packets", beacon = "Beacon" }
@@ -170,6 +171,7 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
                 Text("No Mac or B.B. Link required. Reception can continue while locked or using another app. Sending and automatic ACKs require the foreground; transmit access resets in the background. KISS cannot verify current radio settings.").font(.caption).foregroundStyle(.secondary)
                 Toggle("Show APRS Live Activity", isOn: $activity.enabled)
                 if let notice = activity.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
+                Button("CarPlay Map & Options", systemImage: "car.fill") { showCarPlay = true }
                 Button("APRS Tools · History, Messages & Health", systemImage: "tray.full") { tool = .history; station = nil; showTools = true }
                 Button("Messages & Contacts", systemImage: "text.bubble") { tool = .messages; station = nil; showTools = true }
                 Button("Reviewed APRS Setup & Handoff", systemImage: "slider.horizontal.3") { aprsSetup = true }
@@ -328,6 +330,7 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
         .onChange(of: route.event) { _, _ in openRoute() }
         .onDisappear { isVisible = false; internetOverlay.setEnabled(false); receiver.cancelBeaconOperation() }
         .sheet(isPresented: $showInternetSettings) { PhoneAPRSISOverlayConnectionSheet() }
+        .sheet(isPresented: $showCarPlay) { RadtelCarPlayPreview(receiver: receiver) }
         .sheet(item: $mapInspection) { selection in
             NavigationStack { PhoneAPRSOverlayStationDetail(station: selection.station, recent: selection.recent) }
         }

@@ -1,5 +1,29 @@
 # Skywave Remote: from idea to TestFlight
 
+## Skywave Remote 0.1.0 (60) for iPhone — December 20, 2026
+
+Apple [confirmed the upload and began processing](Deliverables/TestFlight/skywave-radtel/TestFlight-60/upload-60.log) at 5:43 PM Eastern for [internal TestFlight](https://appstoreconnect.apple.com/apps/6838005560/testflight). Tester availability and physical radio and vehicle testing remain unverified for build 60.
+
+While parked, choose **Skywave Remote → Show → All Stations** in CarPlay or **APRS → Radtel → CarPlay Map & Options** on iPhone. The previous filter stays selected until you change it. Three position packets from one vehicle and a status from another station give four packets, two stations heard and one valid position. See the [device checklist](Deliverables/TestFlight/skywave-radtel/TestFlight-60/what-to-test-60.txt) for time windows, the 12-pin limit and reconnects.
+
+All 386 simulated Radtel checks and 71 map checks passed. Xcode Organizer signed and uploaded the archive after the command-line export could not access the account. The [verification record](Deliverables/TestFlight/skywave-radtel/TestFlight-60/verified-60.log) confirms Driving Task on the signed iPhone app and distribution profile. The [build record](Deliverables/TestFlight/skywave-radtel/TestFlight-60/release-60.json) includes checksums for the receipt and separate local export.
+
+## Skywave Remote 0.1.0 (59) for iPhone — December 20, 2026
+
+Apple [confirmed the upload and began processing](Deliverables/TestFlight/skywave-radtel/TestFlight-59/upload-59.log) at 2:45 PM Eastern for [internal TestFlight](https://appstoreconnect.apple.com/apps/6838005560/testflight). Tester availability, physical Bluetooth reception and the in-car interface remain unverified. Apple TV stayed at build 5.
+
+While parked, start Bluetooth KISS in **APRS → Radtel** on the iPhone, then open **Skywave Remote → Trip map** in CarPlay after receiving a matching position. The [device checklist](Deliverables/TestFlight/skywave-radtel/TestFlight-59/what-to-test-59.txt) covers favorites, time windows, connection loss and locking the phone.
+
+Xcode Organizer signed and uploaded the archive after the command-line export could not load the Apple account. The [verification record](Deliverables/TestFlight/skywave-radtel/TestFlight-59/verified-59.log) confirms Driving Task on the iPhone app and its distribution profile. The Live Activity extension keeps its original capabilities. The 369 Radtel checks and 71 map checks passed with simulated inputs. The [build record](Deliverables/TestFlight/skywave-radtel/TestFlight-59/release-59.json) includes checksums for the upload receipt and separate local export.
+
+## Skywave Remote 0.1.0 (58) for iPhone — December 20, 2026
+
+Apple [confirmed the upload and began processing](Deliverables/TestFlight/skywave-radtel/TestFlight-58/upload-58.log) for [internal TestFlight](https://appstoreconnect.apple.com/apps/6838005560/testflight) at 1:19 PM Eastern. Tester availability and device installation remain unverified. Apple TV stayed at build 5.
+
+Open **APRS → Radtel → CarPlay Map & Options** for the [iPhone trip preview](IPHONE_APRS.md#radtel-trip-check-and-carplay-preview). The dashboard requires Apple's Driving Task approval and a new signed build. See the [local request record](Deliverables/TestFlight/skywave-radtel/CarPlay-requests.txt) before following up with Apple.
+
+The [release record](Deliverables/TestFlight/skywave-radtel/TestFlight-58/release-58.json) covers the archive and a separate distribution export. The app and extension passed signature, provisioning and symbol checks. Xcode skipped stripping the already signed extension. The 369 Radtel and 71 map checks used simulated inputs. Physical Bluetooth reception, iPhone UI and CarPlay remain device checks. See the [receive-only checklist](Deliverables/TestFlight/skywave-radtel/TestFlight-58/what-to-test-58.txt).
+
 ## Skywave Remote 0.1.0 (57) and Skywave TV 0.1.0 (5) — December 20, 2026
 
 Apple accepted both [internal TestFlight uploads](https://appstoreconnect.apple.com/apps/6838005560/testflight) and reported processing. The [Apple TV upload](Deliverables/TestFlight/skywave-tv/TestFlight-5/upload-5.log) finished at 9:25 AM Eastern and the [iPhone upload](Deliverables/TestFlight/skywave-studio/TestFlight-57/upload-57.log) at 9:26 AM Eastern. Availability in Personal Testing and installation on physical devices remain unverified.
