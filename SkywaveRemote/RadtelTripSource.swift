@@ -1,10 +1,10 @@
 import Foundation
 
 @MainActor extension RadtelAPRS {
-    func trip(options: RadtelTripOptions, now: Date) -> RadtelTrip? {
+    func trip(options: RadtelTripOptions, now: Date, fix: RadtelTrip.Fix? = nil) -> RadtelTrip? {
         guard connected, usesBluetooth, let startedAt = tools.startedAt else { return nil }
         return RadtelTrip(history: tools.history, radioID: radioID, startedAt: startedAt,
-                          favorites: tools.favorites, options: options, now: now)
+                          favorites: tools.favorites, options: options, now: now, fix: fix)
     }
 }
 

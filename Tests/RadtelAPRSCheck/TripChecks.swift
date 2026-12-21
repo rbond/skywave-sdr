@@ -48,8 +48,8 @@ func checkRadtelTrip() -> Int {
           "A wider window recovers positions without counting previous sessions")
     for index in 0..<16 { hear("V\(100 + index)", Double(index)) }
     let many = trip()
-    check(many.visiblePins().count == 12 && many.visiblePins().last?.id == "V111", "Newest 12 positions first")
-    check(many.visiblePins(includes: { $0.latitude > 34.5 }).map(\.id) == ["N0FIX", "N0WX"], "Region selection precedes the pin cap")
+    check(many.page(0).items.count == 12 && many.page(0).items.last?.id == "V111", "Newest 12 positions first")
+    check(many.page(0, includes: { $0.latitude > 34.5 }).items.map(\.id) == ["N0FIX", "N0WX"], "Region selection precedes the pin cap")
     check(many.stationsHeard == 21 && many.validPositions == 20 && many.pins.count == 19,
           "The pin cap and viewport do not change the breakdown")
     hear("N0DIG", 100, "!3400.00N/08400.00W#")
@@ -81,5 +81,53 @@ func checkRadtelTrip() -> Int {
     check(RadtelTripOptions(defaults: settings).group == .trip, "Keep the existing default")
     settings.set("All Stations", forKey: RadtelTripOptions.groupKey)
     check(RadtelTripOptions(defaults: settings).group == .all, "CarPlay reads the iPhone's saved All Stations choice")
+    check(RadtelTripOptions(defaults: settings).sort == .newest, "Existing installations keep Newest")
+    settings.set("Nearest", forKey: RadtelTripOptions.sortKey)
+    let nearest = RadtelTripOptions(defaults: settings)
+    check(nearest.sort == .nearest && nearest.group == .all, "Shared sort preserves All Stations")
+    func sortedTrip(_ fix: RadtelTrip.Fix?) -> RadtelTrip {
+        RadtelTrip(history: history, radioID: id, startedAt: now.addingTimeInterval(-2400),
+                   favorites: ["N0FIX", "N0OLD"], options: nearest, now: now, fix: fix)
+    }
+    let here = APRSPosition(latitude: 35, longitude: -84)
+    let near = sortedTrip(.init(position: here, time: now, accuracy: 30))
+    check(near.effectiveSort == .nearest && near.pins.prefix(4).map(\.id) == ["N0BASE", "N0CAR", "N0FIX", "N0WX"],
+          "Distance precedes age and breaks ties by position time")
+    check(near.pins.first?.meters == 0 && (near.pins.last?.meters ?? 0) > 100_000,
+          "Distance is measured from the device")
+    check(near.stations.count == 25 && Set(near.stations.suffix(2).map(\.id)) == ["N0OLD", "N0NOTE"],
+          "Heard list includes stations without a position after distance-ranked stations")
+    check(trip(.weather).stations == all.stations && all.stations.first { $0.id == "N0CAR" }?.lastHeard == now.addingTimeInterval(-2),
+          "Heard list ignores map filters and shows latest reception")
+    for fix: RadtelTrip.Fix? in [nil, .init(position: here, time: now.addingTimeInterval(-91), accuracy: 10),
+                                .init(position: here, time: now.addingTimeInterval(30), accuracy: 10),
+                                .init(position: here, time: now, accuracy: -1),
+                                .init(position: .init(latitude: .nan, longitude: 0), time: now, accuracy: 5)] {
+        let fallback = sortedTrip(fix)
+        check(fallback.effectiveSort == .newest && fallback.pins == all.pins,
+              "Missing, stale or invalid locations safely use Newest")
+    }
+    let first = near.page(0), second = near.page(first.nextIndex)
+    check(first.range == "1–12 of 23" && first.buttonTitle == "Next 12" && second.range == "13–23 of 23",
+          "Page shows its range and partial final page")
+    check(first.items + second.items == near.pins && second.nextIndex == 0 && second.buttonTitle == "First 12",
+          "Next and First cover each match once")
+    check(near.page(1) { $0.latitude > 34.5 }.items.count == 4 && near.page(1) { $0.latitude > 34.5 }.buttonTitle == nil,
+          "Panning to a smaller set clamps the page and hides paging")
+    check(near.page(2) { _ in false }.items.isEmpty && near.page(2) { _ in false }.index == 0,
+          "No positions in the viewport")
+    for count in [0, 1, 11, 12, 13, 24, 25, 500] {
+        let ids = Array(0..<count)
+        var seen: [Int] = []
+        var page = RadtelTripPage(ids, index: 0)
+        for _ in 0..<max(1, (count + 11) / 12) {
+            seen += page.items
+            page = RadtelTripPage(ids, index: page.nextIndex)
+        }
+        check(seen == ids && page.index == 0 && (page.buttonTitle == nil) == (count <= 12),
+              "All pages are reachable, bounded and wrap at the end")
+    }
+    check(RadtelTripPage(near.stations, index: 2, size: 10).items.count == 5,
+          "Heard list honors smaller car display limits")
     return checks
 }

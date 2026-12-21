@@ -1,5 +1,13 @@
 # Skywave Remote: from idea to TestFlight
 
+## Skywave Remote 0.1.0 (61) for iPhone — December 20, 2026
+
+Apple [confirmed the upload and began processing](Deliverables/TestFlight/skywave-radtel/TestFlight-61/upload-61.log) at 9:49 PM Eastern for [internal TestFlight](https://appstoreconnect.apple.com/apps/6838005560/testflight). Tester availability, real-world location updates and in-car behavior remain unverified.
+
+Open **Stations heard** for the full list, including stations without a recent position. **Sort → Nearest** uses a recent iPhone location, with **Newest** as the default and fallback. The map and iPhone preview show 12 stations per page. **Next 12** advances through the results and **First 12** returns to the beginning. See the [parked vehicle checklist](Deliverables/TestFlight/skywave-radtel/TestFlight-61/what-to-test-61.txt).
+
+All 410 simulated Radtel and 71 map checks passed. The Debug build and Release archive succeeded. The [signed export checks](Deliverables/TestFlight/skywave-radtel/TestFlight-61/verified-61.log) confirm CarPlay Driving Task on the iPhone app and distribution profile. The [build record](Deliverables/TestFlight/skywave-radtel/TestFlight-61/release-61.json) identifies the same archive used by Xcode Organizer for the upload.
+
 ## Skywave Remote 0.1.0 (60) for iPhone — December 20, 2026
 
 Apple [confirmed the upload and began processing](Deliverables/TestFlight/skywave-radtel/TestFlight-60/upload-60.log) at 5:43 PM Eastern for [internal TestFlight](https://appstoreconnect.apple.com/apps/6838005560/testflight). Tester availability and physical radio and vehicle testing remain unverified for build 60.
