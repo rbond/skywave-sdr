@@ -7,7 +7,6 @@ struct SpectrumExplorerView: View {
     @ObservedObject var session: RadioSession
     @ObservedObject var hunt: SignalHunt
     @ObservedObject var monitor: OvernightMonitor
-    let showOvernight: () -> Void
     @State private var low = ""
     @State private var high = ""
     @State private var mode = ReceiverMode.shortwaveAM
@@ -77,12 +76,11 @@ struct SpectrumExplorerView: View {
                         Label("Spectrum Explorer", systemImage: "waveform.path.ecg").font(.title2.bold())
                     }
                     Spacer()
-                    Button(monitor.running ? "View session" : "Duration & overnight settings", systemImage: "timer",
-                           action: showOvernight)
+                    MonitorDiscoveryBandButton(session: session, hunt: hunt)
                     SkywaveHelpButton(.explorer, status: helpStatus)
                 }
                 Text(monitor.running ? "Monitoring is running. End the session to change its range or detection settings." :
-                    "Changes apply to Live, watches and the next timed session. Only Tune moves the dial.")
+                    "Apply your range before choosing Monitor this band. Only Tune moves the dial.")
                     .foregroundStyle(.secondary)
                 HStack(alignment: .top, spacing: 16) {
                     VStack(alignment: .leading, spacing: 12) {

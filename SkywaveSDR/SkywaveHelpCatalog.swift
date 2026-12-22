@@ -4,7 +4,8 @@ import Foundation
 enum SkywaveHelpTopic: String, CaseIterable, Identifiable, Sendable {
     case start, desk, squelch, waterfall, glossary
     case receivers, savedDiscovery, live, explorer, detection, watchlist, alerts, activity
-    case overnight, patrol, report, reportDetail, reception, combined
+    case monitoring, overnight, patrol, monitorLive, autoCaptures, monitorHistory, activityCalendar
+    case report, reportDetail, reception, combined
     case profiles, bookmarks, patterns, compare, filters
     case bestBets, carriers, nextHour, worldMap, history, logbook, shortwaveGuide, arrivals
     case samples, guidedReview, readiness, quality, classifier, modelCheck, synthetic, retraining
@@ -16,7 +17,8 @@ enum SkywaveHelpTopic: String, CaseIterable, Identifiable, Sendable {
     static let groups: [(title: String, topics: [Self])] = [
         ("Getting started", [.start, .desk, .squelch, .waterfall, .glossary]),
         ("Signal Discovery", [.receivers, .savedDiscovery, .live, .explorer, .detection, .watchlist, .activity, .alerts]),
-        ("Overnight & reports", [.overnight, .patrol, .report, .reportDetail, .reception, .combined]),
+        ("Background Monitoring", [.monitoring, .overnight, .patrol, .monitorLive, .autoCaptures, .monitorHistory, .activityCalendar]),
+        ("Reports", [.report, .reportDetail, .reception, .combined]),
         ("Insights", [.profiles, .bookmarks, .patterns, .compare, .filters]),
         ("Shortwave", [.bestBets, .carriers, .nextHour, .worldMap, .history, .logbook, .arrivals, .shortwaveGuide]),
         ("Training samples", [.samples, .guidedReview, .readiness, .quality, .classifier, .modelCheck, .synthetic, .retraining]),

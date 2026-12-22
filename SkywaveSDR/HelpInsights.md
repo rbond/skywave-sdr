@@ -1,8 +1,41 @@
+# activityCalendar | Channel Activity Calendar
+@keywords: activity history automatic monitoring only off source hourly refresh update pinned unpinned listening all observed channel activity band activity most active insights retention calendar background monitor
+@related: monitoring, monitorHistory, autoCaptures, idJournal, profiles, activity
+
+Open **Workspace → Activity Calendar** on the Mac. Start with **All Observed** to see recorded frequencies, including channels you have never pinned. Calendar hours use local time. The open calendar refreshes every 15 seconds. You can also choose **Refresh**.
+
+## Find a channel or antenna
+Choose a date range, then search by name or frequency. Try **146.760** for MHz or **7275 kHz**. Select **Live** to jump to a current Desk channel. **Recently Active** covers this hour and the previous 23.
+
+In **All receivers**, choose an SDR for all its setups or a location and antenna for a particular combination. Receiver Desk and Signal Discovery share that selection. Switch profiles when you change antennas. Earlier observations keep their original setup.
+
+## Read the source and hour
+Choose **Show → Background Monitor** for both types of plan. Select a frequency, then use **Source** to choose the specific receiver, setup and measurement. **Background Monitor** counts active time against checked time on a channel. **Band Discovery** counts checks with a signal and also appears under **Show → Discovered**. Several checks can cover one transmission.
+
+In **Channel Activity**, select an hour. An empty hour can mean the receiver never checked the channel. Use the measured time or check count to tell a quiet period from a gap.
+
+## Review a waterfall or recording | listen
+On a background row, select an hour and choose the waterfall count. The Signal Journal shows captures for that hour, receiver, profile, source, mode and frequency. **Review Clips** opens Transmission Inbox audio matching the frequency, mode and time across receivers. An activity reading can exist without any saved media.
+
+Choose **Monitoring → Manage Plans** to set **Automatic Captures…** for future activity. Use **Monitoring → Monitoring History** to inspect coverage and gaps for one session.
+
+## Compare channels
+- **Band Activity** compares local hours. Select a cell to jump to the matching source and most recent detection at that hour, or the last quiet visit.
+- **Most Active** discounts brief observations in its default ranking. **Activity** shows the raw percentage. **Coverage** shows the time checked or the number of checks.
+- **Insights** compares changes only when both periods have coverage. Select a result to inspect its source.
+
+## Choose what to keep | save
+Open **History** in the calendar or **Settings → Activity History**. **Automatic** includes live SDR listening, Background Monitoring, Scan My Pins, Monitor Band and Signal Discovery. **Monitoring Only** skips ordinary listening. **Off** pauses background plans and new calendar entries. Existing history continues to age out.
+
+The default is 90 days. Shortening retention removes older calendar and background session history. Signal Journal captures, Inbox clips, training samples and archived Signal Discovery reports have separate storage settings.
+
 # profiles | Antenna and location profiles
 @keywords: Insights setup save coordinates GPS site change antenna labels receiver locked location name
-@related: explorer, compare, patterns, filters, report, combined, readiness
+@related: activityCalendar, monitoring, explorer, compare, patterns, filters, report, combined, readiness
 
-Open **Signal Discovery → Insights → Profiles** or click the setup name beside **Detect Signals**. Use a profile to label where you listened and which antenna you connected. Receiver Desk keeps its tuning, hardware settings and presets.
+Receiver Desk and Signal Discovery share one antenna and location selection per SDR. In Studio, use the antenna menu beside the receiver at the bottom of Receiver Desk. In Classic, look beside the pin location. Choose **Manage Profiles…** to edit the same saved setups available in **Signal Discovery → Insights → Profiles**.
+
+Select the matching setup when you change the antenna. Skywave cannot identify a physical antenna swap. Choosing a profile leaves tuning, antenna inputs and pin locations unchanged.
 
 ## Save a setup | save
 1. Under **New setup**, enter a **Location name** such as Home. **Use Desk name** copies the current Receiver Desk profile name.
@@ -15,14 +48,16 @@ Use the same location name on different receivers to share local frequency histo
 Apply a listening position in **Explorer** first. When saving the setup, check **Save Explorer position**. All antennas at this location on this SDR share the coordinates. **Forget saved position** clears them. Your location and antenna names can appear in exported reports.
 
 ## Switch or remove a setup
-Choose a saved name to start a new observation period. The Live list clears. Earlier bookmarks and reports keep their labels, even if you remove a setup with the trash button. If the controls are locked, finish the timed session or recording first.
+Choose a saved name in either window to start a new observation period. The Signal Discovery Live list clears. Earlier bookmarks, reports and calendar observations keep their labels, even if you remove a setup with the trash button. If the controls are locked, finish the recording first.
+
+A profile change starts a fresh background session for that SDR. Use **Workspace → Activity Calendar → All receivers** to compare observations by receiver or antenna profile. Older Desk observations can appear under **Profile not recorded**.
 
 ## Correct historical profile | save
-1. Choose **Signal Discovery → Combined report**. Select the morning and find the receiver session by its name and start time. For the latest completed run you can also open **Overnight**.
+1. Choose **Signal Discovery → Combined report**. Select the morning and find the receiver session by its name and start time.
 2. Click **Correct historical profile…** beside the recorded setup. Type an antenna or location name, or pick an existing name from the adjacent menu. Each field left blank keeps the original value of that field on each record.
 3. Choose **Review changes**. Check the receiver, dates, replacement labels and linked counts. **Apply correction** updates this session’s report, the combined text report and the remaining linked training samples, journal entries and reception history. **Open backup** reveals the original files in Finder.
 
-Only completed sessions can be corrected. Wait for outstanding saves to finish. If a review changes after the preview, check the updated records and try again. Deleted records stay deleted. Older recordings without a session link keep their original labels.
+Only completed legacy Signal Discovery timers can be corrected. Wait for outstanding saves to finish. If a review changes after the preview, check the updated records and try again. Deleted records stay deleted. Older recordings without a session link keep their original labels.
 
 The correction preserves review decisions, media, hardware ports and saved coordinates. A location change can regroup earlier observations in Insights. To change the profile used for future captures, choose it separately in **Insights → Profiles**.
 
@@ -37,13 +72,13 @@ Keep a signal you want to investigate later. A bookmark saves an observation on 
 2. Choose **Bookmark** beside the small waterfall and reception score.
 3. Give the observation a name, set the identification status, add notes and choose **Save**.
 
-Skywave keeps the trace, strength history, frequency, receiver and setup in the Signal ID journal. To save audio, use **Record 10 s** separately while the signal is live on the dial.
+Skywave keeps the trace, strength history, frequency, receiver and setup in the Signal Journal. To save audio, use **Record 10 s** separately while the signal is live on the dial.
 
 ## Find and review a trace | listen
 Open **Insights → Bookmarks**. Search by frequency, setup, receiver, title or note. Clear the search if the list is empty. **Review → Open & Compare** opens the saved observation in Signal ID.
 
 ## Return to the frequency | tune
-**Tune** uses the saved frequency and listening mode on the selected SDR. Select that receiver in Receiver Desk and wait for any timed session to finish. The station may have gone off air since you saved it.
+**Tune** uses the saved frequency and listening mode on the selected SDR. Select that receiver in Receiver Desk and pause any monitoring plan using it. The station may have gone off air since you saved it.
 
 # patterns | Patterns and return times
 @keywords: Insights recurring signals prediction return times repeat schedule 30 minutes UTC new frequencies learning missing
@@ -94,7 +129,7 @@ Enter a single frequency in **Start or single MHz** and leave the end blank. For
 An exclusion takes effect immediately. It suppresses new detections, watch alerts, automatic saves and report entries, even for watched frequencies.
 
 ## Undo Ignore | save
-Find the excluded frequency under **Frequency blacklist** and choose **Restore**. Check for overlapping exclusions. If filters are locked, wait for the timed session to finish.
+Find the excluded frequency under **Frequency blacklist** and choose **Restore**. Check for overlapping exclusions.
 
 ## Hide likely interference | save
 **Noise fingerprints** looks for steady, narrow peaks on this receiver, antenna and location. Candidates need at least 90% presence with little variation in two half-hour periods of at least 120 samples each.
@@ -206,7 +241,7 @@ This column uses DX logbook entries across all setups and dates. Its score is yo
 @keywords: shortwave DX logbook confirmed station country log DX journal recording readability save disabled
 @related: bestBets, bookmarks, idJournal, history
 
-**Shortwave → DX logbook** collects distant stations you have verified across all receivers. Each entry belongs to the local Signal ID journal.
+**Shortwave → DX logbook** collects distant stations you have verified across all receivers. Each entry belongs to the local Signal Journal.
 
 ## Confirm a station | save
 1. On a match in **Best bets**, choose **Log DX…**. For an existing bookmark or recording, choose **DX logbook → From journal → Log DX…**.

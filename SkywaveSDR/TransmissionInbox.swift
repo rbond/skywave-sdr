@@ -9,6 +9,9 @@ struct TransmissionClip: Codable, Identifiable, Sendable {
     let capturedAt: Date
     let duration: TimeInterval
     let audioBytes: Int
+    // Older recordings and pin scans have no monitoring provenance. Time
+    // alone cannot disambiguate simultaneous receivers on the same channel.
+    var monitorRunID: UUID? = nil
 
     var frequencyLabel: String {
         PinnedStation(frequency: frequency, mode: mode, name: stationName).frequencyLabel
@@ -114,6 +117,7 @@ final class TransmissionInbox: ObservableObject {
     @Published private(set) var error: String?
     private let archive: TransmissionArchive
     private var pendingSaves = 0
+    var hasPendingSaves: Bool { pendingSaves > 0 }
     private var changes = 0
 
     init(folder: URL? = nil) {
@@ -136,7 +140,16 @@ final class TransmissionInbox: ObservableObject {
         error = message
     }
 
-    func save(_ audio: TransmissionAudio, station: PinnedStation, at date: Date) {
+    /// A monitor can finish its last clip during sleep or shutdown.
+    func drain() async {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while pendingSaves > 0 && ContinuousClock.now < deadline {
+            do { try await Task.sleep(for: .milliseconds(20)) }
+            catch { return }
+        }
+    }
+
+    func save(_ audio: TransmissionAudio, station: PinnedStation, at date: Date, monitorRunID: UUID? = nil) {
         guard audio.duration >= 0.2 else { return }
         guard pendingSaves < 4 else {
             error = "The inbox is still saving clips. This clip was skipped."
@@ -145,7 +158,8 @@ final class TransmissionInbox: ObservableObject {
         pendingSaves += 1
         let clip = TransmissionClip(id: UUID(), stationName: station.name, frequency: station.frequency, mode: station.mode,
                                     capturedAt: date, duration: audio.duration,
-                                    audioBytes: audio.samples.count * MemoryLayout<Int16>.size)
+                                    audioBytes: audio.samples.count * MemoryLayout<Int16>.size,
+                                    monitorRunID: monitorRunID)
         Task {
             defer { pendingSaves -= 1 }
             do {

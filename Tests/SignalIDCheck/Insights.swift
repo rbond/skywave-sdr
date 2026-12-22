@@ -2,6 +2,7 @@ import Foundation
 @testable import SkywaveSDR
 
 @MainActor func checkInsights(_ session: RadioSession, folder: URL, preferences: UserDefaults) async throws {
+    try await checkDiscoveryCalendar(folder)
     let root = folder.appendingPathComponent("Notebook")
     let journal = SignalJournalStore(folder: root.appendingPathComponent("journal"))
     let fleet = DiscoveryFleet(root: root, preferences: preferences, journal: journal)
@@ -126,4 +127,96 @@ import Foundation
     legacy.setup = house
     precondition(legacy.summary.contains(house.label) && DiscoverySummary([legacy], morning: legacy.morning).text.contains(house.label))
     print("PASS: Profiles, persistent history, recurrence, noise, new alerts, trails, quality, exclusions, bookmarks and coverage comparisons")
+}
+
+@MainActor private func checkDiscoveryCalendar(_ folder: URL) async throws {
+    let root = folder.appendingPathComponent("CalendarChecks")
+    let suite = UUID().uuidString
+    let prefs = UserDefaults(suiteName: suite)!
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let source = DiscoverySource(key: "receiver", receiver: "First", setup: DiscoverySetup(site: "Home", antenna: "Wire"))
+    let hz: UInt32 = 146_760_000
+    let visible = DiscoveryReading(margin: 14, narrow: true, visible: true)
+    let hidden = DiscoveryReading(margin: 12, narrow: true, visible: false)
+    let band = DiscoveryBand(source: source, mode: .amateurFM, lower: hz - 50_000, upper: hz + 50_000,
+                             settings: "test", session: UUID())
+    let cutoff = ChannelActivityLog.retentionStart()
+    let today = Calendar.current.startOfDay(for: .now)
+    let origin = today.addingTimeInterval(-7200)
+    let legacy = today.addingTimeInterval(-45 * 86400)
+    let period = DateInterval(start: cutoff.addingTimeInterval(-86400), end: today)
+    let folder = root.appendingPathComponent("ReceptionHistory")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+
+    // Existing, unmarked windows are available on upgrade. Repeated checkpoints
+    // for the same UUID must not manufacture additional checks.
+    var old = DiscoveryWindow(start: legacy, band: band)
+    old.observe([hz: visible], at: legacy)
+    old.lastSample = nil
+    old.signals[hz]?.lastVisible = nil
+    let copy = folder.appendingPathComponent(old.id.uuidString + ".plist")
+    let data = try PropertyListEncoder().encode(old)
+    try data.write(to: copy)
+    var expired = DiscoveryWindow(start: cutoff.addingTimeInterval(-1), band: band)
+    expired.observe([hz: visible], at: expired.start)
+    try PropertyListEncoder().encode(expired).write(to: folder.appendingPathComponent(expired.id.uuidString + ".plist"))
+    let notebook = DiscoveryNotebook(root: root, preferences: prefs)
+    await notebook.load()
+    precondition(notebook.windows.isEmpty, "Discovery keeps its own 35-day limit")
+    let historical = try await notebook.calendarEntries()
+    precondition(historical.count == 1 && historical[0].lastActive == legacy)
+    let channel = historical[0].channel
+    precondition(channel.receiverID.hasPrefix("receiver|") && channel.receiverName.contains("Wire"))
+
+    func sample(_ offset: Int, _ reading: DiscoveryReading?, in range: DiscoveryBand? = nil) {
+        notebook.sample(reading.map { [hz: $0] } ?? [:], band: range ?? band,
+                        at: origin.addingTimeInterval(Double(offset)), patrolVisit: origin)
+    }
+    prefs.set(ActivityHistoryPolicy.monitoringOnly.rawValue, forKey: ActivityHistoryPolicy.preferenceKey)
+    sample(0, visible)
+    sample(1, hidden)
+    sample(2, nil)
+    prefs.set(ActivityHistoryPolicy.off.rawValue, forKey: ActivityHistoryPolicy.preferenceKey)
+    sample(3, visible)
+    sample(4, nil)
+    prefs.set(ActivityHistoryPolicy.automatic.rawValue, forKey: ActivityHistoryPolicy.preferenceKey)
+    sample(5, visible)
+    sample(6, nil)
+    var excluded = band
+    excluded.exclusions = [DiscoveryExclusion("146.760", "")!]
+    sample(7, nil, in: excluded)
+    var other = band
+    other.source.setup.antenna = "Loop"
+    sample(8, visible, in: other)
+    var renamed = band
+    renamed.source = DiscoverySource(key: source.key, receiver: "Renamed", setup: source.setup)
+    sample(9, nil, in: renamed)
+    let recent = try await notebook.calendarEntries()
+    let item = recent.first { $0.channel == channel }
+    precondition(recent.count == 2 && item?.lastActive == origin.addingTimeInterval(5))
+    precondition(item?.lastChecked == origin.addingTimeInterval(9) && item?.channel.receiverName.contains("Renamed") == true)
+    let none = try await notebook.calendarEntries(frequency: hz + 51_000)
+    let quiet = try await notebook.calendarEntries(frequency: hz + 10_000)
+    precondition(none.isEmpty && quiet.count == 2 && quiet.allSatisfy { $0.lastActive == nil })
+    let live = try await notebook.calendarRead(channel, during: period)
+    precondition(live.count == 2 && live[0].checked == 1 && live[0].detected == 1)
+    precondition(live[1].checked == 5 && live[1].detected == 2)
+    notebook.finish(source.key)
+    notebook.waitForWrites()
+    precondition(notebook.windows.reduce(0) { $0 + $1.samples } == 10, "Off must preserve Discovery's own reception history")
+    try data.write(to: copy) // emulate interruption between archive write and removal
+    let reopened = DiscoveryNotebook(root: root, preferences: prefs)
+    let saved = try await reopened.calendarRead(channel, during: period)
+    precondition(saved.count == 2 && saved[0].checked == 1 && saved[1].checked == 5 && saved[1].detected == 2)
+    let archive = DiscoveryCalendarArchive(root: root)
+    var boundary = DiscoveryWindow(start: cutoff, band: band)
+    boundary.observe([:], at: cutoff)
+    try archive.archive([boundary, expired], since: expired.start)
+    let retained = try archive.load(since: cutoff)
+    precondition(Set(retained.map(\.id)) == [boundary.id, old.id], "Retain only valid calendar days")
+    let cancelled = Task { try await reopened.calendarEntries() }
+    cancelled.cancel()
+    do { _ = try await cancelled.value; preconditionFailure("Ignored cancelled calendar request") }
+    catch is CancellationError {}
+    print("PASS: Discovery calendar coverage, suppression, patrol, Off, profiles, retention and restart deduplication")
 }

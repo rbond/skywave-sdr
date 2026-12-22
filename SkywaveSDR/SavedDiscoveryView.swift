@@ -177,10 +177,10 @@ private struct SavedDiscoverySessions: View {
             if !warning.isEmpty { Text(warning).foregroundStyle(.orange) }
             HStack {
                 if studio {
-                    StudioSectionHeader(title: "Overnight sessions", symbol: "moon.stars")
+                    StudioSectionHeader(title: "Archived Signal Discovery sessions", symbol: "moon.stars")
                     Text(runs.count.formatted()).monospacedDigit().foregroundStyle(StudioDeskColors.highlight)
                 } else {
-                    Text("Overnight sessions").font(.title3.bold())
+                    Text("Archived Signal Discovery sessions").font(.title3.bold())
                 }
                 if loading { ProgressView().controlSize(.small) }
                 Spacer()
@@ -212,8 +212,8 @@ private struct SavedDiscoverySessions: View {
             .studioToolPanel(studio, padding: 4)
             .overlay {
                 if !loading && runs.isEmpty {
-                    ContentUnavailableView("No saved overnight sessions", systemImage: "moon.stars",
-                        description: Text("Open Training samples or Journal to check other captures. Signal ID can also analyze a local recording."))
+                    ContentUnavailableView("No archived sessions", systemImage: "moon.stars",
+                        description: Text("Choose Monitoring for current plans and their history. Open Journal for saved waterfalls."))
                 }
             }
         }

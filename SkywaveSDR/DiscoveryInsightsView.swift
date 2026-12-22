@@ -173,12 +173,13 @@ struct ReceptionPredictions<Options: View>: View {
     }
 }
 
-private struct ReceptionProfiles: View {
+struct ReceptionProfiles: View {
     @Environment(\.receiverDeskLayout) private var layout
     private var studio: Bool { layout == .studio }
     @ObservedObject var session: RadioSession
     @ObservedObject var hunt: SignalHunt
     @ObservedObject var monitor: OvernightMonitor
+    var showsHeading = true
     @State private var site = ""
     @State private var antenna = ""
     @State private var remember = false
@@ -190,13 +191,15 @@ private struct ReceptionProfiles: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                if studio {
-                    StudioToolHeading(title: "Antenna and location", symbol: "antenna.radiowaves.left.and.right",
-                                      subtitle: hunt.options.setup.label)
-                } else {
-                    Label("Antenna and location", systemImage: "antenna.radiowaves.left.and.right").font(.title3.bold())
+                if showsHeading {
+                    if studio {
+                        StudioToolHeading(title: "Antenna and location", symbol: "antenna.radiowaves.left.and.right",
+                                          subtitle: hunt.options.setup.label)
+                    } else {
+                        Label("Antenna and location", systemImage: "antenna.radiowaves.left.and.right").font(.title3.bold())
+                    }
                 }
-                Text("Choose a setup for this receiver. This labels observations without changing hardware or Receiver Desk presets.")
+                Text("Receiver Desk and Signal Discovery use this profile for new observations on this SDR. Switching profiles leaves the antenna input and pin location unchanged.")
                     .foregroundStyle(.secondary)
                 if hunt.setupLocked { Text("Finish the timed session or recording to switch profiles.").foregroundStyle(.orange) }
                 HStack(alignment: .top, spacing: 18) {
@@ -260,6 +263,7 @@ private struct ReceptionProfiles: View {
         }.alert("Remove saved setup?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
                  presenting: removing) { item in
             Button("Remove", role: .destructive) {
+                guard !hunt.setupLocked else { return }
                 if hunt.options.setup == item { hunt.use(DiscoverySetup()) }
                 hunt.options.saved.removeAll { $0 == item }
                 if !hunt.options.saved.contains(where: { $0.locationKey == item.locationKey }) {

@@ -44,7 +44,9 @@ enum ReceiverAppCatalog {
             .init("Signal Discovery", icon: "scope", window: "signal-discovery"),
             .init("Signal ID", icon: "waveform", window: "signal-id"),
             .init("Transmission Inbox", icon: "tray", window: "transmission-inbox"),
+            .init("Background Monitoring", icon: "waveform.badge.magnifyingglass", window: "background-monitoring"),
             .init("Activity Calendar", icon: "calendar", window: "activity-calendar"),
+            .init("Net Schedule", icon: "calendar.badge.clock", window: "net-schedule"),
         ]),
         .init("Scan", icon: "viewfinder", apps: [
             .init("Broadcast FM", icon: "magnifyingglass", window: "fm-scan"),

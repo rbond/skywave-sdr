@@ -5,9 +5,12 @@ struct ExternalReceiverReservation: Identifiable {
     let id = UUID()
     let name: String
     let device: RadioDevice
-    let usesListeningReceiver: Bool
+    var usesListeningReceiver: Bool
     var frequency: UInt32?
     var activity: ExternalReceiverActivity?
+    // An Activity Calendar worker owns an independent engine, so it never
+    // occupies the shared spare engine or borrows the Desk audio stream.
+    var independentMonitor = false
 }
 
 struct ExternalReceiverActivity: Equatable, Sendable {
@@ -44,6 +47,8 @@ struct ReceiverSignalPreview: Equatable, Sendable {
     let bins: [Float]
     let frame: Int
     let sampleRate: UInt32
+    // A rotating monitor's dial can be offset from the center of the sampled band.
+    var centerFrequency: UInt32? = nil
 }
 
 /// Signal frames and hardware telemetry are consumed by receiver displays, not
@@ -134,6 +139,8 @@ struct PinnedStation: Codable, Identifiable {
 @MainActor
 final class RadioSession: ObservableObject {
     let registry: RadioRegistry
+    let discoveryFleet: DiscoveryFleet
+    lazy var activityMonitors = ActivityMonitorManager(session: self, preferences: preferences)
     @Published var radio: any ScanRadio
     @Published var phoneReceiverSessions: [String: PhoneReceiverSession] = [:]
     @Published var deskReceiverSessions: [String: DeskReceiverSession] = [:]
@@ -188,8 +195,9 @@ final class RadioSession: ObservableObject {
          independentRadioFactory: (@MainActor (Bool) -> any ScanRadio)? = nil,
          kenwoodBluetoothAPRS: MacKenwoodBluetoothAPRS? = nil,
          kenwoodRemoteAPRS: KenwoodRemoteAPRS? = nil, registry: RadioRegistry? = nil,
-         aprsIS: MacAPRSISService? = nil) {
+         aprsIS: MacAPRSISService? = nil, discoveryFleet: DiscoveryFleet? = nil) {
         self.registry = registry ?? RadioRegistry.using(preferences)
+        self.discoveryFleet = discoveryFleet ?? .shared
         self.radio = radio
         self.independentRadioFactory = independentRadioFactory ?? (radio as? ReceiverRadio).map { source in
             { monitor in source.independentReceiver(monitorAudio: monitor) }
@@ -233,7 +241,8 @@ final class RadioSession: ObservableObject {
         radio.setAntenna(ReceiverAntenna(rawValue: Int32(clamping: preferences.integer(forKey: "ReceiverAntenna"))) ?? .a)
         transmissionInbox = TransmissionInbox(folder: transmissionFolder)
         channelActivity = ChannelActivityLog(url: channelActivityURL,
-                                             inMemory: pinDatabaseURL != nil && channelActivityURL == nil)
+                                             inMemory: pinDatabaseURL != nil && channelActivityURL == nil,
+                                             preferences: preferences)
         self.kenwoodRemoteAPRS.onActivity = { [weak self] activity in self?.updateUSBAPRSActivity(activity) }
         self.kenwoodBluetoothAPRS.onActivity = { [weak self] activity in
             guard let self, self.kenwoodBluetoothActivity != activity else { return }
@@ -359,7 +368,12 @@ final class RadioSession: ObservableObject {
     private var restoreDeskPlayback = true
     var keepsDeskPlayback: Bool { restoreDeskPlayback }
     @Published private(set) var backgroundScanReceiver: RadioDevice?
-    var scanning: Bool { primaryScanning || concurrentReception != nil || externalReceiverDevice != nil }
+    /// Legacy scans need a shared engine. A dedicated monitor on a different SDR
+    /// leaves both shared engines free. Explicit assignments still check ownership.
+    var scanning: Bool {
+        primaryScanning || concurrentReception != nil ||
+            externalReceiverLeases.contains { !$0.independentMonitor || $0.device.id == selectedDevice }
+    }
     var assignedReceiver: RadioDevice? {
         primaryScanning ? backgroundScanReceiver ?? listeningReceiver : concurrentReception?.receiver ?? externalReceiverDevice
     }
@@ -592,6 +606,7 @@ final class RadioSession: ObservableObject {
         let listeningID = listeningReceiver?.id
         let candidates = receiverDevices.filter { device in
             !phoneOwns(device) && !(device.id != listeningID && deskOwnsPlayback(device))
+                && !hasActivityMonitor(device)
                 && (device.id == listeningID || backgroundRadio != nil) && compatible(device)
         }
         if let requestedID { return candidates.first { $0.id == requestedID } }
@@ -658,7 +673,7 @@ final class RadioSession: ObservableObject {
                 return false
             }
             if externalReceiverReservations.contains(where: {
-                usesSpareReceiver != $0.usesListeningReceiver || device.id == $0.device.id
+                (!$0.independentMonitor && usesSpareReceiver != $0.usesListeningReceiver) || device.id == $0.device.id
             }) { return false }
             return compatible(device)
         }
@@ -701,10 +716,11 @@ final class RadioSession: ObservableObject {
         if inventoryChanged { for device in devices { _ = try? device.register(in: registry) } }
         if inventoryChanged { availableReceivers = devices }
         if let selected = devices.first(where: { $0.id == selectedDevice }) { selectedReceiverIdentity = selected }
-        guard let first = devices.first, !scanning, !radio.snapshot().running else { return }
+        guard !scanning, !radio.snapshot().running,
+              let first = devices.first(where: { !hasActivityMonitor($0) }) else { return }
         let previousSelection = selectedDevice
         if !hasSelectedReceiver, let preferred = preferences.string(forKey: "ListeningReceiver"),
-           let device = devices.first(where: { $0.identity == preferred }) {
+           let device = devices.first(where: { $0.identity == preferred && !hasActivityMonitor($0) }) {
             selectedDevice = device.id
         } else if !devices.contains(where: { $0.id == selectedDevice }) {
             selectedDevice = first.id
@@ -715,7 +731,7 @@ final class RadioSession: ObservableObject {
     }
 
     func selectReceiver(_ id: UInt32) {
-        if scanning || !deskReceiverSessions.isEmpty { _ = selectDeskReceiver(id); return }
+        if scanning || !externalReceiverLeases.isEmpty || !deskReceiverSessions.isEmpty { _ = selectDeskReceiver(id); return }
         guard let device = receiverDevices.first(where: { $0.id == id }), prepareDeskSelection(device) else { return }
         selectedDevice = id
         selectedReceiverIdentity = device
@@ -739,7 +755,8 @@ final class RadioSession: ObservableObject {
         }
         // The aircraft task captures its own radio and tuning at start. Other
         // foreground scans can still depend on the Desk's current radio.
-        if scanning && (receiverActivities != [.aircraft] || !externalReceiverReservations.isEmpty) {
+        if externalReceiverLeases.contains(where: { !$0.independentMonitor }) ||
+            ((primaryScanning || concurrentReception != nil) && receiverActivities != [.aircraft]) {
             return "The current receiver assignment must finish before the Desk can switch."
         }
         if device.id != selectedDevice, deskSession(for: device) == nil, phoneSession(for: device) == nil,
@@ -762,7 +779,7 @@ final class RadioSession: ObservableObject {
             guard let factory = independentRadioFactory else { return false }
             engine = factory(true)
         } else { engine = radio }
-        if listeningBusy {
+        if listeningBusy && foregroundExternalReceiver?.independentMonitor != true {
             // Resolve the destination first. Even during startup (before the
             // first sample), never reuse the engine reserved for 1090 MHz.
             guard let current = assignedReceiver(for: .aircraft),
@@ -802,11 +819,14 @@ final class RadioSession: ObservableObject {
     }()
     private var task: Task<Void,Never>?
     let externalReceiverTelemetry = ExternalReceiverTelemetry()
+    let monitorListening = MonitorListening()
+    @Published var monitorDeskRequest: UUID?
     @Published private var externalReceiverLeases: [ExternalReceiverReservation] = []
     private var physicalExternalLeases: [String: UUID] = [:]
     var externalReceiverReservations: [ExternalReceiverReservation] {
         externalReceiverLeases.map { lease in
             var current = lease
+            if lease.independentMonitor { current.usesListeningReceiver = lease.device.id == selectedDevice }
             current.activity = externalReceiverTelemetry.activities[lease.name] ?? lease.activity
             return current
         }
@@ -816,7 +836,8 @@ final class RadioSession: ObservableObject {
         externalReceiverReservations.first { $0.usesListeningReceiver }
     }
     private var preferredExternalReceiver: ExternalReceiverReservation? {
-        foregroundExternalReceiver ?? externalReceiverReservations.first
+        foregroundExternalReceiver ?? externalReceiverReservations.first(where: { !$0.independentMonitor })
+            ?? externalReceiverReservations.first
     }
     var externalReceiverName: String? { preferredExternalReceiver?.name }
     var externalReceiverDevice: RadioDevice? { preferredExternalReceiver?.device }
@@ -830,6 +851,32 @@ final class RadioSession: ObservableObject {
     }
 
     func externalReceiver(for name: String) -> RadioDevice? { externalReservation(for: name)?.device }
+
+    private func hasActivityMonitor(_ device: RadioDevice) -> Bool {
+        externalReceiverLeases.contains { $0.independentMonitor && $0.device.physicalIdentity == device.physicalIdentity }
+    }
+
+    /// Reserve a physical receiver in the same session inventory used by
+    /// Remote and Desk. ReceiverRadio.start opens its own exclusive registry
+    /// lease through USBReceivers, so never acquire a competing parent lease.
+    func reserveActivityMonitor(_ name: String, on device: RadioDevice) -> Bool {
+        // A saved plan may be the first consumer of the initial USB inventory.
+        if !hasSelectedReceiver { updateReceiverSelection(radio.snapshot().devices) }
+        guard externalReservation(for: name) == nil, phoneReceiverIssue(device) == nil,
+              !phoneOwns(device), !deskOwnsPlayback(device),
+              deskSession(for: device)?.radio.snapshot().running != true,
+              device.id != listeningReceiver?.id || !radio.snapshot().running,
+              receiverDevices.contains(device) else { return false }
+        externalReceiverLeases.append(.init(name: name, device: device,
+            usesListeningReceiver: device.id == selectedDevice, independentMonitor: true))
+        return true
+    }
+
+    func releaseActivityMonitor(_ name: String) {
+        externalReceiverTelemetry.remove(name)
+        externalReceiverLeases.removeAll { $0.independentMonitor && $0.name == name }
+        refreshReceiverDiscovery()
+    }
 
     func rtlDeviceIndex(for device: RadioDevice) throws -> UInt32 {
         guard device.family == .rtlSDR, let radio = radio as? ReceiverRadio else {
@@ -922,7 +969,7 @@ final class RadioSession: ObservableObject {
 
     /// Compatibility for callers with a single reservation. Never release an arbitrary owner.
     func restoreAfterExternalReceiver() {
-        guard externalReceiverReservations.count == 1, let name = externalReceiverName else { return }
+        guard externalReceiverRestores.count == 1, let name = externalReceiverRestores.keys.first else { return }
         restoreAfterExternalReceiver(name)
     }
 
@@ -1293,9 +1340,14 @@ final class RadioSession: ObservableObject {
 
     func cancelScan() { task?.cancel() }
 
-    func receiverDeskOpened() { restoreDeskPlayback = true; radio.setAudio(volume: Float(volume), muted: muted) }
+    func receiverDeskOpened() {
+        restoreDeskPlayback = true
+        radio.setAudio(volume: Float(volume), muted: muted)
+        monitorListening.setDeskOpen(true)
+    }
 
     func receiverDeskClosed() {
+        monitorListening.setDeskOpen(false)
         restoreDeskPlayback = false
         for route in deskReceiverSessions.values where !route.isUsing(radio) {
             // Its saved listening route may temporarily be running ADS-B.
@@ -1446,6 +1498,8 @@ final class RadioSession: ObservableObject {
     }
     let transmissionInbox: TransmissionInbox
     let channelActivity: ChannelActivityLog
+    private var deskActivityTask: Task<Void, Never>?
+    private var deskObservations: [String: DeskObservation] = [:]
     @Published private(set) var pinScanStatus = "Choose pins to scan."
     @Published private(set) var pinScanHit: PinnedStation.ID?
     @Published private(set) var antennaStatus = "Run A with your first antenna."
@@ -1758,9 +1812,9 @@ final class RadioSession: ObservableObject {
         else { task = receptionTask }
     }
 
-    private func tuneForMeasurement(_ frequency: UInt32, mode: ReceiverMode,
-                                    receiver: (any ScanRadio)? = nil, device: RadioDevice? = nil,
-                                    antenna: ReceiverAntenna? = nil, sampleTimeout: Double = 5) async throws -> RadioSnapshot {
+    func tuneForMeasurement(_ frequency: UInt32, mode: ReceiverMode,
+                            receiver: (any ScanRadio)? = nil, device: RadioDevice? = nil,
+                            antenna: ReceiverAntenna? = nil, sampleTimeout: Double = 5) async throws -> RadioSnapshot {
         try Task.checkCancellation()
         if let issue = receptionIssue(frequency, mode: mode, receiver: device, antenna: antenna) { throw RadioError.message(issue) }
         let radio = receiver ?? self.radio
@@ -1770,7 +1824,7 @@ final class RadioSession: ObservableObject {
             timeoutFailure: device?.family == .sdrplay ? SDRplayFailure(code: -5, message: "SDRplay did not deliver fresh receiver samples.") : nil)
     }
 
-    private func measurementSnapshot(epoch: Int, receiver: (any ScanRadio)? = nil) throws -> RadioSnapshot {
+    func measurementSnapshot(epoch: Int, receiver: (any ScanRadio)? = nil) throws -> RadioSnapshot {
         try Task.checkCancellation()
         let snapshot = (receiver ?? radio).snapshot()
         if !snapshot.running, let failure = snapshot.streamFailure { throw failure }
@@ -1806,6 +1860,7 @@ final class RadioSession: ObservableObject {
         // Visit priority channels twice per rotation, with other channels between passes when possible.
         let middle = (regular.count + 1) / 2
         let rotation = preferred + Array(regular.prefix(middle)) + preferred + Array(regular.dropFirst(middle))
+        let receiverID = device.discoveryKey, receiverName = device.discoveryLabel
         pinScanStatus = "Starting pinned scan…"
         startMeasurementScan(.pins, receiver: receiver, backgroundDevice: background ? device : nil) { [self] in
             scanRadio.setTransmissionCapture(recordActivity)
@@ -1824,8 +1879,10 @@ final class RadioSession: ObservableObject {
                         @MainActor func observe(_ snapshot: RadioSnapshot, active: Bool) {
                             let hasMeasurement = snapshot.rfReading != nil || snapshot.mode == .hdRadio ||
                                 (snapshot.mode == .broadcastFM && active)
-                            if let (period, detected) = observation.measure(frame: snapshot.frame, active: hasMeasurement ? active : nil) {
-                                channelActivity.note(station.id, period: period, active: detected)
+                            let valid = channelActivity.policy != .off && hasMeasurement && !snapshot.rfOverload
+                            if let (period, detected) = observation.measure(frame: snapshot.frame, active: valid ? active : nil) {
+                                channelActivity.note(station.id, period: period, active: detected, source: .pins,
+                                                     receiverID: receiverID, receiverName: receiverName)
                             }
                         }
                         observe(initial, active: pinIsActive(initial, threshold: threshold))
@@ -1902,7 +1959,7 @@ final class RadioSession: ObservableObject {
         }
     }
 
-    private func pinIsActive(_ snapshot: RadioSnapshot, threshold: Float) -> Bool {
+    func pinIsActive(_ snapshot: RadioSnapshot, threshold: Float) -> Bool {
         if snapshot.mode == .hdRadio { return snapshot.hd.synchronized }
         if snapshot.mode == .broadcastFM,
            snapshot.stereoLocked || (snapshot.rds.receiving && snapshot.rds.pi != nil) { return true }
@@ -2022,6 +2079,7 @@ final class RadioSession: ObservableObject {
         let previousAntenna = selectedAntenna
         let changingListeningAntenna = background == nil && input.map { $0 != previousAntenna } == true
         let bands = service.bands
+        let receiverID = device.discoveryKey, receiverName = device.discoveryLabel
         // GMRS channel 8–14 and the repeater inputs are measured during the same dwell.
         let segments = service == .gmrs ? [[bands[0]], Array(bands.dropFirst())] : bands.map { [$0] }
         primaryScanning = true
@@ -2035,6 +2093,7 @@ final class RadioSession: ObservableObject {
         radio.setScanMuted(true)
         if background == nil { radio.suspendDeskControls(true) }
         task = Task { [self] in
+            defer { channelActivity.flushAfterScan() }
             if changingListeningAntenna && saved.running {
                 radio.stop()
                 await radio.waitUntilStopped()
@@ -2056,13 +2115,16 @@ final class RadioSession: ObservableObject {
                         _ = try await sample(epoch: epoch, seconds: 5, receiver: radio)
                         let deadline = ContinuousClock.now + .milliseconds(350)
                         var lastWaterfallFrame: Int?
+                        // A new dwell starts with no coverage. Never join observations across a retune.
+                        var observations: [UInt32: ChannelActivityObservation] = [:]
                         repeat {
                             try Task.checkCancellation()
                             let snapshot = radio.snapshot()
                             guard snapshot.running && snapshot.tuneEpoch == epoch else {
                                 throw RadioError.message("Receiver interrupted during band monitoring")
                             }
-                            if lastWaterfallFrame != snapshot.frame {
+                            let fresh = lastWaterfallFrame != snapshot.frame
+                            if fresh {
                                 lastWaterfallFrame = snapshot.frame
                                 for band in segment {
                                     let row = band.waterfallRow(in: snapshot)
@@ -2074,10 +2136,27 @@ final class RadioSession: ObservableObject {
                                 }
                             }
                             let now = ContinuousClock.now
+                            let timestamp = Date.now
+                            let logging = channelActivity.policy != .off && snapshot.receiving && !snapshot.rfOverload
+                            if !logging { observations.removeAll() }
                             lastStrong = lastStrong.filter { $0.value.time.duration(to: now) < .seconds(2) }
                             var levels = activityLevels
                             for band in segment {
-                                for (channel, level) in band.levels(in: snapshot) {
+                                let readings = band.levels(in: snapshot)
+                                // Use fresh channel power, before the display's two-second peak hold.
+                                if logging && fresh {
+                                    for channel in band.channels {
+                                        let hz = channel.frequency
+                                        let active = readings[hz].map { $0 >= ActivityBand.activeThreshold }
+                                        if let (period, detected) = observations[hz, default: ChannelActivityObservation()]
+                                            .measure(frame: snapshot.frame, active: active, time: timestamp, instant: now) {
+                                            channelActivity.note(.init(frequency: hz, mode: service.mode),
+                                                                 period: period, active: detected, source: .band,
+                                                                 receiverID: receiverID, receiverName: receiverName)
+                                        }
+                                    }
+                                }
+                                for (channel, level) in readings {
                                     if level >= ActivityBand.activeThreshold { lastStrong[channel] = (now, level) }
                                     levels[channel] = level
                                 }
@@ -2286,6 +2365,125 @@ final class RadioSession: ObservableObject {
                 status("Scan ended: \(error.localizedDescription)", band: band)
             }
         }
+    }
+}
+
+extension RadioSession {
+    // Normal tuning can change frequency or mode without changing the scan epoch.
+    private struct DeskObservation {
+        let engine: ObjectIdentifier
+        let epoch: Int
+        let profile: DiscoveryFleet.ReceptionProfile
+        let channel: ActivityHistoryChannel
+        var frame: Int?
+        var measuredAt: ContinuousClock.Instant?
+        var interval = ChannelActivityObservation()
+    }
+
+    /// Start once on the app session. Window layout and the number of connected
+    /// listeners must have no effect on the number of observation streams.
+    func startDeskActivityLogging() {
+        guard deskActivityTask == nil else { return }
+        deskActivityTask = Task { [weak self] in
+            while !Task.isCancelled, let sampling = self?.sampleDeskActivity() {
+                do { try await Task.sleep(for: .milliseconds(sampling ? 100 : 500)) }
+                catch { return }
+            }
+        }
+    }
+
+    @discardableResult
+    func sampleDeskActivity(at time: Date = .now, instant: ContinuousClock.Instant = .now) -> Bool {
+        guard channelActivity.policy == .automatic else {
+            deskObservations.removeAll()
+            channelActivity.updateLiveDesk([])
+            return false
+        }
+        // Mac playback and one or more phones may share a single receiver.
+        // Explicit assignments supersede any saved Desk playback on that SDR.
+        var routes: [String: (RadioDevice, any ScanRadio)] = [:]
+        if keepsDeskPlayback {
+            if !listeningBusy, let device = selectedReceiverIdentity {
+                routes[device.physicalIdentity] = (device, radio)
+            }
+            for route in deskReceiverSessions.values where route.requestedPlayback && !route.closing {
+                routes[route.device.physicalIdentity] = (route.device, route.radio)
+            }
+        }
+        for route in phoneReceiverSessions.values where !route.closing && !route.owners.isEmpty {
+            routes[route.device.physicalIdentity] = (route.device, route.radio)
+        }
+        for band in receiverActivities {
+            guard let device = assignedReceiver(for: band) else { continue }
+            if case .channel = band, let engine = usesSpareReceiver(for: band) ? backgroundRadio : radio {
+                routes[device.physicalIdentity] = (device, engine)
+            } else {
+                routes[device.physicalIdentity] = nil
+            }
+        }
+        for lease in externalReceiverReservations { routes[lease.device.physicalIdentity] = nil }
+
+        var next: [String: DeskObservation] = [:]
+        var live: Set<ActivityHistoryChannel> = []
+        for (key, (device, engine)) in routes {
+            let snapshot = engine.snapshot()
+            guard snapshot.receiving, !snapshot.replaying, snapshot.streamFailure == nil,
+                  snapshot.mode != .adsb, snapshot.mode != .ais,
+                  snapshot.deskGainDevice == nil || snapshot.deskGainDevice == device.id else { continue }
+            let settings = engine.settings()
+            guard settings.running, settings.frequency == snapshot.tunedFrequency, settings.mode == snapshot.mode else { continue }
+            let channel = PinnedStation.ID(frequency: snapshot.tunedFrequency, mode: snapshot.mode)
+            let identity = ObjectIdentifier(engine as AnyObject)
+            let prior = deskObservations[key]
+            let profile = discoveryFleet.receptionProfile(for: device, cached: prior?.profile)
+            var visit: DeskObservation
+            if let previous = prior, previous.engine == identity, previous.profile == profile,
+               previous.epoch == snapshot.tuneEpoch, previous.channel.frequency == channel.frequency,
+               previous.channel.mode == channel.mode {
+                visit = previous
+            } else {
+                let id = ActivityHistoryChannel.profiledReceiverID(device.discoveryKey, setup: profile.setup)
+                let source = ActivityHistoryChannel(frequency: channel.frequency, mode: channel.mode, source: .desk,
+                                                    receiverID: id, receiverName: device.discoveryLabel + " · " + profile.setup.label)
+                visit = DeskObservation(engine: identity, epoch: snapshot.tuneEpoch, profile: profile, channel: source)
+                // Switching profiles does not retune. Never reuse the old
+                // frame or bridge a measurement across an antenna change.
+                if prior?.engine == identity, prior?.profile != profile { visit.frame = prior?.frame }
+            }
+            if visit.frame != snapshot.frame {
+                visit.frame = snapshot.frame
+                if let (period, active) = visit.interval.measure(frame: snapshot.frame, active: Self.deskSignal(snapshot),
+                                                                time: time, instant: instant) {
+                    channelActivity.note(channel, period: period, active: active, source: .desk,
+                                         receiverID: visit.channel.receiverID, receiverName: visit.channel.receiverName)
+                    visit.measuredAt = instant
+                } else { visit.measuredAt = nil }
+            }
+            if let last = visit.measuredAt, last.duration(to: instant) <= ChannelActivityObservation.freshness {
+                live.insert(visit.channel)
+            }
+            next[key] = visit
+        }
+        deskObservations = next
+        channelActivity.updateLiveDesk(live)
+        return !next.isEmpty
+    }
+
+    /// Reuse already-published live spectrum. Enabling scan measurement mode
+    /// would interrupt replay capture, wide capture and the phone audio relay.
+    private static func deskSignal(_ snapshot: RadioSnapshot) -> Bool? {
+        let wide = snapshot.mode == .broadcastFM
+        // An overloaded front end makes power estimates unreliable. An
+        // independent decoder lock still confirms the tuned broadcast.
+        if wide, snapshot.stereoLocked || (snapshot.rds.receiving && snapshot.rds.pi != nil) { return true }
+        if snapshot.mode == .hdRadio && snapshot.hd.synchronized { return true }
+        guard !snapshot.rfOverload else { return nil }
+        if snapshot.mode == .hdRadio { return false }
+        guard let reading = RFReading.measure(wide ? snapshot.spectrum : snapshot.activitySpectrum,
+                                              rate: snapshot.inputRate, offset: snapshot.tunerOffset,
+                                              wide: wide, sideband: snapshot.mode.sideband),
+              reading.margin.isFinite else { return nil }
+        return reading.margin >= 14 // Same starting threshold as Scan My Pins.
     }
 }
 

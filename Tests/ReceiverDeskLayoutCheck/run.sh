@@ -36,6 +36,20 @@ xcrun swiftc -parse-as-library "${flags[@]}" -module-cache-path "$out/module-cac
 scratch=$(mktemp -d "$out/$mode-home.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 mkdir -p "$scratch/Library/Application Support" "$scratch/Library/Preferences" "$scratch/tmp"
+# Render the antenna icon from the same asset catalog as the application.
+bundle="$scratch/DeskLayout.app/Contents"
+mkdir -p "$bundle/Resources" "$bundle/MacOS"
+cp "$derived/Build/Products/Debug/SkywaveSDR.app/Contents/Resources/Assets.car" "$bundle/Resources/"
+cp "$out/$mode-check" "$bundle/MacOS/DeskLayout"
+cat > "$bundle/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+    <key>CFBundleExecutable</key><string>DeskLayout</string>
+    <key>CFBundleIdentifier</key><string>com.skywave.check.desk-layout</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>LSUIElement</key><true/>
+</dict></plist>
+PLIST
 HOME="$scratch" CFFIXED_USER_HOME="$scratch" TMPDIR="$scratch/tmp/" SKYWAVE_TEST_LOG_DIRECTORY="$out/$mode-logs" \
-    "$out/$mode-check" "$out" | tee "$out/$mode.log"
+    "$bundle/MacOS/DeskLayout" "$out" | tee "$out/$mode.log"
 print "Desk screenshots and logs saved in $out"

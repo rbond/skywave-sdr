@@ -315,20 +315,41 @@ struct TrainingLibrary: View {
         .onChange(of: search) { _, _ in navigation = ReviewNavigation() }
     }
 
+    private struct SampleSession: Identifiable {
+        let id: UUID
+        let date: Date
+        let name: String
+    }
+
+    /// Samples can outlive the report. Keep the plan name and first sample
+    /// time available even when an archived session can no longer be loaded.
+    private var sampleSessions: [SampleSession] {
+        let archived = Set(runs.map(\.id))
+        var sessions = [UUID: SampleSession]()
+        for item in data.items {
+            guard let id = item.sample.runID, !archived.contains(id) else { continue }
+            let entry = item.sample.entry
+            if let previous = sessions[id], previous.date <= entry.date { continue }
+            let label = entry.monitorPlanName ?? entry.receiver
+            sessions[id] = SampleSession(id: id, date: entry.date, name: label)
+        }
+        return sessions.values.sorted { $0.date > $1.date }
+    }
+
     private var sessionPicker: some View {
         Picker("Session", selection: Binding(get: { scope }, set: { scope = $0; filter = .all })) {
             Text("All receivers and sessions").tag(Scope.all)
-            Text("Outside overnight sessions").tag(Scope.manual)
+            Text("Outside monitoring sessions").tag(Scope.manual)
             ForEach(runs) { run in
                 Text(run.start.formatted(date: .abbreviated, time: .shortened) + " · " + run.receiver)
                     .tag(Scope.session(run.id))
             }
-            ForEach(Set(data.items.compactMap(\.sample.runID)).subtracting(runs.map(\.id))
-                .sorted { $0.uuidString < $1.uuidString }, id: \.self) { id in
-                Text("Session " + id.uuidString.prefix(8)).tag(Scope.session(id))
+            ForEach(sampleSessions) { run in
+                Text(run.date.formatted(date: .abbreviated, time: .shortened) + " · " + run.name)
+                    .tag(Scope.session(run.id))
             }
         }.labelsHidden().frame(maxWidth: 318)
-            .help(session.map { $0.start.formatted() + " · " + $0.receiver } ?? "Filter by receiver and overnight session")
+            .help(session.map { $0.start.formatted() + " · " + $0.receiver } ?? "Filter by receiver and monitoring session")
     }
 
     private func samplesHelp(visible: Int) -> String? {
@@ -339,7 +360,7 @@ struct TrainingLibrary: View {
         if visible == 0 && filter == .guided && !data.items.isEmpty {
             return "Guided review needs a distinct, usable, unreviewed waterfall. Try All samples, clear the search or change the session."
         }
-        if reviewOnly { return "Review saved samples here. To change collection settings, open Training samples from Overnight on a live receiver." }
+        if reviewOnly { return "Review saved samples here. For scheduled collection, choose Automatic Captures in Background Monitoring. Live collection is under Watchlist." }
         if !collector.issue.isEmpty && !collector.enabled { return collector.issue }
         if visible == 0 {
             if !data.items.isEmpty {
@@ -364,7 +385,7 @@ struct TrainingLibrary: View {
         HStack(spacing: 12) {
             if reviewOnly {
                 Label("Saved samples", systemImage: "internaldrive").bold()
-                Text("Review and train locally. Collection settings are in Receiver → Overnight.")
+                Text("Review and train locally. Choose Automatic Captures in a plan or Training samples under Watchlist.")
                     .font(.callout).foregroundStyle(.secondary)
             } else {
                 Toggle("Collect while detecting", isOn: $collector.enabled)
@@ -542,7 +563,7 @@ private struct TrainingMediaOptions: View {
                 Text("Stores a separate copy from the full span. It may include other transmissions. Audio and fine spectrum work with this off.").foregroundStyle(.secondary)
             }.studioToolPanel(studio)
             Divider()
-            Text("After 5 s of activity · One sample per minute per SDR and one per group every 30 min. The library limits and Overnight free-space reserve apply.").font(.caption)
+            Text("After 5 s of activity · One sample per minute per SDR and one per group every 30 min. The library limits and free-space reserve apply.").font(.caption)
             if !collector.enabled { Text("Turn on Collect while detecting to start saving samples.").foregroundStyle(.orange) }
         }.frame(width: studio ? 410 : 370, alignment: .leading).fixedSize(horizontal: false, vertical: true).padding()
             .studioDetailCanvas(studio)

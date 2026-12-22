@@ -138,7 +138,7 @@ Use a file macOS can decode, with 1–8 channels at 8–192 kHz. Try a longer cl
 # idTune | Tune and recommended settings
 @keywords: tuning frequency list manual mode unsupported modulation listen in range apply recommended settings channel filter center dial decoder disabled
 @related: desk, idAnalysis, idSchedule, idLibrary
-Choose a reference to see listening options. Check the selected SDR in Receiver Desk before tuning, especially during a timed monitoring session.
+Choose a reference to see listening options. Check the selected SDR in Receiver Desk before tuning. If a background plan is using it, choose **Pause** to free the receiver.
 
 ## Choose a frequency | listen
 Use **Listed value** or the arrows for listed channels. When two values appear, choose **Two values** for separate channels or **Range** for lower and upper limits. Enter a frequency in MHz inside that range. **Use observed** restores a suitable observation frequency when available.
@@ -190,13 +190,18 @@ Give the entry a name. If **Include in DX logbook** is selected, the identificat
 ## Edit an existing entry
 Open the Journal, select the discovery and choose **Edit**. Change the title, status or notes. Edits preserve the captured media. **Cancel** leaves the stored entry unchanged.
 
-# idJournal | Discovery Journal
+# idJournal | Signal Journal
 @keywords: journal history saved captures bookmarks find search notes export delete recordings open compare similar discovery
-@related: idSave, bookmarks, alerts, idMatches
-Click **Journal** at the top of Signal ID to review discoveries, bookmarks and automatic saves from your receivers. The list is available offline.
+@related: autoCaptures, monitorHistory, activityCalendar, idSave, bookmarks, alerts, idMatches
+Open **Signal ID → Journal** or **Signal Discovery → Saved → Journal…** to review discoveries, bookmarks and automatic saves from your receivers. The list is available offline.
 
 ## Find a saved signal
-Search for a name, frequency, status or phrase from your notes. Times are in UTC. Recordings with no known original time show the import time. In **Signal Bookmarks**, only bookmarks appear. Open **Journal** in Signal ID for the full list.
+Search for a name, frequency, monitoring plan, antenna profile, status or phrase from your notes. The list shows UTC times. Recordings with no known original time show the import time. In **Signal Bookmarks**, only bookmarks appear. Open **Journal** in Signal ID for the full list.
+
+## Waterfalls from Background Monitoring
+In **Background Monitoring → Plans → Automatic Captures…**, choose which waterfalls to save. Open a waterfall count in Live, History, Morning or the Activity Calendar to browse thumbnails. Select a capture by time, then choose **Journal entry** for its details, **Analyze in Signal ID** for its waterfall or **Review audio in Signal ID** when it includes audio.
+
+**Tune** requires the original SDR to be selected and available. Pause its plan before tuning. Editing a capture keeps it past the plan’s optional expiry date. Deleting the Journal entry removes the saved media from all of these views. Separate Inbox clips and training samples stay in their libraries.
 
 ## Open & Compare | listen
 Select an entry and choose **Open & Compare** to load its saved evidence into Signal ID. The receiver stays on its current frequency. Today’s library may give different results from **Suggestions when saved**. A **Similar discovery** link points to a nearby past observation with compatible details.

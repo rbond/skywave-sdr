@@ -16,11 +16,15 @@ private final class LayoutRadio: ScanRadio, @unchecked Sendable {
     var epoch = 0
     var starts = 0
     var stops = 0
+    var audioMuted = false
+    var scanMuted = false
+    var monitoringAudio = false
     var commands = 0
     #if !LAYOUT_BASELINE
     var wideRate: UInt32 = 0
     var wideError: String?
     var wideCaptureEnabled = false
+    var monitorCarriers: [UInt32] = []
     func setWideCaptureEnabled(_ enabled: Bool) { wideCaptureEnabled = enabled }
 
     // Simulated carriers remain at fixed RF frequencies across a retune.
@@ -58,10 +62,10 @@ private final class LayoutRadio: ScanRadio, @unchecked Sendable {
     }
     func setMode(_ mode: ReceiverMode) { commands += 1; self.mode = mode }
     func selectHDProgram(_ value: UInt32) { commands += 1 }
-    func setScanMuted(_ value: Bool) { commands += 1 }
+    func setScanMuted(_ value: Bool) { commands += 1; scanMuted = value }
     func setForceMono(_ value: Bool) { commands += 1 }
-    func setAudio(volume: Float, muted: Bool) { commands += 1 }
-    func setMonitoringAudio(_ enabled: Bool) { commands += 1 }
+    func setAudio(volume: Float, muted: Bool) { commands += 1; audioMuted = muted }
+    func setMonitoringAudio(_ enabled: Bool) { commands += 1; monitoringAudio = enabled }
     func startReplay() { commands += 1; replaying = true }
     func goLive() { commands += 1; replaying = false }
 
@@ -77,6 +81,24 @@ private final class LayoutRadio: ScanRadio, @unchecked Sendable {
             tunedFrequency: frequency, tuneEpoch: epoch, mode: mode, deskGainDevice: deviceID)
         #if !LAYOUT_BASELINE
         snapshot.inputRate = mode.radioRate
+        if running, !monitorCarriers.isEmpty {
+            snapshot.tunerOffset = mode.tunerOffset
+            let center = Double(frequency + mode.tunerOffset)
+            let width = Double(snapshot.inputRate) / Double(bins.count)
+            var levels = bins.indices.map { bin -> Float in
+                let jitter = (bin * 17 + bin * bin * 3 + frame * 13) % 10
+                return Float(jitter - 75)
+            }
+            for (index, carrier) in monitorCarriers.enumerated() {
+                let bin = levels.count / 2 + Int(((Double(carrier) - center) / width).rounded())
+                let peak = -28 - (index * 11 + frame / 3) % 22
+                for delta in -2...2 where levels.indices.contains(bin + delta) {
+                    levels[bin + delta] = max(levels[bin + delta], Float(peak - abs(delta) * 15))
+                }
+            }
+            snapshot.spectrum = levels
+            snapshot.rfReading = RFReading.measure(levels, rate: snapshot.inputRate, offset: mode.tunerOffset, wide: false)
+        }
         snapshot.wideCaptureError = wideError
         if running, wideCaptureEnabled, wideRate > 0 {
             snapshot.wideCaptureRate = wideRate
@@ -127,10 +149,12 @@ private enum InspectorPlacement { case right, bottom, hidden }
 // Measure live controls in points. Frame origins below are relative to the top-left of the desk.
 @MainActor private struct DeskGeometry {
     let size: NSSize
-    var selectorY: CGFloat?
+    var selector: NSRect?
+    var selectorY: CGFloat? { selector?.midY }
     var scheme: ColorScheme?
     var frequency: NSRect?
     var search: NSRect?
+    var menus: [String: NSRect] = [:]
     var scrolls: [NSRect] = []
 
     init(_ host: NSView) {
@@ -141,12 +165,14 @@ private enum InspectorPlacement { case right, bottom, hidden }
 
     private mutating func inspect(_ view: NSView, in host: NSView) {
         guard !view.isHidden else { return }
-        if view is SelectorMarker.Marker || view is NSTextField || view is NSScrollView {
+        if view is SelectorMarker.Marker || view is NSTextField || view is NSScrollView || view is NSPopUpButton {
             var frame = view.convert(view.bounds, to: host)
             if !host.isFlipped { frame.origin.y = size.height - frame.maxY }
             if let marker = view as? SelectorMarker.Marker {
-                selectorY = frame.midY
+                selector = frame
                 scheme = marker.scheme
+            } else if let popup = view as? NSPopUpButton, let title = popup.accessibilityLabel() {
+                menus[title] = frame
             } else if let field = view as? NSTextField, field.isEditable {
                 if Double(field.stringValue) == 146.52 { frequency = frame }
                 if field.placeholderString == "Search apps" || field.placeholderAttributedString?.string == "Search apps" {
@@ -165,19 +191,28 @@ private enum InspectorPlacement { case right, bottom, hidden }
         return studio ? selectorY > size.height - 125 : selectorY < 125
     }
 
-    func verifyStudio(_ label: String, size expected: NSSize, appearance: ColorScheme,
+    func verifyStudio(_ label: String, size expected: NSSize, appearance: ColorScheme, profile: String,
                       inspector: InspectorPlacement, sidebar: Bool, activity: Bool) throws {
         try check(size == expected, "\(label) expected \(expected), got \(size)")
         try check(scheme == appearance, "\(label) rendered in \(String(describing: scheme))")
         try check((search != nil) == sidebar && (search?.minX ?? 0) < 242,
                   "\(label) unexpected sidebar search field \(String(describing: search))")
-        // The activity list and inspector are separate native scroll views. Exclude
-        // the shallow horizontal pin row and the vertical app library on the left.
-        let strip = scrolls.contains { $0.midY > size.height - 125 && $0.width > 300 && $0.height <= 70 }
+        guard let selector, let menu = menus[profile] else {
+            throw Failure("\(label) missing receiver or antenna menu. Visible menus \(menus)")
+        }
+        try check(selector.minX >= 14 && menu.minX >= selector.maxX + 10 && menu.maxX <= size.width - 14,
+                  "\(label) receiver \(selector) or antenna menu \(menu) crossed a divider or window edge")
+        // Identify the scroll view by its row, since its width depends on both selectors.
+        let strip = scrolls.first { $0.contains(NSPoint(x: $0.midX, y: selector.midY)) && $0.height <= 70 }
+        try check((strip != nil) == activity, "\(label) unexpected activity visibility. Scroll views \(scrolls)")
+        if let strip {
+            // Leave room for a complete 198-point activity tile and the start of the next one.
+            try check(strip.minX >= menu.maxX + 10 && strip.width >= 260 && strip.maxX <= size.width - 90,
+                      "\(label) activity list \(strip) crowded the antenna menu \(menu) or trailing buttons")
+        }
         let trailing = scrolls.contains { $0.maxX > size.width - 60 && (220...310).contains($0.width) && $0.height > 150 }
         let below = scrolls.contains { $0.width > size.width * 0.5 && $0.midY > size.height * 0.5 &&
                                       $0.height > 60 && $0.height < size.height * 0.5 }
-        try check(strip == activity, "\(label) unexpected activity visibility. Scroll views \(scrolls)")
         try check(trailing == (inspector == .right) && below == (inspector == .bottom),
                   "\(label) unexpected inspector placement. Scroll views \(scrolls)")
     }
@@ -530,6 +565,99 @@ private enum InspectorPlacement { case right, bottom, hidden }
     print("PASS  Wide Capture 94.9 to 99.7, RTL limits, edge markers, 1024-column raster, history reset and fallback")
 }
 
+@MainActor private func checkActivityMonitor(folder: URL, output: URL) async throws {
+    // A 4 Hz hop is less than half a bin. Two such hops must still shift the
+    // oldest row one bin, and reversing the scan must recover its original data.
+    var waterfall = ReceiverPreviewWaterfall()
+    let bins: [Float] = [-70, -65, -50, -25, -45, -60, -70, -72]
+    func signal(_ center: UInt32, rate: UInt32 = 80) -> ReceiverSignalPreview {
+        .init(bins: bins, frame: 1, sampleRate: rate, centerFrequency: center)
+    }
+    for center: UInt32 in [1_000, 1_004, 1_008] { waterfall.append(signal(center)) }
+    try check(waterfall.rows.count == 3 && waterfall.rows[2][2] == -25 && waterfall.rows[2].last == -120,
+              "Old RF peaks drifted or unobserved frequencies wrapped around")
+    waterfall.append(signal(1_000))
+    try check(waterfall.rows[3] == bins && waterfall.rows[1][4] == -25 && waterfall.rows[1].first == -120,
+              "A reverse hop shifted older RF data incorrectly")
+    waterfall.append(signal(2_000))
+    try check(waterfall.rows == [bins], "A disjoint band retained unrelated RF data")
+    for _ in 0...ReceiverPreviewWaterfall.depth { waterfall.append(signal(2_000)) }
+    try check(waterfall.rows.count == ReceiverPreviewWaterfall.depth, "Monitor history grew past the visible waterfall")
+    waterfall.append(signal(2_000, rate: 100))
+    try check(waterfall.rows == [bins], "Changed sample rate kept mismatched RF history")
+    print("PASS  Waterfall keeps fixed RF peaks aligned across fractional hops, reverse steps, band and rate changes")
+
+    let suite = "DeskMonitor-\(UUID())"
+    let prefs = UserDefaults(suiteName: suite)!
+    defer { prefs.removePersistentDomain(forName: suite) }
+    prefs.set(true, forKey: "HasOpenedReceiverSetup")
+    prefs.set(ReceiverDeskLayout.studio.rawValue, forKey: ReceiverDeskLayout.preferenceKey)
+    prefs.set(StudioAppearance.dark.rawValue, forKey: StudioAppearance.preferenceKey)
+    let rtl = RadioDevice(id: 0, name: "RTL-SDR Blog V4", identity: "layout-monitor")
+    let desk = LayoutRadio([rtl]), monitor = LayoutRadio([rtl])
+    // Nearby carriers remain at fixed RF frequencies. The monitored channels stay quiet.
+    monitor.monitorCarriers = [145_940_000, 146_100_000, 146_340_000, 146_880_000, 147_060_000, 147_420_000, 147_590_000]
+    let fleet = DiscoveryFleet(root: folder.appendingPathComponent("monitor-discovery"), preferences: prefs,
+                               journal: SignalJournalStore(folder: folder.appendingPathComponent("monitor-journal")))
+    let session = RadioSession(radio: desk, preferences: prefs, pinDatabaseURL: folder.appendingPathComponent("monitor.sqlite"),
+        transmissionFolder: folder.appendingPathComponent("monitor-clips"), independentRadioFactory: { _ in monitor },
+        discoveryFleet: fleet)
+    session.updateReceiverSelection([rtl])
+    var plan = ActivityMonitorPlan()
+    plan.name = "2 Meter FM"
+    plan.enabled = true
+    plan.listenAlong = true
+    plan.receiverID = rtl.physicalIdentity
+    plan.receiverName = rtl.discoveryLabel
+    plan.ranges = [.init(lower: 146_520_000, upper: 146_720_000, step: 25_000, mode: .amateurFM)]
+    let manager = session.activityMonitors
+    try manager.save(plan)
+    manager.start()
+    let deadline = ContinuousClock.now + .seconds(3)
+    while !monitor.running && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(25)) }
+    try check(monitor.running, "Activity monitor did not start before Desk opened")
+    try check(monitor.audioMuted && monitor.monitoringAudio, "Listen Along became audible before Receiver Desk opened")
+
+    let hub = FerriteRadioHub(defaults: prefs)
+    let view = ReceiverView(session: session, spaceWeatherAlerts: SpaceWeatherAlerts(),
+        kenwood: KenwoodDeskModel(discover: { [] }, audioDevices: { [] }), usesKenwood: false,
+        receiverSelector: AnyView(Text(rtl.name).background(SelectorMarker())),
+        radtelAPRS: RadtelAPRSManager(hub: hub, preferences: prefs), ferrite: hub, fleet: fleet)
+    let host = NSHostingView(rootView: view.defaultAppStorage(prefs).background(Color(nsColor: .windowBackgroundColor)))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 880),
+                          styleMask: .titled, backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    defer { window.contentView = nil; window.close() }
+    for layout in [ReceiverDeskLayout.studio, .classic] {
+        let epoch = monitor.epoch, frame = monitor.frame
+        prefs.set(layout.rawValue, forKey: ReceiverDeskLayout.preferenceKey)
+        // Fill the shared history through a full rotation, then switch layouts mid-scan.
+        try await Task.sleep(for: .milliseconds(layout == .studio ? 8_800 : 2_250))
+        guard let reservation = session.externalReservation(for: plan.owner), let activity = reservation.activity,
+              let preview = activity.signal, let selectorY = DeskGeometry(host).selectorY else {
+            throw Failure("\(layout.title) missing the monitored receiver or its signal")
+        }
+        try check(layout == .studio ? selectorY > host.bounds.height - 125 : selectorY < 125,
+                  "\(layout.title) receiver selector did not follow the layout")
+        try check(activity.state == .listening && activity.sharesSignal && reservation.frequency == monitor.frequency &&
+                  preview.centerFrequency == monitor.frequency + monitor.mode.tunerOffset &&
+                  preview.frame > frame && preview.bins.count == 256 && preview.sampleRate == monitor.mode.radioRate,
+                  "\(layout.title) did not show the current monitor frame and frequency")
+        try check(monitor.epoch > epoch && monitor.starts == 1 && monitor.stops == 0 &&
+                  desk.epoch == 0 && desk.starts == 0 && desk.stops == 0, "Inspecting a monitor changed receiver ownership")
+        try check(!monitor.audioMuted && !monitor.scanMuted && monitor.monitoringAudio, "Listen Along was muted during rotation")
+        try capture(host, output, "\(layout.rawValue)-activity-monitor")
+    }
+    window.contentView = nil
+    try await Task.sleep(for: .milliseconds(250))
+    try check(monitor.running && monitor.stops == 0, "Closing Receiver Desk stopped background monitoring")
+    try check(monitor.audioMuted, "Listen Along continued to play with Receiver Desk closed")
+    await manager.stop()
+    print("PASS  Studio and Classic inspect a rotating RTL-SDR with live monitor frames and no restart or Desk tuning")
+    print("PASS  Listen Along follows the monitored dial while Receiver Desk is open and mutes on close")
+}
+
 @MainActor private func checkPinnedFM(folder: URL, output: URL) async throws {
     let suite = "StudioPinnedFM-\(UUID())"
     let prefs = UserDefaults(suiteName: suite)!
@@ -663,6 +791,10 @@ private enum InspectorPlacement { case right, bottom, hidden }
         try await checkWideCapture(folder: folder, output: output)
         return
     }
+    if ProcessInfo.processInfo.environment["SKYWAVE_DESK_MONITOR_ONLY"] == "1" {
+        try await checkActivityMonitor(folder: folder, output: output)
+        return
+    }
     #endif
     let suite = "ReceiverDeskLayoutCheck-\(UUID())"
     let prefs = UserDefaults(suiteName: suite)!
@@ -670,7 +802,7 @@ private enum InspectorPlacement { case right, bottom, hidden }
     let key = "ReceiverDeskLayout"
     prefs.set(true, forKey: "HasOpenedReceiverSetup")
 
-    let rsp = RadioDevice(id: SDRplayReceiver.firstDeviceID, name: "SDRplay RSP2pro", family: .sdrplay, identity: "layout-rsp")
+    let rsp = RadioDevice(id: SDRplayReceiver.firstDeviceID, name: "SDRplay RSP2 / RSP2pro", family: .sdrplay, identity: "layout-rsp")
     let rtl = RadioDevice(id: 0, name: "RTL-SDR Blog V4", identity: "layout-rtl")
     let spare = RadioDevice(id: 1, name: "RTL-SDR", identity: "layout-scan")
     let devices = [rtl, rsp, spare]
@@ -700,13 +832,20 @@ private enum InspectorPlacement { case right, bottom, hidden }
     let kenwood = KenwoodDeskModel(discover: { [] }, audioDevices: { [] })
     let hub = FerriteRadioHub(defaults: prefs)
     let radtel = RadtelAPRSManager(hub: hub, preferences: prefs)
-    let selector = AnyView(Text("SDRplay RSP2pro").background(SelectorMarker()))
     #if LAYOUT_BASELINE
+    let selector = AnyView(Text(rsp.name).background(SelectorMarker()))
     let fleet = DiscoveryFleet.shared
     let view = ReceiverView(session: session, spaceWeatherAlerts: SpaceWeatherAlerts(), kenwood: kenwood,
         usesKenwood: false, receiverSelector: selector, radtelAPRS: radtel, ferrite: hub)
     let name = "baseline"
     #else
+    // Match the full-size Studio picker in ReceiverDeskHostView, including the fixed USB badge.
+    let selector = AnyView(HStack(spacing: 8) {
+        Picker("Listening receiver", selection: .constant(rsp.id)) {
+            ForEach(devices) { device in Text(device.name).tag(device.id) }
+        }.labelsHidden().frame(width: 192)
+        ReceiverUSBPowerIndicator()
+    }.background(SelectorMarker()))
     let fleet = DiscoveryFleet(root: folder.appendingPathComponent("discovery"), preferences: prefs,
                                journal: SignalJournalStore(folder: folder.appendingPathComponent("journal")))
     let view = ReceiverView(session: session, spaceWeatherAlerts: SpaceWeatherAlerts(), kenwood: kenwood,
@@ -715,6 +854,12 @@ private enum InspectorPlacement { case right, bottom, hidden }
     #endif
     let hunt = fleet.hunt(for: rsp)
     await hunt.prepare(using: HuntIndex())
+    #if !LAYOUT_BASELINE
+    let home = DiscoverySetup(site: "Home", antenna: "20 m dipole")
+    let field = DiscoverySetup(site: "Field station", antenna: "Dual-band vertical")
+    hunt.options.saved += [home, field]
+    hunt.use(home)
+    #endif
     hunt.enabled = true
     let host = NSHostingView(rootView: view.defaultAppStorage(prefs).background(Color(nsColor: .windowBackgroundColor)))
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1320, height: 940),
@@ -749,6 +894,16 @@ private enum InspectorPlacement { case right, bottom, hidden }
     try verify(name)
     try check(!hunt.stream.rows.isEmpty, "No live discovery samples")
     #if !LAYOUT_BASELINE
+    let originalPinLocation = session.activeProfileID
+    let originalAntenna = session.selectedAntenna
+    let profileCommands = desk.commands
+    hunt.use(field)
+    try await Task.sleep(for: .milliseconds(250))
+    try check(hunt.options.setup == field && session.activeProfileID == originalPinLocation &&
+              session.selectedAntenna == originalAntenna && desk.commands == profileCommands,
+              "Reception profiles must leave tuning, antenna input and pin location alone")
+    try verify("Reception profile change")
+    print("PASS  Profile change during live Discovery, independent SDR playback and background scanning")
     prefs.set(StudioAppearance.dark.rawValue, forKey: StudioAppearance.preferenceKey)
     // Exercise the real Settings control in a separate hosting tree. It should both
     // update the desk and follow changes written by another control such as View.
@@ -834,7 +989,7 @@ private enum InspectorPlacement { case right, bottom, hidden }
         let geometry = DeskGeometry(host)
         try capture(host, output, name)
         print("\(name)  \(geometry)")
-        try geometry.verifyStudio(name, size: size, appearance: appearance, inspector: inspector,
+        try geometry.verifyStudio(name, size: size, appearance: appearance, profile: field.label, inspector: inspector,
                                   sidebar: sidebar, activity: activity)
         try verify(name, studio: true)
         try check(desk.commands == commands && picker.selectedSegment == 1, "\(name) changed the radio or lost Studio")
@@ -862,6 +1017,7 @@ private enum InspectorPlacement { case right, bottom, hidden }
               && session.usbAPRSActivity == aprs, "Closing the desk disrupted an independent receiver")
     print("PASS  Desk closure stopped Mac playback and discovery, preserving phone, APRS and scan")
     #if !LAYOUT_BASELINE
+    try await checkActivityMonitor(folder: folder, output: output)
     try await checkPinnedFM(folder: folder, output: output)
     try await checkWideCapture(folder: folder, output: output)
     #endif

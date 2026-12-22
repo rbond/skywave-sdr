@@ -148,7 +148,7 @@ extension SignalHunt {
         self.preferences = preferences
         self.journal = journal
         reports = DiscoveryReports(root: root)
-        notebook = DiscoveryNotebook(root: root)
+        notebook = DiscoveryNotebook(root: root, preferences: preferences)
         unassigned = SignalHunt(preferences: preferences,
             store: HuntReportStore(url: root.appendingPathComponent("Activity.json")), journal: journal, notebook: notebook)
     }
@@ -165,6 +165,32 @@ extension SignalHunt {
             }
         }
         return (preferences.string(forKey: "DiscoveryOriginalReceiver"), watches)
+    }
+
+    struct ReceptionProfile: Equatable {
+        let setup: DiscoverySetup
+        let revision: Int
+    }
+
+    /// A retained Desk or phone stream may start before Discovery has ever
+    /// viewed the SDR. Read its saved selection without claiming a legacy
+    /// watchlist, then use the live hunt as soon as it exists.
+    func receptionProfile(for device: RadioDevice, cached: ReceptionProfile?) -> ReceptionProfile {
+        if let hunt = hunts[device.physicalIdentity] {
+            return ReceptionProfile(setup: hunt.options.setup, revision: hunt.setupRevision)
+        }
+        if let cached { return cached }
+        let key = DiscoveryPreferences.storageKey(for: device)
+        return ReceptionProfile(setup: DiscoveryPreferences.load(from: preferences, key: key).setup, revision: 0)
+    }
+
+    func monitoringOptions(for device: RadioDevice) -> DiscoveryPreferences {
+        hunts[device.physicalIdentity]?.options ??
+            DiscoveryPreferences.load(from: preferences, key: DiscoveryPreferences.storageKey(for: device))
+    }
+
+    var timedHunts: [SignalHunt] {
+        hunts.values.filter { $0.overnight.running }.sorted { $0.discoverySource.key < $1.discoverySource.key }
     }
 
     func hunt(for device: RadioDevice?) -> SignalHunt {

@@ -1,86 +1,178 @@
-# overnight | Overnight monitoring
-@keywords: start timed session monitor any band UHF VHF HF fixed frequency timer laptop screen saver sleep keep awake recording disabled
-@related: patrol, report, samples, watchlist, explorer, receivers
+# monitoring | Background Monitoring
+@keywords: create manage plans new plan monitor this band Channels Band Discovery scan SDR spare receiver schedule paused start launch relaunch overlapping conflict automatic notifications
+@related: monitorLive, autoCaptures, monitorHistory, overnight, patrol, activityCalendar, profiles, combined
 
-Use **Signal Discovery → Overnight** to monitor one SDR for up to 24 hours. The timer works in daylight too. A fixed session listens to one capture. A band patrol moves between captures.
+Open **Workspace → Background Monitoring → Plans** on the Mac. Choose **New plan**, a preset and the SDR. Select the antenna profile you are using in Receiver Desk or Signal Discovery. Both windows share that choice.
+
+## Which preset should I use?
+- Choose **Channels** to visit known frequencies in turn. Add channels, pins or a range with a tuning step. A single channel stays tuned. Longer lists can miss short calls between visits.
+- **Band Discovery** looks for several signals at once. Try **2 meters** for 144–148 MHz. Choose **Preview** to see each slice of the band. The receiver stays on one slice or rotates through several, normally spending eight seconds on each plus tuning time. Discovery exclusions and learned noise rules apply.
+- **Overnight** starts a one-time draft from the SDR’s current tuning and Explorer range when available. You can change the dates or repeat daily.
+- **Band Patrol** visits ranges in sequence. Set each range’s visit length, optional fixed dial and local time window under **Customize patrol visit**. Check the mode on any saved patrol that Skywave imported.
+
+## Monitor this band | background
+In **Signal Discovery**, choose **Monitor this band** in Live, Explorer or All receivers. Apply range changes in Explorer first. Review the new draft in Plans. This shortcut leaves ordinary playback running. Free the SDR before the plan starts.
+
+From **Activity Calendar**, choose **Monitoring**. From **Signal Discovery → Monitoring**, choose **Manage Plans**. You can use the same receiver for several plans with separate schedules.
+
+## Set the schedule | background
+1. Choose **Continuous**, **Once** with dates, or **Daily** with local times. A daily end earlier than the start crosses midnight. One plan can end at 07:00 and another start at 07:00 on the same SDR.
+2. Set **Threshold** in dB above the noise floor. Lower it for weaker signals. Choose **Background** for silence or **Listen Along** for playback in Receiver Desk.
+3. Review **Automatic Captures…** if you want waterfalls, recordings or training samples. These start off. **Notify on activity** is separate. Skywave limits alerts to one per minute per SDR and one per 15 minutes on the same channel.
+4. Choose **Save paused** to keep the plan for later, or save and enable it. Review **Live** to see whether the SDR is receiving or waiting.
+
+## Why is the plan waiting?
+Check **Live** for the receiver and reason. A plan waits for a disconnected or busy SDR. End ordinary playback, a phone session or a decoder using that SDR. If another enabled plan overlaps, change the schedules or pause one. For a patrol, the plan and at least one range must be inside their time windows.
+
+**Activity History → Off** pauses all plans. Choose **Automatic** or **Monitoring Only** to collect activity. **Keep Mac awake** prevents idle sleep during monitoring. Leave Skywave running and the Mac awake for a future start.
+
+## Why did monitoring resume on launch?
+Skywave resumes enabled plans when their schedule allows. Closing a window leaves monitoring active. Choose **Pause** to release the receiver and keep the plan disabled across launches. A finished or missed one-time plan stays disabled until you choose new dates. Removing a plan leaves its history and saved media available under their own retention rules.
+
+# monitorLive | Live monitoring and Listen Along
+@keywords: listen along live monitoring audio hear no sound volume mute speaker Receiver Desk read only reserve tuner view in desk controls remote phone operation hold rotating next band countdown training samples collected
+@related: monitoring, autoCaptures, monitorHistory, waterfall, desk, activityCalendar
+
+Open **Background Monitoring → Live** to see enabled plans, receiver status, current tuning, spectrum, waterfall and recent signals. Select **Manage plan** to change a plan or **Pause** to free the receiver.
+
+## When will the receiver switch to the next band?
+**Operation** shows **Hold** when the receiver stays on one tuning. **Rotating** means the plan moves between tunings. **Next band** counts down to a different range. **Next slice** means the next tuning covers another part of the same range. **Window ends** appears when the schedule ends before the next move. Channel scans show **Variable** because signals can extend a visit.
+
+## How many training samples have I collected?
+**Training** shows whether the plan collects training samples. **Samples** and **Waterfalls** count training samples and Signal Journal waterfalls saved during this session. **Audio previews** counts saved off-dial training previews. Tuned audio and Journal clips have separate settings. **Off** means previews are disabled. A zero means none have been saved yet. Silent background plans can collect previews.
+
+Changing the antenna profile or reaching 24 hours starts a new session with fresh counts. Opening Live leaves the receiver’s countdown unchanged.
+
+## Hear a plan in Receiver Desk | listen
+1. In **Plans**, choose **Listen Along** and save the plan. A new plan defaults to silent **Background** playback.
+2. When the plan is receiving, choose **View in Desk** from Live or select the monitored SDR in Receiver Desk. The dashed line marks the dial. On a band sweep, you hear that dial as it moves. A signal elsewhere in the waterfall can be outside the audio passband.
+3. Adjust the plan’s volume or mute in either window. Closing Receiver Desk silences all plans while monitoring continues. Reopening the Desk allows unmuted plans to play again.
+
+## Why is the receiver read-only?
+The plan controls tuning. Switching the Desk to another SDR leaves the plan running. To tune manually, **Pause** the plan and select the SDR for ordinary listening. For later analysis, enable waterfall captures and open a saved entry in Signal ID.
+
+## Why is there no sound?
+Check that the plan is receiving, **Listen Along** is selected, Receiver Desk is open and the plan is unmuted. Volume and mute belong to this plan. Playback uses the Mac and bypasses ordinary Desk squelch. Skywave Remote cannot listen to the monitored stream. Muting or closing the Desk leaves opt-in capture settings unchanged.
+
+# autoCaptures | Automatic Captures
+@keywords: automatic captures record watched strong unidentified unknown waterfall screenshots audio clips disk storage free space expiration expiry retention raw I/Q training
+@related: idJournal, monitoring, monitorHistory, watchlist, samples, activityCalendar, monitorLive
+
+In **Background Monitoring → Plans**, open **Automatic Captures…** for your plan. All options start off. Choose what to keep or select **Turn all off**, then click **Apply to plan** and save the plan. Existing captures stay in their libraries.
+
+## Save waterfalls in the Signal Journal | save
+Choose **Unidentified signals**, **Strong signals** or **Watched frequencies**. Add watches under **Signal Discovery → Watchlist** for the same SDR. An unidentified signal has no matching reference, schedule or known channel hint. Strong signals need at least 12 dB above the noise floor.
+
+A detection needs at least five seconds of activity. Within a session, Skywave can save the same frequency and mode once every 30 minutes. A short visit or a signal below the plan threshold can leave activity without a saved waterfall.
+
+Open **Signal Discovery → Saved → Journal…** or **Signal ID → Journal**. Waterfall counts in Live, History, Morning and Activity Calendar lead back to the same entries. Select **Journal entry** to edit or export a capture. Choose **Analyze in Signal ID** or **Review audio in Signal ID** to inspect it.
+
+## Where does recorded audio go? | save
+- For **Channels**, choose **Record audio on active channels** to save clips in **Transmission Inbox**. A session’s clip count opens those recordings. Inbox storage limits apply separately.
+- **Band Discovery** can attach up to ten seconds of audio to a Signal Journal waterfall. Choose **Record watched signals** or **Sample strong signals**. To target a frequency, set **Dial MHz** on the range. Signals away from the dial can leave a waterfall without audio.
+- **Listen Along** controls playback. You can record with the Desk closed or listen with recording off.
+
+## Collect classifier training samples | save
+Enable **Collect training samples**. Tuned audio, off-dial previews, fine spectrum detail and raw I/Q are separate choices. Some require a compatible live stream. Raw I/Q can include other signals within the receiver span. Open **Signal Discovery → Saved → Training samples…** for the separate training library.
+
+## Set storage limits and expiry | save
+Scroll to **Storage**. Per session the defaults are 100 waterfall-only saves and, for Band Discovery, 30 Journal clips. Each limit accepts 0–500. Zero disables that kind of save. **Keep free on disk** defaults to 2 GB and accepts 1–100 GB.
+
+Journal captures stay until deleted unless you enable **Expire unedited Journal captures**. The initial choice is 90 days. Choose 1–3,650 days for new captures. Saving an edit keeps that entry. Activity History, Inbox recordings and training samples have independent limits.
+
+# monitorHistory | Monitoring history
+@keywords: history background sessions coverage and noise floor five minute intervals 5 minute gaps interruptions highlights visits missing checks clips report saved waterfall history
+@related: report, combined, monitoring, activityCalendar, autoCaptures, idJournal, samples, profiles
+
+Open **Background Monitoring → History** or **Signal Discovery → Monitoring**. Filter by Channels or Bands and search for a plan, SDR or antenna profile. Select a session to see its actual tuning, coverage and detections. **Morning report** compares sessions across receivers.
+
+## Read coverage and noise floor
+Move over a five-minute interval to read the average noise floor and missing time. Gray shows coverage and orange marks missing time, including tuning and settling. Cyan tracks noise in dBFS. Green shows active time for Channels or checks with signal for Band Discovery. One transmission may span many checks.
+
+Expand **Band patrol** to compare range visits, coverage and checks. Consecutive slices within a visit count together. Expand **Interruptions** to see gaps and reasons. Older sessions with totals only have no detailed chart.
+
+## Review a detection
+Use the waterfall count to open saved Signal Journal entries, the clip count for Transmission Inbox or the training sample count to filter the training library. A channel’s clip count narrows results by frequency and mode. **View session** in the Inbox returns to the linked session while its history remains available.
+
+## Why did one plan create several sessions?
+Changing the antenna profile starts a new session. A continuous run also starts a new session after 24 hours. Each session retains the first 2,048 distinct signal entries. Activity History keeps sessions for 90 days by default. Journal entries, recordings and training samples can outlast a session or expire separately.
+
+# overnight | Overnight monitoring
+@keywords: start timed session monitor any band UHF VHF HF fixed frequency timer laptop screen saver sleep keep awake recording disabled copy Background Monitoring plan schedule
+@related: monitoring, patrol, monitorLive, autoCaptures, monitorHistory, report, explorer
+
+Open **Workspace → Background Monitoring → Plans**. Overnight and Band Patrol are presets in **New plan**. You can run them at any time of day. Existing Signal Discovery reports remain in **Combined report**.
 
 ## Start an overnight session | background
-1. Start live listening in **Receiver Desk**. For shortwave schedules, choose **Shortwave AM** and enable **Shortwave Hunting Mode**. On other bands use a compatible listening mode.
-2. Check the range in **Explorer**. Adjust the detection settings before starting the timer.
-3. In **Overnight**, choose **Duration** in minutes or **End time** in local time. Leave **Band patrol** off to stay on this dial.
-4. Choose **Start overnight session**. Look for **Receiving** or **Quiet band**. Both mean coverage is working.
+1. Choose **New plan → Overnight** and select the SDR. Check the name, receiver, antenna profile, tuning and threshold. Add a range if the receiver has no current tuning.
+2. Review **Once** and its local start and end dates. Choose **Daily** for a repeating window. For example, 20:00 to 07:00 runs across midnight. Choose **Continuous** to run whenever the receiver is available.
+3. Choose **Background** for silent monitoring or **Listen Along** to hear the plan’s current dial with Receiver Desk open. Review **Automatic Captures…** before enabling the plan.
+4. Choose **Save paused** to keep the plan for later, or save and enable it. Check **Live** for the first measurements. Free the SDR from any other listener or decoder before the scheduled start.
 
-## Record watched signals on the dial | save
-Under **Automatic saves**, scroll below **Training samples…** and enable **Record watched signals on the dial**. First add frequencies with **Watch** in Live. Audio requires a watched signal at the tuned channel. An off-dial detection leaves the dial alone.
-
-**Sample strong signals on the dial** saves up to 10 seconds of audio when a signal reaches 12 dB above noise for at least five seconds. **Journal unknowns after 5 seconds** can save waterfall traces across the capture.
-
-Set clip and trace limits before starting. A zero limit prevents those automatic saves. If disk space is low or unavailable, saves pause while monitoring continues.
+## Start from a live band | background
+Use **Monitor this band** in Signal Discovery. In Explorer, apply any edited range first. Review the draft in Plans. This shortcut leaves the original receiver playing until you stop playback. Plans follow the current antenna profile for that SDR.
 
 ## Can the display sleep?
-Enable **Keep Mac awake, let display sleep** to prevent idle system sleep. The screen saver and display sleep can still work. Leave the lid open, power connected and Receiver Desk open. You can close Signal Discovery.
+**Keep Mac awake** prevents idle system sleep while monitoring. Display sleep still works. Leave Skywave running and the Mac awake for a future start. **Listen Along** lets you change volume and mute in Live and Receiver Desk. Closing the Desk silences playback and leaves the plan running.
 
 ## Why won’t it start?
-Use a live SDR under Mac control. Replay, dedicated ADS-B or AIS reception and phone control can block monitoring. If a range is outside the capture, adjust it in Explorer. Set a future deadline within 24 hours or enter 1 to 1,440 minutes.
+Plans wait for a busy or disconnected SDR. Enable Activity History, check the scheduled window and confirm the selected SDR can tune the range with its current antenna input. If another enabled plan on the same SDR overlaps, change the times or pause one plan.
 
-## End session & save report | save
-The deadline or **End session & save report** stops detection, training collection and automatic saves. A fixed session leaves the receiver playing. Return to **Overnight** for the latest report or **Combined report** for earlier sessions.
+## End session and review results | save
+**Pause** releases the SDR and keeps the plan. A finished or missed one-time plan stays disabled until you choose new dates. Open **History** for one session or **Morning** to compare receivers.
 
 # patrol | Band patrol
-@keywords: Edit plan scan five bands two minute test local windows custom dial MHz shifts waiting schedule retune
-@related: overnight, explorer, report, combined
+@keywords: Edit plan scan five bands two minute test local windows custom dial MHz shifts waiting schedule retune migration saved patrol
+@related: monitoring, overnight, monitorHistory, autoCaptures, explorer, report, combined
 
-Choose **Overnight → Edit plan…** to rotate through up to 24 frequency ranges on this receiver. You can miss brief signals while visiting another range.
+Choose **Background Monitoring → Plans → New plan → Band Patrol**, then select an SDR. Each range has its own visit length, dial and optional time window. You can miss short calls between visits.
+
+## Recover saved patrols
+When an SDR is available, Skywave copies its compatible saved patrol into Plans once. The copy is paused. Check the mode, schedule and antenna before enabling it. Older custom patrols used the Desk’s mode without saving it. The original settings remain available through **New plan → Band Patrol** if you need to review or fix a range.
 
 ## Try a two-minute patrol | tune
-1. With a live shortwave-capable SDR, choose **Two-minute test** and **Use 2-minute test**.
-2. Choose **Start patrol & retune**. Expect a minute near 9.395 MHz and a minute near 6.050 MHz.
-3. At the end, check **Morning report → Band patrol** for both visits. A normal finish restores the original dial, mode and Explorer range.
+1. Choose **New plan → Shortwave presets**, select a suitable SDR and choose **Two-minute test**.
+2. Review the start and end times and free the receiver. Save and enable the plan before the start.
+3. Check **Live** as the SDR visits both bands, then **History → Band patrol** for visits, fresh reception and checks. The **Five shortwave bands** preset offers a longer rotation.
 
 ## Build a custom plan | save
-Choose **Add range** or edit a preset. **Five shortwave bands** and **Two-minute test** replace the rows in the editor and enable the switch to Shortwave AM. Clear that switch to use the current receiver mode throughout a custom plan.
+Choose **Range** or edit an existing row. Set the mode and MHz limits. Under **Customize patrol visit**, choose 1–1,440 minutes. Leave **Dial MHz** blank for automatic tuning. A fixed dial must be inside the range and cover it in a single receiver capture.
 
-- Enter **From MHz** and **To MHz**. Each range must fit a single capture. Leave **Dial MHz** blank for automatic centering or enter a channel inside the range to hear during that visit.
-- Enter **Minutes** per visit. Check **Set** to use a local 24-hour window. A window from 20:00 to 07:00 crosses midnight.
-- **Use plan** saves the rows and checks **Band patrol**. Starting a timer here or from **All receivers** then authorizes retuning. Uncheck **Band patrol** for fixed monitoring.
+Use **Preview** to check the slices. A wide range divides its visit time among slices, with at least eight seconds per slice. A single slice stays tuned while eligible. Tuning takes additional time.
 
 ## Why did patrol pause or stop?
-Patrol cycles through eligible rows in order. Outside all windows it waits on the last dial. Scheduled waiting is excluded from coverage. At least one window must open before the deadline.
-
-If a row fails at startup, narrow its range or clear the dial field. Check the antenna range and listening mode. Manual tuning or a receiver handoff ends patrol and leaves the new settings in place.
+**Limit to a daily window** uses local 24-hour HH:mm times. A range runs only when both its window and the plan schedule are open. A closing window can shorten a visit. If all windows close, the SDR is released until the next eligible window. **Pause** disables the plan until you enable it again.
 
 # report | Morning report
 @keywords: session so far read results monitoring gaps missing quiet coverage noise floor recurring unknowns yesterday audio waterfall interrupted checklist
-@related: reportDetail, reception, combined, overnight, samples, readiness, profiles
+@related: monitorHistory, reportDetail, reception, combined, overnight, samples, readiness, profiles
 
-Open **Signal Discovery → Overnight** to see **Session so far** during a run and **Morning report** after it ends. Begin with coverage, then look for frequencies worth revisiting.
+Open **Background Monitoring → Morning** or **Signal Discovery → Combined report**. Choose the date and receiver. Use **History** to review one background run, including its antenna, settings, peaks and first and last detections.
 
 ## Read the chart
-- **Coverage** measures the share of expected time with fresh data. Scheduled patrol waits are excluded.
-- **Active** in mint means at least one signal appeared. **Quiet** means reception worked and no signals qualified. **Missing** in orange means Skywave lacked usable observations. Expand monitoring gaps for recent causes.
-- The cyan line shows five-minute average noise levels in dBFS. A more negative value means a lower measured floor. Compare similar gain and receiver settings.
+In Morning, expand **Coverage and noise floor** on a new background run. In History, the chart is already open. Move over a five-minute interval to read the values. Coverage counts fresh receiver time. Missing time includes tuning and settling. Expand **Interruptions** for recent gaps. A lower dBFS value means a lower noise floor. Compare similar gain, receiver and antenna settings.
+
+For Channels, activity measures observed time. Band Discovery counts spectrum checks with a signal. A single transmission can span many checks. Expand **Band patrol** for visits, covered time and checks per range. Consecutive slices within one visit count together. Older runs with totals only have no detailed chart.
 
 ## Find a promising frequency | listen
-Expand **Band patrol** for visits and time received in each range. **Morning highlights** draws on earlier activity with this setup and tracks lasting at least five seconds.
+Review **Morning highlights** for strong or frequent signals. Band comparisons use earlier observations on the same receiver, setup and mode. A high peak alone cannot identify a broadcaster.
 
-Rank by **Duration**, **Appearances** or **Strength**. An absence of at least ten monitored seconds starts a new appearance. **Recurring unknowns only** keeps returning groups without a suggestion. Clear that filter and the search to restore all rows.
-
-Select a frequency to open its details. **High** confidence describes evidence of activity. Interference can earn a high rating too. A frequency group can contain several detections.
+Choose a waterfall count in Morning or History to review the associated Signal Journal entries. Use **Journal entry** to inspect a discovery or open it in **Signal ID**. A channel’s audio count opens **Transmission Inbox**. Activity Calendar also links matching waterfall captures from a channel’s hour. Saved media can expire independently of the report.
 
 ## Training contribution
-**Saved** records the original number of training saves. **In library** counts those still readable on this Mac. **Unreviewed**, **Usable signals** and **Controls** reflect current reviews. Rejected, unusable and excluded samples can also be in the library. Choose **Check library** or **Refresh** to update the counts. **Review samples…** opens the session without changing receiver settings.
+Choose the training sample count beside a background session to review that run. The count reflects original saves. For older Signal Discovery reports, **Training contribution** compares original saves with examples still in the library.
 
 ## Fix a saved antenna or location | save
-In a completed report, use **Correct historical profile…** beside the recorded setup. Leave any field you want to keep blank in the replacement column. Check **Review changes** before saving. To change another receiver’s labels, select its own session in **Combined report**.
+For an archived Signal Discovery timer, use **Correct historical profile…** beside the recorded setup. Review changes before applying them. Choose the current antenna profile separately for future monitoring.
 
 ## Copy or find reports | save
-**Copy report** puts the session summary, frequencies, gaps and intervals on the clipboard. **Reports** opens this receiver’s archive in Finder. Skywave writes checkpoints about once a minute and saves a text report at the end. An interrupted run may show only its last checkpoint.
+Choose **Copy report** or **Save…** for the selected morning and receiver. The folder button shows archived Signal Discovery reports when available.
 
 # reportDetail | Review a frequency
 @keywords: captured waterfall review audio tune disabled watch watching frequency detail activity confidence overlap journal
 @related: report, reception, watchlist, signalID, combined
 
-Select a frequency or highlight in **Overnight** or **Combined report**. Opening the details leaves the receiver where it is.
+Select a frequency or highlight in an archived Signal Discovery session under **Combined report**. Opening the details leaves the receiver where it is.
 
 ## Check the evidence | listen
 Read the observed duration, number of appearances and peak dB above noise together. A long, repeated signal offers more evidence than one isolated peak. Schedule matches are possible broadcasters. Select **Reception history & station matches…** after the session ends for a fresh check against the local schedule.
@@ -100,7 +192,7 @@ No overlapping waterfall? The report tracks detections even without a journal sa
 @keywords: HFCC recheck exact frequency candidate schedule matches only broadcaster site UTC visit chart bars reception
 @related: reportDetail, report, bestBets, samples
 
-Open **Reception history & station matches…** from a finished report or its frequency details to see when a signal appeared and which shortwave broadcasts fit those times.
+Open **Reception history & station matches…** from an archived Signal Discovery report or its frequency details to see when a signal appeared and which shortwave broadcasts fit those times.
 
 ## Compare visits | listen
 The mint bars show each patrol range’s active share of monitored time. Select a frequency to see cyan bars for the share of sampled observations with a detection on each visit. Visit starts use local time.
@@ -116,41 +208,43 @@ If the cache is missing, use **Update HFCC** in Shortwave while online, then rec
 Turn off **Matches only**, clear the search and choose **All bands** when shown. Frequencies outside shortwave can have activity and visit history without HFCC matches.
 
 # combined | Combined report
-@keywords: morning all receivers multiple SDR offline disconnected yesterday earlier archived sessions noon compare copy refresh
-@related: receivers, report, reportDetail, reception, overnight, readiness, profiles
+@keywords: morning all receivers multiple SDR offline disconnected yesterday earlier archived sessions noon compare copy refresh save Background Monitoring Channels Band Discovery clips
+@related: monitorHistory, monitoring, receivers, report, reportDetail, reception, readiness, profiles
 
-Choose **Signal Discovery → Combined report** to read timed sessions across SDRs, including saved reports when the radios are unplugged.
+Open **Signal Discovery → Combined report** or **Background Monitoring → Morning**. Both show background plans and earlier Signal Discovery reports across SDRs, even after you unplug the radios.
 
 ## Find a night
 1. Choose **Morning**. Sessions that start between local noon and the next noon share the date of the following morning. For example, Monday evening and early Tuesday appear under Tuesday.
 2. Select **All receivers** or one SDR. Compare each session’s setup, mode, coverage and gaps.
-3. Search for a frequency, signal or receiver. Click a frequency to inspect that session’s captures.
+3. Search for a frequency, plan, signal or receiver. Select a background frequency to open its session in **History**, or a timed session’s frequency to inspect its captures.
+
+## Compare results
+**Frequencies** counts each frequency once across sessions. Each ranking keeps the sessions separate. **Channels** ranks visits with a signal. **Band Discovery** ranks checks with a signal. A single transmission can span many checks. Timed sessions rank by time observed. Coverage combines received and missing time across SDRs, so simultaneous listening counts time on each radio.
+
+Choose a background session’s clip count for its recordings in **Transmission Inbox**. The count beside a channel narrows the list to that frequency and mode. Clips can expire separately from session history.
 
 ## Correct an earlier setup | save
-Under the receiver’s session, select **Correct historical profile…**. Use the start time to distinguish multiple sessions from one radio. The correction applies to linked records for this session only. Live collection continues with the profile selected in **Insights → Profiles**.
+Under a completed Signal Discovery timer, select **Correct historical profile…**. Use the start time to distinguish multiple sessions from one radio. The correction applies to linked records for this session only. Live collection continues with the profile selected in **Insights → Profiles**.
 
 ## Compare training contributions
-**Training contribution** shows current library totals for the sessions in the report and breaks them down by run. Use **Review samples…** beside a receiver to inspect its captures, including after disconnecting it. Copying a checked report includes the latest library totals and check time. Archived reports keep their original save counts.
+For archived Signal Discovery sessions, **Training contribution** shows current library totals and breaks them down by run. Use **Review samples…** beside a receiver to inspect its captures, including after disconnecting it. Copying a checked report includes the latest library totals and check time. Archived reports keep their original save counts.
 
-## Why do rows repeat?
-**Distinct groups** counts each frequency once. The ranked list keeps a separate observation for each session. **Visits** in this list counts appearances of the signal. Coverage combines monitored and missing time across receivers, so simultaneous listening contributes time from each radio.
+## Refresh, copy or save
+**Refresh** rereads local archives. Running sessions update while you watch. If nothing appears, check the morning and receiver selection, then clear the search. Live detection alone leaves this list empty.
 
-## Refresh or copy
-**Refresh** rereads local archives. Running sessions update while you watch. If nothing appears, check the morning and receiver selection, then clear the search. A timed session creates a report. Live detection alone leaves this list empty.
-
-**Copy report** includes all rows for the selected morning and receiver, even when search hides some. **Reports** opens the combined archive in Finder.
+**Copy report** and **Save…** include all rows for the selected morning and receiver, even when search hides some. Background sessions follow Activity History retention. Save a text copy to keep them longer. The folder button opens archived Signal Discovery reports in Finder.
 
 # samples | Training samples
 @keywords: collect while detecting overnight training library capacity full storage maximum fine spectrum labels review queue decision confirm reject recordings audio raw IQ I/Q FFT disk space
-@related: guidedReview, readiness, quality, modelCheck, retraining, synthetic, overnight, glossary, classifier
+@related: autoCaptures, guidedReview, readiness, quality, modelCheck, retraining, synthetic, glossary, classifier
 
-Open **Signal Discovery → Saved → Training samples…** to review the whole library without an SDR. For collection, go to **Receiver → Overnight → Automatic saves → Training samples… → Samples**. The collection controls apply to the named SDR. The session picker filters saved samples across receivers.
+Open **Signal Discovery → Saved → Training samples…** to review the whole library without an SDR. For live collection, go to **Receiver → Watchlist → Training samples… → Samples**. For scheduled collection, turn on **Collect training samples** under the plan’s **Automatic Captures…** and apply the changes. The collection controls apply to the named SDR. The session picker filters saved samples across receivers.
 
 ## Collect while detecting | background
-Enable **Collect while detecting** and run **Detect Signals** on a live receiver. After five seconds of activity Skywave can save a waterfall, measurements and setup information locally. Collection works during ordinary detection too. A timed session turns collection off when it ends.
+Enable **Collect while detecting** and run **Detect Signals** on a live receiver. After five seconds of activity Skywave can save a waterfall, measurements and setup information locally. Collection works during ordinary detection too.
 
 ## Choose optional media | save
-Click **Media options…** in **Samples**. These choices apply to future captures on this receiver. You can set them before starting collection. Each option starts off and works independently.
+For live detection, click **Media options…** in **Samples**. For a monitoring plan, choose the media under **Automatic Captures… → Collect training samples**. These choices apply to future captures. You can set them before starting collection. Each option starts off and works independently.
 - **Fine spectrum** saves a narrow plot from a temporary I/Q buffer. Move over the plot to inspect frequency and level. A retune or incomplete buffer can leave a waterfall without a fine plot.
 - **Dial audio** can save up to three seconds from a signal on the tuned channel. Use **Play audio** during review.
 - **Off-dial audio** tries to save up to three seconds from a detection elsewhere in this receiver’s live span. It uses a temporary I/Q buffer and the current analog listening mode. The receiver stays on its channel. Enable both audio options to cover both cases.
@@ -165,7 +259,7 @@ Click **Media options…** in **Samples**. These choices apply to future capture
 Each SDR collects at most once per minute and skips the same frequency group for 30 minutes. Check **Refresh**, the search and **All samples**. Journal entries are separate.
 
 ## What happens when the training library is full?
-All receivers share **10,000 samples** or **4 GiB**, whichever comes first. Two SDRs running for ten hours can add up to 1,200 samples. Audio and raw I/Q use more space. Check the library totals and the Overnight free-space reserve before starting.
+All receivers share **10,000 samples** or **4 GiB**, whichever comes first. Two SDRs running for ten hours can add up to 1,200 samples. Audio and raw I/Q use more space. Check the library totals and the plan’s free-space reserve before starting.
 
 Skywave keeps older samples when the library fills. For a backup, choose **Samples → Open folder** and copy the Training folder in Finder. **Export dataset…** includes only eligible examples and omits the original media. If needed, use **Delete…** on unwanted examples, then re-enable collection.
 
@@ -210,7 +304,7 @@ Choose **Skip** if you are unsure. It leaves the saved sample untouched. **Resto
 @keywords: CNN readiness dashboard neural network 600 goal family progress signal diversity coverage collection suggestions review priorities missing bands controls noise interference low contrast training contribution
 @related: samples, quality, retraining, modelCheck, classifier, report, combined
 
-Open **Signal Discovery → Overnight → Automatic saves → Training samples… → Readiness**. The dashboard uses all receivers and sessions, including samples outside an overnight run. Opening it leaves your labels and radios alone.
+Open **Signal Discovery → Saved → Training samples… → Readiness**. The dashboard uses all receivers and sessions, including samples outside an overnight run. Opening it leaves your labels and radios alone.
 
 ## What counts toward 600?
 The six signal families each have a goal of 100 usable confirmations. The bars show actual counts. AM example 101 stays available for training or testing, but adds no credit toward another family. The total includes captures reserved for testing. This collection goal helps plan an experimental convolutional neural network (CNN). It cannot predict accuracy. The current classifier uses boosted trees and can train before you reach the goal.
@@ -239,7 +333,7 @@ In **Training samples… → Dataset quality**, check whether your selection con
 ## Choose what to review
 **Review samples** picks one clear, usable trace per session and frequency group without a usable confirmation. Samples outside timed sessions are grouped by UTC day. An empty queue can coexist with unreviewed repeats. See them under **Samples → Show → All samples**.
 
-Choose an overnight session to see how many saved samples fell in each range. Overlapping ranges can include the same sample. A journal trace in an original report can exist independently of this library.
+Choose an archived Signal Discovery session to see how many saved samples fell in each range. Overlapping ranges can include the same sample. A journal trace in an original report can exist independently of this library.
 
 ## Why is Exportable lower than Confirmed?
 **Quality notes** lists problems such as missing or clipped waterfalls. Only usable confirmations with a label qualify. Skywave holds back repeat images, repeats in the same group and conflicting confirmations. Review conflicting labels independently. A warning about an optional audio file alone still allows a usable waterfall through.
@@ -330,7 +424,7 @@ The two tests share the same simulator. They show why weak AM and a bare carrier
 ## Does Skywave learn from my recordings?
 The shipped model stays fixed. Confirmations help you evaluate it. Saving a label or exporting a dataset never retrains the model or uploads a recording.
 
-1. Open **Signal Discovery → Overnight → Training samples…** and enable **Collect while detecting**.
+1. Open **Signal Discovery → Watchlist → Training samples…** and enable **Collect while detecting**.
 2. Review known signals under **Samples** before revealing predictions. Confirm only a family you can independently verify. Keep uncertain examples unreviewed.
 3. Check **Dataset quality**, then open **Model check → Your captures**. Compare correct, incorrect and Unknown outcomes. Only eligible confirmations with supported labels count.
 4. Use **Synthetic tests** to inspect individual families. Collect observations across separate sessions, receivers and conditions before drawing conclusions about your own reception.
@@ -380,7 +474,7 @@ These tests show how the model handles simulated signals. Real antennas and loca
 @keywords: retrain retraining local model candidate confirmed captures Create ML v1.1-local holdout test night compare performance train disabled review samples
 @related: samples, readiness, quality, modelCheck, classifier, synthetic
 
-Open **Signal Discovery → Overnight → Automatic saves → Training samples… → Train & compare**. Build a separate model on your Mac to see whether your confirmed waterfalls improve recognition. Training starts only when you request it. **Model check** keeps using the bundled model.
+Open **Signal Discovery → Saved → Training samples… → Train & compare**. Build a separate model on your Mac to see whether your confirmed waterfalls improve recognition. Training starts only when you request it. **Model check** keeps using the bundled model.
 
 ## Prepare examples
 1. Choose **Review samples**. Inspect the waterfall and any supporting evidence before revealing predictions. A dial setting or station suggestion alone cannot establish the modulation.

@@ -12,6 +12,17 @@ struct SignalDiscovery: Codable, Identifiable, Sendable {
     var setup: DiscoverySetup?
     var bookmark: DiscoveryBookmark?
     var dx: DXReport?
+    // Optional so previous journal and training archives remain readable.
+    // The measured peak can differ from the channel displayed in the plan.
+    var monitorRunID: UUID?
+    var monitorPlanID: UUID?
+    var monitorPlanName: String?
+    var monitorReceiverID: String?
+    var monitorBand: Bool?
+    var monitorFrequency: UInt32?
+    var monitorMargin: Float?
+    var monitorAudio: Bool?
+    var monitorExpires: Date?
     let date: Date
     let recording: SignalRecordingInfo?
     let receiver, antenna: String
@@ -100,7 +111,44 @@ actor SignalJournalStore {
 
     private func directory(_ id: UUID) -> URL { folder.appendingPathComponent(id.uuidString) }
 
+    /// Retention belongs to the individual capture. A change to the plan,
+    /// a shortened Activity History or a user edit cannot expire other entries.
+    private(set) var monitorRevision = 0
+    private var nextMonitorPrune = Date.distantPast
+
+    func pruneMonitorCaptures(at now: Date = .now) throws {
+        HistoricalProfiles.writes.lock()
+        defer { HistoricalProfiles.writes.unlock() }
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: folder.path) else { return }
+        let files = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isSymbolicLinkKey], options: .skipsHiddenFiles)
+        for url in files {
+            guard let id = UUID(uuidString: url.lastPathComponent),
+                  (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == false,
+                  let bytes = try? Data(contentsOf: url.appendingPathComponent("entry.json")),
+                  let entry = try? JSONDecoder().decode(SignalDiscovery.self, from: bytes),
+                  entry.id == id, entry.monitorRunID != nil, entry.monitorPlanID != nil,
+                  let expiry = entry.monitorExpires, expiry > entry.date, expiry <= now,
+                  entry.bookmark == nil, entry.dx == nil, entry.status == .unknown, entry.notes.isEmpty else { continue }
+            try fm.removeItem(at: url)
+            monitorRevision &+= 1
+        }
+        nextMonitorPrune = now.addingTimeInterval(3600)
+    }
+
+    func saveMonitorCapture(_ record: SignalDiscovery, media: SignalDiscoveryMedia, reserveGB: Int) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        if Date() >= nextMonitorPrune { try pruneMonitorCaptures() }
+        let free = try fm.attributesOfFileSystem(forPath: folder.path)[.systemFreeSize] as? NSNumber
+        guard OvernightLimits(reserveGB: reserveGB).enoughSpace(free?.int64Value) else {
+            throw RadioError.message("Automatic captures paused to preserve free disk space.")
+        }
+        try save(record, media: media)
+    }
+
     func list() throws -> (records: [SignalDiscovery], unreadable: Int) {
+        if Date() >= nextMonitorPrune { try pruneMonitorCaptures() }
         let fm = FileManager.default
         guard fm.fileExists(atPath: folder.path) else { return ([], 0) }
         let urls = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
@@ -142,8 +190,11 @@ actor SignalJournalStore {
             updated.notes = record.notes
             updated.status = record.status
             updated.dx = record.dx
+            // Explicitly saving an annotation keeps a timed capture permanently.
+            updated.monitorExpires = nil
             try JSONEncoder().encode(updated).write(to: file, options: .atomic)
         }
+        if record.monitorRunID != nil { monitorRevision &+= 1 }
     }
 
     func media(_ id: UUID) throws -> SignalDiscoveryMedia {
@@ -155,6 +206,7 @@ actor SignalJournalStore {
         HistoricalProfiles.writes.lock()
         defer { HistoricalProfiles.writes.unlock() }
         try FileManager.default.removeItem(at: directory(id))
+        monitorRevision &+= 1
     }
 
     func export(_ record: SignalDiscovery, into parent: URL) async throws -> URL {

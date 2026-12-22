@@ -7,10 +7,14 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac</key>
+	<true/>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_skywave._tcp</string>
 	</array>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Net Schedule reads events from your chosen calendar to show radio nets and tuning details. Skywave never adds, edits or deletes events.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Skywave connects to local radio services and, when you enable iPhone Remote, shares radio controls and receiver audio with your paired iPhone.</string>
 	<key>SkywaveDeveloperToolsPath</key>

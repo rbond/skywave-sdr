@@ -136,7 +136,9 @@ struct WaterfallDetector {
         if source != nil && now.timeIntervalSince(updated) > 1.5 { interrupt() }
     }
 
-    mutating func receive(_ snapshot: RadioSnapshot, rows: [[Float]], sensitivity: Sensitivity, hunting: Bool = false, range: SpectrumRange? = nil, suppressNoise: Bool = true, now: Date = .now) {
+    mutating func receive(_ snapshot: RadioSnapshot, rows: [[Float]], sensitivity: Sensitivity,
+                          threshold: Float? = nil, hunting: Bool = false, range: SpectrumRange? = nil,
+                          suppressNoise: Bool = true, now: Date = .now) {
         guard snapshot.receiving, !snapshot.replaying, snapshot.mode != .adsb, snapshot.mode != .ais,
               let bins = rows.first, bins.count >= 8, range?.fits(snapshot) != false,
               let view = WaterfallViewport(frequency: snapshot.tunedFrequency, offset: snapshot.tunerOffset,
@@ -190,7 +192,8 @@ struct WaterfallDetector {
                 Double(p.bins.lowerBound + p.bins.upperBound) / 2) * step
             return view.available.contains(hz)
         }
-        var peaks = Self.peaks(adjusted, noise: noise, threshold: sensitivity.threshold, step: step)
+        let threshold = threshold ?? sensitivity.threshold
+        var peaks = Self.peaks(adjusted, noise: noise, threshold: threshold, step: step)
             .filter(included).sorted { $0.level > $1.level }.prefix(24)
         if hunting && snapshot.mode == .shortwaveAM {
             // Integrate excess level per RF bin. A sustained weak carrier can surface
@@ -202,7 +205,7 @@ struct WaterfallDetector {
                 persistence[i] += (extra - persistence[i]) / Float(samples)
             }
             if samples >= 16 && peaks.count < 24 {
-                let limit = min(7, sensitivity.threshold - 1)
+                let limit = min(7, threshold - 1)
                 let weak = Self.peaks(persistence, noise: 0, threshold: limit, step: step)
                     .filter(included)
                     .sorted { $0.level > $1.level }
@@ -234,7 +237,7 @@ struct WaterfallDetector {
                 var signal = WaterfallSignal(source: source, binCount: bins.count, first: now, last: now,
                     startRow: row, endRow: row, bins: peak.bins, peak: peak.index, level: bins[peak.index], margin: peak.level - noise)
                 // Strong one-frame bursts are worth keeping. Weaker peaks require a second sighting.
-                if signal.margin >= sensitivity.threshold + 8 { signal.confirmed = true }
+                if signal.margin >= threshold + 8 { signal.confirmed = true }
                 next.append(signal)
             }
         }

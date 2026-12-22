@@ -35,14 +35,32 @@ struct DiscoverySummary: Sendable {
         return result
     }
 
+    let morning: String
     let runs: [OvernightSession]
-    var receivers: Int { Set(runs.map(\.receiverGroup)).count }
-    var frequencies: Int { Set(runs.flatMap { $0.signals.keys }).count }
-    var elapsed: Double { runs.reduce(0) { $0 + $1.expectedSeconds } }
-    var covered: Double { runs.reduce(0) { $0 + $1.covered } }
+    let monitors: [BackgroundMonitorRun]
+    let inboxCounts: [UUID: Int]
+    var sessions: Int { runs.count + monitors.count }
+    var receivers: Int { Set(runs.map(\.receiverGroup)).union(monitors.map(\.receiverID)).count }
+    var frequencies: Int {
+        var values = Set(runs.flatMap { $0.signals.keys })
+        for run in monitors { values.formUnion(run.signals.lazy.map(\.frequency)) }
+        return values.count
+    }
+    var elapsed: Double {
+        runs.reduce(0) { $0 + $1.expectedSeconds } + monitors.reduce(0) { $0 + $1.reportElapsed }
+    }
+    var covered: Double {
+        runs.reduce(0) { $0 + $1.covered } + monitors.reduce(0) { $0 + $1.covered }
+    }
     var coverage: Double { elapsed > 0 ? min(100, 100 * covered / elapsed) : 0 }
-    var clips: Int { runs.reduce(0) { $0 + $1.clips } }
-    var traces: Int { runs.reduce(0) { $0 + $1.traces } }
+    var interruptions: Int { runs.reduce(0) { $0 + $1.gapCount } + monitors.reduce(0) { $0 + $1.gaps } }
+    var clips: Int {
+        let journal = runs.reduce(0) { $0 + $1.clips } + monitors.reduce(0) { $0 + ($1.journalClipCount ?? 0) }
+        return journal + inboxCounts.values.reduce(0, +)
+    }
+    var traces: Int {
+        runs.reduce(0) { $0 + $1.traces } + monitors.reduce(0) { $0 + ($1.journalIDs?.count ?? 0) }
+    }
     var ranked: [Entry] {
         runs.flatMap { run in run.signals.values.map { Entry(run: run, signal: $0) } }
             .sorted { left, right in
@@ -52,19 +70,34 @@ struct DiscoverySummary: Sendable {
             }
     }
 
-    init(_ runs: [OvernightSession], morning: String, receiver: String? = nil) {
+    init(_ runs: [OvernightSession], morning: String, receiver: String? = nil,
+         monitors: [BackgroundMonitorRun] = [], inbox: [TransmissionClip] = []) {
+        self.morning = morning
         self.runs = runs.filter { $0.morning == morning && (receiver == nil || $0.receiverGroup == receiver) }
             .sorted { $0.start < $1.start }
+        self.monitors = monitors.filter { $0.morning == morning && (receiver == nil || $0.receiverID == receiver) }
+            .sorted { $0.start < $1.start }
+        // Clips are opt-in, removable, and can outlive the associated run. Older
+        // clips lack a run ID, so never attribute them by time or frequency.
+        let ids = Set(self.monitors.map(\.id))
+        var counts = [UUID: Int]()
+        for clip in inbox {
+            if let id = clip.monitorRunID, ids.contains(id) { counts[id, default: 0] += 1 }
+        }
+        inboxCounts = counts
     }
 
     var text: String {
-        var lines = ["Skywave SDR · Combined morning report · " + (runs.first?.morning ?? ""),
-            "\(receivers) receivers · \(runs.count) sessions · \(frequencies) distinct frequency groups",
+        var lines = ["Skywave SDR · Combined morning report · " + morning,
+            "\(receivers) receivers · \(sessions) sessions · \(frequencies) distinct frequency groups",
             String(format: "%.1f%% coverage across receivers", coverage) +
                 " · \(OvernightSession.duration(covered)) monitored receiver time · \(OvernightSession.duration(elapsed - covered)) missing",
             "\(clips) recordings · \(traces) waterfall saves",
-            "Simultaneous monitoring contributes time for each receiver. Matching frequencies count once in the total.",
-            "", "Receiver\tAntenna and location\tSession start UTC\tFrequency\tObserved\tAppearances\tPeak above noise\tActivity confidence\tUnconfirmed suggestion"]
+            "Simultaneous monitoring contributes time for each receiver. Matching frequencies count once in the total."]
+        if !monitors.isEmpty { lines += monitoringLines }
+        if !runs.isEmpty {
+            lines += ["", "Receiver\tAntenna and location\tSession start UTC\tFrequency\tObserved\tAppearances\tPeak above noise\tActivity confidence\tUnconfirmed suggestion"]
+        }
         for entry in ranked {
             let signal = entry.signal
             let label = signal.station ?? signal.context ?? signal.suggestion ?? "Unknown"

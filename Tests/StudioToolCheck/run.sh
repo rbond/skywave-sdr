@@ -26,7 +26,7 @@ cat > "$bundle/Info.plist" <<'PLIST'
     <key>LSUIElement</key><true/>
 </dict></plist>
 PLIST
-cp -R "$resources/SkywaveModulation.mlmodelc" "$resources/SkywaveModulationReport.json" \
+cp -R "$resources/Assets.car" "$resources/SkywaveModulation.mlmodelc" "$resources/SkywaveModulationReport.json" \
     "$resources/SatelliteOfflineLand.geojson" "$resources/NTIA-US-Frequency-Allocations.pdf" "$resources"/Help*.md "$resources/ClassifierExamples.json" \
     "$bundle/Resources/"
 xcrun swiftc -parse-as-library -module-cache-path "$out/module-cache" \

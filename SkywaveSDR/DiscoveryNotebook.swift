@@ -38,6 +38,14 @@ struct DiscoveryRules: Codable {
 }
 
 struct DiscoveryPreferences: Codable {
+    static func storageKey(for device: RadioDevice?) -> String {
+        "DiscoveryProfiles." + (device?.discoveryKey ?? "default")
+    }
+
+    static func load(from preferences: UserDefaults, key: String) -> Self {
+        preferences.data(forKey: key).flatMap { try? JSONDecoder().decode(Self.self, from: $0) } ?? Self()
+    }
+
     var setup = DiscoverySetup()
     var saved = [DiscoverySetup()]
     var coordinates = [String: SpectrumLocation]()
@@ -76,6 +84,7 @@ struct DiscoveryBand: Codable, Equatable, Sendable {
     let settings: String
     let session: UUID?
     var exclusions: [DiscoveryExclusion]? = nil
+    var backgroundMonitoring: Bool? = nil
 
     var span: ClosedRange<UInt32> { lower...upper }
 }
@@ -93,6 +102,7 @@ struct FrequencySample: Codable, Sendable {
     var first: Date
     // One bit per UTC minute within this half-hour window. Filtered peaks never set a bit.
     var visibleMinutes: UInt32?
+    var lastVisible: Date?
     var mean: Double { sum / Double(max(1, count)) }
     var deviation: Double { sqrt(max(0, squares / Double(max(1, count)) - mean * mean)) }
 
@@ -117,16 +127,21 @@ struct DiscoveryWindow: Codable, Sendable, Identifiable {
     var samples = 0
     var signals = [UInt32: FrequencySample]()
     var patrolVisit: Date?
+    // Missing on pre-calendar windows, which remain readable on upgrade.
+    var calendarDisabled: Bool?
+    var lastSample: Date?
     var slot: Int { Int(start.timeIntervalSince1970 / 1800) }
     var day: Int { slot / 48 }
 
     mutating func observe(_ readings: [UInt32: DiscoveryReading], at date: Date) {
         samples += 1
+        lastSample = date
         for (hz, reading) in readings where reading.margin.isFinite {
             signals[hz, default: FrequencySample(first: date)].add(reading.margin, narrow: reading.narrow,
                                                                     visible: reading.visible)
             let minute = Int(date.timeIntervalSince1970 / 60) - slot * 30
             if reading.visible, (0..<30).contains(minute) {
+                signals[hz]?.lastVisible = date
                 let mask = signals[hz]?.visibleMinutes ?? 0
                 signals[hz]?.visibleMinutes = mask | (1 << minute)
             }
@@ -194,8 +209,12 @@ enum DiscoveryPatterns {
 /// A serial writer keeps older checkpoints from replacing newer ones.
 private final class DiscoveryWindowStore: Sendable {
     let folder: URL
+    let archive: DiscoveryCalendarArchive
     let queue = DispatchQueue(label: "skywave.discovery.history", qos: .utility)
-    init(root: URL) { folder = root.appendingPathComponent("ReceptionHistory") }
+    init(root: URL) {
+        folder = root.appendingPathComponent("ReceptionHistory")
+        archive = DiscoveryCalendarArchive(root: root)
+    }
     func file(_ id: UUID) -> URL { folder.appendingPathComponent(id.uuidString + ".plist") }
 
     func read() async throws -> [DiscoveryWindow] {
@@ -234,11 +253,30 @@ private final class DiscoveryWindowStore: Sendable {
         }
     }
 
-    func discard(_ ids: [UUID]) {
+    func calendarHistory(since cutoff: Date) async throws -> [DiscoveryCalendarWindow] {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async { [archive] in
+                continuation.resume(with: Result {
+                    try HistoricalProfiles.writes.withLock { try archive.load(since: cutoff) }
+                })
+            }
+        }
+    }
+
+    func discard(_ blocks: [DiscoveryWindow], since cutoff: Date, trim: Bool,
+                 failure: @escaping @MainActor @Sendable (String) -> Void) {
         queue.async { [self] in
             HistoricalProfiles.writes.lock()
             defer { HistoricalProfiles.writes.unlock() }
-            for id in ids { try? FileManager.default.removeItem(at: file(id)) }
+            do {
+                if trim { _ = try archive.retainedDays(since: cutoff) }
+                try archive.archive(blocks, since: cutoff)
+                for block in blocks { try? FileManager.default.removeItem(at: file(block.id)) }
+            } catch {
+                // Keep the originals for recovery if writing the summary failed.
+                let detail = error.localizedDescription
+                Task { @MainActor in failure(detail) }
+            }
         }
     }
 }
@@ -246,17 +284,22 @@ private final class DiscoveryWindowStore: Sendable {
 @MainActor final class DiscoveryNotebook {
     let reports: DiscoveryReports
     private let store: DiscoveryWindowStore
+    private let preferences: UserDefaults
+    private var calendarCutoff: Date?
+    private var archived: Task<[DiscoveryCalendarWindow], Error>? { didSet { sealedCalendar = nil } }
+    private var sealedCalendar: Task<[DiscoveryCalendarWindow], Error>?
     private var loading: Task<[DiscoveryWindow], Error>?
     private var editsWhileLoading = [(UUID, HistoricalProfileEdit)]()
-    private var ready = false
-    private var completed = [DiscoveryWindow]()
+    private(set) var ready = false
+    private var completed = [DiscoveryWindow]() { didSet { sealedCalendar = nil } }
     private var current = [String: DiscoveryWindow]()
     private var seen = [String: Set<UInt32>]()
     private var recent = [String: [UInt32: Date]]()
     private var alerted = [String: Set<UInt32>]()
     private var candidates = [DiscoverySource: [UInt32: NoiseFingerprint]]()
     private(set) var issue = ""
-    init(root: URL) {
+    init(root: URL, preferences: UserDefaults = .standard) {
+        self.preferences = preferences
         reports = DiscoveryReports(root: root)
         store = DiscoveryWindowStore(root: root)
     }
@@ -279,8 +322,42 @@ private final class DiscoveryWindowStore: Sendable {
 
     var windows: [DiscoveryWindow] { completed + Array(current.values) }
 
+    func calendarSnapshot() async throws -> [DiscoveryCalendarWindow] {
+        await load()
+        try Task.checkCancellation()
+        guard ready else { throw RadioError.message(issue) }
+        let cutoff = ChannelActivityLog.retentionStart(retention: .current(preferences))
+        if calendarCutoff != cutoff {
+            archived = nil
+            calendarCutoff = cutoff
+        }
+        // Reuse the archive until another window migrates or expires, and
+        // only re-project completed windows when the notebook changes.
+        let history = archived ?? Task { [store] in try await store.calendarHistory(since: cutoff) }
+        if archived == nil { archived = history }
+        let snapshot = sealedCalendar ?? Task { [completed] in
+            try await DiscoveryCalendarWindow.merge(completed, archived: history.value, since: cutoff)
+        }
+        sealedCalendar = snapshot
+        let live = Array(current.values)
+        let saved: [DiscoveryCalendarWindow]
+        do { saved = try await snapshot.value }
+        catch { archived = nil; throw error }
+        try Task.checkCancellation()
+        return await DiscoveryCalendarWindow.includingLive(live, with: saved, since: cutoff)
+    }
+
+    func calendarEntries(frequency: UInt32? = nil) async throws -> [ActivityHistoryEntry] {
+        try await DiscoveryCalendarWindow.entries(calendarSnapshot(), frequency: frequency)
+    }
+
+    func calendarRead(_ channel: ActivityHistoryChannel, during period: DateInterval) async throws -> [DiscoveryCalendarBucket] {
+        try await DiscoveryCalendarWindow.buckets(calendarSnapshot(), channel: channel, during: period)
+    }
+
     func updateHistoricalProfile(_ result: HistoricalProfileResult) {
         guard result.run.completion != nil else { return }
+        archived = nil
         let id = result.run.id, edit = result.preview.edit
         if ready {
             updateWindows(for: id, edit: edit)
@@ -317,8 +394,15 @@ private final class DiscoveryWindowStore: Sendable {
         let cutoff = date.addingTimeInterval(-35 * 86400)
         let expired = completed.prefix { $0.start < cutoff }.count
         let count = max(expired, completed.count - 4096)
+        let historyStart = ChannelActivityLog.retentionStart(at: date, retention: .current(preferences))
+        let trim = calendarCutoff != historyStart
+        guard count > 0 || trim else { return }
+        calendarCutoff = historyStart
+        archived = nil
+        store.discard(Array(completed.prefix(count)), since: historyStart, trim: trim) { [weak self] message in
+            self?.issue = "Couldn’t archive Discovery checks. " + message
+        }
         guard count > 0 else { return }
-        store.discard(completed.prefix(count).map(\.id))
         completed.removeFirst(count)
         rebuildIndexes()
     }
@@ -339,15 +423,26 @@ private final class DiscoveryWindowStore: Sendable {
         isNew(hz, at: site, now: now) && alerted[site, default: []].insert(hz).inserted
     }
 
-    func sample(_ readings: [UInt32: DiscoveryReading], band: DiscoveryBand, at now: Date, patrolVisit: Date? = nil) {
+    /// Keep one open half-hour window per slice across successive sweeps.
+    /// A Desk hunt on the same SDR can neither flush nor relabel these windows.
+    func finishMonitoring(_ id: UUID) {
+        let keys = current.keys.filter { $0.hasPrefix(id.uuidString + "/") }
+        for key in keys { finish(key) }
+    }
+
+    func sample(_ readings: [UInt32: DiscoveryReading], band: DiscoveryBand, at now: Date,
+                patrolVisit: Date? = nil, monitoring: UUID? = nil) {
         guard ready else { return }
-        let key = band.source.key
+        let key = monitoring.map { $0.uuidString + "/" + String(band.lower) } ?? band.source.key
         let site = band.source.setup.locationKey
-        if let block = current[key], block.band != band || block.patrolVisit != patrolVisit || block.slot != Int(now.timeIntervalSince1970 / 1800) {
+        let disabled = ActivityHistoryPolicy.current(preferences) == .off
+        if let block = current[key], block.band != band || block.patrolVisit != patrolVisit ||
+            block.slot != Int(now.timeIntervalSince1970 / 1800) || (block.calendarDisabled == true) != disabled {
             finish(key)
         }
         if current[key] == nil {
-            current[key] = DiscoveryWindow(start: now, band: band, patrolVisit: patrolVisit)
+            current[key] = DiscoveryWindow(start: now, band: band, patrolVisit: patrolVisit,
+                                           calendarDisabled: disabled ? true : nil)
             prune(at: now)
             recent[site] = recent[site]?.filter { now.timeIntervalSince($0.value) < 300 }
             alerted[site] = alerted[site]?.intersection(Set(recent[site]?.keys.map { $0 } ?? []))

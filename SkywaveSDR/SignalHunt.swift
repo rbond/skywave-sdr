@@ -242,8 +242,12 @@ actor HuntReportStore {
     private let watchKey: String
     let notebook: DiscoveryNotebook
     private let optionsKey: String
+    private(set) var setupRevision = 0
     @Published var options: DiscoveryPreferences {
-        didSet { preferences.set(try? JSONEncoder().encode(options), forKey: optionsKey) }
+        didSet {
+            if options.setup != oldValue.setup { setupRevision &+= 1 }
+            preferences.set(try? JSONEncoder().encode(options), forKey: optionsKey)
+        }
     }
     var discoverySource: DiscoverySource {
         DiscoverySource(key: device?.discoveryKey ?? "default", receiver: device?.discoveryLabel ?? "SDR", setup: options.setup)
@@ -374,10 +378,10 @@ actor HuntReportStore {
     init(preferences: UserDefaults = .standard, store: HuntReportStore = HuntReportStore(), journal: SignalJournalStore = .shared,
          device: RadioDevice? = nil, legacy: Bool = false, notebook: DiscoveryNotebook? = nil) {
         self.device = device
-        self.notebook = notebook ?? DiscoveryNotebook(root: store.url.deletingLastPathComponent())
-        let optionKey = "DiscoveryProfiles." + (device?.discoveryKey ?? "default")
+        self.notebook = notebook ?? DiscoveryNotebook(root: store.url.deletingLastPathComponent(), preferences: preferences)
+        let optionKey = DiscoveryPreferences.storageKey(for: device)
         optionsKey = optionKey
-        let saved = preferences.data(forKey: optionKey).flatMap { try? JSONDecoder().decode(DiscoveryPreferences.self, from: $0) } ?? DiscoveryPreferences()
+        let saved = DiscoveryPreferences.load(from: preferences, key: optionKey)
         options = saved
         directory = SpectrumDirectory(location: saved.location)
         watchKey = legacy ? "SignalHuntWatches" : device.map { "SignalHuntWatches." + $0.discoveryKey } ?? "SignalHuntWatches"

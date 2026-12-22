@@ -196,22 +196,50 @@ struct HistoricalProfiles: Sendable {
                 files.append(Change(url: url, before: bytes, after: try JSONSerialization.data(withJSONObject: sample)))
             }
         }
+        func correctWindow(_ window: inout Object, key: String) throws -> Bool {
+            guard var band = window["band"] as? Object else { throw invalid }
+            guard band["session"] as? String == id.uuidString else { return false }
+            guard var source = band["source"] as? Object, window["id"] as? String == key,
+                  run.receiverKey == nil || source["key"] as? String == run.receiverKey else { throw invalid }
+            windows += 1
+            guard try relabel(&source, edit) else { return false }
+            band["source"] = source
+            window["band"] = band
+            return true
+        }
         for url in try directory(root.appendingPathComponent("ReceptionHistory")) where url.pathExtension == "plist" {
             try Task.checkCancellation()
             guard let key = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { continue }
             try requireLocal(url)
             let bytes = try Data(contentsOf: url)
-            guard var window = try PropertyListSerialization.propertyList(from: bytes, format: nil) as? Object,
-                  var band = window["band"] as? Object else { throw invalid }
-            guard band["session"] as? String == id.uuidString else { continue }
-            guard var source = band["source"] as? Object, window["id"] as? String == key.uuidString,
-                  run.receiverKey == nil || source["key"] as? String == run.receiverKey else { throw invalid }
-            windows += 1
-            record(url, bytes)
-            if try relabel(&source, edit) {
-                band["source"] = source
-                window["band"] = band
+            guard var window = try PropertyListSerialization.propertyList(from: bytes, format: nil) as? Object else { throw invalid }
+            let before = windows
+            if try correctWindow(&window, key: key.uuidString) {
                 let data = try PropertyListSerialization.data(fromPropertyList: window, format: .binary, options: 0)
+                files.append(Change(url: url, before: bytes, after: data))
+            }
+            if windows > before { record(url, bytes) }
+        }
+        // Older checks move into per-UTC-day calendar files. Correct only
+        // this run's windows and include those files in the same transaction.
+        for url in try directory(DiscoveryCalendarArchive(root: root).folder) where url.pathExtension == "plist" {
+            guard let day = Int(url.deletingPathExtension().lastPathComponent),
+                  day >= Int(run.start.timeIntervalSince1970 / 86400),
+                  day <= Int(run.through.timeIntervalSince1970 / 86400) else { continue }
+            try Task.checkCancellation()
+            try requireLocal(url)
+            let bytes = try Data(contentsOf: url)
+            guard var rows = try PropertyListSerialization.propertyList(from: bytes, format: nil) as? [String: Object] else { throw invalid }
+            let before = windows
+            var changed = false
+            for (key, var window) in rows {
+                guard try correctWindow(&window, key: key) else { continue }
+                rows[key] = window
+                changed = true
+            }
+            if windows > before { record(url, bytes) }
+            if changed {
+                let data = try PropertyListSerialization.data(fromPropertyList: rows, format: .binary, options: 0)
                 files.append(Change(url: url, before: bytes, after: data))
             }
         }

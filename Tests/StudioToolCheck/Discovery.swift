@@ -52,10 +52,10 @@ import SwiftUI
     try await render(discovery, "discovery-compact", width: 900, height: 600, rootWindow: true)
     try await render(SavedDiscoveryView(fleet: fleet) { _ in }.environmentObject(training),
                      "discovery-saved", width: 960, height: 600, compare: true)
-    try await render(SpectrumExplorerView(session: session, hunt: hunt, monitor: hunt.overnight) {},
+    try await render(SpectrumExplorerView(session: session, hunt: hunt, monitor: hunt.overnight),
                      "discovery-explorer", width: 960, height: 620, compare: true)
     let pages: [(SignalHuntView.Page, String)] = [
-        (.watch, "watch"), (.report, "activity"), (.events, "alerts"), (.overnight, "overnight")
+        (.watch, "watch"), (.report, "activity"), (.events, "alerts")
     ]
     for (page, name) in pages {
         let view = SignalHuntView(session: session, hunt: hunt, page: .constant(page))
@@ -80,8 +80,8 @@ import SwiftUI
                      "discovery-saved-compare", width: 900, height: 470)
     try await render(CombinedMorningView(session: session, fleet: fleet, morning: run.morning)
         .environmentObject(training), "discovery-combined", width: 960, height: 620)
-    try await render(DiscoveryPatrolEditor(hunt: hunt, bands: PatrolBand.shortwave),
-                     "discovery-patrol", width: 724, height: 646)
+    try await render(ArchivedDiscoveryReport(run: run, session: session, fleet: fleet).environmentObject(training),
+                     "discovery-archive", width: 800, height: 545)
     try await render(ReportFrequency(run: run, row: signal, records: [], session: session, hunt: hunt),
                      "discovery-frequency", width: 560, height: 480)
     try await render(ReceptionReviewView(run: run, notebook: fleet.notebook, training: fleet.journal.training,
@@ -106,8 +106,8 @@ import SwiftUI
         mode: playback.mode, keepAwake: false)
     guard hunt.overnight.begin(timed) else { throw RadioError.message("Could not stage timed observation") }
     defer { hunt.overnight.end(at: .now, reason: "End of UI check") }
-    try await render(OvernightView(session: session, hunt: hunt, monitor: hunt.overnight).environmentObject(training),
-                     "discovery-timed", width: 960, height: 605, compare: true)
+    try await render(BackgroundMonitoringWorkspace(session: session, tab: .live),
+                     "discovery-timed", width: 960, height: 620, compare: true)
     guard hunt.overnight.running, !hunt.overnight.holdingAwake, hunt.overnight.report?.id == timed.id,
           hunt.overnight.report?.deadline == timed.deadline else {
         throw RadioError.message("Switching layouts changed the timed observation.")

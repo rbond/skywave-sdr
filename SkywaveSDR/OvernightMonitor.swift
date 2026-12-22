@@ -199,6 +199,10 @@ final class OvernightArchive: Sendable {
             issue = "Choose an end time within the next 24 hours."
             return
         }
+        if let other = session.activityMonitors.overlapOnDesk(receiver, from: now, until: deadline) {
+            issue = "Overlaps “\(other.name)” in Background Monitoring. Choose an earlier end or pause that plan."
+            return
+        }
         var plan: DiscoveryPatrol?
         if patrolEnabled {
             do {

@@ -129,6 +129,7 @@ struct SignalJournalView: View {
     @State private var search = ""
     var bookmarksOnly = false
     @State var selected: UUID?
+    var restrictedID: UUID? = nil
     var onOpen: (() -> Void)? = nil
     @State private var draft: SignalJournalDraft?
     @State private var deleting: SignalDiscovery?
@@ -137,8 +138,9 @@ struct SignalJournalView: View {
 
     private var filtered: [SignalDiscovery] {
         journal.entries.filter { entry in
+            if let restrictedID, entry.id != restrictedID { return false }
             if bookmarksOnly && entry.bookmark == nil { return false }
-            let terms = [entry.setup?.label ?? "", entry.title, entry.confirmedDX?.label ?? "", entry.status.rawValue, entry.notes, entry.observation.sourceLabel,
+            let terms = [entry.monitorPlanName ?? "", entry.setup?.label ?? "", entry.title, entry.confirmedDX?.label ?? "", entry.status.rawValue, entry.notes, entry.observation.sourceLabel,
                          entry.observation.frequencyLabel, String(entry.frequency / 1e6)] + entry.suggestions
             return search.isEmpty || terms.contains { $0.localizedStandardContains(search) }
         }
@@ -155,7 +157,7 @@ struct SignalJournalView: View {
 
     var body: some View {
         let records = filtered
-        let title = bookmarksOnly ? "Signal Bookmarks" : "Discovery Journal"
+        let title = bookmarksOnly ? "Signal Bookmarks" : "Signal Journal"
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 if studio {
@@ -168,7 +170,9 @@ struct SignalJournalView: View {
                 SkywaveHelpButton(.idJournal, status: journalHelp(hasResults: !records.isEmpty))
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            TextField("Find a signal, frequency, status or note", text: $search).textFieldStyle(.roundedBorder)
+            if restrictedID == nil {
+                TextField("Find a signal, frequency, plan, status or note", text: $search).textFieldStyle(.roundedBorder)
+            }
             HStack(spacing: 16) {
                 List(records, selection: $selected) { entry in row(entry).tag(entry.id) }
                     .scrollContentBackground(studio ? .hidden : .automatic)
@@ -176,6 +180,9 @@ struct SignalJournalView: View {
                     .frame(width: 285)
                 if let entry = records.first(where: { $0.id == selected }) ?? records.first {
                     detail(entry)
+                } else if restrictedID != nil {
+                    ContentUnavailableView("Capture unavailable", systemImage: "book.closed",
+                        description: Text("This waterfall may have expired or been deleted."))
                 } else {
                     ContentUnavailableView("No discoveries", systemImage: "book",
                         description: Text("Save a live observation or recording in Signal ID, or try another search."))
@@ -200,6 +207,7 @@ struct SignalJournalView: View {
                         if desk.observation?.savedID == entry.id { desk.clear() }
                         await journal.refresh()
                         selected = nil
+                        if restrictedID != nil { dismiss() }
                     } catch { self.error = error.localizedDescription }
                 }
             }
@@ -240,6 +248,17 @@ struct SignalJournalView: View {
                             .filter { !$0.isEmpty }.joined(separator: " · "))
                     }
                     if let setup = entry.setup { Text(setup.label).foregroundStyle(.secondary) }
+                    if let name = entry.monitorPlanName {
+                        Label(name, systemImage: "waveform.badge.magnifyingglass").font(.headline)
+                        if let margin = entry.monitorMargin {
+                            Text(String(format: "%.1f dB above noise", margin)).font(.callout)
+                        }
+                        if let expiry = entry.monitorExpires {
+                            Text("Expires " + expiry.formatted(date: .abbreviated, time: .shortened) +
+                                 ". Saving an edit keeps this capture.").font(.caption).foregroundStyle(.secondary)
+                        }
+                        JournalWaterfallPreview(store: journal.store, entry: entry)
+                    }
                     if let bookmark = entry.bookmark {
                         HStack {
                             SignalTrailView(trail: bookmark.trail).frame(width: 110, height: 60)
@@ -302,6 +321,28 @@ struct SignalJournalView: View {
                 }.buttonStyle(.borderedProminent)
             }
         }.frame(maxWidth: .infinity)
+    }
+}
+
+private struct JournalWaterfallPreview: View {
+    let store: SignalJournalStore
+    let entry: SignalDiscovery
+    @State private var rows: [[Float]] = []
+
+    var body: some View {
+        ZStack {
+            if !rows.isEmpty {
+                WaterfallView(rows: rows, historyDepth: rows.count).id(entry.id)
+                    .frame(height: 86).clipShape(RoundedRectangle(cornerRadius: 6))
+            } else {
+                Color.clear.frame(height: 1)
+            }
+        }
+        .task(id: entry.id) {
+            rows = []
+            let media = try? await store.media(entry.id)
+            if !Task.isCancelled { rows = media?.rows ?? [] }
+        }
     }
 }
 

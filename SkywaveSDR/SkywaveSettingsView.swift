@@ -34,6 +34,9 @@ struct SkywaveSettingsView: View {
                 }
                 .studioToolPanel(studio, padding: 16)
                 if !studio { Divider() }
+                ActivityHistorySettings()
+                    .studioToolPanel(studio, padding: 16)
+                if !studio { Divider() }
                 openAIHeading
                 credentialForm
                 Text("Used only when you choose About This Song. OpenAI receives the matched title and artist, and API usage applies. The key stays in this Mac’s Keychain.")
@@ -206,5 +209,55 @@ struct SkywaveSettingsView: View {
     private func setFeedback(_ message: String, isError: Bool = false) {
         feedback = message
         feedbackIsError = isError
+    }
+}
+
+struct ActivityHistorySettings: View {
+    @AppStorage(ActivityHistoryPolicy.preferenceKey) private var policy = ActivityHistoryPolicy.automatic
+    @AppStorage(ActivityHistoryRetention.preferenceKey) private var retention = ActivityHistoryRetention.quarter
+    @State private var shorter: ActivityHistoryRetention?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("Activity History", systemImage: "calendar").font(.headline)
+                Spacer()
+                SkywaveHelpButton(.activityCalendar, compact: true)
+            }
+            Picker("Activity History", selection: $policy) {
+                ForEach(ActivityHistoryPolicy.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented).labelsHidden()
+            Group {
+                switch policy {
+                case .automatic:
+                    Text("Log live SDR listening, Background Monitoring plans, Scan My Pins, Monitor Band and Signal Discovery.")
+                case .monitoringOnly:
+                    Text("Log Background Monitoring plans, Scan My Pins, Monitor Band and Signal Discovery. Skip ordinary listening.")
+                case .off:
+                    Text("Pause scheduled monitors and new calendar entries. Existing history stays available until it expires. Signal Discovery keeps its own reports.")
+                }
+            }
+            .font(.callout).fixedSize(horizontal: false, vertical: true)
+            Picker("Keep calendar history", selection: Binding(get: { retention }, set: { value in
+                if value.rawValue < retention.rawValue { shorter = value }
+                else { retention = value }
+            })) {
+                ForEach(ActivityHistoryRetention.allCases, id: \.self) { value in
+                    Text("\(value.rawValue) days").tag(value)
+                }
+            }
+            .fixedSize()
+            .alert("Keep only \(shorter?.rawValue ?? 0) days of history?",
+                   isPresented: Binding(get: { shorter != nil }, set: { if !$0 { shorter = nil } }),
+                   presenting: shorter) { value in
+                Button("Shorten History", role: .destructive) { retention = value }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text("This permanently removes older calendar and Background Monitoring history. Signal Journal captures, Inbox recordings and archived Signal Discovery reports keep their own settings.")
+            }
+            Text("History stays on this Mac. Recording audio requires a separate opt-in. Inbox clips have their own storage limit.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
     }
 }

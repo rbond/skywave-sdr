@@ -116,7 +116,9 @@ final class DigitalReceptionService: ObservableObject {
             let busy: String?
             if active { busy = "Digital Modes is receiving on this SDR." }
             else if session.phoneOwns(device) { busy = "In use by iPhone Radio." }
-            else if session.externalReceiverReservations.contains(where: { $0.device.identity == device.identity }) { busy = "In use by a Mac decoder." }
+            else if let reservation = session.externalReceiverReservations.first(where: { $0.device.physicalIdentity == device.physicalIdentity }) {
+                busy = reservation.independentMonitor ? "In use by Background Monitoring on the Mac." : "In use by a Mac decoder."
+            }
             else if session.receiverActivities.contains(where: { session.assignedReceiver(for: $0)?.identity == device.identity }) { busy = "In use by a decoder or scan." }
             else if session.deskOwnsPlayback(device) || session.listeningReceiver?.identity == device.identity && session.radio.snapshot().running { busy = "Playing audio on the Mac. Stop Mac playback first." }
             else { busy = nil }

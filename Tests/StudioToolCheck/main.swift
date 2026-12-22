@@ -14,16 +14,20 @@ import SwiftUI
     let serial = APRSSerialInput(discover: { [] }, connect: { _,_,_ in
         throw RadioError.message("Unexpected serial request")
     })
+    let fleet = DiscoveryFleet(root: root.appendingPathComponent("discovery"), preferences: prefs,
+                               journal: SignalJournalStore(folder: root.appendingPathComponent("journal")))
     let session = RadioSession(radio: desk, preferences: prefs, pinDatabaseURL: root.appendingPathComponent("pins.sqlite"),
         transmissionFolder: clips, backgroundRadio: scanner,
         kenwoodRemoteAPRS: KenwoodRemoteAPRS(serial: serial,
-            inbox: APRSMessageInbox(historyURL: nil, preferences: prefs, preferenceKey: "tools.usb"), preferences: prefs))
+            inbox: APRSMessageInbox(historyURL: nil, preferences: prefs, preferenceKey: "tools.usb"), preferences: prefs),
+        discoveryFleet: fleet)
     session.updateReceiverSelection(devices)
     session.selectReceiver(rsp.id)
     session.listen(94_900_000, mode: .broadcastFM)
-    let fleet = DiscoveryFleet(root: root.appendingPathComponent("discovery"), preferences: prefs,
-                               journal: SignalJournalStore(folder: root.appendingPathComponent("journal")))
     let hunt = fleet.hunt(for: rsp)
+    let home = DiscoverySetup(site: "Home", antenna: "FM loop")
+    hunt.options.saved += [home, DiscoverySetup(site: "Home", antenna: "20 m dipole")]
+    hunt.use(home)
     await hunt.prepare(using: HuntIndex())
     hunt.enabled = true
     hunt.watch(94_900_000, name: "Local FM")
@@ -70,7 +74,13 @@ import SwiftUI
         intervals: [DateInterval(start: now.addingTimeInterval(-3600), end: now)], title: "The Bull · Past hour")
     try await render(TransmissionInboxView(inbox: session.transmissionInbox, filter: filter),
                      "inbox-hour", width: 730, height: 510)
-    try await render(ChannelActivityCalendarView(session: session), "calendar", width: 960, height: 610, compare: true, rootWindow: true)
+    try await checkActivityAnalysis()
+    try await checkActivityMonitoring(session)
+    try await checkActivityCalendar(session, fleet: fleet, root: root)
+    try await render(NetScheduleView(session: session, reader: FixtureCalendar(status: .notDetermined)),
+                     "net-permission", width: 880, height: 540, compare: true, rootWindow: true)
+    try await render(NetScheduleView(session: session, reader: FixtureCalendar(status: .fullAccess)),
+                     "net-schedule", width: 880, height: 540, compare: true, rootWindow: true)
     let schedule = ShortwaveSchedule(season: ShortwaveSchedule.season(at: now), downloaded: now, broadcasts: [
         ShortwaveBroadcast(id: 1, frequency: 6_050_000, startMinute: 0, endMinute: 1440,
             firstDay: now.addingTimeInterval(-172_800), lastDay: now.addingTimeInterval(86_400),

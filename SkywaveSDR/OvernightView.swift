@@ -1,191 +1,36 @@
 import SwiftUI
 
-struct OvernightView: View {
+/// The original Desk archive keeps its chart, signal evidence and training links.
+/// New schedules are managed exclusively in Background Monitoring.
+struct ArchivedDiscoveryReport: View {
+    let run: OvernightSession
+    let session: RadioSession
+    let fleet: DiscoveryFleet
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.receiverDeskLayout) private var layout
-    private var studio: Bool { layout == .studio }
-    @ObservedObject var session: RadioSession
-    @ObservedObject var hunt: SignalHunt
-    @ObservedObject var monitor: OvernightMonitor
-    @State private var copied = false
-    @State private var editPatrol = false
     @State private var contributions: TrainingContributions?
-
-    static func helpStatus(hunt: SignalHunt, session: RadioSession) -> String? {
-        let monitor = hunt.overnight
-        if monitor.running {
-            if monitor.storagePaused {
-                return "Automatic saves are paused. Check free disk space against the reserve. The timer continues."
-            }
-            switch monitor.health {
-            case .waiting: return "All local patrol windows are closed. Discovery resumes at the next scheduled stop."
-            case .quiet: return "Fresh waterfall frames are arriving. Quiet time counts toward coverage."
-            case .active: return "Monitoring is active. You can inspect the report without moving the dial."
-            case .settling: return "The radio is settling on a patrol stop. Wait for fresh waterfall frames."
-            case .changed: return "Return to the original receiver, mode and dial to resume fixed coverage."
-            default: return monitor.health.rawValue + ". Check the live waterfall in Receiver Desk. This interval counts as missing."
-            }
-        }
-        if let reason = hunt.startIssue(in: session) { return reason }
-        if monitor.until {
-            let remaining = monitor.endTime.timeIntervalSinceNow
-            if remaining <= 0 || remaining > 86400 { return "Choose an end time within the next 24 hours." }
-        } else if !(1...1440).contains(monitor.minutes) {
-            return "Enter a duration from 1 to 1,440 minutes."
-        }
-        if monitor.patrolEnabled {
-            if hunt.recording != nil { return "Finish the dial recording before starting a patrol." }
-            return "Band patrol will retune this receiver. Check the ranges and local windows in Edit plan before starting."
-        }
-        return "Band patrol is off. The timer will monitor this dial and the current Explorer range."
-    }
-
-    private func reportStatus(_ run: OvernightSession) -> String {
-        if run.gapCount > 0 {
-            return "Expand monitoring gaps below the chart to see what interrupted coverage. Quiet time still counts as monitored."
-        }
-        if run.signals.isEmpty {
-            return "No frequencies recorded here yet. Check Coverage and Quiet to distinguish a quiet band from missing data."
-        }
-        if run.completion == nil {
-            return "This report is still growing. Select a frequency to inspect it now. Tuning and reception history are available after the session ends."
-        }
-        return "Select a frequency to inspect activity and any saved captures. Use Reception history & station matches to compare visits."
-    }
+    @State private var copied = false
 
     var body: some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 10) {
-                if monitor.running, let run = monitor.report {
-                    HStack {
-                        Label("Monitoring", systemImage: "moon.stars.fill").font(.headline)
-                        Spacer()
-                        Text(OvernightSession.duration(run.deadline.timeIntervalSince(run.through)))
-                            .font(.headline.monospacedDigit()).foregroundStyle(.mint)
-                    }
-                    HStack {
-                        Text("Ends " + run.deadline.formatted(date: .abbreviated, time: .shortened))
-                        if monitor.holdingAwake {
-                            Image(systemName: "bolt.fill").foregroundStyle(.yellow).help("Preventing idle system sleep")
-                        }
-                    }
-                    Label(monitor.health.rawValue, systemImage: monitor.health.covered ? "waveform" : "exclamationmark.triangle")
-                        .foregroundStyle(monitor.health.covered ? Color.mint : .orange)
-                    if let patrol = monitor.patrol {
-                        if let stop = patrol.active, let change = patrol.clock.changeAt {
-                            Text("Patrol · " + stop.range.label).font(.caption.monospacedDigit())
-                            Text("Dial " + SignalReference.hz(Double(stop.dial)) + " · Next check " +
-                                 change.formatted(date: .omitted, time: .standard)).font(.caption)
-                        } else { Text("Patrol waiting for the next local window").font(.caption) }
-                    }
-                    Button("End session & save report") { hunt.endOvernight(reason: "Ended manually") }
-                        .buttonStyle(.borderedProminent)
-                } else {
-                    if studio {
-                        StudioSectionHeader(title: "Overnight monitoring", symbol: "moon.stars")
-                            .foregroundStyle(StudioDeskColors.highlight)
-                    } else {
-                        Label("Overnight monitoring", systemImage: "moon.stars").font(.headline)
-                    }
-                    if !monitor.patrolEnabled, let range = hunt.range { Text(range.label).font(.caption.monospacedDigit()).foregroundStyle(.mint) }
-                    Picker("End", selection: $monitor.until) {
-                        Text("Duration").tag(false)
-                        Text("End time").tag(true)
-                    }.pickerStyle(.segmented).labelsHidden()
-                    if monitor.until {
-                        DatePicker("Local time", selection: $monitor.endTime, displayedComponents: [.date, .hourAndMinute])
-                            .datePickerStyle(.field)
-                    } else {
-                        HStack {
-                            TextField("Minutes", value: $monitor.minutes, format: .number.grouping(.never)).frame(width: 65)
-                            Stepper("minutes", value: $monitor.minutes, in: 1...1440)
-                            Spacer()
-                            Text("\(monitor.minutes / 60) h \(monitor.minutes % 60) m").foregroundStyle(.secondary)
-                        }
-                    }
-                    Toggle("Keep Mac awake, let display sleep", isOn: $monitor.keepAwake)
-                    HStack {
-                        Toggle("Band patrol", isOn: $monitor.patrolEnabled)
-                        Spacer()
-                        Button("Edit plan…") { editPatrol = true }
-                    }
-                    if monitor.patrolEnabled {
-                        let target = hunt.options.usesShortwavePatrol ? "Shortwave AM + hunting" : "Keep current mode"
-                        Text("\((hunt.options.patrolBands ?? PatrolBand.shortwave).count) ranges · \(target)")
-                            .font(.caption).foregroundStyle(.orange)
-                    }
-                    Button(monitor.patrolEnabled ? "Start patrol & retune" : "Start overnight session") {
-                        copied = false
-                        let deadline = monitor.until ? monitor.endTime : Date().addingTimeInterval(Double(monitor.minutes) * 60)
-                        monitor.start(session: session, hunt: hunt, deadline: deadline)
-                    }.buttonStyle(.borderedProminent).disabled(!monitor.until && !(1...1440).contains(monitor.minutes))
+        let device = session.receiverDevices.first { $0.discoveryKey == run.receiverKey }
+        let hunt = fleet.hunt(for: device)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Label("Session report", systemImage: "sunrise").font(.title2.bold())
+                Spacer()
+                SkywaveHelpButton(.report)
+                Button(copied ? "Copied" : "Copy report", systemImage: "doc.on.doc") {
+                    NSPasteboard.general.clearContents()
+                    let text = run.summary + (contributions?.report(for: [run]) ?? "")
+                    copied = NSPasteboard.general.setString(text, forType: .string)
                 }
-                if !monitor.issue.isEmpty {
-                    Text(monitor.issue).font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-                }
-                Divider()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 7) {
-                        HStack {
-                            Text("Automatic saves").font(.headline)
-                            Spacer()
-                            Text(monitor.freeBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) + " free" } ?? "Space unknown")
-                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        }
-                        TrainingControls(hunt: hunt)
-                        Toggle("Record watched signals on the dial", isOn: $hunt.autoRecord)
-                        Toggle("Sample strong signals on the dial", isOn: $hunt.sampleInteresting)
-                            .help("Save up to 10 s of audio from a tuned signal at +12 dB or more for at least 5 seconds.")
-                        Toggle("Journal unknowns after 5 seconds", isOn: $hunt.journalUnknown)
-                        Group {
-                            Stepper("Up to \(monitor.limits.clips) audio clips", value: $monitor.limits.clips, in: 0...500)
-                            Stepper("Up to \(monitor.limits.traces) traces", value: $monitor.limits.traces, in: 0...1000, step: 5)
-                            Stepper("Keep \(monitor.limits.reserveGB) GB free", value: $monitor.limits.reserveGB, in: 1...100)
-                        }.monospacedDigit().disabled(monitor.running)
-                        if monitor.storagePaused {
-                            Text("Automatic saves paused. Free space is below the reserve or unavailable.")
-                                .font(.callout).foregroundStyle(.orange)
-                        }
-                        Text("Keep Receiver Desk open, the lid open and the Mac plugged in. A manual tune ends patrol or causes a gap on a fixed dial. The timer stops detection and auto saves.")
-                            .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
-                    }.frame(maxWidth: .infinity, alignment: .leading).padding(.trailing, 6)
-                }
-            }.padding(studio ? 12 : 16).frame(width: 322)
-                .background(studio ? StudioDeskColors.surface : Color.clear)
-            Divider()
-            if let run = monitor.report {
-                VStack(spacing: 0) {
-                    HStack {
-                        Text(monitor.running ? "Session so far" : "Morning report").font(.title3.bold())
-                        Spacer()
-                        SkywaveHelpButton(.report, status: reportStatus(run))
-                        Button(copied ? "Copied" : "Copy report", systemImage: "doc.on.doc") {
-                            NSPasteboard.general.clearContents()
-                            let report = run.summary + (contributions?.report(for: [run]) ?? "")
-                            NSPasteboard.general.setString(report, forType: .string)
-                            copied = true
-                        }
-                        Button("Reports", systemImage: "folder") { NSWorkspace.shared.open(monitor.archive.folder) }
-                    }.padding(14)
-                        .background(studio ? StudioDeskColors.surface : Color.clear)
-                    ScrollView {
-                        OvernightDetails(run: run, session: session, hunt: hunt, contributions: $contributions)
-                            .id(run.id).padding(.horizontal, 16).padding(.bottom, 16)
-                    }
-                }
-            } else {
-                ContentUnavailableView {
-                    Label("Ready for tonight", systemImage: "moon.stars")
-                } description: {
-                    Text("Start an SDR in Receiver Desk and choose a band. Use Shortwave AM with Shortwave Hunting Mode for scheduled broadcasts. The report will track coverage, noise, signal persistence and saved discoveries.")
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
-        }
-        .sheet(isPresented: $editPatrol) {
-            DiscoveryPatrolEditor(hunt: hunt, bands: hunt.options.patrolBands ?? PatrolBand.shortwave)
-        }
-        .onAppear { monitor.load() }
-        .onChange(of: monitor.report?.setup) { _, _ in copied = false }
-        .onChange(of: monitor.limits.reserveGB) { _, _ in monitor.refreshSpace(at: .now) }
+            ScrollView {
+                OvernightDetails(run: run, session: session, hunt: hunt, contributions: $contributions,
+                                 reviewOnly: device == nil)
+            }
+        }.padding(18).frame(width: 800, height: 545).studioDetailCanvas(layout == .studio)
     }
 }
 
@@ -196,11 +41,11 @@ private struct OvernightDetails: View {
     @ObservedObject var session: RadioSession
     @ObservedObject var hunt: SignalHunt
     @Binding var contributions: TrainingContributions?
+    let reviewOnly: Bool
     @State private var selected: OvernightSignal?
     @State private var search = ""
     @State private var records = [SignalDiscovery]()
     @State private var journalError = ""
-    @State private var profileRevision = 0
     @State private var sort = Sort.duration
     @State private var recurringOnly = false
     enum Sort: String, CaseIterable { case duration = "Duration", returns = "Appearances", peak = "Strength" }
@@ -238,16 +83,11 @@ private struct OvernightDetails: View {
                 stat("Quiet", OvernightSession.duration(run.covered - run.busy))
                 stat("Missing", OvernightSession.duration(run.expectedSeconds - run.covered))
             }.padding(10).discoverySurface(studio, classicOpacity: 0.5, radius: 8)
-            HistoricalProfileRow(run: run, notebook: hunt.notebook, journal: hunt.journalStore,
-                                 setups: hunt.options.saved + [hunt.options.setup],
-                                 pending: { hunt.overnight.hasPendingSaves(for: $0) }) { result in
-                hunt.overnight.updateHistoricalProfile(result)
-                profileRevision += 1
-            }
+            if let setup = run.setup { Text(setup.label).font(.callout).foregroundStyle(.secondary) }
             if let settings = run.explorerSettings { Text(settings).font(.caption).foregroundStyle(.secondary) }
             if let range = run.monitoredRange { Text(range.label).font(.callout.monospacedDigit()) }
             TrainingContributionPanel(runs: [run], store: hunt.journalStore.training,
-                contributions: $contributions, reload: profileRevision)
+                contributions: $contributions, reload: 0)
             PatrolReportView(run: run, notebook: hunt.notebook, training: hunt.journalStore.training) { selected = $0 }
             if !run.buckets.isEmpty { OvernightPlot(run: run).studioToolPanel(studio) }
             if let bucket = run.quietest, let noise = bucket.noise {
@@ -308,7 +148,7 @@ private struct OvernightDetails: View {
             Text("Estimated from 1-second samples per frequency group. An absence of at least 10 monitored seconds separates appearances. Suggested identities are unconfirmed.")
                 .font(.caption).foregroundStyle(.secondary)
         }.frame(maxWidth: .infinity, alignment: .leading)
-        .task(id: [run.clips, run.traces, profileRevision]) {
+        .task(id: [run.clips, run.traces]) {
             do {
                 let entries = try await hunt.journalStore.list().records
                 guard !Task.isCancelled else { return }
@@ -317,7 +157,7 @@ private struct OvernightDetails: View {
             } catch { journalError = error.localizedDescription }
         }
         .sheet(item: $selected) { row in
-            ReportFrequency(run: run, row: row, records: records, session: session, hunt: hunt)
+            ReportFrequency(run: run, row: row, records: records, session: session, hunt: hunt, reviewOnly: reviewOnly)
         }
     }
 }

@@ -27,6 +27,12 @@ func checkSkywaveHelp(_ folder: URL) throws {
         }
     }
     let queries: [(String, Topic)] = [
+        ("Background Monitoring", .monitoring), ("Monitor this band", .monitoring),
+        ("Listen Along", .monitorLive), ("Automatic Captures", .autoCaptures),
+        ("next band", .monitorLive), ("training samples collected", .monitorLive),
+        ("Monitoring history", .monitorHistory), ("Activity Calendar", .activityCalendar),
+        ("Signal Journal", .idJournal), ("Band Patrol", .patrol),
+        ("Overnight monitoring", .overnight),
         ("no SDR connected", .savedDiscovery), ("check for SDRs", .savedDiscovery),
         ("guided review", .guidedReview), ("restore skipped", .guidedReview),
         ("adaptive squelch", .squelch), ("correct historical profile", .profiles),
@@ -44,6 +50,17 @@ func checkSkywaveHelp(_ folder: URL) throws {
     for (text, topic) in queries {
         precondition(catalog.search(text).first?.id == topic, "Wrong help result for \(text)")
     }
+    let monitoringLinks: [(Topic, Set<Topic>)] = [
+        (.monitoring, [.monitorLive, .monitorHistory, .autoCaptures, .overnight, .patrol, .activityCalendar]),
+        (.autoCaptures, [.idJournal, .samples, .watchlist]),
+        (.activityCalendar, [.idJournal, .monitorHistory, .profiles]),
+        (.idJournal, [.autoCaptures, .activityCalendar]),
+        (.waterfall, [.monitorLive])
+    ]
+    for (topic, links) in monitoringLinks {
+        precondition(links.isSubset(of: catalog.articles[topic]!.related), "Missing monitoring links for \(topic)")
+    }
+    print("PASS: monitoring Help search, Signal Journal, playback, capture and Activity Calendar links")
     for topic: Topic in [.modelCheck, .synthetic, .samples, .guidedReview, .quality, .idMatches] {
         precondition(catalog.articles[topic]!.related.contains(.classifier))
     }

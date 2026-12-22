@@ -178,8 +178,30 @@ import Foundation
     precondition(combinedText.contains(corrected.label) && combinedText.contains("Original site · 20 m dipole"))
 
     // Correcting an older report must not promote it over a newer session.
+    // A calendar day can hold windows from multiple runs. A profile change
+    // must update only the linked summary and back up that day atomically.
+    let archive = DiscoveryCalendarArchive(root: root)
+    let startOfVisit = older.start.addingTimeInterval(60)
+    let oldSource = DiscoverySource(key: rtl.discoverySource.key, receiver: older.receiver, setup: original)
+    func archivedVisit(_ session: UUID) -> DiscoveryWindow {
+        let band = DiscoveryBand(source: oldSource, mode: older.mode, lower: dial - 10_000, upper: dial + 10_000,
+                                 settings: "Calendar", session: session)
+        var window = DiscoveryWindow(start: startOfVisit, band: band)
+        window.observe([dial: DiscoveryReading(margin: 20, narrow: true, visible: true)], at: startOfVisit)
+        return window
+    }
+    let linked = archivedVisit(older.id), unrelated = archivedVisit(UUID())
+    try archive.archive([linked, unrelated], since: ChannelActivityLog.retentionStart())
+    let archivedPath = ["CalendarHistory/\(linked.day).plist"]
+    let priorDay = try snapshot(archivedPath)
     let prior = try await service.preview(run: older, edit: edit)
+    precondition(prior.windows == 2)
     let priorResult = try await service.apply(prior)
+    let backupDay = try snapshot(archivedPath, under: priorResult.backup)
+    let updatedDay = try archive.load(since: ChannelActivityLog.retentionStart())
+    precondition(backupDay == priorDay && updatedDay.first { $0.id == linked.id }?.band.source.setup == expected)
+    precondition(updatedDay.first { $0.id == unrelated.id }?.band.source.setup == original)
+    notebook.updateHistoricalProfile(priorResult)
     rtl.overnight.updateHistoricalProfile(priorResult)
     let latest = try rtl.overnight.archive.latest()
     precondition(latest?.id == a.id && rtl.overnight.report?.id == a.id)

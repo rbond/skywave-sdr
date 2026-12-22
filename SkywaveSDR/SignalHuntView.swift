@@ -14,7 +14,7 @@ struct SignalHuntView: View {
     @ObservedObject var hunt: SignalHunt
     @ObservedObject private var desk = SignalIDDesk.shared
     @Environment(\.openWindow) private var openWindow
-    enum Page: String, CaseIterable { case live = "Live", explorer = "Explorer", watch = "Watchlist", report = "24 hours", events = "Alerts & saves", overnight = "Overnight", insights = "Insights", shortwave = "Shortwave" }
+    enum Page: String, CaseIterable { case live = "Live", explorer = "Explorer", watch = "Watchlist", report = "24 hours", events = "Alerts & saves", insights = "Insights", shortwave = "Shortwave" }
     @Binding var page: Page
     @State private var selection: UUID?
     @State private var name = ""
@@ -41,7 +41,7 @@ struct SignalHuntView: View {
     private var detectionHelp: String? {
         if !hunt.enabled { return "Detection is off. Start listening in Receiver Desk and turn on Detect Signals for this SDR." }
         if let device = hunt.device, session.phoneOwns(device) { return "Skywave Remote is using this SDR. Choose a Mac-controlled receiver for discovery." }
-        if hunt.overnight.patrol?.clock.waiting == true { return "Patrol is waiting for the next scheduled window. Check Overnight for the plan." }
+        if hunt.overnight.patrol?.clock.waiting == true { return "Patrol is waiting for the next scheduled window. See Background Monitoring → Live." }
         let snapshot = hunt.snapshot(session)
         if !snapshot.receiving || snapshot.replaying { return "Start live listening on this SDR in Receiver Desk. Replay cannot supply live detections." }
         if hunt.overnight.patrol == nil, let issue = hunt.range?.issue(snapshot) { return issue + " Check the range in Explorer." }
@@ -70,7 +70,7 @@ struct SignalHuntView: View {
         if !hunt.isSelected(session) { return "Select in Desk makes this receiver available for tuning. Identify can still inspect the trace here." }
         if !signal.onDial { return "This signal is off the dial. Identify inspects it in place. Tune moves the receiver so you can listen and record." }
         if !hunt.canRecord(signal, session: session) { return "Recording needs a current on-dial detection with supported live audio. Recheck the mode and selected SDR." }
-        return "This signal is on the dial. Record 10 s saves a clip and waterfall in the Signal ID journal."
+        return "This signal is on the dial. Record 10 s saves a clip and waterfall in the Signal Journal."
     }
 
     @ViewBuilder private var pageHelp: some View {
@@ -89,7 +89,6 @@ struct SignalHuntView: View {
             SkywaveHelpButton(.alerts, status: busy ? "Finish the current Signal ID operation before reopening a saved item." :
                 hunt.report.events.isEmpty ? detectionHelp ?? "No alerts or saves yet. Check watches and automatic saves in Watchlist." :
                 "Only entries with saved journal data offer Open in Signal ID.")
-        case .overnight: SkywaveHelpButton(.overnight, status: OvernightView.helpStatus(hunt: hunt, session: session))
         // These views own their range inputs, subtab selection and help snapshot.
         case .explorer, .insights, .shortwave: Color.clear.frame(height: 1)
         }
@@ -124,7 +123,10 @@ struct SignalHuntView: View {
                 .padding(.horizontal, 16).padding(.vertical, studio ? 10 : 16)
             HStack {
                 SignalHuntTabs(selection: $page)
-                Spacer(minLength: 12)
+                Spacer(minLength: 6)
+                if page == .live && hunt.recording == nil {
+                    MonitorDiscoveryBandButton(session: session, hunt: hunt).controlSize(.small)
+                }
                 if let recording = hunt.recording {
                     Label(recording, systemImage: "record.circle.fill").foregroundStyle(.red).lineLimit(1).minimumScaleFactor(0.75)
                     Button("Stop & Save") { hunt.finishRecording() }
@@ -157,11 +159,10 @@ struct SignalHuntView: View {
                 case .live: liveView
                 case .shortwave: ShortwaveIntelligenceView(session: session, hunt: hunt, section: $shortwaveSection)
                 case .insights: DiscoveryInsightsView(session: session, hunt: hunt, section: $section)
-                case .explorer: SpectrumExplorerView(session: session, hunt: hunt, monitor: hunt.overnight) { page = .overnight }
+                case .explorer: SpectrumExplorerView(session: session, hunt: hunt, monitor: hunt.overnight)
                 case .watch: watchlist
                 case .report: HuntHeatmap(report: hunt.report)
                 case .events: events
-                case .overnight: OvernightView(session: session, hunt: hunt, monitor: hunt.overnight)
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider()
@@ -344,7 +345,7 @@ struct SignalHuntView: View {
             } else if let unavailable {
                 Text(unavailable).font(.callout).foregroundStyle(.secondary)
             } else {
-                Text(signal.onDial ? "Record saves the tuned audio and trace in the Signal ID journal." :
+                Text(signal.onDial ? "Record saves the tuned audio and trace in the Signal Journal." :
                     "Tune to this signal before recording. Identify leaves the dial alone.")
                     .font(.callout).foregroundStyle(.secondary)
             }
@@ -409,9 +410,10 @@ struct SignalHuntView: View {
                     Toggle("Record watched signals on the dial", isOn: $hunt.autoRecord)
                     Toggle("Sample strong signals on the dial", isOn: $hunt.sampleInteresting)
                     Toggle("Journal unknown signals lasting 5 s", isOn: $hunt.journalUnknown)
-                    Text("The journal saves up to 10 seconds of tuned audio for watches or strong signals (+12 dB for 5 s). Unknown journaling saves a waterfall. A frequency can be saved automatically every 30 minutes, up to 30 clips and 100 traces per launch outside a timed session. Overnight has separate limits.")
+                    Text("The journal saves up to 10 seconds of tuned audio for watches or strong signals (+12 dB for 5 s). Unknown journaling saves a waterfall. A frequency can be saved automatically every 30 minutes, up to 30 clips and 100 traces per launch. Scheduled plans have their own limits.")
                         .font(.callout).foregroundStyle(.secondary)
-                    Text("Monitoring never retunes. Auto saves start off each time Skywave opens.").font(.callout).foregroundStyle(.secondary)
+                    TrainingControls(hunt: hunt)
+                    Text("Live detection never retunes. Auto saves start off each time Skywave opens.").font(.callout).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }.studioToolPanel(studio, padding: 14).frame(width: studio ? 393 : 365)
         }.padding(studio ? 14 : 18)
@@ -461,7 +463,7 @@ where Page.RawValue == String, Page.AllCases == [Page] {
     @FocusState private var focused: Page?
 
     private func tabWidth(_ page: Page) -> CGFloat {
-        let width = itemWidth ?? (Page.allCases.count > 7 && page.rawValue.count < 10 ? 83 : 96)
+        let width = itemWidth ?? (Page.allCases.count >= 7 && page.rawValue.count < 10 ? 83 : 96)
         // Reserve room for “Shortwave history” without widening every tab.
         return studio && page.rawValue.count > 14 ? max(width, 126) : width
     }

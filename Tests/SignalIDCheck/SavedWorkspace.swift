@@ -7,6 +7,7 @@ import SwiftUI
     precondition(Mode.all.available(hasRadios: false) == .saved)
     precondition(Mode.all.available(hasRadios: false, retainedSessions: true) == .all)
     precondition(Mode.receiver.available(hasRadios: false, retainedSessions: true) == .saved)
+    precondition(Mode.monitoring.available(hasRadios: false) == .monitoring)
     precondition(Mode.report.available(hasRadios: false) == .report)
     precondition(Mode.saved.available(hasRadios: true) == .saved)
     precondition(Mode.receiver.available(hasRadios: true) == .receiver)

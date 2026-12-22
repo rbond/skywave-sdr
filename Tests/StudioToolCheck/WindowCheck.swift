@@ -13,6 +13,7 @@ final class ToolRadio: ScanRadio, @unchecked Sendable {
     var mode = ReceiverMode.broadcastFM
     var running = false
     var replaying = false
+    var rfOverload = false
     var rds = RDSInfo()
     var weather = HDWeatherHistory()
     var frame = 0
@@ -20,6 +21,7 @@ final class ToolRadio: ScanRadio, @unchecked Sendable {
     var starts = 0
     var stops = 0
     var commands = 0
+    var monitorSignals = [UInt32]()
     var discoveries = 0
     init(_ devices: [RadioDevice]) { self.devices = devices }
     func discover() { discoveries += 1 }
@@ -50,13 +52,26 @@ final class ToolRadio: ScanRadio, @unchecked Sendable {
         let bins: [Float] = running ? (0..<256).map { bin in
             let floor = -94 + (bin * 23 + frame * 11) % 9
             let signal = -38 - 7 * abs(bin - 128)
-            return Float(max(floor, signal))
+            return Float(monitorSignals.isEmpty ? max(floor, signal) : floor)
         } : []
         var snapshot = RadioSnapshot(devices: devices, status: running ? "Receiving" : "Stopped", running: running,
             spectrum: bins, frame: frame, replaySeconds: 15, replaying: replaying, rds: rds,
             tunedFrequency: frequency, tuneEpoch: epoch, mode: mode, deskGainDevice: deviceID)
         snapshot.hd.weather = weather
+        snapshot.rfOverload = rfOverload
         snapshot.inputRate = mode.radioRate
+        if running && !monitorSignals.isEmpty {
+            snapshot.tunerOffset = mode.tunerOffset
+            snapshot.activitySpectrum = [Float](repeating: -85, count: 8192)
+            for signal in monitorSignals {
+                let offset = Int64(signal) - Int64(frequency) - Int64(snapshot.tunerOffset)
+                let bin = 4096 + Int((Double(offset) / 250).rounded())
+                guard snapshot.activitySpectrum.indices.contains(bin) else { continue }
+                let strength = -Float(37 + (Int(signal / 10_000) * 7 + frame / 9) % 18)
+                snapshot.activitySpectrum[bin] = strength
+                snapshot.spectrum[bin / 32] = strength
+            }
+        }
         return snapshot
     }
 }
@@ -118,6 +133,10 @@ final class ToolRadio: ScanRadio, @unchecked Sendable {
         prefs.set(studio ? "studio" : "classic", forKey: layout)
         if studio { prefs.set(state == "light" ? "light" : "dark", forKey: appearance) }
         try await Task.sleep(for: .milliseconds(420))
+        if name == "monitor-live" && state == "studio" {
+            // Let the preview accumulate waterfall rows from the running engine.
+            try await Task.sleep(for: .seconds(4))
+        }
         window.setContentSize(size)
         host.layoutSubtreeIfNeeded()
         try Fixtures.checkFrame()

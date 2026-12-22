@@ -85,6 +85,14 @@ struct ReceiverDeskHostView: View {
             .onChange(of: source) { _, _ in updateSongSource() }
             .onDisappear { SongIdentificationStore.shared.unbindSource() }
             .onChange(of: session.selectedDevice) { _, id in selection.receiverID = id }
+            .onChange(of: session.monitorDeskRequest, initial: true) { _, request in
+                guard let request, let receiver = session.takeMonitorDeskRequest(request),
+                      !switching, !kenwood.authorizing else { return }
+                // Inspect the monitor's reservation. Selecting a new editable
+                // Desk engine here could retune an unrelated live receiver.
+                selection.receiverID = receiver.id
+                source = .sdr
+            }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in kenwood.stop() }
     }
 

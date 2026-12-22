@@ -1,6 +1,6 @@
 # start | Find your way around Skywave
 @keywords: home offline getting started tutorials how to learn instructions help user guide first steps without radio aircraft flight
-@related: desk, waterfall, live, explorer, signalID, overnight, glossary
+@related: desk, waterfall, live, explorer, signalID, monitoring, activityCalendar, glossary
 
 Use **Signal Discovery** to find activity across a range. Use **Signal ID** to investigate one signal. Both open from the Receiver Desk sidebar on your Mac.
 
@@ -23,7 +23,9 @@ These activities use what you already have. Downloading new reference material o
 ## Pick the right tool
 - **Receiver Desk → Explore** helps you choose how to listen at the dial.
 - **Signal Discovery → Explorer** sets the range and rules for detection.
-- **Watchlist** follows frequencies in the current capture. **Overnight** adds a timer, optional band patrol and a saved report.
+- **Watchlist** follows frequencies in the current capture.
+- **Background Monitoring** runs plans on an available SDR. Choose **Monitor this band** in Live or Explorer to prepare a draft. **Overnight** and **Band Patrol** are presets in **New plan**.
+- **Activity Calendar** shows which channels were active at each local hour. Select a background channel and hour to review saved waterfalls.
 - **Insights** compares your setups and finds patterns. **Shortwave** adds broadcast schedules and a DX logbook.
 - **Signal ID** ranks possible matches. **Training samples** lets you review examples for a separate machine learning experiment.
 
@@ -34,7 +36,7 @@ Choose **Help** or the question mark beside the control. The panel describes tha
 
 # desk | Explore a listening mode
 @keywords: Receiver Desk modulation AM shortwave broadcast radio FM NFM WFM amateur unclear signal suggestion decoder listen as USB LSB recommended settings
-@related: squelch, waterfall, explorer, idTune, signalID, glossary
+@related: squelch, waterfall, monitorLive, explorer, idTune, signalID, glossary
 
 Use **Explore** in Receiver Desk when you can see a transmission and want to work out how to listen. It examines the signal at the dial. For discovery across many frequencies, open **Signal Discovery → Explorer**.
 
@@ -78,13 +80,16 @@ Switch squelch **Off** to check for a weak signal. The waterfall, Signal Discove
 ## Which modes share my setting?
 Skywave saves squelch for each receiver and listening mode. **Explore** uses the mode selected under **Listen as**. Two-way FM modes share a setting on each receiver. CB AM has its own. **Reset Filters** leaves squelch alone.
 
-Squelch works in all analog RTL-SDR and SDRplay listening modes, including NOAA Weather and single sideband. The Mac and Skywave Remote hear the same squelched audio. You can adjust it in **Signal Controls** on supported versions of Skywave Remote. HD Radio and dedicated digital modes have no listening squelch. External radios keep their own hardware settings.
+For ordinary listening, squelch works in analog RTL-SDR and SDRplay modes, including NOAA Weather and single sideband. The Mac and Skywave Remote hear the same squelched audio. You can adjust it in **Signal Controls** on supported versions of Skywave Remote. HD Radio and dedicated digital modes have no listening squelch. External radios keep their own hardware settings. **Listen Along** in Background Monitoring uses separate Mac playback and bypasses Desk squelch.
 
 # waterfall | Freeze and inspect the waterfall
 @keywords: where is freeze button resume zoom fit wide capture rtl sdrplay detect signals live spectrum detections list boxes right click marker history identify signal here
-@related: desk, live, detection, signalID, idAnalysis, glossary
+@related: desk, monitorLive, autoCaptures, live, detection, signalID, idAnalysis, glossary
 
 In **Receiver Desk**, select **Live Spectrum & Waterfall**. Frequency runs across the display. Each new row adds another moment in time. A line that stays in one place can reveal a persistent signal even when audio is weak.
+
+## Why is this waterfall read-only?
+If **Manage Plan** and **Pause** appear, Background Monitoring controls the receiver. The dashed line marks the current dial. Choose **Listen Along** in the plan to hear that dial. To freeze, tune or identify a signal live, pause the plan and start ordinary listening. To inspect a saved waterfall, open **Signal ID → Journal**.
 
 ## Where is Freeze? | listen
 Look at the right end of the waterfall toolbar beside the waveform button. **Freeze** holds this picture for inspection. **Resume** returns to the moving display. Receiver audio and live detection can continue while the picture is frozen.
@@ -104,7 +109,7 @@ Right-click a trace and choose **Identify Signal Here**. The waveform button ins
 A frozen image can supply a frequency and picture. A saved detection can also carry coarse measurements. Fresh analysis needs a live source. An ordinary click on unmarked live spectrum can tune the receiver.
 
 ## Understand the detections list
-Choose the numbered list beside **Detect Signals** to review active and recent detections and change **Sensitivity**. Higher sensitivity can reveal weak activity and more noise. A timed session locks this setting.
+Choose the numbered list beside **Detect Signals** to review active and recent detections and change **Sensitivity**. Higher sensitivity can reveal weak activity and more noise.
 
 **Clear history** removes recent detections from this list. Saved journal entries and reports remain. **Signal Discovery & Spectrum Explorer…** opens the discovery workspace. Select **Explorer** to change your monitoring range.
 
@@ -112,24 +117,24 @@ Choose the numbered list beside **Detect Signals** to review active and recent d
 @keywords: saved discoveries without a receiver offline mode no SDR connected no USB unplug disconnected reconnect check for SDRs local archives training samples journal watchlist guided review
 @related: samples, guidedReview, combined, receivers, idJournal, activity, patterns, compare, history, logbook
 
-Open **Signal Discovery → Saved** on your Mac. Skywave opens this view automatically when no receiver is available. You can return here with an SDR connected. Opening saved data leaves the live receivers and timers alone.
+Open **Signal Discovery → Saved** on your Mac. Skywave opens this view automatically when no receiver is available. You can return here with an SDR connected. Opening saved data leaves the live receivers and plans alone.
 
 ## Review saved data
 - **Training samples…** opens the entire local library, including captures made outside overnight sessions. Use **Guided review**, **Readiness**, **Dataset quality**, **Model check** and **Train & compare** here. **Review** beside a session filters the samples to that run.
-- **Sessions** lists overnight runs by local start time. Choose **Morning report** beside a session to view the combined report for that morning. Use **Combined report** to browse other dates.
+- **Sessions** lists archived Signal Discovery timers by local start time. For current background sessions, choose **Monitoring** at the top of Signal Discovery. Choose **Morning report** beside a session to view the combined report for that morning. Use **Combined report** to browse other dates.
 - **Journal…** opens saved discoveries. **Bookmarks…** narrows the list to saved bookmarks. **Signal ID** lets you browse cached references or load a recording.
 
 ## Browse activity and history
 **24 hours**, **Watchlist** and **Alerts & saves** show the selected receiver’s saved records. The 24-hour window rolls forward even when the SDR is unplugged. Choose **Patterns** for a listening location or **Compare** for two periods. **Shortwave history** uses a saved setup. **DX logbook** uses your journal. Select **Refresh** for a new snapshot of each list.
 
 ## Return to a receiver
-Connect the SDR and choose **Check for SDRs** or **Receiver Setup**. Once a receiver appears, choose **Receiver** or **All receivers**. Skywave keeps the saved view open until you switch. For live collection use **Receiver → Overnight → Training samples…**. You can still review an open training sample if its receiver disconnects. Live detection, tuning, recording and changes to watches require an available SDR.
+Connect the SDR and choose **Check for SDRs** or **Receiver Setup**. Once a receiver appears, choose **Receiver** or **All receivers**. Skywave keeps the saved view open until you switch. For live collection use **Receiver → Watchlist → Training samples…**. You can still review an open training sample if its receiver disconnects. Live detection, tuning, recording and changes to watches require an available SDR.
 
 # receivers | Choose and monitor receivers
-@keywords: follow desk select in desk all receivers disconnected no SDR multiple radios RTL SDRplay remote phone start eligible stop all
-@related: explorer, live, profiles, overnight, patrol, combined
+@keywords: follow desk select in desk all receivers disconnected no SDR multiple radios RTL SDRplay remote phone detect stop all
+@related: explorer, live, profiles, monitoring, monitorHistory, patrol, combined
 
-Open **Signal Discovery** from the Receiver Desk sidebar. Each physical SDR can have its own detection settings, watchlist, activity and timer. The journal can contain discoveries from several radios.
+Open **Signal Discovery** from the Receiver Desk sidebar. Each physical SDR can have its own detection settings, watchlist, activity and monitoring plans. The journal can contain discoveries from several radios.
 
 ## Follow the Desk or stay with one SDR
 Use **Receiver → SDR → Follow Desk** to follow the radio selected in Receiver Desk. Choose a named device to keep inspecting that radio while listening to another. **Select in Desk** brings it forward for tuning or live Signal ID.
@@ -138,9 +143,9 @@ With no SDR, Skywave opens **Saved**. Review samples and past activity here or c
 
 ## Run several receivers | background
 1. Start listening on each SDR in Receiver Desk.
-2. Open **All receivers**. Each row links to its own Live, Explorer, Watchlist and Overnight settings. Check the setup name, detection profile, range and any patrol plan.
-3. Pick an end time in the next 24 hours. **Start all eligible** starts available receivers and leaves existing timers alone. A radio with patrol enabled can retune when its timer starts.
-4. **End & save** ends one timer. **Stop all discovery** asks for confirmation, saves active reports and stops detection. Receiver playback can continue.
+2. Open **All receivers**. Use **Detect** on each receiver you want to follow. Each row links to Live, Explorer and Watchlist.
+3. **Monitor this band** prepares an editable background plan for that SDR. Review it in **Plans**. Stop playback on the assigned SDR before enabling the plan.
+4. **Stop all live detection** asks for confirmation and leaves monitoring plans alone. Pause individual plans in Background Monitoring.
 
 ## Why is one radio unavailable?
 A phone-controlled radio, a scan, a dedicated decoder or a disconnected device can prevent selection. Check the message under that SDR. For live discovery, use a Mac-controlled listening stream. A temporary USB identity may change after reconnecting.
@@ -170,7 +175,7 @@ Choose **Persistence** above the list to keep missing rows for up to two minutes
 ## Tune and listen | tune
 **Tune** moves the selected receiver to the suggested channel or observed frequency. Check the proposed mode. Unsupported modulation can leave you listening in the existing mode. **Apply Recommended Settings** can also change saved filters.
 
-Select the SDR in Receiver Desk first. Finish any active Signal ID operation and wait for a timed session to end before tuning.
+Select the SDR in Receiver Desk first. Finish any active Signal ID operation and pause any plan using this receiver before tuning.
 
 ## Record 10 s and why recording can be disabled | save
 Recording needs a live signal at the dial, supported receiver audio and an available recorder. After tuning, wait for a fresh detection. Choose **Record 10 s** to save audio and a waterfall in the journal. **Stop & Save** finishes early.
@@ -178,7 +183,7 @@ Recording needs a live signal at the dial, supported receiver audio and an avail
 ## Why did the list go empty?
 Clear **Frequency or signal** and turn off **Scheduled only** if shown. Check **Detect Signals**, the receiver and the Explorer range. Try higher sensitivity or reduce the minimum duration. Bursts can end before the next update.
 
-**Ignore…** excludes that frequency for this receiver and location. Undo an exclusion under **Insights → Filters**. Ignoring is unavailable during a timed session.
+**Ignore…** excludes that frequency for this receiver and location. Undo an exclusion under **Insights → Filters**.
 
 # explorer | Spectrum Explorer
 @keywords: start end range bandwidth MHz slice use capture apply range detect tune disabled outside capture reset listening location coordinates any band UHF
@@ -196,12 +201,12 @@ Editing the boxes alone leaves the current range in effect. **Reset** removes th
 ## Tune to a different range | tune
 Enter both bounds, select **Tune mode** and review the frequency on **Tune to**. The button can start the receiver, change its mode and tune once to cover the requested range. Detection starts with that range. The tuner offset can put the dial away from the midpoint.
 
-To alternate between ranges, use **Duration & overnight settings → Band patrol**. A fixed range stays in one capture.
+To alternate between ranges, use **Background Monitoring → Plans → New plan → Band Patrol**. A fixed range stays in one capture.
 
 ## Why is Apply unavailable?
 - Check that Start is below End and both values use MHz. The entire range must fit your SDR, antenna input and current live capture.
 - If the range falls outside the capture, use **Use capture** to stay here or **Tune to** to move. A very narrow range may be smaller than one spectrum bin.
-- Replay and dedicated ADS-B or AIS reception cannot supply a live listening spectrum. A running timed session locks range and detection changes. **View session** shows its progress.
+- Replay and dedicated ADS-B or AIS reception cannot supply a live listening spectrum. Check **Background Monitoring → Live** for plans using this receiver.
 
 ## Location and detection settings
 Choose a **Profile** for the kind of channels you expect. **Sensitivity**, minimum duration and peak grouping affect which signals reach Live. See **Detection settings** for a quick tuning recipe.
@@ -209,7 +214,7 @@ Choose a **Profile** for the kind of channels you expect. **Sensitivity**, minim
 For local information, enter decimal latitude and longitude and choose **Apply**, or use **Use My Location**. **Clear** removes the current fix. Manage saved positions in **Insights → Profiles**. Nearby airport and repeater hints depend on available local data.
 
 ## Automatic saves | save
-The switches here also appear in Watchlist and Overnight. Watched and strong signals need tuned audio. Unknown signals can leave a waterfall from elsewhere in the capture. Enabling these switches does not move the dial.
+The switches here also appear in Watchlist. During live detection, automatic watched and strong signal recordings need tuned audio. Unknown signals can leave a waterfall from elsewhere in the capture. Background plans have their own **Automatic Captures…** settings. They can save watched, strong or unidentified waterfalls away from the dial.
 
 # detection | Detection settings
 @keywords: noise floor weak signal false positives sensitivity low normal high minimum signal duration threshold grouping suppress peaks detection profiles shortwave hunting mode
@@ -233,13 +238,13 @@ Increase **Minimum signal** to require longer activity. Set it to zero to includ
 These settings affect discoveries, alerts and reports. The raw waterfall may still show extra peaks. Review **Insights → Filters** for ignored frequencies and interference rules.
 
 ## What happens if I turn off Detect Signals?
-Turning detection off ends this SDR’s active overnight session and stops training collection and shortwave hunting. To hide a disappearing row sooner while continuing to monitor, change **Persistence** in Live instead.
+Turning detection off stops live training collection and shortwave hunting on this SDR. To stop a scheduled plan, use **Pause** in Background Monitoring. To hide a disappearing row sooner while continuing to monitor, change **Persistence** in Live instead.
 
 # watchlist | Watchlist and automatic saves
 @keywords: where is Watch button watching add remove watched frequencies automatic saves monitoring alert play sound audio recordings on dial disabled
-@related: live, alerts, idJournal, overnight, explorer, arrivals
+@related: live, alerts, idJournal, autoCaptures, monitoring, explorer, arrivals
 
-A watch tells Skywave to look for a frequency inside the current capture. Keep Receiver Desk open and listening. Watching by itself never retunes the radio.
+A watch tells Skywave to look for a frequency inside the current capture. For live detection, keep Receiver Desk open and listening. For a background plan on the same SDR, enable **Watched frequencies** in **Automatic Captures…**. Monitoring continues with the Desk closed. Adding a watch leaves the dial where it is.
 
 ## Add or remove a watch | save
 Choose a result under **Live**, then click **Watch** at the top right of its detail pane. Or open **Watchlist**, enter a frequency in MHz such as 4.840, optionally name it and choose **Add**. Adding a new watch enables detection.
@@ -247,14 +252,14 @@ Choose a result under **Live**, then click **Watch** at the top right of its det
 Use the minus button beside a watch or choose **Watching** on its Live result to remove it. A bookmark keeps a journal entry independently of your watches.
 
 ## Record watched signals on the dial | save
-Under **Watchlist → Automatic saves**, enable **Record watched signals on the dial**. The same switch is in Explorer and Overnight. Tune to the watched frequency if you want audio. A watch elsewhere in the capture can still alert you.
+Under **Watchlist → Automatic saves**, enable **Record watched signals on the dial**. The same switch is in Explorer. Tune to the watched frequency if you want audio. A watch elsewhere in the capture can still alert you.
 
-A watched signal needs about a second of activity and supported audio. Skywave can save up to ten seconds of tuned audio. Open **Alerts & saves** to review the result. Automatic saves start off at launch.
+A watched signal needs about a second of activity and supported audio. Skywave can save up to ten seconds of tuned audio. Open **Alerts & saves** to review the result. Live automatic saves start off at launch. Background plans keep their saved capture settings.
 
 ## Sample strong or unknown signals | save
 **Sample strong signals on the dial** needs five seconds at least 12 dB above noise. **Journal unknown signals lasting 5 s** can save a waterfall even away from the dial when there is no reference, schedule or channel hint.
 
-The same frequency can be saved automatically once per 30 minutes. Outside a timed session, the per-launch limits are 30 automatic clips and 100 traces. Overnight has its own limits.
+The same frequency can be saved automatically once per 30 minutes. Live detection allows 30 automatic clips and 100 traces per launch. Scheduled plans have their own limits.
 
 ## Why did I get no alert?
 Enable **Play a sound for alerts**. Watches need activity in the monitored range for about a second. A continuing signal does not repeatedly alert. A minute of absence allows a new alert.
@@ -290,7 +295,7 @@ Choose **Open in Signal ID** beside a saved item to load its journal data for re
 An alert without a saved capture has no Open button. If a journal item was deleted, its event can remain visible until the list rolls over.
 
 ## Why are there no recordings?
-Check **Watchlist → Automatic saves**, the monitored range and the dial. Audio requires a supported live receiver on the signal. A waterfall can be saved from elsewhere in the capture. Time limits, repeated captures, an occupied recorder and overnight storage limits can prevent another save.
+Check **Watchlist → Automatic saves**, the monitored range and the dial. Audio requires a supported live receiver on the signal. A waterfall can be saved from elsewhere in the capture. Time limits, repeated captures, an occupied recorder and storage limits can prevent another save.
 
 ## Find older discoveries
 The activity view keeps recent events for the last 24 UTC hours, up to 250 entries. For older saved material open **Signal ID → Journal** or use **Combined report** for a saved session.
@@ -318,6 +323,6 @@ A **spectrum** shows energy by frequency. A **waterfall** stacks spectrum rows o
 A **carrier** is a steady radio component. **Modulation** carries information by changing a radio wave. AM changes amplitude and FM changes frequency. **USB** and **LSB** use the upper or lower sideband. A carrier alone may produce no intelligible audio.
 
 ## UTC, HFCC, propagation and DX
-**UTC** is a common time standard. Schedules and activity columns use UTC. Session end times and patrol windows use local time. **HFCC** provides seasonal shortwave broadcast schedules.
+**UTC** is a common time standard. Shortwave broadcast schedules and Signal Discovery’s 24-hour activity columns use UTC. The Activity Calendar, monitoring plans and patrol windows use local time. **HFCC** provides seasonal shortwave broadcast schedules.
 
 **Propagation** describes how a signal travels from transmitter to listener. Time, band and location all affect reception. **DX** refers to distant reception. A schedule match makes a station a candidate. Check audio or other evidence before confirming it.

@@ -5,15 +5,109 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct TransmissionInboxFilter: Identifiable {
+    private enum Scope {
+        case hour(PinnedStation.ID, [DateInterval])
+        case monitoring(UUID, UInt32?, ReceiverMode?)
+    }
+
     let id = UUID()
-    let station: PinnedStation.ID
-    let intervals: [DateInterval]
+    private let scope: Scope
     let title: String
 
+    init(station: PinnedStation.ID, intervals: [DateInterval], title: String) {
+        scope = .hour(station, intervals)
+        self.title = title
+    }
+
+    init(runID: UUID, frequency: UInt32? = nil, mode: ReceiverMode? = nil) {
+        scope = .monitoring(runID, frequency, mode)
+        title = ["Monitoring session", frequency.map { SignalReference.hz(Double($0)) }, mode?.rawValue]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
+
+    var emptyMessage: String {
+        switch scope {
+        case .hour: "There are no saved clips for this channel and hour."
+        case .monitoring: "There are no matching recordings left in the Inbox for this session."
+        }
+    }
+
     func includes(_ clip: TransmissionClip) -> Bool {
-        guard clip.frequency == station.frequency, clip.mode == station.mode else { return false }
-        let end = clip.capturedAt.addingTimeInterval(clip.duration)
-        return intervals.contains { clip.capturedAt < $0.end && end > $0.start }
+        switch scope {
+        case .hour(let station, let intervals):
+            guard clip.frequency == station.frequency, clip.mode == station.mode else { return false }
+            let end = clip.capturedAt.addingTimeInterval(clip.duration)
+            return intervals.contains { clip.capturedAt < $0.end && end > $0.start }
+        case .monitoring(let runID, let frequency, let mode):
+            return clip.monitorRunID == runID && (frequency == nil || clip.frequency == frequency)
+                && (mode == nil || clip.mode == mode)
+        }
+    }
+}
+
+/// The run and signal lists use the same Inbox. Count only files still
+/// available locally and freeze the filter when opening a live session.
+struct MonitorClipsButton: View {
+    @ObservedObject var inbox: TransmissionInbox
+    let runID: UUID
+    var frequency: UInt32?
+    var mode: ReceiverMode?
+    @State private var review: TransmissionInboxFilter?
+    @Environment(\.receiverDeskLayout) private var layout
+
+    var body: some View {
+        let filter = TransmissionInboxFilter(runID: runID, frequency: frequency, mode: mode)
+        let count = inbox.clips.filter(filter.includes).count
+        let label = count == 1 ? "1 clip" : "\(count) clips"
+        Button(frequency == nil ? label : String(count), systemImage: "waveform") {
+            review = filter
+        }
+        .controlSize(.small)
+        .disabled(count == 0)
+        .accessibilityLabel(filter.title + " · " + label)
+        .help(count == 0 ? "No saved clips for this selection" : "Review \(label) in Transmission Inbox")
+        .sheet(item: $review) { filter in
+            VStack(spacing: 0) {
+                TransmissionInboxView(inbox: inbox, filter: filter)
+                HStack {
+                    Spacer()
+                    Button("Done") { review = nil }.keyboardShortcut(.defaultAction)
+                }
+                .padding([.horizontal, .bottom], 20)
+            }
+            .studioDetailCanvas(layout == .studio)
+        }
+    }
+}
+
+/// An audio clip can outlive the session's Activity History retention period.
+/// Never redirect a missing session link to another plan or a more recent run.
+private struct MonitorSessionLink: View {
+    let id: UUID
+    let manager: ActivityMonitorManager
+    @ObservedObject var history: BackgroundMonitorStore
+    @Environment(\.openWindow) private var openWindow
+    @State private var loaded = false
+
+    var body: some View {
+        Group {
+            if let run = history.live.values.first(where: { $0.id == id }) ?? history.completed.first(where: { $0.id == id }) {
+                Button("View session", systemImage: "clock.arrow.circlepath") {
+                    manager.request = .init(tab: .history, runID: id)
+                    openWindow(id: "background-monitoring")
+                }
+                .help("\(run.name) · \(run.receiverName) · \(run.setup.label)")
+            } else if loaded {
+                Text("Session unavailable").font(.caption).foregroundStyle(.secondary)
+                    .help(history.issue ?? "This monitoring session is no longer in Activity History. The audio stays in the Inbox.")
+            } else {
+                ProgressView().controlSize(.small).accessibilityLabel("Looking up monitoring session")
+            }
+        }
+        .task {
+            await history.load()
+            loaded = true
+        }
     }
 }
 
@@ -22,6 +116,7 @@ struct TransmissionInboxView: View {
     private var studio: Bool { layout == .studio }
     @ObservedObject var inbox: TransmissionInbox
     var filter: TransmissionInboxFilter? = nil
+    var monitors: ActivityMonitorManager? = nil
     @State private var query = ""
     @State private var selection: UUID?
     @State private var player: AVAudioPlayer?
@@ -51,10 +146,10 @@ struct TransmissionInboxView: View {
         VStack(alignment: .leading, spacing: 14) {
             if studio {
                 StudioToolHeading(title: "Transmission Inbox", symbol: "waveform",
-                                  subtitle: filter?.title ?? "Local clips from Scan My Pins · Up to 2 seconds of pre-roll")
+                                  subtitle: filter?.title ?? "Scan My Pins and Background Monitoring · Up to 2 seconds of pre-roll")
             } else {
                 Label("Transmission Inbox", systemImage: "waveform").font(.title2.bold())
-                Text(filter?.title ?? "Enable Record activity in Scan My Pins to save clips to this Mac. Clips include up to two seconds of pre-roll when the tuner has already been on that channel.")
+                Text(filter?.title ?? "Enable recording in Scan My Pins or a Channels plan in Background Monitoring. Clips can include up to two seconds of pre-roll.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -69,14 +164,15 @@ struct TransmissionInboxView: View {
             .studioToolPanel(studio)
             if availableClips.isEmpty {
                 ContentUnavailableView("No Recorded Transmissions", systemImage: "tray",
-                                       description: Text(filter == nil ? "Record an active pinned channel to see it here." :
-                                        "There are no saved clips for this channel and hour."))
+                                       description: Text(filter?.emptyMessage ?? "Enable recording in Scan My Pins or a Channels plan to save clips here."))
             } else if visibleClips.isEmpty {
                 ContentUnavailableView.search(text: query)
             } else {
                 Table(visibleClips, selection: $selection) {
                     TableColumn("Station") { clip in
-                        Label(clip.stationName, systemImage: playing == clip.id ? "speaker.wave.2" : "waveform")
+                        Label(clip.stationName, systemImage: playing == clip.id ? "speaker.wave.2" :
+                            clip.monitorRunID == nil ? "waveform" : "waveform.badge.magnifyingglass")
+                            .help(clip.monitorRunID == nil ? clip.stationName : "Background Monitoring · " + clip.stationName)
                     }
                     TableColumn("Frequency") { Text($0.frequencyLabel).monospacedDigit() }.width(100)
                     TableColumn("Received") { clip in
@@ -96,6 +192,9 @@ struct TransmissionInboxView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     Button("Export WAV", systemImage: "square.and.arrow.up") { export(clip) }
+                    if let monitors, let id = clip.monitorRunID {
+                        MonitorSessionLink(id: id, manager: monitors, history: monitors.history)
+                    }
                     Spacer()
                     Button("Remove Clip", systemImage: "trash") {
                         pendingRemoval = clip

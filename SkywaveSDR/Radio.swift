@@ -65,6 +65,7 @@ struct RadioSnapshot: Sendable {
     var exploreSpectrum: [Float] = []
     var frame = 0
     var audioDiagnostics = ""
+    var monitorPlaybackIssue: String?
     var replaySeconds = 0
     var replaying = false
     var rfReading: RFReading?
@@ -212,11 +213,26 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
     private var remoteAudioTap: (@Sendable ([Float], Int) -> Void)?
     private var songAudioTap: (@Sendable (SongAudioFrame) -> Void)?
     private var trainingTap: (generation: Int, tap: TrainingTap)?
+    // A background visit has its own tuning epoch. It must never open the
+    // normal Desk/Song/Remote observers, even when Listen Along is audible.
+    private var monitorTrainingTap: (epoch: Int, tap: TrainingTap)?
+    func observeMonitorTraining(_ tap: TrainingTap, epoch: Int) -> Bool {
+        lock.withLock {
+            guard measuringRF, !stopping, state.receiving, !state.replaying,
+                  state.tuneEpoch == epoch, requestedEpoch == epoch,
+                  monitorTrainingTap == nil else { return false }
+            monitorTrainingTap = (epoch, tap)
+            return true
+        }
+    }
     func observeTraining(_ tap: TrainingTap, generation: Int) {
         lock.withLock { trainingTap = (generation, tap) }
     }
     func stopTraining(_ tap: TrainingTap) {
-        lock.withLock { if trainingTap?.tap === tap { trainingTap = nil } }
+        lock.withLock {
+            if trainingTap?.tap === tap { trainingTap = nil }
+            if monitorTrainingTap?.tap === tap { monitorTrainingTap = nil }
+        }
     }
     private var huntTap: (id: UUID, generation: Int, buffer: TransmissionCapture)?
 
@@ -405,7 +421,12 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
     }
     func setForceMono(_ value: Bool) { lock.lock(); forceMono = value; lock.unlock() }
     func setAudio(volume: Float, muted: Bool) {
-        lock.lock(); audioVolume = volume; audioMuted = muted; lock.unlock()
+        lock.lock()
+        audioVolume = volume
+        audioMuted = muted
+        let flush = muted && measuringRF ? activePlayback : nil
+        lock.unlock()
+        flush?.flush()
         if muted { goLive() }
     }
     private func update(_ body: (inout RadioSnapshot) -> Void) { lock.lock(); defer { lock.unlock() }; body(&state) }
@@ -471,6 +492,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
         songGeneration &+= 1
         songReplayActive = false
         state.tunedFrequency = 0
+        state.monitorPlaybackIssue = nil
         state.streamFailure = nil
         state.clearWideCapture()
         state.spectrum = []; state.activitySpectrum = []; state.exploreSpectrum = []
@@ -497,6 +519,10 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                 }
                 let isRSP = device >= SDRplayReceiver.firstDeviceID
                 var retryNarrow: String?
+                // Listen Along can hop several times a second on a single USB
+                // stream. Keep the output device open for same-rate visits.
+                var listeningOutput: (rate: Double, player: RadioAudio)?
+                defer { listeningOutput?.player.stop() }
                 while true {
                     lock.lock()
                     let quit = stopping
@@ -539,11 +565,33 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                     lock.lock()
                     var captureReplay = hasAudio && !scanMuted && !measuringRF
                     let shouldCaptureTransmissions = hasAudio && captureTransmissions
+                    let playAudio = hasAudio && monitorAudio
+                    let listenAlong = playAudio && measuringRF && !scanMuted
                     lock.unlock()
                     let transmission = shouldCaptureTransmissions
                         ? TransmissionCapture(sampleRate: Int(currentMode.audioRate)) : nil
-                    let playback = hasAudio && lock.withLock({ monitorAudio }) ? RadioAudio(sampleRate: currentMode.audioRate, replaySeconds: captureReplay ? 60 : 0) : nil
-                    try playback?.start()
+                    if !listenAlong || listeningOutput?.rate != currentMode.audioRate {
+                        listeningOutput?.player.stop()
+                        listeningOutput = nil
+                    }
+                    let playback: RadioAudio?
+                    if listenAlong {
+                        if listeningOutput == nil {
+                            let player = RadioAudio(sampleRate: currentMode.audioRate)
+                            do {
+                                try player.start()
+                                listeningOutput = (currentMode.audioRate, player)
+                                update { $0.monitorPlaybackIssue = nil }
+                            } catch {
+                                // Failed Mac audio must not cancel reception, capture or logging.
+                                update { $0.monitorPlaybackIssue = error.localizedDescription }
+                            }
+                        }
+                        playback = listeningOutput?.player
+                    } else {
+                        playback = playAudio ? RadioAudio(sampleRate: currentMode.audioRate, replaySeconds: captureReplay ? 60 : 0) : nil
+                        try playback?.start()
+                    }
                     lock.lock()
                     activePlayback = playback
                     activeTransmissionCapture = transmission.map { (epoch: epoch, buffer: $0) }
@@ -553,7 +601,8 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                         activePlayback = nil
                         activeTransmissionCapture = nil
                         lock.unlock()
-                        playback?.stop()
+                        if listenAlong { playback?.flush() }
+                        else { playback?.stop() }
                     }
                     let audioFilters = ListeningAudioFilters()
                     var appliedAudioFilters: ListeningFilterSettings?
@@ -662,7 +711,9 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                             && !songReplayActive && !state.replaying && !deskControlsSuspended && audioTap == nil
                         let exploreWide = canObserve && exploring && currentMode == .broadcastFM
                         let signalObserver = canObserve && signalIDTap?.generation == songGeneration ? signalIDTap?.receive : nil
-                        let training = canObserve && trainingTap?.generation == songGeneration ? trainingTap?.tap : nil
+                        let training = measure && monitorTrainingTap?.epoch == epoch && !state.replaying && !songReplayActive
+                            ? monitorTrainingTap?.tap
+                            : (canObserve && trainingTap?.generation == songGeneration ? trainingTap?.tap : nil)
                         let huntBuffer = canObserve && huntTap?.generation == songGeneration ? huntTap?.buffer : nil
                         let gain = requestedGain
                         let bandwidth = deskControlsSuspended ? nil : deskBandwidths[currentMode.rawValue]

@@ -20,7 +20,7 @@ struct PatrolBand: Identifiable, Codable, Equatable, Sendable {
     }
     var range: SpectrumRange? { SpectrumRange(low, high) }
 
-    private func minute(_ value: String) -> Int? {
+    func minute(_ value: String) -> Int? {
         let parts = value.split(separator: ":", omittingEmptySubsequences: false)
         guard parts.count == 2, parts[0].count <= 2, parts[1].count == 2,
               let h = Int(parts[0]), let m = Int(parts[1]), (0..<24).contains(h), (0..<60).contains(m) else { return nil }

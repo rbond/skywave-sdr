@@ -235,8 +235,10 @@ actor TrainingStore {
         return result
     }
 
+    /// Return only the media metadata that was successfully published.
+    @discardableResult
     func save(_ entry: SignalDiscovery, media: SignalDiscoveryMedia, tap: TrainingTap?, run: UUID?,
-              center: UInt32, rate: UInt32, reserveGB: Int) async throws {
+              center: UInt32, rate: UInt32, reserveGB: Int) async throws -> TrainingSample {
         try Task.checkCancellation()
         let (clip, raw, detail, previewHz) = await tap?.finish(center: center, rate: rate, entry: entry)
             ?? (nil, nil, nil, nil)
@@ -273,6 +275,7 @@ actor TrainingStore {
         current.count += 1
         current.bytes += size
         remember(current)
+        return sample
     }
 
     func review(_ sample: TrainingSample) throws {

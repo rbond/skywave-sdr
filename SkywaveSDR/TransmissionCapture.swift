@@ -63,6 +63,12 @@ final class TransmissionCapture: @unchecked Sendable {
         recording?.reserveCapacity(sampleRate * 2 * Self.maximumSeconds)
     }
 
+    func clearPreRoll() {
+        lock.lock()
+        defer { lock.unlock() }
+        historyCount = 0
+    }
+
     @discardableResult
     func begin() -> TimeInterval {
         lock.lock()

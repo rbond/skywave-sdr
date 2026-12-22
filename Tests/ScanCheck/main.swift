@@ -12,6 +12,9 @@ final class FakeRadio: ScanRadio, @unchecked Sendable {
     var listeningSquelch: [String: ReceiverSquelchSettings] = [:]
     var epoch=0
     var frame=0
+    var freezeFrame = false
+    var replaying = false
+    var signalLevel: Float = -40
     var measuring = false
     func setRFMeasurement(_ enabled: Bool) { measuring = enabled }
     var audioTapForEpochEpoch: Int?
@@ -28,6 +31,9 @@ final class FakeRadio: ScanRadio, @unchecked Sendable {
     var weather=false
     var digitalLock=false
     var fmStereoLocked = false
+    var fmOverload = false
+    var fmRDSReceiving = false
+    var fmPI: UInt16? = 0x1234
     var fail=false
     var signals: [UInt32] = []
     var devices = [RadioDevice(id: 0, name: "Test receiver")]
@@ -65,8 +71,9 @@ final class FakeRadio: ScanRadio, @unchecked Sendable {
     func snapshot()->RadioSnapshot {
         var result=RadioSnapshot()
         result.running=running && !fail; result.status=fail ? "Disconnected" : "Receiving"
-        frame += 1
+        if !freezeFrame { frame += 1 }
         result.frame = frame
+        result.replaying = replaying
         result.mode = mode
         result.tunedFrequency=frequency; result.tuneEpoch=epoch
         if mode == .adsb, let startedDevice {
@@ -88,14 +95,23 @@ final class FakeRadio: ScanRadio, @unchecked Sendable {
         result.activitySpectrum = [Float](repeating: -85, count: 8192)
         for signal in signals {
             let bin = 4096 + Int((Double(Int64(signal) - Int64(frequency) - Int64(result.tunerOffset)) / 250).rounded())
-            if result.activitySpectrum.indices.contains(bin) { result.activitySpectrum[bin] = -40 }
+            if result.activitySpectrum.indices.contains(bin) { result.activitySpectrum[bin] = signalLevel }
         }
         if measuring {
             result.rfReading = RFReading.measure(result.activitySpectrum, rate: result.inputRate,
                                                 offset: result.tunerOffset, wide: false)
         }
         result.carrierMargin=30
-        result.rds.pi=0x1234; result.rds.station="TEST FM"; result.rds.text="Scan test"
+        result.rds.pi=fmPI; result.rds.station="TEST FM"; result.rds.text="Scan test"
+        if mode == .broadcastFM {
+            result.rds.receiving = fmRDSReceiving
+            if fmOverload {
+                result.rfOverload = true
+                result.deskGainDevice = startedDevice
+                result.activitySpectrum = []
+                for i in 119...137 { result.spectrum[i] = -35 }
+            }
+        }
         return result
     }
 }
@@ -500,6 +516,15 @@ private struct QuietACARSBackend: IQReceiverBackend {
     }
 
     @MainActor static func main() async throws {
+        if CommandLine.arguments.contains("--activity-monitors") {
+            try await checkActivityMonitors()
+            return
+        }
+        if CommandLine.arguments.contains("--channel-activity") {
+            try await checkActivityHistory()
+            await checkChannelActivityStorage()
+            return
+        }
         if CommandLine.arguments.contains("--desk-independence") {
             try await checkDeskIndependence()
             return
@@ -753,6 +778,8 @@ private struct QuietACARSBackend: IQReceiverBackend {
         let unchecked = PinnedStation.ID(frequency: 162_550_000, mode: .weather)
         let uncheckedHistory = try! await session.channelActivity.read(unchecked, during: recent)
         precondition(uncheckedHistory.isEmpty, "The scan attributed monitored time to an unchecked channel")
+        try await checkActivityMonitors()
+        try await checkActivityHistory()
         await checkChannelActivityStorage()
 
         fake.signals = [calling.frequency]
@@ -2444,16 +2471,308 @@ private struct QuietACARSBackend: IQReceiverBackend {
         print("PASS: GPS used-satellite expiry and cellular license block boundaries")
     }
 
+    @MainActor private static func activityFleet(in folder: URL, preferences: ProfilePreferences) -> DiscoveryFleet {
+        DiscoveryFleet(root: folder, preferences: preferences,
+                       journal: SignalJournalStore(folder: folder.appendingPathComponent("journal")))
+    }
+
+    private static func deskChannel(_ device: RadioDevice, _ frequency: UInt32, _ mode: ReceiverMode,
+                                    setup: DiscoverySetup = DiscoverySetup()) -> ActivityHistoryChannel {
+        ActivityHistoryChannel(frequency: frequency, mode: mode, source: .desk,
+            receiverID: ActivityHistoryChannel.profiledReceiverID(device.discoveryKey, setup: setup),
+            receiverName: device.discoveryLabel + " · " + setup.label)
+    }
+
+    @MainActor private static func checkActivityHistory() async throws {
+        let primary = RadioDevice(id: 0, name: "Desk QA")
+        let secondary = RadioDevice(id: 1, name: "Spare QA")
+        let desk = FakeRadio(), spare = FakeRadio(), retained = FakeRadio()
+        for engine in [desk, spare, retained] { engine.devices = [primary, secondary]; engine.running = false }
+        let prefs = ProfilePreferences()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("activity-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let fleet = activityFleet(in: folder.appendingPathComponent("discovery"), preferences: prefs)
+        let session = RadioSession(radio: desk, preferences: prefs, pinDatabaseURL: folder.appendingPathComponent("pins.sqlite"),
+            transmissionFolder: folder.appendingPathComponent("clips"), backgroundRadio: spare,
+            independentRadioFactory: { _ in retained }, discoveryFleet: fleet)
+        session.updateReceiverSelection(desk.devices)
+        let log = session.channelActivity
+        let now = Date.now.addingTimeInterval(-60), clock = ContinuousClock.now
+        func sample(_ tick: Int) {
+            session.sampleDeskActivity(at: now.addingTimeInterval(Double(tick) / 10),
+                                       instant: clock.advanced(by: .milliseconds(100 * tick)))
+        }
+        func totals(_ device: RadioDevice, _ hz: UInt32, _ mode: ReceiverMode,
+                    _ source: ActivityHistorySource) async throws -> ChannelActivityTotals {
+            let channel = source == .desk ? deskChannel(device, hz, mode) :
+                ActivityHistoryChannel(frequency: hz, mode: mode, source: source,
+                receiverID: device.discoveryKey, receiverName: device.discoveryLabel)
+            let period = DateInterval(start: now.addingTimeInterval(-7200), end: now.addingTimeInterval(3600))
+            return try await log.read(channel, during: period).reduce(into: ChannelActivityTotals()) { $0.add($1.totals) }
+        }
+        func waitForStop() async throws {
+            for _ in 0..<200 where session.scanning { try await Task.sleep(for: .milliseconds(10)) }
+            precondition(!session.scanning)
+            await log.drain()
+        }
+        let tone: UInt32 = 146_520_000
+        session.listen(tone, mode: .amateurFM)
+        let phone = UUID()
+        _ = try session.acquirePhoneReceiver(primary, owner: phone)
+        // One elevated FFT bin among 25 gives 13.2 then 14.2 dB over the noise floor.
+        desk.signals = [tone]
+        desk.signalLevel = -58
+        sample(0)
+        desk.signalLevel = -57
+        sample(1)
+        sample(2)
+        desk.freezeFrame = true
+        for _ in 0..<100 { sample(3) }
+        desk.freezeFrame = false
+        sample(8) // Do not credit the stale gap.
+        desk.replaying = true
+        sample(9)
+        desk.replaying = false
+        sample(10)
+        prefs.set(ActivityHistoryPolicy.monitoringOnly.rawValue, forKey: ActivityHistoryPolicy.preferenceKey)
+        sample(11)
+        prefs.set(ActivityHistoryPolicy.automatic.rawValue, forKey: ActivityHistoryPolicy.preferenceKey)
+        sample(12)
+        session.listen(7_275_000, mode: .amateurLSB) // Regular tune does not change the epoch.
+        desk.signalLevel = -40
+        desk.signals = [7_274_000]
+        sample(13)
+        sample(14)
+        await log.drain()
+        let fm = try await totals(primary, tone, .amateurFM, .desk)
+        let hf = try await totals(primary, 7_275_000, .amateurLSB, .desk)
+        precondition(abs(fm.monitored - 0.2) < 0.001 && abs(fm.active - 0.1) < 0.001 &&
+                     abs(hf.monitored - 0.1) < 0.001 && abs(hf.active - 0.1) < 0.001,
+                     "Threshold, retune, stale frame, replay or shared-phone accounting changed")
+        precondition(!desk.measuring && !desk.muted && !desk.recordingEnabled && desk.starts == 1 && desk.stops == 0)
+        session.releasePhoneReceiver(owner: phone)
+        session.listenOnChannel(462_562_500, mode: .gmrsFM, owner: "GMRS", receiverID: secondary.id)
+        for _ in 0..<100 where !spare.running { try await Task.sleep(for: .milliseconds(10)) }
+        sample(15)
+        sample(16)
+        session.stopChannel(owner: "GMRS")
+        try await waitForStop()
+        let gmrs = try await totals(secondary, 462_562_500, .gmrsFM, .desk)
+        precondition(abs(gmrs.monitored - 0.1) < 0.001 && gmrs.active == 0)
+
+        prefs.set(ActivityHistoryPolicy.monitoringOnly.rawValue, forKey: ActivityHistoryPolicy.preferenceKey)
+        spare.signals = [27_185_000]
+        session.monitorActivity(.cb, receiverID: secondary.id)
+        for _ in 0..<100 where session.activityLevels.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        spare.signals = []
+        for _ in 0..<100 where (session.activityWaterfalls.values.first?.count ?? 0) < 4 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        precondition((session.activityLevels[27_185_000] ?? 0) >= ActivityBand.activeThreshold)
+        session.stopActivity(.cb)
+        try await waitForStop()
+        let cb = try await totals(secondary, 27_185_000, .cbAM, .band)
+        let entries = try await log.entries()
+        precondition(cb.active > 0 && cb.monitored > cb.active && entries.filter { $0.channel.source == .band }.count == 40,
+                     "Expected all unpinned CB channels and raw activity without the display hold")
+        let pin = PinnedStation(frequency: tone, mode: .amateurFM, name: "Simulated")
+        spare.signals = [tone]
+        session.scanPins([pin], priority: [], threshold: 14, receiverID: secondary.id)
+        for _ in 0..<100 where session.pinScanHit == nil { try await Task.sleep(for: .milliseconds(10)) }
+        try await Task.sleep(for: .milliseconds(220))
+        session.cancelScan()
+        try await waitForStop()
+        let scanned = try await totals(secondary, tone, .amateurFM, .pins)
+        precondition(scanned.active > 0 && scanned.monitored == scanned.active)
+        prefs.set(ActivityHistoryPolicy.off.rawValue, forKey: ActivityHistoryPolicy.preferenceKey)
+        session.monitorActivity(.murs, receiverID: secondary.id)
+        try await Task.sleep(for: .milliseconds(280))
+        session.stopActivity(.murs)
+        try await waitForStop()
+        session.scanPins([pin], priority: [], threshold: 14, receiverID: secondary.id)
+        try await Task.sleep(for: .milliseconds(280))
+        session.cancelScan()
+        try await waitForStop()
+        let after = try await log.entries()
+        let unchanged = try await totals(secondary, tone, .amateurFM, .pins)
+        precondition(after.count == entries.count + 1 && scanned == unchanged && !spare.recordingEnabled &&
+                     session.transmissionInbox.clips.isEmpty)
+        prefs.set(ActivityHistoryPolicy.automatic.rawValue, forKey: ActivityHistoryPolicy.preferenceKey)
+        precondition(session.selectDeskReceiver(secondary.id))
+        session.listen(162_550_000, mode: .weather)
+        sample(30)
+        sample(31)
+        await log.drain()
+        let kept = try await totals(primary, 7_275_000, .amateurLSB, .desk)
+        let selected = try await totals(secondary, 162_550_000, .weather, .desk)
+        precondition(abs(kept.monitored - 0.4) < 0.001 && abs(selected.monitored - 0.1) < 0.001)
+        print("PASS: automatic Desk, retained/phone-shared/channel playback, Monitor Band, collection policies and fresh RF intervals")
+        try await checkDeskProfileActivity(in: folder)
+        try await checkOverloadedFMActivity(in: folder)
+    }
+
+    @MainActor private static func checkDeskProfileActivity(in folder: URL) async throws {
+        let a = RadioDevice(id: 0, name: "SDR A"), b = RadioDevice(id: 1, name: "SDR B")
+        let home = DiscoverySetup(site: "Home", antenna: "Vertical")
+        let away = DiscoverySetup(site: "Café | 2", antenna: "Loop")
+        let prefs = ProfilePreferences()
+        let saved = try JSONEncoder().encode(DiscoveryPreferences(setup: home, saved: [DiscoverySetup(), home, away]))
+        for device in [a, b] { prefs.set(saved, forKey: DiscoveryPreferences.storageKey(for: device)) }
+        let fleet = activityFleet(in: folder.appendingPathComponent("profiles"), preferences: prefs)
+        let first = FakeRadio(), second = FakeRadio()
+        let hz: UInt32 = 146_520_000
+        for engine in [first, second] {
+            engine.devices = [a, b]
+            engine.running = false
+            engine.signals = [hz]
+        }
+        let session = RadioSession(radio: first, preferences: prefs,
+            pinDatabaseURL: folder.appendingPathComponent("profile-pins.sqlite"),
+            transmissionFolder: folder.appendingPathComponent("profile-clips"),
+            independentRadioFactory: { _ in second }, discoveryFleet: fleet)
+        session.updateReceiverSelection(first.devices)
+        session.listen(hz, mode: .amateurFM)
+        precondition(session.selectDeskReceiver(b.id))
+        session.listen(hz, mode: .amateurFM)
+        let log = session.channelActivity
+        let hour = Calendar.current.dateInterval(of: .hour, for: Date.now.addingTimeInterval(-7200))!
+        let clock = ContinuousClock.now
+        func sample(_ tick: Int) {
+            session.sampleDeskActivity(at: hour.start.addingTimeInterval(900 + Double(tick) / 10),
+                                       instant: clock.advanced(by: .milliseconds(100 * tick)))
+        }
+        let aHome = deskChannel(a, hz, .amateurFM, setup: home)
+        let aAway = deskChannel(a, hz, .amateurFM, setup: away)
+        let bHome = deskChannel(b, hz, .amateurFM, setup: home)
+        sample(0)
+        sample(1)
+        precondition(log.liveDeskChannels == [aHome, bHome] && fleet.hunts.isEmpty &&
+                     prefs.string(forKey: "DiscoveryOriginalReceiver") == nil,
+                     "Reading saved setups must not create a hunt or claim the legacy watchlist")
+        let hunt = fleet.hunt(for: a)
+        first.freezeFrame = true
+        hunt.use(away)
+        sample(2)
+        precondition(log.liveDeskChannels == [bHome])
+        first.freezeFrame = false
+        first.signals = []
+        sample(3)
+        precondition(log.liveDeskChannels == [bHome], "The previous profile’s frozen frame started an interval")
+        sample(4)
+        precondition(log.liveDeskChannels == [aAway, bHome])
+        hunt.use(home)
+        first.signals = [hz]
+        sample(5)
+        precondition(log.liveDeskChannels == [bHome])
+        sample(6)
+        // A round trip between polls still interrupts the original profile.
+        hunt.use(away)
+        hunt.use(home)
+        sample(7)
+        precondition(log.liveDeskChannels == [bHome])
+        sample(8)
+        precondition(log.liveDeskChannels == [aHome, bHome])
+        await log.drain()
+        let entries = try await log.entries()
+        precondition(Set(entries.map(\.channel)) == [aHome, aAway, bHome] &&
+                     entries.first { $0.channel == aAway }?.channel.setup == away && fleet.hunts.count == 1)
+        for (channel, monitored, active) in [(aHome, 0.3, 0.3), (aAway, 0.1, 0.0), (bHome, 0.8, 0.8)] {
+            let buckets = try await log.read(channel, during: hour)
+            precondition(buckets.count == 1 && abs(buckets[0].totals.monitored - monitored) < 0.001 &&
+                         abs(buckets[0].totals.active - active) < 0.001,
+                         "A profile change bridged or misattributed activity on \(channel.receiverName)")
+        }
+        precondition(first.starts == 1 && second.starts == 1 && first.stops == 0 && second.stops == 0)
+        print("PASS: saved Desk profiles, mid-hour changes, frozen frames and uninterrupted second SDR")
+    }
+
+    @MainActor private static func checkOverloadedFMActivity(in folder: URL) async throws {
+        let device = RadioDevice(id: SDRplayReceiver.firstDeviceID, name: "SDRplay QA", family: .sdrplay, identity: "rsp:mock")
+        let channel = deskChannel(device, 94_900_000, .broadcastFM)
+        func makeDesk(_ name: String) -> (FakeRadio, RadioSession) {
+            let radio = FakeRadio()
+            radio.devices = [device]
+            radio.running = false
+            radio.fmOverload = true
+            let prefs = ProfilePreferences()
+            let fleet = activityFleet(in: folder.appendingPathComponent(name), preferences: prefs)
+            let session = RadioSession(radio: radio, preferences: prefs,
+                pinDatabaseURL: folder.appendingPathComponent("\(name)-pins.sqlite"),
+                transmissionFolder: folder.appendingPathComponent("\(name)-clips"),
+                channelActivityURL: folder.appendingPathComponent("\(name)-history.sqlite"), discoveryFleet: fleet)
+            session.updateReceiverSelection(radio.devices)
+            session.listen(channel.frequency, mode: channel.mode)
+            return (radio, session)
+        }
+        let (radio, session) = makeDesk("fm-frames")
+        let start = Date.now.addingTimeInterval(-60), clock = ContinuousClock.now
+        let period = DateInterval(start: start.addingTimeInterval(-7200), end: start.addingTimeInterval(3600))
+        func sample(_ tick: Int) {
+            session.sampleDeskActivity(at: start.addingTimeInterval(Double(tick) / 10),
+                                       instant: clock.advanced(by: .milliseconds(100 * tick)))
+        }
+        func expect(_ seconds: Double, _ description: String) async throws {
+            await session.channelActivity.drain()
+            let totals = try await session.channelActivity.read(channel, during: period)
+                .reduce(into: ChannelActivityTotals()) { $0.add($1.totals) }
+            precondition(abs(totals.monitored - seconds) < 0.001 && abs(totals.active - seconds) < 0.001, description)
+        }
+        sample(0)
+        sample(1)
+        try await expect(0, "Overloaded RF power and a cached PI cannot establish coverage")
+        radio.fmStereoLocked = true
+        sample(2)
+        sample(3)
+        try await expect(0.1, "Stereo lock alone should establish activity during overload")
+        precondition(session.channelActivity.liveDeskChannels == [channel])
+        radio.fmStereoLocked = false
+        sample(4)
+        sample(5)
+        radio.fmRDSReceiving = true
+        radio.fmPI = nil
+        sample(6)
+        sample(7)
+        try await expect(0.1, "Lost lock and RDS without a PI must break coverage")
+        precondition(session.channelActivity.liveDeskChannels.isEmpty)
+        radio.fmPI = 0x1234
+        sample(8)
+        sample(9)
+        try await expect(0.2, "Current RDS with a PI should establish activity without stereo")
+        radio.replaying = true
+        sample(10)
+        sample(11)
+        radio.replaying = false
+        sample(12)
+        try await expect(0.2, "Replay must neither count nor bridge live intervals")
+        precondition(session.channelActivity.liveDeskChannels.isEmpty)
+
+        // Exercise real polling and the first automatic write without manually flushing it.
+        let (live, automatic) = makeDesk("fm-poll")
+        live.fmStereoLocked = true
+        live.fmRDSReceiving = true
+        automatic.startDeskActivityLogging()
+        let log = automatic.channelActivity
+        for _ in 0..<80 where log.revision == 0 { try await Task.sleep(for: .milliseconds(100)) }
+        let entries = try await log.entries()
+        precondition(log.revision > 0 && entries.count == 1 && entries.first?.channel == channel &&
+                     entries.first?.lastActive != nil && !live.measuring && !live.recordingEnabled,
+                     "Automatic Desk logging failed to publish live SDRplay 94.9 MHz activity")
+        live.running = false
+        await log.drain()
+        print("PASS: overloaded SDRplay 94.9 MHz, stereo and current RDS lock, signal gaps, replay and automatic write")
+    }
+
     @MainActor private static func checkChannelActivityStorage() async {
         let url = URL(fileURLWithPath: ".build/channel-activity-\(UUID().uuidString).sqlite")
         defer { try? FileManager.default.removeItem(at: url) }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "America/New_York")!
-        let boundary = calendar.date(from: DateComponents(year: 2026, month: 11, day: 7, hour: 15))!
+        let boundary = calendar.dateInterval(of: .hour, for: Date.now.addingTimeInterval(-86_400))!.start
         let period = DateInterval(start: boundary.addingTimeInterval(-3_600), duration: 7_200)
         let pin = PinnedStation.ID(frequency: 146_520_000, mode: .amateurFM)
         let otherMode = PinnedStation.ID(frequency: pin.frequency, mode: .broadcastFM)
-        let log = ChannelActivityLog(url: url)
+        let log = ChannelActivityLog(url: url, preferences: ProfilePreferences())
         log.note(pin, period: DateInterval(start: boundary.addingTimeInterval(-0.2), duration: 0.4),
                  active: true, calendar: calendar)
         log.note(pin, period: DateInterval(start: boundary.addingTimeInterval(4), duration: 0.3),
@@ -2461,7 +2780,7 @@ private struct QuietACARSBackend: IQReceiverBackend {
         log.note(otherMode, period: DateInterval(start: boundary, duration: 0.3),
                  active: true, calendar: calendar)
         await log.flush()
-        let reopened = ChannelActivityLog(url: url)
+        let reopened = ChannelActivityLog(url: url, preferences: ProfilePreferences())
         let buckets = try! await reopened.read(pin, during: period)
         precondition(buckets.count == 2 && buckets[1].start == boundary,
                      "Stored activity did not split at the local hour boundary")

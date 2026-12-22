@@ -5,22 +5,39 @@ import AppKit
 @MainActor
 final class SkywaveAppDelegate: NSObject, NSApplicationDelegate {
     let spaceWeatherAlerts = SpaceWeatherAlerts()
+    weak var channelActivity: ChannelActivityLog?
+    weak var activityMonitors: ActivityMonitorManager?
+    weak var transmissionInbox: TransmissionInbox?
+    private var wakeObserver: NSObjectProtocol?
     private var terminationTask: Task<Void, Never>?
     private var sleepObserver: NSObjectProtocol?
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard terminationTask == nil else { return .terminateLater }
-        guard !KenwoodUseMonitor.shared.uses.isEmpty || FerriteRadioHub.shared.sessions.values.contains(where: \.active) || !RadtelAPRSManager.shared.activeReceivers.isEmpty || !RadtelAudioManager.shared.activeReceivers.isEmpty else { return .terminateNow }
+        let closingRadios = !KenwoodUseMonitor.shared.uses.isEmpty || FerriteRadioHub.shared.sessions.values.contains(where: \.active) || !RadtelAPRSManager.shared.activeReceivers.isEmpty || !RadtelAudioManager.shared.activeReceivers.isEmpty
+        let monitoring = activityMonitors?.plans.contains(where: \.enabled) == true || activityMonitors?.running.isEmpty == false
+        guard closingRadios || monitoring || transmissionInbox?.hasPendingSaves == true
+              || channelActivity?.needsFlush == true else { return .terminateNow }
         terminationTask = Task {
+            await activityMonitors?.stop()
+            await transmissionInbox?.drain()
+            if !closingRadios {
+                await channelActivity?.drain()
+                terminationTask = nil
+                sender.reply(toApplicationShouldTerminate: true)
+                return
+            }
             RadtelAPRSManager.shared.stopAll()
             let audioClosed = await RadtelAudioManager.shared.closeForTermination()
             let restored = await KenwoodUseMonitor.shared.prepareForTermination()
             let ferriteClosed = await FerriteRadioHub.shared.closeForTermination()
             let packetsClosed = await RadtelAPRSManager.shared.closeForTermination()
+            await channelActivity?.drain()
             terminationTask = nil
             sender.reply(toApplicationShouldTerminate: restored && ferriteClosed && packetsClosed && audioClosed)
             if !restored || !ferriteClosed || !packetsClosed || !audioClosed {
                 KenwoodUseMonitor.shared.cancelTermination()
+                activityMonitors?.start()
                 SkywaveLog.event(.receiver, "Quit cancelled while radio shutdown or restoration is still pending.", level: .error)
                 let alert = NSAlert()
                 alert.messageText = "Radio shutdown is still in progress"
@@ -32,13 +49,21 @@ final class SkywaveAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { _ in
+        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 RadtelAPRSManager.shared.stopAll()
+                await self?.activityMonitors?.stop()
+                self?.channelActivity?.flushAfterScan()
+                await self?.transmissionInbox?.drain()
                 _ = await RadtelAudioManager.shared.closeForTermination()
                 FerriteRadioHub.shared.stopAll()
             }
         }
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification,
+            object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.activityMonitors?.start() }
+        }
+        activityMonitors?.start()
         spaceWeatherAlerts.start()
         SatellitePassAlerts.shared.start(store: .shared)
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
@@ -55,7 +80,9 @@ final class SkywaveAppDelegate: NSObject, NSApplicationDelegate {
         DiscoveryFleet.shared.stopAll("Skywave closed")
         DiscoveryFleet.shared.reports.waitForWrites()
         DiscoveryFleet.shared.notebook.waitForWrites()
+        activityMonitors?.history.waitForWrites()
         if let sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver) }
+        if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
         FerriteRadioHub.shared.stopAll()
         RadtelAudioManager.shared.stopAll()
         RadtelAPRSManager.shared.stopAll()
@@ -80,6 +107,10 @@ struct SkywaveApp: App {
         let session = RadioSession()
         _session = State(initialValue: session)
         _iPhoneRemote = StateObject(wrappedValue: IPhoneRemoteServer(session: session))
+        appDelegate.channelActivity = session.channelActivity
+        appDelegate.activityMonitors = session.activityMonitors
+        appDelegate.transmissionInbox = session.transmissionInbox
+        session.startDeskActivityLogging()
     }
     var body: some Scene {
         Window("Skywave SDR", id:"receiver") {
@@ -117,7 +148,7 @@ struct SkywaveApp: App {
             .windowResizability(.contentMinSize)
         Settings { SkywaveSettingsView() }
             .defaultSize(width: 590, height: 480)
-        Window("Signal Discovery", id: "signal-discovery") { DiscoveryWorkspace(session: session, fleet: .shared) }
+        Window("Signal Discovery", id: "signal-discovery") { DiscoveryWorkspace(session: session, fleet: session.discoveryFleet) }
             .defaultSize(width: 960, height: 650)
             .windowResizability(.contentMinSize)
         Window("Signal ID", id: "signal-id") { SignalIDView(session: session) }
@@ -134,7 +165,7 @@ struct SkywaveApp: App {
             .defaultSize(width: 560, height: 580)
         Window("Local Listening Guide", id: "listening-guide") { LocalListeningGuideView(session: session, refresh: fccRefresh) }
             .defaultSize(width: 1050, height: 740)
-        Window("Transmission Inbox", id: "transmission-inbox") { TransmissionInboxView(inbox: session.transmissionInbox) }
+        Window("Transmission Inbox", id: "transmission-inbox") { TransmissionInboxView(inbox: session.transmissionInbox, monitors: session.activityMonitors) }
             .defaultSize(width: 870, height: 590)
         Window("Live Aircraft Map", id: "aircraft-map") { AircraftMapView(session: session) }
             .defaultSize(width: 1050, height: 760)
@@ -185,8 +216,15 @@ struct SkywaveApp: App {
             .windowResizability(.contentMinSize)
         Window("Satellite Pass Planner", id: "satellite-planner") { SatellitePlannerView(store: .shared) }
             .defaultSize(width: 1150, height: 850)
+        Window("Background Monitoring", id: "background-monitoring") { BackgroundMonitoringWorkspace(session: session) }
+            .defaultSize(width: 1020, height: 720)
+            .windowResizability(.contentMinSize)
         Window("Channel Activity Calendar", id: "activity-calendar") { ChannelActivityCalendarView(session: session) }
-            .defaultSize(width: 1030, height: 710)
+            .defaultSize(width: 1100, height: 740)
+            .windowResizability(.contentMinSize)
+        Window("Net Schedule", id: "net-schedule") { NetScheduleView(session: session) }
+            .defaultSize(width: 1020, height: 680)
+            .windowResizability(.contentMinSize)
         Window("Scan My Pins", id: "scan-pins") { PinnedScanView(session: session) }.defaultSize(width: 660, height: 540)
         Window("Antenna A/B Test", id: "antenna-test") { AntennaTestView(session: session) }.defaultSize(width: 920, height: 710)
         Window("Broadcast FM Scan",id:"fm-scan") { FMScanView(session:session) }
@@ -338,7 +376,7 @@ struct ReceiverView: View {
         self.radtelAPRS = radtelAPRS ?? .shared
         self.ferrite = ferrite ?? .shared
         self._externalTelemetry = ObservedObject(wrappedValue: session.externalReceiverTelemetry)
-        let fleet = fleet ?? .shared
+        let fleet = fleet ?? session.discoveryFleet
         self.fleet = fleet
         self._hunt = ObservedObject(wrappedValue: fleet.hunt(for: session.listeningReceiver))
     }
@@ -712,7 +750,10 @@ struct ReceiverView: View {
                 ScrollView { readOnlyRadioPanel.frame(maxWidth: .infinity, alignment: .leading) }
             } else {
                 if layout == .classic {
-                    LocationProfileControls(session: session)
+                    HStack(spacing: 10) {
+                        LocationProfileControls(session: session)
+                        receptionProfile
+                    }
                     pinnedSection
                 } else if usesKenwood || inspectingSDR {
                     studioPins
@@ -736,6 +777,18 @@ struct ReceiverView: View {
         .padding(.vertical, layout == .studio ? 10 : 18)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(layout == .studio ? StudioDeskColors.workArea : Color.clear)
+    }
+
+    // The inspected SDR can differ from the one supplying the live waterfall.
+    private var profileReceiver: RadioDevice? {
+        usesKenwood || readOnlyRadioPanel != nil ? nil : viewedReceiver
+    }
+
+    @ViewBuilder private var receptionProfile: some View {
+        if let device = profileReceiver {
+            DeskReceptionProfiles(session: session, device: device, fleet: fleet)
+                .id(device.physicalIdentity)
+        }
     }
 
     private var receiverActivityPane: some View {
@@ -967,6 +1020,7 @@ struct ReceiverView: View {
 
     private var sdrActivityPanel: some View {
         let external = viewedExternal
+        let isMonitor = external?.independentMonitor == true
         let activity = receiverBarActivity
         let snapshot = activity?.snapshot ?? viewedSnapshot
         let aircraftReceiver = activity?.band == .aircraft && external == nil ? activity?.receiver : nil
@@ -994,22 +1048,37 @@ struct ReceiverView: View {
                 else { GroupBox { panel.padding(6) } }
             }
             HStack(alignment: .top, spacing: 18) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Label(phase, systemImage: "circle.fill").foregroundStyle(receiving ? Color.green : Color.secondary)
+                VStack(alignment: .leading, spacing: isMonitor ? 8 : 12) {
+                    HStack {
+                        Label(phase, systemImage: "circle.fill").foregroundStyle(receiving ? Color.green : Color.secondary).fixedSize()
+                        if isMonitor, let owner { Text(owner).font(.headline).lineLimit(1).help(owner) }
+                    }
                     if let frequency = external?.frequency ?? (snapshot.running ? snapshot.tunedFrequency : nil) {
                         Text("\(frequencyText(frequency)) MHz").font(.system(size: 30, weight: .medium, design: .monospaced))
                             .accessibilityLabel("Receiver frequency, read only")
-                        Text(external == nil ? "Dial frequency · read only" : "RF capture center · read only").font(.caption).foregroundStyle(.secondary)
+                        Text(isMonitor ? "Read only · The dashed line marks the monitored channel."
+                            : external == nil ? "Dial frequency · read only" : "RF capture center · read only")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     if let owner {
-                        Text(owner).font(.headline)
+                        if !isMonitor { Text(owner).font(.headline) }
                         Text(external?.activity?.detail ?? activity.map { scanPresentation($0.band).status } ?? "Opening receiver…")
                             .foregroundStyle(.secondary)
-                        Text(aircraftReceiver == nil
-                            ? "Manage reception and receiver controls in the owning window. Switching receivers here keeps all running sessions in place."
-                            : "Adjust gain here or in Live Aircraft Map. Tracking stays on 1090 MHz when you switch receivers.")
-                            .font(.callout).foregroundStyle(.secondary)
-                        if let external { externalReceiverOpenButton(external.name) }
+                        if !isMonitor {
+                            Text(aircraftReceiver == nil
+                                ? "Manage reception and receiver controls in the owning window. Switching receivers here keeps all running sessions in place."
+                                : "Adjust gain here or in Live Aircraft Map. Tracking stays on 1090 MHz when you switch receivers.")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
+                        if let external {
+                            HStack {
+                                externalReceiverOpenButton(external.name)
+                                if isMonitor { SkywaveHelpButton(.monitorLive, compact: true) }
+                            }
+                            if isMonitor {
+                                MonitorListeningControls(session: session, owner: external.name, inDesk: true)
+                            }
+                        }
                     } else {
                         Text(snapshot.running ? "Receiving in Receiver Desk" : "No active session on this receiver.")
                         if let receiver = viewedReceiver {
@@ -1022,12 +1091,14 @@ struct ReceiverView: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 GroupBox("Receiver") {
                     VStack(alignment: .leading, spacing: 10) {
-                        LabeledContent("Status", value: phase)
-                        if let owner { LabeledContent("Activity", value: owner) }
-                        let frequencies = external?.activity?.frequencies ?? external?.frequency.map { [$0] }
-                            ?? (snapshot.running ? [snapshot.tunedFrequency] : [])
-                        ForEach(frequencies, id: \.self) { frequency in
-                            Text("\(frequencyText(frequency)) MHz").monospacedDigit()
+                        if !isMonitor {
+                            LabeledContent("Status", value: phase)
+                            if let owner { LabeledContent("Activity", value: owner) }
+                            let frequencies = external?.activity?.frequencies ?? external?.frequency.map { [$0] }
+                                ?? (snapshot.running ? [snapshot.tunedFrequency] : [])
+                            ForEach(frequencies, id: \.self) { frequency in
+                                Text("\(frequencyText(frequency)) MHz").monospacedDigit()
+                            }
                         }
                         if let rate = external?.activity?.sampleRate ?? (snapshot.running ? snapshot.inputRate : nil) {
                             Text(String(format: "%.3f MS/s", Double(rate) / 1_000_000)).monospacedDigit()
@@ -1063,7 +1134,9 @@ struct ReceiverView: View {
             let signal = external?.activity?.signal ?? (external == nil && snapshot.receiving
                 ? ReceiverSignalPreview(bins: snapshot.spectrum, frame: snapshot.frame, sampleRate: snapshot.inputRate) : nil)
             ReceiverReadOnlySignalView(signal: signal,
-                centerFrequency: external?.frequency ?? (snapshot.running ? snapshot.tunedFrequency + snapshot.tunerOffset : nil), live: receiving, available: external == nil || external?.activity?.sharesSignal == true)
+                centerFrequency: signal?.centerFrequency ?? external?.frequency ?? (snapshot.running ? snapshot.tunedFrequency + snapshot.tunerOffset : nil),
+                live: receiving, available: external == nil || isMonitor || external?.activity?.sharesSignal == true,
+                dialFrequency: isMonitor ? external?.frequency : nil)
                 .frame(height: 320)
                 .id("\(viewedReceiverID):\(external?.id.uuidString ?? String(snapshot.tuneEpoch))")
 
@@ -1496,7 +1569,9 @@ struct ReceiverView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text((reservation?.device).map { "\(name) · \($0.name)" } ?? name).font(.headline)
                 if let activity { Text(activity.detail).font(.caption).lineLimit(1).help(activity.detail) }
-                if reservation?.usesListeningReceiver == true { Text("Stop reception in that window to resume here.").font(.caption) }
+                if reservation?.usesListeningReceiver == true && reservation?.independentMonitor != true {
+                    Text("Stop reception in that window to resume here.").font(.caption)
+                }
             }
             Spacer()
             VStack(alignment: .leading, spacing: 3) {
@@ -1533,7 +1608,15 @@ struct ReceiverView: View {
     }
 
     @ViewBuilder private func externalReceiverOpenButton(_ name: String) -> some View {
-        if name == AviationDataMode.acars.name {
+        if session.externalReservation(for: name)?.independentMonitor == true {
+            Button("Manage Plan") {
+                let manager = session.activityMonitors
+                manager.request = .init(planID: manager.plans.first { $0.owner == name }?.id)
+                openWindow(id: "background-monitoring")
+            }
+            Button("Pause") { _ = session.activityMonitors.pauseMonitor(named: name) }
+                .help("Pause this plan until you enable it again in Background Monitoring.")
+        } else if name == AviationDataMode.acars.name {
             Button("Open ACARS Inbox") { openWindow(id: "acars-inbox") }
         } else if name == AviationDataMode.datalink.name {
             Button("Open Aircraft Data Inbox") { openWindow(id: "vdl-inbox") }
@@ -2337,6 +2420,113 @@ struct ReceiverView: View {
         inputError = "Enter a frequency from \(lower.formatted()) to \(upper.formatted()) MHz for this receiver."
     }
 }
+
+struct DeskReceptionProfiles: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    let session: RadioSession
+    let device: RadioDevice
+    @ObservedObject private var hunt: SignalHunt
+    @ObservedObject private var monitor: OvernightMonitor
+    @State private var managing = false
+    @State private var issue: String?
+
+    init(session: RadioSession, device: RadioDevice, fleet: DiscoveryFleet) {
+        self.session = session
+        self.device = device
+        let hunt = fleet.hunt(for: device)
+        self.hunt = hunt
+        self.monitor = hunt.overnight
+    }
+
+    private var lockReason: String? {
+        if monitor.running { return "Finish the timed session to switch profiles." }
+        if hunt.recording != nil { return "Finish the recording to switch profiles." }
+        return nil
+    }
+
+    var body: some View {
+        let current = hunt.options.setup
+        Menu {
+            Picker("Antenna and location", selection: Binding(get: { hunt.options.setup }, set: select)) {
+                ForEach(hunt.options.saved, id: \.self) { setup in
+                    Text(setup.label).tag(setup)
+                }
+            }.pickerStyle(.inline).disabled(hunt.setupLocked)
+            if let lockReason { Text(lockReason) }
+            Divider()
+            Button("Manage Profiles…", systemImage: "slider.horizontal.3") { managing = true }
+        } label: {
+            Label {
+                Text(current == DiscoverySetup() ? current.antenna : current.label)
+                    .lineLimit(1).truncationMode(.middle)
+            } icon: {
+                if hunt.setupLocked { Image(systemName: "lock.fill") }
+                else { Image("YagiIcon").resizable().scaledToFit().frame(width: 16, height: 16) }
+            }
+        }
+        .menuStyle(.borderlessButton)
+        .controlSize(.small)
+        .frame(minWidth: 120, maxWidth: layout == .studio ? 200 : 230, alignment: .leading)
+        .accessibilityIdentifier("desk-reception-profile")
+        .accessibilityLabel("Antenna and location for \(device.name)")
+        .accessibilityValue(current.label)
+        .help("Antenna and location for \(device.name) · \(current.label)\n" +
+              (lockReason ?? "Switching profiles clears the Signal Discovery Live list. Tuning and pins stay the same."))
+        .sheet(isPresented: $managing) {
+            DeskReceptionProfileSheet(session: session, hunt: hunt)
+        }
+        .alert("Couldn’t switch profiles", isPresented: Binding(get: { issue != nil }, set: { if !$0 { issue = nil } })) {
+            Button("OK") { issue = nil }
+        } message: { Text(issue ?? "") }
+    }
+
+    private func select(_ setup: DiscoverySetup) {
+        guard setup != hunt.options.setup else { return }
+        // A monitor can start or a profile can disappear while the menu is open.
+        if let lockReason { issue = lockReason; return }
+        guard session.receiverDevices.contains(where: { $0.physicalIdentity == device.physicalIdentity }) else {
+            issue = "This receiver is no longer connected."
+            return
+        }
+        guard hunt.options.saved.contains(setup) else {
+            issue = "This setup is no longer saved for this receiver."
+            return
+        }
+        hunt.use(setup)
+    }
+}
+
+struct DeskReceptionProfileSheet: View {
+    @Environment(\.receiverDeskLayout) private var layout
+    @Environment(\.dismiss) private var dismiss
+    let session: RadioSession
+    let hunt: SignalHunt
+
+    var body: some View {
+        let studio = layout == .studio
+        let receiver = hunt.device?.discoveryLabel ?? "SDR"
+        VStack(alignment: .leading, spacing: 14) {
+            if studio {
+                StudioToolHeading(title: "Reception profiles", symbol: "antenna.radiowaves.left.and.right", subtitle: receiver)
+            } else {
+                HStack {
+                    Text("Reception profiles").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    Text(receiver).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
+            }
+            ReceptionProfiles(session: session, hunt: hunt, monitor: hunt.overnight, showsHeading: false)
+            HStack {
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 760, height: 500)
+        .studioDetailCanvas(studio)
+    }
+}
+
 /// Resolve the preview and the click against the same receiver channel plan.
 private struct WideCaptureHover: ViewModifier {
     let viewport: WaterfallViewport
@@ -2738,9 +2928,12 @@ private extension ReceiverView {
     var studioActivityStrip: some View {
         let banners = activityBanners
         return HStack(spacing: 10) {
+            // The receiver picker and its USB power badge must both fit before the divider.
             receiverSelector
                 .controlSize(.small)
-                .frame(maxWidth: 320, alignment: .leading)
+                .fixedSize(horizontal: true, vertical: false)
+            if profileReceiver != nil { Divider().padding(.vertical, 7) }
+            receptionProfile
             Divider().padding(.vertical, 7)
             if studioActivityVisible {
                 if banners.isEmpty {

@@ -6,7 +6,7 @@ struct DiscoveryWorkspace: View {
     @ObservedObject var session: RadioSession
     let fleet: DiscoveryFleet
     enum ViewMode: String, CaseIterable {
-        case receiver = "Receiver", all = "All receivers", saved = "Saved", report = "Combined report"
+        case receiver = "Receiver", all = "All receivers", saved = "Saved", monitoring = "Monitoring", report = "Combined report"
 
         func available(hasRadios: Bool, retainedSessions: Bool = false) -> Self {
             if !hasRadios && (self == .receiver || (self == .all && !retainedSessions)) { return .saved }
@@ -19,7 +19,14 @@ struct DiscoveryWorkspace: View {
     @State private var checking = false
     @State private var mode = ViewMode.receiver
     @State private var selected: String?
+    @State private var monitoredPlan: UUID?
     @State private var page = SignalHuntView.Page.live
+
+    init(session: RadioSession, fleet: DiscoveryFleet, mode: ViewMode = .receiver) {
+        self.session = session
+        self.fleet = fleet
+        _mode = State(initialValue: mode)
+    }
 
     var body: some View {
         let devices = fleet.receivers(in: session)
@@ -36,16 +43,15 @@ struct DiscoveryWorkspace: View {
                         subtitle: hasRadios ? "\(count) SDR\(count == 1 ? "" : "s") connected" : "No SDR connected")
                         .fixedSize(horizontal: true, vertical: false)
                 }
-                Picker("View", selection: Binding(get: { visible }, set: { next in
-                    morning = ""
-                    mode = next
-                })) {
-                    ForEach(ViewMode.allCases, id: \.self) { item in
-                        if item.available(hasRadios: hasRadios, retainedSessions: !devices.isEmpty) == item {
-                            Text(item.rawValue).tag(item)
-                        }
-                    }
-                }.labelsHidden().pickerStyle(.segmented).controlSize(studio ? .small : .regular).fixedSize()
+                ViewThatFits(in: .horizontal) {
+                    modePicker(visible, radios: hasRadios, retained: !devices.isEmpty, compact: false)
+                        .pickerStyle(.segmented).fixedSize()
+                    modePicker(visible, radios: hasRadios, retained: !devices.isEmpty, compact: true)
+                        .pickerStyle(.segmented).fixedSize()
+                    modePicker(visible, radios: hasRadios, retained: !devices.isEmpty, compact: false)
+                        .pickerStyle(.menu).frame(width: 158)
+                }
+                .controlSize(studio ? .small : .regular)
                 Spacer(minLength: studio ? 0 : nil)
                 if !hasRadios {
                     if !studio {
@@ -63,12 +69,15 @@ struct DiscoveryWorkspace: View {
                             Text(device.discoveryLabel).tag(Optional(device.physicalIdentity))
                         }
                         if let selected, current == nil { Text("Disconnected").tag(Optional(selected)) }
-                    }.frame(maxWidth: 340)
+                    }.frame(minWidth: 180, maxWidth: 340)
                     if let current, current.physicalIdentity != session.listeningReceiver?.physicalIdentity {
-                        Button("Select in Desk") { _ = session.selectDeskReceiver(current.id) }
+                        Button("Select in Desk", systemImage: "radio") { _ = session.selectDeskReceiver(current.id) }
+                            .labelStyle(.iconOnly)
                             .disabled(session.scanning || session.phoneReceiverIssue(current) != nil || session.phoneOwns(current))
                             .help("Show this radio in Receiver Desk to tune it or run live Signal ID")
                     }
+                    ActivityMonitorShortcut(manager: session.activityMonitors, receiverID: current?.physicalIdentity)
+                        .labelStyle(.iconOnly)
                 }
             }
             .padding(.horizontal, 14).frame(height: studio ? 54 : 46)
@@ -95,6 +104,20 @@ struct DiscoveryWorkspace: View {
                     page = destination
                     mode = .receiver
                 }
+            case .monitoring:
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Label("Background sessions", systemImage: "waveform.badge.magnifyingglass")
+                            .font(.headline)
+                        Spacer()
+                        Button("Manage Plans") {
+                            session.activityMonitors.request = .init(planID: monitoredPlan)
+                            openWindow(id: "background-monitoring")
+                        }
+                        SkywaveHelpButton(.monitorHistory)
+                    }
+                    BackgroundMonitorHistory(session: session) { monitoredPlan = $0 }
+                }.padding(16)
             case .report:
                 CombinedMorningView(session: session, fleet: fleet, morning: morning)
             }
@@ -124,6 +147,20 @@ struct DiscoveryWorkspace: View {
         .studioToolWindow()
     }
 
+    private func modePicker(_ visible: ViewMode, radios: Bool, retained: Bool, compact: Bool) -> some View {
+        Picker("View", selection: Binding(get: { visible }, set: { next in
+            morning = ""
+            mode = next
+        })) {
+            ForEach(ViewMode.allCases, id: \.self) { item in
+                if item.available(hasRadios: radios, retainedSessions: retained) == item {
+                    let short = item == .all ? "All" : item == .report ? "Report" : item.rawValue
+                    Text(compact ? short : item.rawValue).tag(item).help(item.rawValue)
+                }
+            }
+        }.labelsHidden()
+    }
+
     private var saved: some View {
         SavedDiscoveryView(fleet: fleet) { date in
             morning = date
@@ -139,9 +176,6 @@ private struct DiscoveryReceiverList: View {
     let fleet: DiscoveryFleet
     let devices: [RadioDevice]
     let open: (RadioDevice, SignalHuntView.Page) -> Void
-    @State private var deadline = Calendar.current.nextDate(after: .now, matching: DateComponents(hour: 7, minute: 0),
-        matchingPolicy: .nextTime) ?? Date().addingTimeInterval(28800)
-    @State private var message = ""
     @State private var confirm = false
 
     var body: some View {
@@ -149,53 +183,43 @@ private struct DiscoveryReceiverList: View {
             HStack {
                 if studio {
                     StudioToolHeading(title: "All receivers", symbol: "antenna.radiowaves.left.and.right",
-                        subtitle: "Set a common end time or manage each receiver separately.")
+                        subtitle: "Manage live detection and send bands to Background Monitoring.")
                 } else {
                     Label("All receivers", systemImage: "antenna.radiowaves.left.and.right").font(.title2.bold())
                 }
                 Spacer()
                 SkywaveHelpButton(.receivers, status: helpStatus)
             }
-            Text("Start listening on each SDR in Receiver Desk. Each radio keeps its own profile, watches and automatic saves when you switch receivers.")
+            Text("Start listening on each SDR in Receiver Desk. Each radio keeps its own profile and watches.")
                 .foregroundStyle(.secondary)
             HStack {
-                DatePicker("End time", selection: $deadline, displayedComponents: [.date, .hourAndMinute]).datePickerStyle(.field)
-                Button("Start all eligible") {
-                    let count = fleet.startAll(devices, in: session, deadline: deadline)
-                    message = "Started \(count) timed session\(count == 1 ? "" : "s"). Existing timers are unchanged."
-                }.buttonStyle(.borderedProminent).disabled(devices.isEmpty || deadline <= Date() || deadline.timeIntervalSinceNow > 86400)
-                Button("Stop all discovery") { confirm = true }
+                ActivityMonitorShortcut(manager: session.activityMonitors)
+                Button("Stop all live detection") { confirm = true }
                 Spacer()
             }
             .studioToolPanel(studio)
-            if !message.isEmpty { Text(message).font(.callout).foregroundStyle(.secondary) }
             ScrollView {
                 VStack(spacing: 10) {
                     ForEach(devices, id: \.physicalIdentity) { device in
                         let hunt = fleet.hunt(for: device)
                         DiscoveryReceiverRow(session: session, device: device, hunt: hunt,
-                            monitor: hunt.overnight, deadline: deadline) { open(device, $0) }
+                            monitor: hunt.overnight) { open(device, $0) }
                     }
                 }
             }.overlay {
                 if devices.isEmpty { ContentUnavailableView("No SDRs available", systemImage: "antenna.radiowaves.left.and.right.slash") }
             }
-            Text("Keep Receiver Desk open. Stopping discovery saves the reports and leaves playback running.")
+            Text("Stopping live detection leaves playback and Background Monitoring plans running.")
                 .foregroundStyle(.secondary).font(.callout)
         }.padding(18)
-        .confirmationDialog("Stop discovery on every SDR and save all active reports?", isPresented: $confirm) {
-            Button("Stop all discovery") { fleet.stopAll("Stopped together"); message = "Discovery stopped." }
+        .confirmationDialog("Stop live detection on every SDR?", isPresented: $confirm) {
+            Button("Stop all live detection") { fleet.stopAll("Stopped together") }
         }
     }
 
     private var helpStatus: String {
         if devices.isEmpty { return "No SDRs available. You can still open Combined report and browse saved sessions." }
-        if !(0...86400).contains(deadline.timeIntervalSinceNow) { return "Choose an end time in the next 24 hours." }
-        let eligible = devices.filter {
-            let hunt = fleet.hunt(for: $0)
-            return !hunt.overnight.running && hunt.startIssue(in: session) == nil
-        }
-        return "\(eligible.count) of \(devices.count) receivers ready for a new timer. Existing timers keep their deadlines. Check the status under each receiver for restrictions."
+        return "Use Detect to follow a live receiver. Monitor this band creates an editable plan in Background Monitoring."
     }
 }
 
@@ -206,7 +230,6 @@ private struct DiscoveryReceiverRow: View {
     let device: RadioDevice
     @ObservedObject var hunt: SignalHunt
     @ObservedObject var monitor: OvernightMonitor
-    let deadline: Date
     let open: (SignalHuntView.Page) -> Void
 
     var body: some View {
@@ -228,7 +251,12 @@ private struct DiscoveryReceiverRow: View {
                     } else if hunt.enabled { Text("Live detection") }
                     Text("\(hunt.signals.count) live · \(hunt.watches.count) watched").foregroundStyle(.secondary)
                 }
-                Text(hunt.options.setup.label).font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Text(hunt.options.setup.label).font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    ActivityMonitorShortcut(manager: session.activityMonitors, receiverID: device.physicalIdentity)
+                        .controlSize(.small)
+                }
                 if state.receiving {
                     Text([SignalReference.hz(Double(state.tunedFrequency)), state.mode.rawValue, profile.rawValue,
                           hunt.range?.label].compactMap { $0 }.joined(separator: " · ")).monospacedDigit()
@@ -243,12 +271,10 @@ private struct DiscoveryReceiverRow: View {
                     Button("Live") { open(.live) }
                     Button("Explorer") { open(.explorer) }
                     Button("Watchlist") { open(.watch) }
-                    Button(monitor.patrolEnabled ? "Overnight · Patrol" : "Overnight") { open(.overnight) }
+                    MonitorDiscoveryBandButton(session: session, hunt: hunt)
                     Spacer()
                     if !monitor.running {
                         Toggle("Detect", isOn: $hunt.enabled).toggleStyle(.switch).controlSize(.small)
-                        Button(monitor.patrolEnabled ? "Start patrol" : "Start timer") { monitor.start(session: session, hunt: hunt, deadline: deadline) }
-                            .disabled(issue != nil || deadline <= Date() || deadline.timeIntervalSinceNow > 86400)
                     } else {
                         Button("End & save") { hunt.endOvernight(reason: "Ended manually") }
                     }
