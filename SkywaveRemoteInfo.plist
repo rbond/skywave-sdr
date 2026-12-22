@@ -10,8 +10,8 @@
             <key>CPTemplateApplicationSceneSessionRoleApplication</key>
             <array><dict>
                 <key>UISceneClassName</key><string>CPTemplateApplicationScene</string>
-                <key>UISceneConfigurationName</key><string>Radtel APRS</string>
-                <key>UISceneDelegateClassName</key><string>$(PRODUCT_MODULE_NAME).RadtelCarPlayScene</string>
+                <key>UISceneConfigurationName</key><string>APRS Trip Check</string>
+                <key>UISceneDelegateClassName</key><string>$(PRODUCT_MODULE_NAME).APRSCarPlayScene</string>
             </dict></array>
         </dict>
     </dict>

@@ -1,5 +1,11 @@
 # Skywave Remote: from idea to TestFlight
 
+## Skywave Remote 0.1.0 (62) for iPhone — December 21, 2026
+
+Apple [confirmed the upload and began processing](Deliverables/TestFlight/skywave-carplay/TestFlight-62/upload-62.log) at 2:36 PM Eastern for [internal TestFlight](https://appstoreconnect.apple.com/apps/6838005560/testflight). The [build record](Deliverables/TestFlight/skywave-carplay/TestFlight-62/release-62.json) covers the signed archive and 730 simulated checks. Tester availability and physical radio and vehicle behavior remain unverified.
+
+[Kenwood B.B. Link and Radtel](IPHONE_APRS.md#kenwood-and-radtel-carplay--skywave-remote-010-62) now share the CarPlay trip check. While parked, verify adapter-only status, paired radio reception, phone lock, manual and automatic source selection with both radios connected, retune, loss and reconnection. Compare the iPhone preview with the vehicle. Use Receive Only. See the [parked vehicle checklist](Deliverables/TestFlight/skywave-carplay/TestFlight-62/what-to-test-62.txt).
+
 ## Skywave Remote 0.1.0 (61) for iPhone — December 20, 2026
 
 Apple [confirmed the upload and began processing](Deliverables/TestFlight/skywave-radtel/TestFlight-61/upload-61.log) at 9:49 PM Eastern for [internal TestFlight](https://appstoreconnect.apple.com/apps/6838005560/testflight). Tester availability, real-world location updates and in-car behavior remain unverified.

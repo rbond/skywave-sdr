@@ -2,20 +2,22 @@ import CarPlay
 import Combine
 import MapKit
 
-/// A read-only trip check for the iPhone's direct Bluetooth KISS connection.
+/// A read-only trip check for the iPhone's direct APRS sessions.
 /// The radio and the phone window own all connection and transmission decisions.
-@MainActor final class RadtelCarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate, CPPointOfInterestTemplateDelegate {
+@MainActor final class APRSCarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate, CPPointOfInterestTemplateDelegate {
     private let manager = RadtelAPRSManager.shared
     private weak var controller: CPInterfaceController?
-    private let root = CPListTemplate(title: "Radtel · Trip check", sections: [])
-    private let status = CPListItem(text: "Radtel", detailText: nil, image: UIImage(systemName: "radio"))
+    private let root = CPListTemplate(title: "APRS · Trip check", sections: [])
+    private let link = BBLinkAPRSSession.shared
+    private let source = CPListItem(text: "Source", detailText: nil, image: UIImage(systemName: "antenna.radiowaves.left.and.right"))
+    private let status = CPListItem(text: "APRS", detailText: nil, image: UIImage(systemName: "radio"))
     private let stations = CPListItem(text: "Stations heard", detailText: nil, image: UIImage(systemName: "antenna.radiowaves.left.and.right"))
     private let favorites = CPListItem(text: "Favorites", detailText: nil, image: UIImage(systemName: "star.fill"))
     private let openMap = CPListItem(text: "Trip map", detailText: nil, image: UIImage(systemName: "map.fill"))
     private let group = CPListItem(text: "Show", detailText: nil, image: UIImage(systemName: "line.3.horizontal.decrease.circle"))
     private let age = CPListItem(text: "Time window", detailText: nil, image: UIImage(systemName: "clock"))
     private let sort = CPListItem(text: "Sort", detailText: nil, image: UIImage(systemName: "arrow.up.arrow.down"))
-    private let location = RadtelTripLocation()
+    private let location = APRSTripLocation()
     private var locationChanges: AnyCancellable?
     private var inBackground = false
     private weak var stationList: CPListTemplate?
@@ -25,17 +27,28 @@ import MapKit
     private var connection: UUID?
     private weak var map: CPPointOfInterestTemplate?
     private var region: MKCoordinateRegion?
-    private var snapshot: RadtelTrip?
-    private var displayed: [RadtelTrip.Pin] = []
+    private var snapshot: APRSTrip?
+    private var displayed: [APRSTrip.Pin] = []
     private var refreshedAt: ContinuousClock.Instant?
-    private var options: RadtelTripOptions { .init(defaults: .standard) }
-    private var receiver: RadtelAPRS? { manager.tripReceiver(defaults: .standard) }
+    private var displayedOptions: APRSTripOptions?
+    private var options: APRSTripOptions { .init(defaults: .standard) }
+    private var choice: APRSTripChoice { .saved(in: .standard) }
+    private var receiver: APRSTripRadio {
+        .selected(choice, manager: manager, link: link, defaults: .standard)
+    }
 
     func templateApplicationScene(_ scene: CPTemplateApplicationScene, didConnect interfaceController: CPInterfaceController) {
         controller = interfaceController
         inBackground = scene.activationState == .background
         openMap.accessoryType = .disclosureIndicator
         openMap.handler = { [weak self] _, done in self?.showMap(); done() }
+        source.accessoryType = .disclosureIndicator
+        source.handler = { [weak self] _, done in
+            guard let self else { done(); return }
+            choose("Source", choices: APRSTripChoice.allCases.map { ($0.rawValue, $0.label) },
+                   selected: choice.rawValue, key: APRSTripChoice.key)
+            done()
+        }
         status.accessoryType = .none
         favorites.accessoryType = .none
         stations.accessoryType = .disclosureIndicator
@@ -43,25 +56,25 @@ import MapKit
         sort.accessoryType = .disclosureIndicator
         sort.handler = { [weak self] _, done in
             guard let self else { done(); return }
-            choose("Sort", choices: RadtelTripOptions.Sort.allCases.map { ($0.rawValue, $0.rawValue) },
-                   selected: options.sort.rawValue, key: RadtelTripOptions.sortKey)
+            choose("Sort", choices: APRSTripOptions.Sort.allCases.map { ($0.rawValue, $0.rawValue) },
+                   selected: options.sort.rawValue, key: APRSTripOptions.sortKey)
             done()
         }
         group.handler = { [weak self] _, done in
             guard let self else { done(); return }
-            choose("Show", choices: RadtelTripOptions.Group.allCases.map { ($0.rawValue, $0.rawValue) },
-                   selected: options.group.rawValue, key: RadtelTripOptions.groupKey)
+            choose("Show", choices: APRSTripOptions.Group.allCases.map { ($0.rawValue, $0.rawValue) },
+                   selected: options.group.rawValue, key: APRSTripOptions.groupKey)
             done()
         }
         age.handler = { [weak self] _, done in
             guard let self else { done(); return }
-            choose("Time window", choices: RadtelTripOptions.ages.map { ($0.rawValue, $0.label) },
-                   selected: options.age.rawValue, key: RadtelTripOptions.ageKey)
+            choose("Time window", choices: APRSTripOptions.ages.map { ($0.rawValue, $0.label) },
+                   selected: options.age.rawValue, key: APRSTripOptions.ageKey)
             done()
         }
         group.accessoryType = .disclosureIndicator
         age.accessoryType = .disclosureIndicator
-        root.updateSections([CPListSection(items: [status, stations, openMap, sort, group, age, favorites])])
+        root.updateSections([CPListSection(items: [status, stations, openMap, source, sort, group, age, favorites])])
         refresh()
         interfaceController.setRootTemplate(root, animated: false, completion: nil)
 
@@ -69,12 +82,20 @@ import MapKit
         locationChanges = location.$fix.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in
             self?.refresh()
         }
-        // Remove expired connections promptly, without redrawing on every BLE notification.
-        changes = manager.$revision.sink { [weak self] _ in
-            guard let self else { return }
-            let radio = receiver
-            if connection != (radio?.connected == true ? radio?.connectionID : nil) { refresh() }
-        }
+        // Deliver after @Published setters finish. Only redraw immediately for
+        // connection, source or status changes. Packet counts use the timer.
+        changes = Publishers.Merge3(manager.objectWillChange, link.objectWillChange,
+            NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification, object: UserDefaults.standard)
+                .map { _ in () })
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                let radio = receiver
+                if connection != radio.connectionID || source.detailText != choice.label ||
+                    status.detailText != radio.detail || displayedOptions != options {
+                    refresh()
+                }
+            }
         timer = Timer.publish(every: 12, on: .main, in: .common).autoconnect().sink { [weak self] _ in self?.refresh() }
     }
 
@@ -116,26 +137,28 @@ import MapKit
     private func refresh() {
         let radio = receiver
         let options = options
+        displayedOptions = options
         let browsing = (map != nil && controller?.topTemplate === map)
             || (stationList != nil && controller?.topTemplate === stationList)
-        location.refresh(active: !inBackground && browsing && options.sort == .nearest && radio?.connected == true)
-        let trip = radio?.trip(options: options, now: .now, fix: location.fix)
-        if connection != radio?.connectionID || trip == nil {
+        location.refresh(active: !inBackground && browsing && options.sort == .nearest && radio.session != nil)
+        let trip = radio.trip(options: options, now: .now, fix: location.fix)
+        if connection != radio.connectionID || trip == nil {
             if browsing {
                 controller?.popToRootTemplate(animated: false, completion: nil)
             }
             clearBrowser()
-            connection = trip == nil ? nil : radio?.connectionID
+            connection = trip == nil ? nil : radio.connectionID
         }
         stations.isEnabled = (trip?.stationsHeard ?? 0) > 0
         sort.setDetailText(options.sort == .nearest && !location.allowed
             ? "Nearest · Allow location on iPhone" : options.sort.rawValue)
         group.setDetailText(options.group.rawValue)
         age.setDetailText(options.age.label)
-        status.setText(radio?.radio?.name ?? "Radtel offline")
+        source.setDetailText(choice.label)
+        status.setDetailText(radio.detail)
         openMap.isEnabled = trip?.pins.isEmpty == false
-        guard let radio, let trip else {
-            status.setDetailText(radio?.phase.rawValue ?? "Start Bluetooth KISS on iPhone while parked.")
+        guard let session = radio.session, let trip else {
+            status.setText(radio.title)
             stations.setText("Stations heard")
             stations.setDetailText("Waiting for radio")
             favorites.setText("Favorites")
@@ -143,14 +166,14 @@ import MapKit
             openMap.setDetailText("No active session")
             return
         }
-        status.setDetailText("Bluetooth KISS · \(radio.packetCount) packets")
+        status.setText("\(radio.title) · \(session.packets) packets")
         stations.setText("Stations heard · \(trip.stationsHeard)")
         stations.setDetailText("Valid positions · \(trip.validPositions) · \(options.age.label)")
         favorites.setText("Favorites heard · \(trip.heardFavorites.count) of \(trip.favoriteCount)")
         favorites.setDetailText(trip.favoriteCount == 0 ? "Choose favorites on iPhone while parked" :
             trip.heardFavorites.isEmpty ? "None in the last \(options.age.label)" :
             trip.heardFavorites.prefix(3).joined(separator: " · "))
-        let limit = trip.pins.count > RadtelTrip.pinLimit ? " · \(RadtelTrip.pinLimit) per page" : ""
+        let limit = trip.pins.count > APRSTrip.pinLimit ? " · \(APRSTrip.pinLimit) per page" : ""
         openMap.setDetailText(trip.validPositions == 0 ? "Waiting for positions" :
             "Filter · \(trip.pins.count) of \(trip.validPositions)\(limit)")
         guard browsing, let snapshot, let refreshedAt else { return }
@@ -165,8 +188,9 @@ import MapKit
         if let stationList { updateStations(stationList) }
     }
 
-    private func beginBrowsing() -> RadtelTrip? {
-        guard !inBackground, let radio = receiver, radio.connected, connection == radio.connectionID else {
+    private func beginBrowsing() -> APRSTrip? {
+        let radio = receiver
+        guard !inBackground, connection != nil, connection == radio.connectionID else {
             refresh()
             return nil
         }
@@ -189,8 +213,8 @@ import MapKit
 
     private func updateStations(_ list: CPListTemplate) {
         guard let snapshot else { return }
-        let size = min(RadtelTrip.pinLimit, CPListTemplate.maximumItemCount)
-        let page = RadtelTripPage(snapshot.stations, index: pageIndex, size: size)
+        let size = min(APRSTrip.pinLimit, CPListTemplate.maximumItemCount)
+        let page = APRSTripPage(snapshot.stations, index: pageIndex, size: size)
         pageIndex = page.index
         let rows = page.items.map { station in
             let time = station.lastHeard.formatted(date: .omitted, time: .shortened)
@@ -217,12 +241,12 @@ import MapKit
         controller?.pushTemplate(template, animated: true, completion: nil)
     }
 
-    private func pageButtons<Item>(_ page: RadtelTripPage<Item>) -> [CPBarButton] {
+    private func pageButtons<Item>(_ page: APRSTripPage<Item>) -> [CPBarButton] {
         guard let title = page.buttonTitle else { return [] }
         let next = page.nextIndex
         return [CPBarButton(title: title) { [weak self] _ in
-            guard let self, let snapshot, let radio = receiver, radio.connected,
-                  radio.connectionID == connection, snapshot.options == options else { self?.refresh(); return }
+            guard let self, let snapshot, connection != nil,
+                  receiver.connectionID == connection, snapshot.options == options else { self?.refresh(); return }
             pageIndex = next
             if let map { updateMap(map) }
             if let stationList { updateStations(stationList) }
@@ -231,6 +255,7 @@ import MapKit
 
     private func clearBrowser() {
         location.refresh(active: false)
+        stationList?.updateSections([])
         stationList = nil
         pageIndex = 0
         map?.pointOfInterestDelegate = nil
@@ -264,7 +289,7 @@ import MapKit
         return snapshot.effectiveSort == snapshot.options.sort ? snapshot.effectiveSort.rawValue : "Newest · No fix"
     }
 
-    private func mapTitle(_ page: RadtelTripPage<RadtelTrip.Pin>) -> String {
+    private func mapTitle(_ page: APRSTripPage<APRSTrip.Pin>) -> String {
         page.total == 0 ? "No positions in view" : "\(sortTitle) · \(page.range)"
     }
 
@@ -292,7 +317,7 @@ import MapKit
         template.setPointsOfInterest(displayed.map(point), selectedIndex: displayed.firstIndex { $0.id == selected } ?? NSNotFound)
     }
 
-    private func point(_ pin: RadtelTrip.Pin) -> CPPointOfInterest {
+    private func point(_ pin: APRSTrip.Pin) -> CPPointOfInterest {
         let coordinate = CLLocationCoordinate2D(latitude: pin.position.latitude, longitude: pin.position.longitude)
         let item: MKMapItem
         if #available(iOS 26, *) {
@@ -306,6 +331,6 @@ import MapKit
         let subtitle = [pin.label, pin.distance, time].compactMap { $0 }.joined(separator: " · ")
         return CPPointOfInterest(location: item, title: pin.id, subtitle: subtitle, summary: nil,
                                  detailTitle: pin.id, detailSubtitle: "Position heard at \(time)",
-                                 detailSummary: "Radtel · Bluetooth KISS", pinImage: icon, selectedPinImage: icon)
+                                 detailSummary: snapshot?.input.label, pinImage: icon, selectedPinImage: icon)
     }
 }

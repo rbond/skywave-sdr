@@ -1,7 +1,7 @@
 import Foundation
 
 /// Display preferences are independent of the phone's main map and radio configuration.
-struct RadtelTripOptions: Equatable {
+struct APRSTripOptions: Equatable {
     enum Group: String, CaseIterable {
         case all = "All Stations"
         case trip = "Trip stations", vehicles = "Vehicles", weather = "Weather", favorites = "Favorites"
@@ -43,7 +43,7 @@ struct RadtelTripOptions: Equatable {
 }
 
 /// A page is always derived from one snapshot, including its range and next action.
-struct RadtelTripPage<Item> {
+struct APRSTripPage<Item> {
     let items: [Item]
     let total: Int
     let index: Int
@@ -51,7 +51,7 @@ struct RadtelTripPage<Item> {
     let nextIndex: Int
     let buttonTitle: String?
 
-    init(_ matches: [Item], index requested: Int, size: Int = RadtelTrip.pinLimit) {
+    init(_ matches: [Item], index requested: Int, size: Int = APRSTrip.pinLimit) {
         let limit = max(1, size)
         total = matches.count
         let last = max(0, total - 1) / limit
@@ -64,7 +64,7 @@ struct RadtelTripPage<Item> {
     }
 }
 
-struct RadtelTrip {
+struct APRSTrip {
     struct Fix {
         let position: APRSPosition
         let time: Date
@@ -117,8 +117,9 @@ struct RadtelTrip {
     }
 
     static let pinLimit = 12
-    let options: RadtelTripOptions
-    let effectiveSort: RadtelTripOptions.Sort
+    let input: APRSReceiveSource
+    let options: APRSTripOptions
+    let effectiveSort: APRSTripOptions.Sort
     let stations: [Station]
     var stationsHeard: Int { stations.count }
     let validPositions: Int
@@ -126,12 +127,12 @@ struct RadtelTrip {
     let heardFavorites: [String]
     let favoriteCount: Int
 
-    init(history: APRSStationHistory, radioID: UUID, startedAt: Date, favorites: Set<String>,
-         options: RadtelTripOptions, now: Date, fix: Fix? = nil) {
+    init(history: APRSStationHistory, input: APRSReceiveSource, startedAt: Date, favorites: Set<String>,
+         options: APRSTripOptions, now: Date, fix: Fix? = nil) {
+        self.input = input
         self.options = options
         let origin = options.sort == .nearest ? fix?.recent(at: now) : nil
         effectiveSort = origin == nil ? .newest : .nearest
-        let input = APRSReceiveSource(kind: .radtelBluetooth, radioID: radioID)
         let filter = APRSMapFilter(input: .rf, maxAge: options.age, oldPresentation: .hide)
         let stations = APRSMapOverlay.stations(radio: history, internet: nil)
         func recent(_ date: Date) -> Bool {
@@ -173,7 +174,7 @@ struct RadtelTrip {
     }
 
     /// Panning changes the eligible set before the page is selected.
-    func page(_ index: Int, includes: (APRSPosition) -> Bool = { _ in true }) -> RadtelTripPage<Pin> {
-        RadtelTripPage(pins.filter { includes($0.position) }, index: index)
+    func page(_ index: Int, includes: (APRSPosition) -> Bool = { _ in true }) -> APRSTripPage<Pin> {
+        APRSTripPage(pins.filter { includes($0.position) }, index: index)
     }
 }

@@ -1,10 +1,23 @@
 # Kenwood APRS on iPhone
 
-**Current upload — 0.1.0 (61)** adds **Nearest** and **Newest** sorting and paging to [CarPlay and the iPhone preview](#radtel-trip-check-and-carplay-preview). Tap **Stations heard** in CarPlay to see the full list. Apple confirmed processing for internal TestFlight on December 20. See the [parked vehicle checklist](Deliverables/TestFlight/skywave-radtel/TestFlight-61/what-to-test-61.txt).
+**Current upload — 0.1.0 (62)** adds Kenwood B.B. Link to the Radtel CarPlay trip check. Choose **Source** in CarPlay or **CarPlay Map & Options** on either iPhone radio page. Apple confirmed processing for internal TestFlight on December 21. See the [parked vehicle checklist](Deliverables/TestFlight/skywave-carplay/TestFlight-62/what-to-test-62.txt).
+
+**Previous upload — 0.1.0 (61)** adds **Nearest** and **Newest** sorting and paging to [CarPlay and the iPhone preview](#radtel-trip-check-and-carplay-preview). Tap **Stations heard** in CarPlay to see the full list. Apple confirmed processing for internal TestFlight on December 20. See the [parked vehicle checklist](Deliverables/TestFlight/skywave-radtel/TestFlight-61/what-to-test-61.txt).
 
 **Earlier upload: 0.1.0 (54)** — internal-only TestFlight, uploaded December 9, 2026 at 4:23 PM Eastern; Apple confirmed processing. Includes the shared Messages layout and Review → Send flow, reviewed automatic APRS-IS sessions, Internet/radio sent-beacon history and exports, personal conversations, own-beacon visibility and saved beacon fields. Receive Only and automatic ACKs off remain the defaults; direct APRS-IS sending requires Transmit Ready and the foreground. The matching Mac features and Through Mac RF history are now available in the **Mac 0.6.0 (67) installers**. The Mac GPS activity bars require no new phone build/upload. Through Mac Internet remains read-only. Personal Testing availability, installation and physical-device/live-service behavior remain unverified. See [distribution notes](TESTFLIGHT_SETUP.md) and the [seven-case build-54 device checklist](Deliverables/TestFlight/skywave-aprs-is/TestFlight-54/what-to-test-54.txt).
 
 Dated build/development sections retain their original implementation and validation history. Earlier “not uploaded”, “receive-only” or “automatic beaconing deferred” statements describe those older milestones; use the current upload above and the [roadmap status](PROGRESS.md#roadmap-status--december-10-2026) for later completion and remaining gaps.
+
+## Kenwood and Radtel CarPlay · Skywave Remote 0.1.0 (62)
+
+Connect the radio on iPhone while parked. For a Kenwood TH-D74, pair the radio with B.B. Link, set KISS to Bluetooth and open **APRS → B.B. Link → Scan for B.B. Link**. Connect the adapter and wait for the paired Kenwood to be confirmed. Receive Only is sufficient. For Radtel, start Bluetooth KISS as described below.
+
+Open **CarPlay Map & Options** from either radio page or **Source** in CarPlay. Both screens share these choices.
+
+- **Automatic** uses the only connected radio. If both are connected, it follows the iPhone APRS selection, using Kenwood when the phone shows Through Mac or APRS-IS.
+- **Kenwood · B.B. Link** and **Radtel** stay on that source even if it disconnects. Selecting a source leaves the phone's connection and transmission settings alone.
+
+The station list, map, favorites, time windows, sorting and paging work the same for both radios. Each trip uses packets received through the selected radio during its current session. Switching radios clears the displayed list and pins, then loads the other radio’s current trip. A Kenwood reconnect or a retune applied in Packet Setup starts a new trip. The Kenwood band, frequency and speed reflect the last settings read on this connection. The dashboard does not query the radio or detect manual tuning changes. Pairing, tuning and transmission stay on the phone. Neither direct Bluetooth route carries voice audio to CarPlay.
 
 ## Radtel trip check and CarPlay preview
 

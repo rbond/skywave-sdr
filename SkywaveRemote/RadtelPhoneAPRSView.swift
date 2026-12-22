@@ -330,7 +330,7 @@ enum PhoneAPRSSource: String, CaseIterable, Identifiable {
         .onChange(of: route.event) { _, _ in openRoute() }
         .onDisappear { isVisible = false; internetOverlay.setEnabled(false); receiver.cancelBeaconOperation() }
         .sheet(isPresented: $showInternetSettings) { PhoneAPRSISOverlayConnectionSheet() }
-        .sheet(isPresented: $showCarPlay) { RadtelCarPlayPreview(receiver: receiver) }
+        .sheet(isPresented: $showCarPlay) { APRSCarPlayPreview() }
         .sheet(item: $mapInspection) { selection in
             NavigationStack { PhoneAPRSOverlayStationDetail(station: selection.station, recent: selection.recent) }
         }

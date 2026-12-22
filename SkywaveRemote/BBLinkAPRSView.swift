@@ -13,6 +13,7 @@ struct BBLinkAPRSView: View {
     @State private var showInternetSettings = false
     @State private var inspectedMapStation: APRSStationHistory.Station?
     @State private var isVisible = false
+    @State private var showCarPlay = false
     @State private var showPacketSetup = false
     @State private var reception: APRSReceptionRecord?
     @State private var showTools = false
@@ -65,6 +66,7 @@ struct BBLinkAPRSView: View {
         }
         .listStyle(.inset)
         .studioDetailList(studio)
+        .sheet(isPresented: $showCarPlay) { APRSCarPlayPreview() }
         .sheet(isPresented: $showPacketSetup) { BBLinkPacketSetupView(session: model) }
         .sheet(item: $reception) { APRSReceptionInspectorView(record: $0) }
         .sheet(isPresented: $showInternetSettings) { PhoneAPRSISOverlayConnectionSheet() }
@@ -160,6 +162,7 @@ struct BBLinkAPRSView: View {
             }
             Text("No Mac required. Reception continues while locked or using another app. Review and send in the foreground. Optional listening recovery is in APRS Tools → Health; Stop cancels it.")
                 .font(.caption).foregroundStyle(.secondary)
+            Button("CarPlay Map & Options", systemImage: "car.fill") { showCarPlay = true }
             Toggle("Show APRS Live Activity", isOn: $liveActivity.enabled)
             Button("Packet Setup & Presets", systemImage: "slider.horizontal.3") { showPacketSetup = true }
                 .disabled(model.sending || model.stopping)

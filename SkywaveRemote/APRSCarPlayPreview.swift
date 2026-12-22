@@ -1,41 +1,47 @@
 import MapKit
 import SwiftUI
 
-@MainActor struct RadtelCarPlayPreview: View {
+@MainActor struct APRSCarPlayPreview: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
-    @ObservedObject var receiver: RadtelAPRS
-    @AppStorage(RadtelTripOptions.groupKey) private var group = RadtelTripOptions.Group.trip
-    @AppStorage(RadtelTripOptions.ageKey) private var age = APRSMapFilter.MaximumAge.minutes30
-    @AppStorage(RadtelTripOptions.sortKey) private var sort = RadtelTripOptions.Sort.newest
-    @StateObject private var location = RadtelTripLocation()
+    @ObservedObject private var manager = RadtelAPRSManager.shared
+    @ObservedObject private var link = BBLinkAPRSSession.shared
+    @AppStorage(APRSTripChoice.key) private var source = APRSTripChoice.automatic
+    @AppStorage(APRSTripOptions.groupKey) private var group = APRSTripOptions.Group.trip
+    @AppStorage(APRSTripOptions.ageKey) private var age = APRSMapFilter.MaximumAge.minutes30
+    @AppStorage(APRSTripOptions.sortKey) private var sort = APRSTripOptions.Sort.newest
+    @StateObject private var location = APRSTripLocation()
     @State private var pageIndex = 0
 
     var body: some View {
         NavigationStack {
             TimelineView(.periodic(from: .now, by: 15)) { tick in
-                let options = RadtelTripOptions(group: group, age: age, sort: sort)
+                let options = APRSTripOptions(group: group, age: age, sort: sort)
+                let receiver = APRSTripRadio.selected(source, manager: manager, link: link, defaults: .standard)
                 let trip = receiver.trip(options: options, now: .now, fix: location.fix)
                 let page = trip?.page(pageIndex)
                 let locating = scenePhase == .active && sort == .nearest && trip != nil
                 List {
                     Section {
-                        Label(receiver.radio?.name ?? "Radtel", systemImage: "radio")
-                        LabeledContent("Bluetooth KISS", value: receiver.phase.rawValue)
-                        if trip != nil {
-                            LabeledContent("Packets this session", value: "\(receiver.packetCount)")
+                        Picker("Source", selection: $source) {
+                            ForEach(APRSTripChoice.allCases, id: \.self) { Text($0.label) }
+                        }
+                        Label(receiver.title, systemImage: "radio")
+                        Text(receiver.detail).font(.subheadline).foregroundStyle(.secondary)
+                        if let session = receiver.session {
+                            LabeledContent("Packets this session", value: "\(session.packets)")
                         }
                     } footer: {
-                        Text("Start Bluetooth KISS while parked, then open Skywave Remote in CarPlay. Choose Trip map to see positions from this session.")
+                        Text("Automatic uses the connected radio. When both are active, select B.B. Link or Radtel on the iPhone APRS page to choose between them. Changing the CarPlay source does not change either connection.")
                     }
 
                     Section {
                         Picker("Show", selection: $group) {
-                            ForEach(RadtelTripOptions.Group.allCases, id: \.self) { Text($0.rawValue) }
+                            ForEach(APRSTripOptions.Group.allCases, id: \.self) { Text($0.rawValue) }
                         }
                         sortOptions(trip)
                         Picker("Time window", selection: $age) {
-                            ForEach(RadtelTripOptions.ages) { Text($0.label).tag($0) }
+                            ForEach(APRSTripOptions.ages) { Text($0.label).tag($0) }
                         }
                     } footer: {
                         Text("Choose All Stations for every type or Trip stations for vehicles, weather stations and favorites. These choices affect only this preview and CarPlay.")
@@ -56,18 +62,18 @@ import SwiftUI
 
                     Section {
                         if let page, !page.items.isEmpty {
-                            mapRows(page)
+                            mapRows(page).id(receiver.connectionID)
                         } else {
                             ContentUnavailableView(trip == nil ? "No active radio" : "No matching positions",
                                 systemImage: "map", description: Text(trip == nil
-                                    ? "Start Bluetooth KISS on the Radtel page before your trip."
+                                    ? receiver.detail
                                     : trip?.validPositions == 0 ? "Wait for a position report or try a longer time window."
                                     : "Choose All Stations to include every station type."))
                         }
                     } header: {
                         Text("Trip map · \(page?.range ?? "0 of 0")")
                     } footer: {
-                        Text("CarPlay shows up to \(RadtelTrip.pinLimit) positions in view. Times show when your radio received each position. Pairing and transmit controls stay on iPhone.")
+                        Text("CarPlay shows up to \(APRSTrip.pinLimit) positions in view. Times show when your radio received each position. Pairing and transmit controls stay on iPhone.")
                     }
                 }
                 .onChange(of: tick.date) { _, _ in location.refresh(active: locating) }
@@ -83,9 +89,9 @@ import SwiftUI
         }
     }
 
-    @ViewBuilder private func sortOptions(_ trip: RadtelTrip?) -> some View {
+    @ViewBuilder private func sortOptions(_ trip: APRSTrip?) -> some View {
         Picker("Sort", selection: $sort) {
-            ForEach(RadtelTripOptions.Sort.allCases, id: \.self) { Text($0.rawValue) }
+            ForEach(APRSTripOptions.Sort.allCases, id: \.self) { Text($0.rawValue) }
         }
         .pickerStyle(.segmented)
         if sort == .nearest {
@@ -99,7 +105,7 @@ import SwiftUI
         }
     }
 
-    @ViewBuilder private func mapRows(_ page: RadtelTripPage<RadtelTrip.Pin>) -> some View {
+    @ViewBuilder private func mapRows(_ page: APRSTripPage<APRSTrip.Pin>) -> some View {
         Map {
             ForEach(page.items) { pin in
                 Marker(pin.id, systemImage: pin.icon, coordinate: .init(
