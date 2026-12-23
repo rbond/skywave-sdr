@@ -147,6 +147,7 @@ extension ScanChecks {
         broadcast.frame += 1
         precondition(receive(broadcast, 33)?[88_900_000]?.visible == true)
         print("PASS: pooled broadcast FM spectra and a nearly full slice retain both edge guards")
+        checkMonitorDCSpikes(broadcast: fm)
 
         plan.ranges = [.init(lower: 7_200_000, upper: 7_600_000, step: 0, mode: .shortwaveAM)]
         radio.signals = [7_490_000]
@@ -163,5 +164,97 @@ extension ScanChecks {
             }
         }
         print("PASS: shortwave hunting admits a sustained weak carrier only after integration")
+    }
+
+    @MainActor private static func checkMonitorDCSpikes(broadcast: BackgroundBandSlice) {
+        // Fix this tuning directly so the fixture also covers plans that cannot move
+        // their center away from the monitored band. The GMRS dial is 128 kHz lower.
+        let center: UInt32 = 462_637_500, group: UInt32 = 462_638_000, other: UInt32 = 462_575_000
+        let range = SpectrumRange("462.540", "462.735")!
+        let station = PinnedStation(frequency: center - ReceiverMode.gmrsFM.tunerOffset, mode: .gmrsFM, name: "GMRS")
+        let slice = BackgroundBandSlice(station: station, range: range, requested: range,
+                                        patrol: nil, dwell: 8, hunting: false)
+        var origin = Date(timeIntervalSinceReferenceDate: 50_000)
+        let floor = [Float](repeating: -85, count: 8192)
+        let dc = floor.count / 2
+        var spike = floor
+        spike[dc] = -60
+        var hann = spike
+        hann[dc - 1] = -66
+        hann[dc + 1] = -66
+        var monitor = BackgroundBandDetector(slice: slice, threshold: 10)
+        var sample = RadioSnapshot(running: true, spectrum: [Float](repeating: -85, count: 256),
+                                   tunedFrequency: station.frequency, tuneEpoch: 1, mode: station.mode,
+                                   tunerOffset: station.mode.tunerOffset)
+        func receive(_ ticks: ClosedRange<Int>, _ levels: [Float]) -> [UInt32: DiscoveryReading]? {
+            var check: [UInt32: DiscoveryReading]?
+            for tick in ticks {
+                sample.frame = tick + 1
+                if sample.mode == .broadcastFM { sample.spectrum = levels }
+                else { sample.activitySpectrum = levels }
+                check = monitor.receive(sample, at: origin.addingTimeInterval(Double(tick) / 10),
+                                        rules: DiscoveryRules(), learned: [:])
+                if check == nil { precondition(monitor.dcSuppressed.isEmpty && monitor.captureSignals.isEmpty) }
+            }
+            return check
+        }
+        for bins in [spike, hann] {
+            monitor = BackgroundBandDetector(slice: slice, threshold: 10)
+            precondition(receive(0...9, bins) == nil)
+            let first = receive(10...10, bins)
+            precondition(first != nil && monitor.valid && first?.values.contains(where: \.visible) == false)
+            precondition(monitor.dcSuppressed.contains(center) && monitor.dcSuppressed.contains(group))
+            precondition(monitor.captureSignals.isEmpty)
+            // Don't mask a quiet check once the line has disappeared.
+            precondition(receive(11...19, bins) == nil)
+            precondition(receive(20...20, floor)?.isEmpty == true && monitor.dcSuppressed.isEmpty)
+        }
+        var pair = hann
+        pair[dc - Int(center - other) / 250] = -50
+        monitor = BackgroundBandDetector(slice: slice, threshold: 10)
+        precondition(receive(0...0, pair) == nil)
+        for second in 1...7 {
+            let check = receive((second * 10 - 9)...(second * 10), pair)
+            precondition(check?[other]?.visible == true && check?.values.filter(\.visible).count == 1)
+            precondition(monitor.dcSuppressed.contains(center) && Set(monitor.captureSignals.keys) == [other])
+        }
+        precondition(monitor.captureSignals[other]!.duration >= 5)
+        // Duplicate deliveries, an overloaded frame, a gap and a retune cannot
+        // replay the last suppression or count an invalid frame as a quiet check.
+        precondition(receive(70...70, pair) == nil && !monitor.valid)
+        sample.rfOverload = true
+        precondition(receive(71...71, pair) == nil && !monitor.valid)
+        sample.rfOverload = false
+        precondition(receive(72...72, hann) == nil && monitor.valid)
+        precondition(receive(73...82, hann) != nil && monitor.dcSuppressed.contains(center))
+        precondition(receive(110...110, hann) == nil && monitor.valid)
+        precondition(receive(111...120, hann) != nil && monitor.dcSuppressed.contains(center))
+        sample.tuneEpoch += 1
+        origin.addTimeInterval(12.1) // Fresh epoch, frame numbers restart but the clock keeps advancing.
+        precondition(receive(0...0, floor) == nil && monitor.valid)
+        precondition(receive(1...10, floor)?.isEmpty == true && monitor.dcSuppressed.isEmpty)
+        print("PASS: GMRS removes persistent DC before captures, preserves simultaneous signals and resets at interruptions")
+
+        var broad = hann
+        for i in (dc - 9)...(dc + 9) where abs(i - dc) > 1 { broad[i] = -65 }
+        var nearby = floor
+        nearby[dc + 2] = -60
+        for (levels, peak) in [(broad, dc), (nearby, dc + 2)] {
+            monitor = BackgroundBandDetector(slice: slice, threshold: 10)
+            let check = receive(0...10, levels)
+            precondition(monitor.dcSuppressed.isEmpty && check?[group]?.visible == true)
+            precondition(monitor.captureSignals[group]?.peak == peak)
+        }
+        monitor = BackgroundBandDetector(slice: slice, threshold: 10, filterDCSpikes: false)
+        precondition(receive(0...10, hann)?[group]?.visible == true && monitor.dcSuppressed.isEmpty)
+        precondition(monitor.captureSignals[group]?.peak == dc)
+
+        // One 8 kHz display bucket isn't evidence for a narrow center artifact.
+        monitor = BackgroundBandDetector(slice: broadcast, threshold: 10)
+        var pooled = [Float](repeating: -85, count: 256)
+        pooled[128] = -60
+        sample = RadioSnapshot(running: true, spectrum: pooled, tunedFrequency: broadcast.station.frequency)
+        precondition(receive(0...10, pooled)?[88_900_000]?.visible == true && monitor.dcSuppressed.isEmpty)
+        print("PASS: broad and shifted center signals, opt-out and coarse WFM retain normal band detection")
     }
 }

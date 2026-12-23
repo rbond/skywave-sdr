@@ -35,7 +35,7 @@ struct WaterfallSignal: Identifiable {
         return "Narrowband"
     }
 
-    func measurements(_ rows: [[Float]], row: Int) -> SignalMeasurements {
+    func measurements(_ rows: [[Float]], row: Int, dates: [Date]) -> SignalMeasurements {
         if let saved { return saved }
         var m = SignalMeasurements()
         m.waterfallBinHz = step
@@ -56,12 +56,22 @@ struct WaterfallSignal: Identifiable {
         m.upper = origin + Double(right) * step - frequency
         // Bound retained memory even for wide signals on an 8192-bin waterfall.
         let stride = max(1, (right - left + 511) / 512)
-        m.rows = rows.dropFirst(max(0, row - endRow)).prefix(min(64, endRow - startRow + 9)).compactMap { bins in
+        // Apply the identical fade, pre-roll and dimension filters to times and
+        // pixels. Never infer timing for unseen pre-roll or a clock reversal.
+        var ages = [Double]()
+        let crop = rows.indices.dropFirst(max(0, row - endRow)).prefix(min(64, endRow - startRow + 9))
+        m.rows = crop.compactMap { index in
+            let bins = rows[index]
             guard bins.count == binCount else { return nil }
+            if dates.indices.contains(index) { ages.append(last.timeIntervalSince(dates[index])) }
             if stride == 1 { return Array(bins[left..<right]) }
             return Swift.stride(from: left, to: right, by: stride).map { i in
                 bins[i..<min(right, i + stride)].max() ?? -120
             }
+        }
+        if ages.count == m.rows.count, ages.first == 0, ages.allSatisfy(\.isFinite),
+           zip(ages, ages.dropFirst()).allSatisfy({ $0 < $1 }) {
+            m.waterfallAges = ages
         }
         return m
     }
@@ -90,12 +100,13 @@ struct WaterfallDetector {
     private(set) var row = 0
     private(set) var floor: Float?
     private var previous = [[Float]]()
+    private var rowDates = [Date]()
     private var source: RadioSnapshot?
     private var updated = Date.distantPast
     var active: [WaterfallSignal] { tracks.filter { $0.confirmed } }
     var visible: [WaterfallSignal] { active + history.filter { row - $0.endRow < 100 } }
     func measurement(for signal: WaterfallSignal) -> SignalMeasurements {
-        signal.measurements(previous, row: row)
+        signal.measurements(previous, row: row, dates: rowDates)
     }
 
     mutating func clearHistory() { history.removeAll() }
@@ -127,6 +138,7 @@ struct WaterfallDetector {
         persistence.removeAll()
         samples = 0
         previous.removeAll()
+        rowDates.removeAll()
         source = nil
         floor = nil
         row += 100 // keep earlier captures in history, never draw them on a different band
@@ -161,6 +173,8 @@ struct WaterfallDetector {
         guard let source else { return }
         updated = now
         previous = rows
+        rowDates.insert(now, at: 0)
+        if rowDates.count > rows.count { rowDates.removeLast(rowDates.count - rows.count) }
         row += 1
         let step = Double(snapshot.inputRate) / Double(bins.count)
         let origin = view.capture.lowerBound

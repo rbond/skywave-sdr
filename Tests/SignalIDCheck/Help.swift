@@ -28,10 +28,12 @@ func checkSkywaveHelp(_ folder: URL) throws {
     }
     let queries: [(String, Topic)] = [
         ("Background Monitoring", .monitoring), ("Monitor this band", .monitoring),
+        ("Filter DC spikes", .monitoring),
         ("Listen Along", .monitorLive), ("Automatic Captures", .autoCaptures),
         ("next band", .monitorLive), ("training samples collected", .monitorLive),
         ("Monitoring history", .monitorHistory), ("Activity Calendar", .activityCalendar),
         ("Signal Journal", .idJournal), ("Band Patrol", .patrol),
+        ("Waterfall Inspector", .idJournal), ("fine span", .idJournal),
         ("Overnight monitoring", .overnight),
         ("no SDR connected", .savedDiscovery), ("check for SDRs", .savedDiscovery),
         ("guided review", .guidedReview), ("restore skipped", .guidedReview),

@@ -322,8 +322,7 @@ private struct ReportWaterfall: View {
     let records: [SignalDiscovery]
     let journal: SignalJournalStore
     @State private var selection: UUID?
-    @State private var loaded: UUID?
-    @State private var media: SignalDiscoveryMedia?
+    @State private var capture: JournalWaterfallCapture?
     @State private var error = ""
     @ObservedObject private var desk = SignalIDDesk.shared
     @Environment(\.openWindow) private var openWindow
@@ -338,32 +337,29 @@ private struct ReportWaterfall: View {
                                 SignalReference.hz(item.frequency)).tag(item.id)
                         }
                     }.labelsHidden()
-                    if let media, loaded == record.id {
+                    if let capture, capture.id == record.id {
+                        let media = capture.media
                         Button(media.clip == nil ? "Open in Signal ID" : "Review audio") {
                             desk.reopen(record, media: media)
                             openWindow(id: "signal-id")
                         }.disabled(desk.loading || desk.analyzing || desk.finishing)
                     }
                 }
-                if let media, loaded == record.id, !media.rows.isEmpty {
-                    WaterfallView(rows: media.rows, historyDepth: media.rows.count)
+                if let capture, capture.id == record.id, !capture.media.rows.isEmpty {
+                    let rows = capture.media.rows
+                    WaterfallView(rows: rows, historyDepth: rows.count)
                         .id(record.id).frame(height: 92)
                         .clipShape(RoundedRectangle(cornerRadius: studio ? 7 : 0))
-                    HStack {
-                        Text(SignalReference.hz(record.frequency + record.measurements.lower))
-                        Spacer()
-                        Text(SignalReference.hz(record.frequency + record.measurements.upper))
-                    }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    SavedWaterfallControls(entry: record, rows: rows, detail: capture.detail)
                 } else if !error.isEmpty { Text(error).foregroundStyle(.orange) }
             }
             .task(id: record.id) {
                 error = ""
-                media = nil
+                capture = nil
                 do {
-                    let result = try await journal.media(record.id)
+                    let result = try await JournalWaterfallCapture(record, in: journal)
                     guard !Task.isCancelled else { return }
-                    loaded = record.id
-                    media = result
+                    capture = result
                 } catch { if !Task.isCancelled { self.error = "This journal capture is unavailable." } }
             }
         }

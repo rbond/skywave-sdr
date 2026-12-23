@@ -141,6 +141,7 @@ struct MonitorCoverage: Codable, Sendable {
             var observed = Set<Int>(), seen = Set<Int>()
             var highest: Double?
             for window in prior where window.band.mode == hit.mode && window.band.span.contains(hit.frequency) {
+                guard window.checksOutsideDC(at: hit.frequency) >= 10 else { continue }
                 if window.band.exclusions?.contains(where: { ($0.lower...$0.upper).contains(hit.frequency) }) == true { continue }
                 observed.insert(window.day)
                 guard let sample = window.signals[hit.frequency], sample.visible > 0 else { continue }

@@ -104,6 +104,7 @@ struct BackgroundMonitorLive: View {
                 if plan.listenAlong == true { MonitorListeningControls(session: session, owner: plan.owner) }
                 if let run {
                     MonitorProgress(run: run)
+                    MonitorDCStatus(run: run)
                     if !run.signals.isEmpty {
                         HStack(spacing: 12) {
                             Text("Recent signals").foregroundStyle(.secondary)
@@ -120,6 +121,34 @@ struct BackgroundMonitorLive: View {
                 Label(status, systemImage: "clock").foregroundStyle(.orange).font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
+}
+
+struct MonitorDCStatus: View {
+    let run: BackgroundMonitorRun
+
+    var body: some View {
+        if run.dcSpikeChecks?.isEmpty == false || run.dcShift != nil {
+            VStack(alignment: .leading, spacing: 4) {
+                if let summary = run.dcSpikeSummary {
+                    let label = Label(summary, systemImage: "line.3.horizontal.decrease.circle")
+                    if (run.dcSpikeChecks?.count ?? 0) > 1 {
+                        DisclosureGroup {
+                            ForEach(run.dcSpikeDetails, id: \.self) { Text($0) }
+                        } label: { label }
+                    } else {
+                        label
+                    }
+                }
+                if let shift = run.dcShiftSummary {
+                    Label(shift, systemImage: "arrow.left.arrow.right")
+                }
+            }
+            .font(.callout.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .help("A narrow peak at the RF center can come from the receiver. Skywave excludes suspected spikes from signals, alerts and automatic captures. Other signals in the same check still count.")
         }
     }
 }
@@ -548,6 +577,7 @@ private struct MonitorRunDetail: View {
                 }
             }
             .foregroundStyle(.secondary)
+            MonitorDCStatus(run: run)
             if run.journalIDs?.isEmpty == false || (run.trainingCount ?? 0) > 0 {
                 HStack(spacing: 12) {
                     if run.journalIDs?.isEmpty == false { MonitorCapturesButton(session: session, run: run) }

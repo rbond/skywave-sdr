@@ -26,6 +26,9 @@ struct ActivityMonitorPlan: Codable, Identifiable {
     var keepAwake: Bool?
     var startedBy: String?
     var shortwaveHunting: Bool?
+    // Older Band Discovery plans get the same protection as new ones.
+    var filterDCSpikes: Bool?
+    var detectsDCSpikes: Bool { isBandDiscovery && filterDCSpikes != false }
     var threshold: Float = 12
     var recordAudio = false
     var listenAlong: Bool?
@@ -421,7 +424,7 @@ final class ActivityMonitorManager: ObservableObject {
                     if target.slice?.patrol?.active(at: tunedAt) == false { continue }
                     recorder.begin(station, position: i + 1, range: target.slice?.range)
                     if let slice = target.slice {
-                        try await survey(slice, initial: initial, plan: plan, targets: targets, index: i,
+                        try await survey(slice, initial: initial, plan: plan, targets: targets, index: i, antenna: antenna,
                                          session: session, device: device, engine: engine, recorder: recorder, captures: captures)
                     } else {
                         try await visit(station, initial: initial, plan: plan, single: targets.count == 1,
@@ -622,25 +625,32 @@ private extension ActivityMonitorManager {
 }
 
 private extension ActivityMonitorManager {
-    func survey(_ slice: BackgroundBandSlice, initial: RadioSnapshot, plan: ActivityMonitorPlan,
-                targets: [ActivityMonitorPlan.Target], index: Int,
+    func survey(_ initialSlice: BackgroundBandSlice, initial: RadioSnapshot, plan: ActivityMonitorPlan,
+                targets: [ActivityMonitorPlan.Target], index: Int, antenna: ReceiverAntenna,
                 session: RadioSession, device: RadioDevice, engine: any ScanRadio,
                 recorder: BackgroundMonitorRecorder, captures: MonitorCaptureCollector) async throws {
         defer { captures.endVisit() }
-        let station = slice.station
+        var slice = initialSlice
         let fleet = session.discoveryFleet
         let notebook = fleet.notebook
         let fallback = DiscoveryPreferences.load(from: preferences, key: DiscoveryPreferences.storageKey(for: device))
-        var detector = BackgroundBandDetector(slice: slice, threshold: plan.threshold)
+        func newDetector() -> BackgroundBandDetector {
+            BackgroundBandDetector(slice: slice, threshold: plan.threshold, filterDCSpikes: plan.detectsDCSpikes)
+        }
+        var detector = newDetector()
         var observation = ChannelActivityObservation()
         var latestCount = 0
         var lastFrame: Int?
         var lastUpdate = ContinuousClock.now
+        let started = lastUpdate
+        var consecutiveSpikes = 0
+        var triedShift = false
         let end = lastUpdate + .seconds(slice.dwell)
         operations[plan.id] = .survey(plan, targets: targets, index: index, start: lastUpdate, end: end, date: .now)
         var sample = initial
         while true {
             try Task.checkCancellation()
+            let station = slice.station
             let now = Date(), instant = ContinuousClock.now
             guard plan.scheduled(at: now), session.channelActivity.policy != .off else { throw CancellationError() }
             if slice.patrol?.active(at: now) == false { return }
@@ -655,7 +665,8 @@ private extension ActivityMonitorManager {
                 let options = fleet.hunts[device.physicalIdentity]?.options ?? fallback
                 let split = recorder.splitIfNeeded(setup: options.setup, at: now)
                 if split || instant - lastUpdate > ChannelActivityObservation.freshness {
-                    detector = BackgroundBandDetector(slice: slice, threshold: plan.threshold)
+                    detector = newDetector()
+                    consecutiveSpikes = 0
                     if split { observation = ChannelActivityObservation() }
                     latestCount = 0
                 }
@@ -676,8 +687,9 @@ private extension ActivityMonitorManager {
                         session: recorder.run.id, exclusions: rules.exclusions, backgroundMonitoring: true)
                     // Discovery supplies calendar checks for this slice. No tuned
                     // channel interval is synthesized from its center frequency.
-                    notebook.sample(readings, band: band, at: now, monitoring: recorder.run.id)
-                    recorder.bandCheck(readings, at: now)
+                    notebook.sample(readings, band: band, at: now, monitoring: recorder.run.id,
+                                    dcSuppressed: detector.dcSuppressed)
+                    recorder.bandCheck(readings, at: now, spike: detector.spikeCenter)
                     let visible = readings.filter { $0.value.visible }
                     latestCount = visible.count
                     if plan.notify {
@@ -685,7 +697,47 @@ private extension ActivityMonitorManager {
                             alert(plan, station: .init(frequency: hz, mode: station.mode, name: plan.name))
                         }
                     }
-                } else if !detector.valid { latestCount = 0 }
+                    // Only during settling, before the five-second capture gate.
+                    // Hold the shifted tuning for the rest of this visit. A true
+                    // carrier on the old center is now free to trigger normally.
+                    consecutiveSpikes = detector.spikeCenter == nil ? 0 : consecutiveSpikes + 1
+                    if !triedShift, consecutiveSpikes >= 2, instant - started < .seconds(4),
+                       let center = detector.spikeCenter, detector.dcSuppressed.contains(center),
+                       let shifted = slice.shiftedForDC(plan: plan, targets: targets.count, session: session,
+                                                        device: device, antenna: antenna) {
+                        triedShift = true
+                        captures.endVisit()
+                        let next = shifted.station
+                        do {
+                            sample = try await session.tuneForMeasurement(next.frequency, mode: next.mode,
+                                receiver: engine, device: device, antenna: antenna)
+                            try Task.checkCancellation()
+                            guard sample.tunedFrequency == next.frequency, sample.mode == next.mode else {
+                                throw RadioError.message("The receiver did not shift to the alternate tuning.")
+                            }
+                            slice = shifted
+                            recorder.movedCenter(from: center, to: next)
+                        } catch is CancellationError {
+                            throw CancellationError()
+                        } catch {
+                            // If the driver rejects the optional shift, fall back
+                            // once to the original tuning with passive filtering.
+                            try Task.checkCancellation()
+                            guard plan.scheduled(at: .now), session.channelActivity.policy != .off else { throw CancellationError() }
+                            sample = try await session.tuneForMeasurement(station.frequency, mode: station.mode,
+                                receiver: engine, device: device, antenna: antenna)
+                        }
+                        observation = ChannelActivityObservation()
+                        detector = newDetector()
+                        lastFrame = nil
+                        lastUpdate = .now
+                        latestCount = 0
+                        continue
+                    }
+                } else if !detector.valid {
+                    latestCount = 0
+                    consecutiveSpikes = 0
+                }
                 recorder.publish()
                 let action = !detector.valid ? "No reliable reading" :
                     latestCount == 0 ? "Searching" : "\(latestCount) signal\(latestCount == 1 ? "" : "s")"
@@ -700,7 +752,7 @@ private extension ActivityMonitorManager {
             }
             if targets.count > 1 && instant >= end { return }
             try await Task.sleep(for: .milliseconds(100))
-            sample = try session.measurementSnapshot(epoch: initial.tuneEpoch, receiver: engine)
+            sample = try session.measurementSnapshot(epoch: sample.tuneEpoch, receiver: engine)
         }
     }
 }

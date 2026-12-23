@@ -9,6 +9,31 @@ extension BackgroundMonitorRun {
         let label = startedBy.map { $0 + " · " + kind } ?? kind
         return listenAlong == true ? label + " · Listen Along" : label
     }
+
+    private static func dcCheckLabel(_ count: Int) -> String {
+        count == 1 ? "1 filtered check" : "\(count.formatted()) filtered checks"
+    }
+
+    var dcSpikeSummary: String? {
+        guard let centers = dcSpikeChecks, let first = centers.first else { return nil }
+        if centers.count == 1 {
+            return "Suspected DC spike · \(SignalReference.hz(Double(first.key))) · \(Self.dcCheckLabel(first.value))"
+        }
+        return "Suspected DC spikes · \(centers.count) centers · \(Self.dcCheckLabel(centers.values.reduce(0, +)))"
+    }
+
+    var dcShiftSummary: String? {
+        guard let shift = dcShift else { return nil }
+        let moved = "RF center shifted from \(SignalReference.hz(Double(shift.original))) to \(SignalReference.hz(Double(shift.shifted)))"
+        return shift.followed ? moved + " · Peak recurred at the new center" : moved
+    }
+
+    var dcSpikeDetails: [String] {
+        guard let centers = dcSpikeChecks, centers.count > 1 else { return [] }
+        return centers.sorted { $0.key < $1.key }.map { hz, count in
+            SignalReference.hz(Double(hz)) + " · " + Self.dcCheckLabel(count)
+        }
+    }
 }
 
 /// Merge live sessions with persisted runs before choosing dates and receivers.
@@ -99,6 +124,9 @@ extension DiscoverySummary {
                 lines.append("Signal Journal · \(ids.count) waterfall saves · \(run.journalClipCount ?? 0) with audio")
             }
             if let samples = run.trainingCount { lines.append("Training samples saved · \(samples)") }
+            if let summary = run.dcSpikeSummary { lines.append(summary) }
+            if let shift = run.dcShiftSummary { lines.append(shift) }
+            lines += run.dcSpikeDetails
             for range in run.ranges {
                 lines.append(SignalReference.hz(Double(range.lower)) + " – " +
                              SignalReference.hz(Double(range.upper)) + " · " + range.mode.rawValue)

@@ -63,13 +63,18 @@ struct SignalRecording: Sendable {
         measurements.seconds = Double(read) / rate
         // Keep a full-duration overview in 100 rows, with the latest audio on top.
         let strideSize = (rows.count + 99) / 100
+        var ages = [Double]()
         measurements.rows = stride(from: 0, to: rows.count, by: strideSize).map { start in
             var row = rows[start]
-            for next in rows[(start + 1)..<min(rows.count, start + strideSize)] {
+            let end = min(rows.count, start + strideSize)
+            // Exclude FFT padding from the last (possibly partial) group.
+            ages.append(Double(max(0, read - end * analyzer.frameSize)) / rate)
+            for next in rows[(start + 1)..<end] {
                 for i in row.indices { row[i] = max(row[i], next[i]) }
             }
             return row
         }.reversed()
+        measurements.waterfallAges = Array(ages.reversed())
         return Self(measurements: measurements,
                     clip: TransmissionArchive.wav(TransmissionAudio(samples: pcm, sampleRate: Int(rate))),
                     limited: length > limit)

@@ -94,6 +94,7 @@ struct ActivityMonitoringView: View {
         updated.captures = nil
         updated.startedBy = nil
         updated.shortwaveHunting = nil
+        updated.filterDCSpikes = nil
         updated.isBandDiscovery.toggle()
         plan.wrappedValue = updated
     }
@@ -273,6 +274,12 @@ struct ActivityMonitoringView: View {
                 .labelsHidden().pickerStyle(.segmented).fixedSize()
                 .disabled(saved?.enabled == true)
                 .help(saved?.enabled == true ? "Pause the plan to change its type." : "Choose how this SDR checks for activity.")
+                if draft.isBandDiscovery {
+                    Toggle("Filter DC spikes", isOn: Binding(get: { draft.detectsDCSpikes },
+                        set: { plan.filterDCSpikes.wrappedValue = $0 }))
+                        .fixedSize()
+                        .help("Keep suspected spikes at the RF center out of detections, alerts and automatic captures. On a silent, automatically tuned hold, Skywave may shift the center once to check the peak.")
+                }
                 if draft.isBandDiscovery, draft.ranges.contains(where: { $0.mode == .shortwaveAM }) {
                     Toggle("Shortwave hunting", isOn: Binding(get: { draft.shortwaveHunting == true },
                         set: { plan.shortwaveHunting.wrappedValue = $0 }))

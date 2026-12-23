@@ -65,6 +65,11 @@ import SwiftUI
     try await render(GuidedComparison(rows: rows, family: "AM", library: catalog),
                      "training-comparison", width: 600, height: 224)
     let detail = TrainingDetail(levels: rows[0], binHz: 125, lowerHz: sample.sample.entry.frequency - 4_000)
+    guard let inspection = WaterfallInspection(entry: sample.sample.entry, rows: rows, detail: detail) else {
+        throw RadioError.message("Cannot open the saved training waterfall.")
+    }
+    try await render(WaterfallInspectorView(capture: inspection), "waterfall-inspector",
+                     width: 760, height: 560, compare: true)
     try await render(VStack { TrainingSpectrumView(detail: detail, observedHz: sample.sample.entry.frequency) },
                      "training-spectrum", width: 600, height: 188)
     let after = try files.map { try Data(contentsOf: $0) }

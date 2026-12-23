@@ -191,12 +191,20 @@ Give the entry a name. If **Include in DX logbook** is selected, the identificat
 Open the Journal, select the discovery and choose **Edit**. Change the title, status or notes. Edits preserve the captured media. **Cancel** leaves the stored entry unchanged.
 
 # idJournal | Signal Journal
-@keywords: journal history saved captures bookmarks find search notes export delete recordings open compare similar discovery
+@keywords: journal history saved captures bookmarks find search notes export delete recordings open compare similar discovery waterfall inspector inspect waterfall zoom pan peak spacing fine span markers
 @related: autoCaptures, monitorHistory, activityCalendar, idSave, bookmarks, alerts, idMatches
 Open **Signal ID → Journal** or **Signal Discovery → Saved → Journal…** to review discoveries, bookmarks and automatic saves from your receivers. The list is available offline.
 
 ## Find a saved signal
 Search for a name, frequency, monitoring plan, antenna profile, status or phrase from your notes. The list shows UTC times. Recordings with no known original time show the import time. In **Signal Bookmarks**, only bookmarks appear. Open **Journal** in Signal ID for the full list.
+
+## Waterfall Inspector
+Choose **Inspect waterfall** next to a saved waterfall in the Journal, a monitoring gallery or **Training samples…**. A resizable window keeps that capture open as you browse. Open another to compare captures side by side. The inspector works offline and leaves tuning, recordings, notes and labels alone.
+
+1. Read frequency from left to right. The newest row is at the top. Move across the image for frequency, row age and relative level in dB. **Age (s)** counts back from the newest saved row. **Row** counts rows from zero when timing is unavailable. Observed duration can include activity outside the saved image.
+2. Pinch or use the zoom slider, then drag to pan. **Fit** restores the whole view. Zooming enlarges the original measurements without adding resolution.
+3. Click a peak to place **A**, then click another to place **B**. **Spacing** shows the absolute frequency separation, time or row separation when available, and the change in level from A to B. A third click starts a new pair. **Clear** removes the markers in the current view.
+4. When a matching fine spectrum was saved, **Fine span** marks its coverage in yellow. Select **Fine spectrum** to measure the separate 128 ms snapshot in dBFS. It has its own zoom and markers. **Snap to peak** selects a nearby local maximum. Turn it off for individual bins. The snapshot may cover only part of the waterfall and comes from a different instant. Imported audio uses audio frequencies in Hz.
 
 ## Waterfalls from Background Monitoring
 In **Background Monitoring → Plans → Automatic Captures…**, choose which waterfalls to save. Open a waterfall count in Live, History, Morning or the Activity Calendar to browse thumbnails. Select a capture by time, then choose **Journal entry** for its details, **Analyze in Signal ID** for its waterfall or **Review audio in Signal ID** when it includes audio.

@@ -71,6 +71,7 @@ struct MonitoringMorningViews: View {
                     Text(run.gaps == 1 ? "1 interruption" : "\(run.gaps) interruptions").foregroundStyle(.orange)
                 }
             }.monospacedDigit()
+            MonitorDCStatus(run: run)
             if (run.trainingCount ?? 0) > 0 { MonitorTrainingButton(run: run) }
             if let coverage = run.coverage, !coverage.buckets.isEmpty {
                 MonitorCoverageView(run: run, coverage: coverage, compact: true)

@@ -53,6 +53,8 @@ Keep the native checks for the earlier Signal Discovery timer. Signal ID simulat
 
 ### Automatic captures
 
+For a DC spike check, use a Band Discovery range of 462.540–462.735 MHz in GMRS FM. Verify **Filter DC spikes** starts on and that a persistent isolated peak at the 462.6375 MHz RF center stays out of the automatic capture totals. A silent single-slice plan using automatic tuning may shift once during startup. Verify the range stays in view and a real signal on the original frequency can still be detected. Inspect the center and filtered checks in Live, History, Morning and the text report. Repeat with Listen Along or a fixed dial to check passive filtering without retuning. Disable filtering on the plan and confirm the choice survives reloading.
+
 Run a single-slice plan alongside a multi-band patrol. In **Live**, check that only the patrol shows **Rotating** and a **Next band** countdown. Switch tabs and return during the same visit. The timer should keep counting down. Check **Next slice** within a wide band and **Window ends** when a rotating plan reaches its last visit.
 
 Enable training on both test plans and off-dial previews on just one. Compare each plan’s **Samples** and **Waterfalls** with the saved items from that session. Check that **Audio previews** counts only saved off-dial training audio. Verify a profile change resets the counts for that receiver and preserves the current visit’s timer.
@@ -169,6 +171,13 @@ The browser checks cover startup with zero devices, receiver changes while revie
 2. Open **Review** on one archived Signal Discovery session and check the receiver and date. **Morning report** opens that morning across receivers. Check **Journal…**, **Bookmarks…**, the 24-hour chart, saved watchlists and alerts. Check that changing the saved receiver leaves the Desk selection alone. Reopen a background run in **History** without its SDR and verify its saved waterfalls are still accessible.
 3. Check the location selector in **Patterns** and the setup selector in **Shortwave history**. Verify **Compare** and **DX logbook** still open without hardware.
 4. Reconnect an SDR, click **Check for SDRs** and verify that the current saved view stays open. Choose **Receiver → Watchlist → Training samples…** to configure live collection. With no radio running, type a disposable review note, unplug the SDR and refresh receiver discovery. Verify the sheet stays open and the note remains unsaved. Reconnect the same hardware to restore its controls.
+
+### Waterfall Inspector
+
+1. Choose a training sample with fine detail. Enter an unsaved note and open **Inspect waterfall**. Verify the note stays editable in Training Samples and the inspector opens in a resizable window. Compare the UTC time, receiver and frequency. Open a second sample, then reopen the first to bring its window forward.
+2. Hover near a peak and place A and B at different frequencies and times. Zoom around a marker, pan, resize and choose **Fit**. Check that positions and spacing still agree. A drag at the pan limit must preserve both markers. Check **Clear** and a third click. A timed capture shows age from the top row. An untimed one shows row numbers even when the signal duration is known.
+3. Toggle **Fine span**, switch to **Fine spectrum** and measure two peaks. Compare **Snap to peak** on and off. Return to **Waterfall** and verify its original pair. Confirm that a capture without a separate FFT only shows the waterfall.
+4. Open the same saved waterfall from monitoring history and Signal Journal. Verify that matching training detail is available while its sample exists. Inspect an imported recording and check its audio scale. Check Studio light, Studio dark and Classic. Verify playback, tuning, saved reviews and source media remain unchanged.
 
 ### Phase 14.5 · Guided signal review
 

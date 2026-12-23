@@ -109,6 +109,9 @@ struct TrainingReview: View {
                     Text("Compare & learn").tag(Tab.compare)
                     if sample.detail != nil { Text("Fine spectrum").tag(Tab.fine) }
                 }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                if !rows.isEmpty {
+                    WaterfallInspectorButton(entry: sample.entry, rows: rows, detail: sample.detail)
+                }
                 Spacer()
                 Toggle("Show hints", isOn: $showHints)
                     .help("Show the saved suggestion and Core ML result. Neither fills in the review form.")

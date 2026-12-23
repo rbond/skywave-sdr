@@ -5,6 +5,9 @@ struct SignalMeasurements: Codable, Sendable {
     var width, peakOffset, margin, toneSpacing, period, burst: Double?
     var lowEdge, highEdge, centerOffset: Double?
     var waterfallBinHz: Double?
+    // Seconds before the newest saved row, in the same order as the media.
+    // The measured signal duration can exclude pre-roll or exceed the crop.
+    var waterfallAges: [Double]?
     var clipped = false
     var seconds = 0.0
     var rows: [[Float]] = []
@@ -36,6 +39,7 @@ final class SignalAnalyzer {
     private var tones: [Int] = []
     private var starts: [Double] = []
     private var lastActive: Double?
+    private var contiguousRows = 0
     private(set) var result = SignalMeasurements()
 
     init?(rate: Double, targetOffset: Double, span: ClosedRange<Double>, audioOnly: Bool = false) {
@@ -68,6 +72,7 @@ final class SignalAnalyzer {
     func consume(_ bytes: [UInt8], gap: Bool = false) {
         if gap {
             input.removeAll(keepingCapacity: true)
+            contiguousRows = 0
             starts.removeAll()
             lastActive = nil
             result.period = nil
@@ -161,6 +166,14 @@ final class SignalAnalyzer {
         }
         result.rows.insert(row, at: 0)
         if result.rows.count > 100 { result.rows.removeLast() }
+        // Each FFT consumes one contiguous block. A dropped block has unknown
+        // length, so wait for it to leave the retained history before timing it.
+        contiguousRows = min(result.rows.count, contiguousRows + 1)
+        if contiguousRows < result.rows.count {
+            result.waterfallAges = nil
+        } else if result.waterfallAges?.count != result.rows.count {
+            result.waterfallAges = result.rows.indices.map { Double($0) / step }
+        }
     }
 
     private func measureWidth(_ frame: [Float]) {

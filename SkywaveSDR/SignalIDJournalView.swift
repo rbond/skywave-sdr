@@ -257,8 +257,8 @@ struct SignalJournalView: View {
                             Text("Expires " + expiry.formatted(date: .abbreviated, time: .shortened) +
                                  ". Saving an edit keeps this capture.").font(.caption).foregroundStyle(.secondary)
                         }
-                        JournalWaterfallPreview(store: journal.store, entry: entry)
                     }
+                    JournalWaterfallPreview(store: journal.store, entry: entry)
                     if let bookmark = entry.bookmark {
                         HStack {
                             SignalTrailView(trail: bookmark.trail).frame(width: 110, height: 60)
@@ -324,24 +324,73 @@ struct SignalJournalView: View {
     }
 }
 
+extension TrainingStore {
+    // Background Monitoring can save the same capture in both libraries.
+    // Resolve only its own sample, never a nearby frequency or timestamp.
+    func inspectionDetail(for entry: SignalDiscovery) -> TrainingDetail? {
+        guard !Task.isCancelled, entry.recording == nil,
+              let sample = readSample(entry.id, at: folder(entry.id)),
+              sample.entry.date == entry.date, sample.entry.frequency == entry.frequency,
+              sample.entry.mode == entry.mode, sample.entry.monitorRunID == entry.monitorRunID else { return nil }
+        return sample.detail
+    }
+}
+
+struct JournalWaterfallCapture: Sendable {
+    let id: UUID
+    let media: SignalDiscoveryMedia
+    let detail: TrainingDetail?
+
+    init(_ entry: SignalDiscovery, in journal: SignalJournalStore) async throws {
+        id = entry.id
+        media = try await journal.media(entry.id)
+        if entry.monitorRunID != nil {
+            detail = await journal.training.inspectionDetail(for: entry)
+        } else {
+            detail = nil
+        }
+    }
+}
+
+struct SavedWaterfallControls: View {
+    let entry: SignalDiscovery
+    let rows: [[Float]]
+    let detail: TrainingDetail?
+
+    var body: some View {
+        HStack {
+            if entry.recording == nil { edge(entry.measurements.lower) }
+            Spacer()
+            WaterfallInspectorButton(entry: entry, rows: rows, detail: detail)
+            Spacer()
+            if entry.recording == nil { edge(entry.measurements.upper) }
+        }.controlSize(.small)
+    }
+
+    private func edge(_ offset: Double) -> some View {
+        Text(SignalReference.hz(entry.frequency + offset))
+            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+    }
+}
+
 private struct JournalWaterfallPreview: View {
     let store: SignalJournalStore
     let entry: SignalDiscovery
-    @State private var rows: [[Float]] = []
+    @State private var capture: JournalWaterfallCapture?
 
     var body: some View {
-        ZStack {
-            if !rows.isEmpty {
+        VStack(spacing: 5) {
+            if let capture, capture.id == entry.id, !capture.media.rows.isEmpty {
+                let rows = capture.media.rows
                 WaterfallView(rows: rows, historyDepth: rows.count).id(entry.id)
                     .frame(height: 86).clipShape(RoundedRectangle(cornerRadius: 6))
-            } else {
-                Color.clear.frame(height: 1)
+                SavedWaterfallControls(entry: entry, rows: rows, detail: capture.detail)
             }
         }
         .task(id: entry.id) {
-            rows = []
-            let media = try? await store.media(entry.id)
-            if !Task.isCancelled { rows = media?.rows ?? [] }
+            capture = nil
+            let result = try? await JournalWaterfallCapture(entry, in: store)
+            if !Task.isCancelled { capture = result }
         }
     }
 }

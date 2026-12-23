@@ -21,6 +21,13 @@ From **Activity Calendar**, choose **Monitoring**. From **Signal Discovery → M
 3. Review **Automatic Captures…** if you want waterfalls, recordings or training samples. These start off. **Notify on activity** is separate. Skywave limits alerts to one per minute per SDR and one per 15 minutes on the same channel.
 4. Choose **Save paused** to keep the plan for later, or save and enable it. Review **Live** to see whether the SDR is receiving or waiting.
 
+## Filter DC spikes
+**Filter DC spikes** is on by default for Band Discovery, including existing plans. A receiver can produce a thin line at the center of its spectrum, which may be different from the dial. Skywave looks for a persistent, isolated peak there in the high-resolution spectrum. It keeps the original spectrum visible and withholds suspected spikes from activity, alerts, Journal and training captures. The Activity Calendar skips masked checks at the affected frequency. Other signals remain eligible.
+
+On a silent, automatically tuned single slice, Skywave may move the RF center once during startup if the full range still fits and dial recording is off. A line that reappears at the new center suggests a receiver artifact. A real station can still appear at the original frequency. Fixed dials, Listen Along and rotating scans keep their planned tuning. Channels and the coarse broadcast FM display do not use this filter.
+
+**Live**, **History** and **Morning** show the affected center and filtered checks. A narrow real carrier can also sit at the center. If in doubt, compare with another tuning or turn off **Filter DC spikes** for that plan. Skywave leaves existing captures, reviews and exclusions unchanged.
+
 ## Why is the plan waiting?
 Check **Live** for the receiver and reason. A plan waits for a disconnected or busy SDR. End ordinary playback, a phone session or a decoder using that SDR. If another enabled plan overlaps, change the schedules or pause one. For a patrol, the plan and at least one range must be inside their time windows.
 
@@ -274,6 +281,8 @@ Open **Signal Discovery → Saved → Training samples… → Samples** with or 
 
 ## Read the evidence | model
 Read across the waterfall for frequency. Look for a central line, matching activity on both sides or two lines taking turns. Check **Fine spectrum** when available. A few wide columns can hide a much narrower structure. A strong signal or a good schedule match can still be ambiguous.
+
+Choose **Inspect waterfall** to keep the original rows open in a resizable window. Hover to read a point, zoom and drag to pan, or click two peaks to measure their spacing. Yellow guides show **Fine span** when the separate fine spectrum is available. See **Signal Journal** for the time axis and marker controls. Opening another capture leaves the first window available for comparison.
 
 **Show hints** displays the bundled Core ML result and any saved identification clue. An uncalibrated score describes the model’s preference among its training families. It does not give the probability that you received a particular station. **Unknown** means the model declined to suggest a family. The question mark beside the score opens the classifier walkthrough.
 

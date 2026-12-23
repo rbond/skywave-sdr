@@ -126,6 +126,9 @@ struct DiscoveryWindow: Codable, Sendable, Identifiable {
     var band: DiscoveryBand
     var samples = 0
     var signals = [UInt32: FrequencySample]()
+    // A center spike masks only the affected frequencies for that check.
+    // Keep these counts out of seen signals and learned noise fingerprints.
+    var dcSuppressed: [UInt32: Int]?
     var patrolVisit: Date?
     // Missing on pre-calendar windows, which remain readable on upgrade.
     var calendarDisabled: Bool?
@@ -133,9 +136,18 @@ struct DiscoveryWindow: Codable, Sendable, Identifiable {
     var slot: Int { Int(start.timeIntervalSince1970 / 1800) }
     var day: Int { slot / 48 }
 
-    mutating func observe(_ readings: [UInt32: DiscoveryReading], at date: Date) {
+    func checksOutsideDC(at hz: UInt32) -> Int {
+        max(0, samples - (dcSuppressed?[hz] ?? 0))
+    }
+
+    mutating func observe(_ readings: [UInt32: DiscoveryReading], at date: Date,
+                          dcSuppressed: Set<UInt32> = []) {
         samples += 1
         lastSample = date
+        for hz in dcSuppressed where readings[hz] == nil && band.span.contains(hz) {
+            if self.dcSuppressed == nil { self.dcSuppressed = [:] }
+            self.dcSuppressed?[hz, default: 0] += 1
+        }
         for (hz, reading) in readings where reading.margin.isFinite {
             signals[hz, default: FrequencySample(first: date)].add(reading.margin, narrow: reading.narrow,
                                                                     visible: reading.visible)
@@ -431,7 +443,7 @@ private final class DiscoveryWindowStore: Sendable {
     }
 
     func sample(_ readings: [UInt32: DiscoveryReading], band: DiscoveryBand, at now: Date,
-                patrolVisit: Date? = nil, monitoring: UUID? = nil) {
+                patrolVisit: Date? = nil, monitoring: UUID? = nil, dcSuppressed: Set<UInt32> = []) {
         guard ready else { return }
         let key = monitoring.map { $0.uuidString + "/" + String(band.lower) } ?? band.source.key
         let site = band.source.setup.locationKey
@@ -452,7 +464,7 @@ private final class DiscoveryWindowStore: Sendable {
                 recent[site, default: [:]][hz] = now
             }
         }
-        current[key]?.observe(readings, at: now)
+        current[key]?.observe(readings, at: now, dcSuppressed: dcSuppressed)
         if let block = current[key], block.samples == 1 || block.samples.isMultiple(of: 60) { checkpoint(block) }
     }
 

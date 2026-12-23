@@ -31,7 +31,7 @@ struct DiscoveryCalendarWindow: Codable, Sendable {
         lastCheck = window.lastSample ?? window.start
         band = window.band
         checks = window.samples
-        signals = window.signals.mapValues {
+        var projected = window.signals.mapValues {
             // Older windows only know which minutes had visible detections.
             var last = $0.lastVisible
             if last == nil, let mask = $0.visibleMinutes, mask != 0 {
@@ -41,6 +41,15 @@ struct DiscoveryCalendarWindow: Codable, Sendable {
             return Signal(detections: $0.visible, suppressed: max(0, $0.count - $0.visible),
                           lastActive: $0.visible > 0 ? (last ?? $0.first) : nil)
         }
+        // Include masked frequencies even with no detections. The calendar
+        // otherwise gives a quiet check to every frequency inside the band.
+        for (hz, count) in window.dcSuppressed ?? [:] {
+            let prior = projected[hz]
+            projected[hz] = Signal(detections: prior?.detections ?? 0,
+                                   suppressed: (prior?.suppressed ?? 0) + count,
+                                   lastActive: prior?.lastActive)
+        }
+        signals = projected
     }
 
     /// A timed Discovery session and a Background Monitoring plan may

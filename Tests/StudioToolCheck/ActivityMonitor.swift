@@ -175,6 +175,10 @@ import SwiftUI
             run.journalIDs = captures[plan.id]
             run.trainingCount = samples
             run.trainingPreviewCount = fixed ? 0 : 7
+            if fixed {
+                run.dcSpikeChecks = [run.frequency + run.mode.tunerOffset: 16]
+                precondition(run.dcSpikeSummary?.contains(SignalReference.hz(462_637_500)) == true)
+            }
             history.publish(run, checkpoint: false)
         }
     }

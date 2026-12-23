@@ -205,7 +205,7 @@ private struct ReceptionDetail: View {
     let data: ReceptionReview
     let training: TrainingStore
     @State private var selected: UUID?
-    @State private var waterfall = [[Float]]()
+    @State private var loaded: (id: UUID, rows: [[Float]], detail: TrainingDetail?)?
     @State private var issue = ""
 
     var body: some View {
@@ -263,22 +263,19 @@ private struct ReceptionDetail: View {
                          SignalReference.hz(item.frequency)).tag(item.id)
                 }
             }
-            if !waterfall.isEmpty {
-                WaterfallView(rows: waterfall, historyDepth: waterfall.count).id(record.id).frame(height: 84)
-                HStack {
-                    Text(SignalReference.hz(record.frequency + record.measurements.lower))
-                    Spacer()
-                    Text(SignalReference.hz(record.frequency + record.measurements.upper))
-                }.font(.caption.monospacedDigit())
+            if let loaded, loaded.id == record.id, !loaded.rows.isEmpty {
+                WaterfallView(rows: loaded.rows, historyDepth: loaded.rows.count).id(record.id).frame(height: 84)
+                SavedWaterfallControls(entry: record, rows: loaded.rows, detail: loaded.detail)
             }
             if !issue.isEmpty { Text(issue).foregroundStyle(.orange) }
         }.studioToolPanel(studio, padding: 8)
         .task(id: record.id) {
-            waterfall = []
+            loaded = nil
             issue = ""
             do {
                 let rows = try await training.media(record.id).rows
-                if !Task.isCancelled { waterfall = rows }
+                let detail = await training.inspectionDetail(for: record)
+                if !Task.isCancelled { loaded = (record.id, rows, detail) }
             } catch { if !Task.isCancelled { issue = "This training sample is unavailable." } }
         }
     }

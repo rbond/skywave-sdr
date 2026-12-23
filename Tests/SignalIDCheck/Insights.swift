@@ -3,6 +3,7 @@ import Foundation
 
 @MainActor func checkInsights(_ session: RadioSession, folder: URL, preferences: UserDefaults) async throws {
     try await checkDiscoveryCalendar(folder)
+    try await checkDCObservationHistory(folder, preferences: preferences)
     let root = folder.appendingPathComponent("Notebook")
     let journal = SignalJournalStore(folder: root.appendingPathComponent("journal"))
     let fleet = DiscoveryFleet(root: root, preferences: preferences, journal: journal)
@@ -127,6 +128,62 @@ import Foundation
     legacy.setup = house
     precondition(legacy.summary.contains(house.label) && DiscoverySummary([legacy], morning: legacy.morning).text.contains(house.label))
     print("PASS: Profiles, persistent history, recurrence, noise, new alerts, trails, quality, exclusions, bookmarks and coverage comparisons")
+}
+
+@MainActor private func checkDCObservationHistory(_ folder: URL, preferences: UserDefaults) async throws {
+    let root = folder.appendingPathComponent("DCObservationHistory")
+    let log = DiscoveryNotebook(root: root, preferences: preferences)
+    await log.load()
+    let source = DiscoverySource(key: "dc-test", receiver: "RTL", setup: DiscoverySetup())
+    let session = UUID()
+    let center: UInt32 = 462_637_500, group: UInt32 = 462_638_000, neighbor: UInt32 = 462_575_000
+    let band = DiscoveryBand(source: source, mode: .gmrsFM, lower: 462_540_000, upper: 462_735_000,
+                             settings: "test", session: session, backgroundMonitoring: true)
+    let signal = DiscoveryReading(margin: 20, narrow: false, visible: true)
+    let hidden = DiscoveryReading(margin: 18, narrow: true, visible: false)
+    let start = ShortwaveSchedule.utc.startOfDay(for: .now).addingTimeInterval(-7200)
+    // The exact RF center and its rounded group are both masked. A different
+    // station in the slice remains visible, with no splits in the open window.
+    for second in 0..<120 {
+        log.sample([neighbor: signal], band: band, at: start.addingTimeInterval(Double(second)),
+                   monitoring: session, dcSuppressed: [center, group])
+    }
+    let missing = try await log.calendarEntries(frequency: center)
+    let rounded = try await log.calendarEntries(frequency: group)
+    precondition(missing.isEmpty && rounded.isEmpty)
+    precondition(log.windows.count == 1 && log.windows[0].signals.keys.sorted() == [neighbor])
+    // A real signal in the same group takes precedence. One learned-noise
+    // observation and one quiet check complete the sequence.
+    log.sample([group: signal], band: band, at: start.addingTimeInterval(120),
+               monitoring: session, dcSuppressed: [center, group])
+    log.sample([group: hidden], band: band, at: start.addingTimeInterval(121),
+               monitoring: session, dcSuppressed: [center])
+    log.sample([:], band: band, at: start.addingTimeInterval(122), monitoring: session, dcSuppressed: [center])
+    log.finishMonitoring(session)
+    log.waitForWrites()
+
+    let reopened = DiscoveryNotebook(root: root, preferences: preferences)
+    await reopened.load()
+    let block = reopened.windows[0]
+    precondition(block.dcSuppressed == [center: 123, group: 120] && block.signals[center] == nil)
+    let archive = DiscoveryCalendarArchive(root: root)
+    try archive.archive([block], since: start)
+    let saved = try archive.load(since: start)[0]
+    precondition(saved.checked(center) == 0 && saved.checked(group) == 2 && saved.checked(neighbor) == 123)
+    precondition(saved.signals[group]?.detections == 1 && saved.signals[group]?.lastActive == start.addingTimeInterval(120))
+    precondition(saved.signals[neighbor]?.detections == 120)
+
+    var clean = DiscoveryWindow(start: start, band: band)
+    clean.observe([center: signal, group: signal], at: start)
+    let diff = DiscoveryPeriod(id: "masked", title: "", windows: [block])
+        .compared(to: DiscoveryPeriod(id: "clean", title: "", windows: [clean]))
+    precondition(!diff.contains { $0.frequency == center })
+    precondition(diff.first { $0.frequency == group }?.left.activity == 50)
+    reopened.sample([center: signal], band: band, at: start.addingTimeInterval(1800), monitoring: session)
+    precondition(reopened.isNew(center, at: source.setup.locationKey, now: start.addingTimeInterval(1801)))
+    reopened.finishMonitoring(session)
+    reopened.waitForWrites()
+    print("PASS: DC checks preserve nearby coverage, real detections, calendar archives and first-signal alerts")
 }
 
 @MainActor private func checkDiscoveryCalendar(_ folder: URL) async throws {

@@ -57,6 +57,9 @@ struct BackgroundMonitorRun: Identifiable, Codable, Sendable {
     var trainingCount: Int?
     // Missing on older sessions. New sessions count only saved off-dial WAVs.
     var trainingPreviewCount: Int? = 0
+    // One entry per affected RF center, never one per detector frame.
+    var dcSpikeChecks: [UInt32: Int]?
+    var dcShift: MonitorDCShift?
 
     fileprivate mutating func savedCapture(_ capture: SavedMonitorCapture) {
         switch capture {
@@ -332,7 +335,27 @@ private final class MonitorArchive: Sendable {
         detected = true
     }
 
-    func bandCheck(_ readings: [UInt32: DiscoveryReading], at date: Date) {
+    func movedCenter(from original: UInt32, to station: PinnedStation) {
+        // The first fresh frame establishes a new interval. This is still
+        // the same band visit, with no interruption in receiver service.
+        measured = false
+        interrupted = false
+        run.frequency = station.frequency
+        run.dcShift = MonitorDCShift(original: original, shifted: station.frequency + station.mode.tunerOffset)
+        store.publish(run, checkpoint: true)
+    }
+
+    func bandCheck(_ readings: [UInt32: DiscoveryReading], at date: Date, spike: UInt32? = nil) {
+        if let spike {
+            if run.dcShift?.shifted == spike {
+                // The new center is outside the monitored band. Its line
+                // corroborates the shift, but isn't an additional missed check.
+                run.dcShift?.followed = true
+            } else if let lower = run.lower, let upper = run.upper, lower <= spike, spike <= upper {
+                if run.dcSpikeChecks == nil { run.dcSpikeChecks = [:] }
+                run.dcSpikeChecks?[spike, default: 0] += 1
+            }
+        }
         check()
         run.coverage?.check(at: date, bandIndex: bandIndex, detected: readings.values.contains(where: \.visible))
         for (hz, value) in readings where value.visible {

@@ -72,8 +72,10 @@ private func check(_ value: Bool, _ description: String) throws {
         try check(abs((m.toneSpacing ?? 0) - 171.875) < 8, "tone shift")
         try check((175...215).contains(m.width ?? 0), "occupied bandwidth \(String(describing: m.width))")
         try check(abs((m.period ?? 0) - 1.28) < 0.01 && abs((m.burst ?? 0) - 0.768) < 0.01, "timing")
+        try check(m.waterfallAges == m.rows.indices.map { Double($0) / 7.8125 }, "wrong saved FFT row ages")
         analyzer.consume(a, gap: true)
         try check(analyzer.result.period == nil, "gap must reset period")
+        try check(analyzer.result.waterfallAges == nil, "gap must discard unverified row ages")
         let center = SignalAnalyzer(rate: 2_048_000, targetOffset: -128_137, span: -12500...12500)!
         let near = tone(0)
         let neighbor = tone(1024)

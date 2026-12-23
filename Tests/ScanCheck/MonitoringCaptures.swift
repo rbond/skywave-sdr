@@ -24,6 +24,7 @@ extension ScanChecks {
         engine.setTransmissionCapture(true)
         engine.signals = [station.frequency]
         let epoch = engine.scanTune(station.frequency, mode: station.mode)
+        checkWaterfallAges(engine.snapshot())
         var plan = ActivityMonitorPlan()
         plan.name = "2 m survey"
         plan.receiverID = device.physicalIdentity
@@ -91,8 +92,12 @@ extension ScanChecks {
         precondition(entry.monitorFrequency == station.frequency && entry.monitorBand == true && entry.monitorMargin == 45)
         precondition(entry.monitorAudio == true && entry.monitorExpires != nil && (media.clip?.count ?? 0) > 44)
         precondition(media.rows.count >= 20 && media.rows.allSatisfy { !$0.isEmpty && $0.count <= 512 })
+        let ages = entry.measurements.waterfallAges ?? []
+        precondition(ages.count == media.rows.count && ages.first == 0)
+        precondition(ages.indices.allSatisfy { abs(ages[$0] - Double($0) / 5) < 0.00001 })
         let trained = try await journal.training.list()
         precondition(trained.samples.count == 1 && trained.samples.first?.runID == run.id)
+        precondition(trained.samples.first?.entry.measurements.waterfallAges == ages)
         precondition(trained.samples.first?.iqBytes == 0 && trained.samples.first?.audioBytes == 0)
         precondition(trained.samples.first?.entry.monitorExpires == nil && session.transmissionInbox.clips.isEmpty)
         print("PASS: a single Signal Journal waterfall with bounded dial audio, exact plan and profile, independent training opt-ins")
@@ -129,11 +134,17 @@ extension ScanChecks {
         let original = dial.id
         for tick in 0...50 {
             if tick == 20 { dial.id = UUID() }
-            channel.channel(engine.snapshot(), run: dial, active: true, at: start.addingTimeInterval(Double(tick) / 5))
+            let sample = engine.snapshot()
+            let date = start.addingTimeInterval(Double(tick) / 5)
+            channel.channel(sample, run: dial, active: true, at: date)
+            channel.channel(sample, run: dial, active: true, at: date) // duplicate frame
         }
         await channel.drain()
         let all = try await journal.list()
         precondition(all.records.filter { $0.monitorRunID == dial.id && $0.monitorBand == false }.count == 1)
+        let switched = all.records.first { $0.monitorRunID == dial.id }!
+        let switchedMedia = try await journal.media(switched.id)
+        precondition(switchedMedia.rows.count == ages.count && switched.measurements.waterfallAges == ages)
         precondition(!all.records.contains { $0.monitorRunID == original })
 
         entry.notes = "Keep this example"
@@ -144,5 +155,33 @@ extension ScanChecks {
         precondition(retained.records.map(\.id) == [entry.id] && retained.records[0].monitorExpires == nil)
         precondition(library.samples.count == 1 && library.samples[0].runID == run.id)
         print("PASS: channel profile split resets waterfall, independent expiration preserves edited entries and classifier samples")
+    }
+
+    private static func checkWaterfallAges(_ sample: RadioSnapshot) {
+        var detector = WaterfallDetector()
+        var rows = [[Float]]()
+        func feed(_ seconds: Double, signal: Bool) {
+            var bins = [Float](repeating: -85, count: 256)
+            if signal { bins[112] = -40 }
+            rows.insert(bins, at: 0)
+            detector.receive(sample, rows: rows, sensitivity: .normal, now: Date(timeIntervalSinceReferenceDate: seconds))
+        }
+        feed(0, signal: false)
+        feed(0.125, signal: false)
+        feed(0.5, signal: true)
+        feed(0.75, signal: true)
+        for n in 7...9 { feed(Double(n) / 8, signal: false) }
+        // Include available pre-roll, exclude the three rows after the fade.
+        let capture = detector.history.first!.saved!
+        precondition(capture.seconds == 0.25 && capture.rows.count == 4)
+        precondition(capture.waterfallAges == [0, 0.25, 0.625, 0.75])
+        detector.interrupt()
+        rows.removeAll()
+        for n in 0...70 { feed(10 + Double(n) / 8, signal: true) }
+        let cropped = detector.measurement(for: detector.active.first!)
+        precondition(cropped.rows.count == 64 && cropped.waterfallAges == (0..<64).map { Double($0) / 8 })
+        feed(10 + 70.0 / 8, signal: true)
+        precondition(detector.measurement(for: detector.active.first!).waterfallAges == nil)
+        print("PASS: saved waterfall row times follow irregular arrivals, partial pre-roll, fading, resets and the 64-row cap")
     }
 }

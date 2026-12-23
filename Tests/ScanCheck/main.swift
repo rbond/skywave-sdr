@@ -36,6 +36,7 @@ final class FakeRadio: ScanRadio, @unchecked Sendable {
     var fmPI: UInt16? = 0x1234
     var fail=false
     var signals: [UInt32] = []
+    var dcSpike = false
     var devices = [RadioDevice(id: 0, name: "Test receiver")]
     var startedDevice: UInt32?
     private var antenna = ReceiverAntenna.a
@@ -93,6 +94,9 @@ final class FakeRadio: ScanRadio, @unchecked Sendable {
         result.devices = devices
         result.tunerOffset = mode.tunerOffset
         result.activitySpectrum = [Float](repeating: -85, count: 8192)
+        if dcSpike {
+            result.activitySpectrum[4095...4097] = [-66, -60, -66]
+        }
         for signal in signals {
             let bin = 4096 + Int((Double(Int64(signal) - Int64(frequency) - Int64(result.tunerOffset)) / 250).rounded())
             if result.activitySpectrum.indices.contains(bin) { result.activitySpectrum[bin] = signalLevel }

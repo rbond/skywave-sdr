@@ -117,13 +117,18 @@ struct BackgroundBandDetector {
     private let threshold: Float
     private let analysis: SpectrumRange
     private var detector = WaterfallDetector()
+    private let filterDCSpikes: Bool
+    private var dc = MonitorDCSpike()
+    private(set) var dcSuppressed = Set<UInt32>()
+    private(set) var spikeCenter: UInt32?
     private var frame: Int?
     private var lastFrameAt = Date.distantPast
     private var lastSample = Date.distantPast
 
-    init(slice: BackgroundBandSlice, threshold: Float) {
+    init(slice: BackgroundBandSlice, threshold: Float, filterDCSpikes: Bool = true) {
         self.slice = slice
         self.threshold = threshold
+        self.filterDCSpikes = filterDCSpikes
         // Find the whole peak before assigning it to a slice. Cropping at
         // interior boundaries would turn one wide signal into two detections.
         let pad: UInt32 = slice.station.mode == .broadcastFM ? 128_000 : 16_000
@@ -135,12 +140,15 @@ struct BackgroundBandDetector {
                           learned: [UInt32: NoiseFingerprint]) -> [UInt32: DiscoveryReading]? {
         valid = false
         captureSignals.removeAll(keepingCapacity: true)
-        let bins = sample.activitySpectrum.isEmpty ? sample.spectrum : sample.activitySpectrum
+        dcSuppressed.removeAll(keepingCapacity: true)
+        spikeCenter = nil
+        var bins = sample.activitySpectrum.isEmpty ? sample.spectrum : sample.activitySpectrum
         guard sample.tunedFrequency == slice.station.frequency, sample.mode == slice.station.mode,
               sample.tunerOffset == sample.mode.tunerOffset, sample.inputRate == sample.mode.radioRate,
               sample.streamFailure == nil, !sample.rfOverload, slice.range.issue(sample) == nil,
               bins.count >= 256, bins.allSatisfy(\.isFinite) else {
             detector = WaterfallDetector()
+            dc = MonitorDCSpike()
             frame = nil
             return nil
         }
@@ -148,10 +156,19 @@ struct BackgroundBandDetector {
         let elapsed = date.timeIntervalSince(lastFrameAt)
         if detector.observationSource?.tuneEpoch != sample.tuneEpoch || elapsed > 1.5 || elapsed < 0 {
             detector = WaterfallDetector()
+            dc = MonitorDCSpike()
             lastSample = date
         }
         frame = sample.frame
         lastFrameAt = date
+        let center = sample.tunedFrequency + sample.tunerOffset
+        let filtered: Bool
+        if filterDCSpikes, sample.mode != .broadcastFM,
+           let floor = dc.replacement(in: bins, at: date, threshold: slice.hunting ? min(7, threshold) : threshold) {
+            let mid = bins.count / 2
+            for i in (mid - 1)...(mid + 1) { bins[i] = floor }
+            filtered = true
+        } else { filtered = false }
         detector.receive(sample, rows: [bins], sensitivity: .normal, threshold: threshold,
                          hunting: slice.hunting, range: analysis, now: date)
         detector.clearHistory()
@@ -192,6 +209,16 @@ struct BackgroundBandDetector {
             }
             readings[channel] = reading
             if reading.visible { captureSignals[channel] = signal }
+        }
+        if filtered {
+            spikeCenter = center
+            // The channel list groups to kHz, while a Calendar lookup can use
+            // exact Hz. Never mask a real neighboring reading in the same group.
+            let grouped = UInt32((Double(center) / 1000).rounded()) * 1000
+            for hz in [center, grouped] where (slice.range.lower...slice.range.upper).contains(hz)
+                && readings[hz] == nil {
+                dcSuppressed.insert(hz)
+            }
         }
         return readings
     }

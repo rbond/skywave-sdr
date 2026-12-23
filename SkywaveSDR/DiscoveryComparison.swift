@@ -94,7 +94,7 @@ struct DiscoveryPeriod: Identifiable, Sendable {
                     var result = Reading()
                     for block in blocks where block.band.span.contains(hz) {
                         if block.band.exclusions?.contains(where: { $0.lower <= hz && hz <= $0.upper }) == true { continue }
-                        result.covered += block.samples
+                        result.covered += block.checksOutsideDC(at: hz)
                         if let signal = block.signals[hz] {
                             if signal.count == 0 { result.hasStrength = false }
                             result.covered -= max(0, signal.count - signal.visible)

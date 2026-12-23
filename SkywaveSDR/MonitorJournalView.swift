@@ -107,8 +107,7 @@ struct MonitorJournalReview: View {
     @Environment(\.receiverDeskLayout) private var layout
     @ObservedObject private var desk = SignalIDDesk.shared
     @State private var selection: UUID?
-    @State private var selectedMedia: SignalDiscoveryMedia?
-    @State private var loaded: UUID?
+    @State private var capture: JournalWaterfallCapture?
     @State private var problem: String?
     @State private var journalEntry: SignalDiscovery?
 
@@ -142,14 +141,11 @@ struct MonitorJournalReview: View {
                             .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                         if let problem {
                             Text(problem).foregroundStyle(.orange).frame(maxHeight: .infinity)
-                        } else if let media = selectedMedia, loaded == record.id {
+                        } else if let capture, capture.id == record.id {
+                            let media = capture.media
                             WaterfallView(rows: media.rows, historyDepth: max(1, media.rows.count))
                                 .id(record.id).clipShape(RoundedRectangle(cornerRadius: 8))
-                            HStack {
-                                Text(SignalReference.hz(record.frequency + record.measurements.lower))
-                                Spacer()
-                                Text(SignalReference.hz(record.frequency + record.measurements.upper))
-                            }.font(.caption.monospacedDigit())
+                            SavedWaterfallControls(entry: record, rows: media.rows, detail: capture.detail)
                             HStack {
                                 Button("Journal entry") { journalEntry = record }
                                 Button(media.clip == nil ? "Analyze in Signal ID" : "Review audio in Signal ID") {
@@ -174,12 +170,11 @@ struct MonitorJournalReview: View {
                 }
                 .task(id: record.id) {
                     problem = nil
-                    selectedMedia = nil
+                    capture = nil
                     do {
-                        let media = try await session.discoveryFleet.journal.media(record.id)
+                        let result = try await JournalWaterfallCapture(record, in: session.discoveryFleet.journal)
                         guard !Task.isCancelled else { return }
-                        loaded = record.id
-                        selectedMedia = media
+                        capture = result
                     } catch { if !Task.isCancelled { problem = "This capture is no longer available." } }
                 }
             } else {

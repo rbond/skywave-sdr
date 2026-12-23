@@ -103,6 +103,11 @@ final class TestReceiver: ScanRadio, @unchecked Sendable {
     let store = SignalJournalStore(folder: folder.appendingPathComponent("journal"))
     var record = SignalDiscovery(target: observation, measurements: m, filter: nil, suggestions: ["Station"])
     let media = SignalDiscoveryMedia(target: observation, measurements: m, clip: clip)
+    let inspector = WaterfallInspection(entry: record, rows: media.rows)!
+    precondition(inspector.isAudio && inspector.ages?.first == 0 && inspector.ages?.count == m.rows.count)
+    precondition(inspector.waterfall.first == m.lower && abs(inspector.waterfall.last - m.upper) < 0.01)
+    precondition(inspector.waterfall.last < 5000 && inspector.ages!.last! > 44)
+    print("PASS: imported recording uses audio Hz, independent of station dial, and full-duration pooled row ages")
     try await store.save(record, media: media)
     let suggested = record.dxDraft(using: [broadcast])
     precondition(suggested.title == record.title && suggested.dx?.site == "South" && suggested.confirmedDX == nil)

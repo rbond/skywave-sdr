@@ -59,6 +59,7 @@ extension DiscoveryFleet {
     private var lastFrame: Int?
     private var lastDate = Date.distantPast
     private var rows = [[Float]]()
+    private var rowDates = [Date]()
     private var channelDetector = WaterfallDetector()
     private var lastChannelCheck = Date.distantPast
     private var traces = 0, clips = 0
@@ -133,7 +134,11 @@ extension DiscoveryFleet {
         lastFrame = sample.frame
         lastDate = date
         rows.insert(bins, at: 0)
-        if rows.count > 64 { rows.removeLast() }
+        rowDates.insert(date, at: 0)
+        if rows.count > 64 {
+            rows.removeLast()
+            rowDates.removeLast()
+        }
         if let recording, date.timeIntervalSince(recording.capture.start) >= 10 { finishAudio() }
         if let training, date.timeIntervalSince(training.capture.start) >= training.seconds { finishTraining() }
         return true
@@ -191,7 +196,7 @@ extension DiscoveryFleet {
         let target = SignalObservation(snapshot: signal.source, rows: [], frequency: signal.observedHz, frozen: true,
             device: device.id, generation: nil, capturedAt: signal.last, receiverName: run.receiverName,
             antenna: signal.source.receiverAntenna?.label ?? run.setup.antenna)
-        let measurement = signal.centered(signal.measurements(rows, row: row))
+        let measurement = signal.centered(signal.measurements(rows, row: row, dates: rowDates))
         guard !measurement.rows.isEmpty else { return }
         let suggestions = [watch?.name, hint?.title, context].compactMap { $0 }
         var entry = SignalDiscovery(target: target, measurements: measurement, filter: nil, suggestions: suggestions)
@@ -311,6 +316,7 @@ extension DiscoveryFleet {
         epoch = nil
         lastFrame = nil
         rows.removeAll(keepingCapacity: true)
+        rowDates.removeAll(keepingCapacity: true)
         channelDetector = WaterfallDetector()
         lastChannelCheck = .distantPast
     }

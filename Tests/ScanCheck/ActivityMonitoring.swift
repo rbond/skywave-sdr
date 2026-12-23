@@ -10,6 +10,7 @@ extension ScanChecks {
         try await checkMonitoringSchedules()
         try await checkMonitoringMorning()
         try await checkBandSurvey()
+        try await checkDCMonitoring()
         let direct = PinnedStation(frequency: 146_520_000, mode: .amateurFM, name: "Simplex")
         let quiet = PinnedStation(frequency: 146_760_000, mode: .amateurFM, name: "Test repeater")
         var plan = ActivityMonitorPlan()
