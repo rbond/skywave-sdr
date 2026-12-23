@@ -67,6 +67,147 @@ New planned work: [I/Q recording and retunable playback](#iq-recording-and-retun
 
 Added December 15 — [Wi-Fi Fox Hunt](#wi-fi-fox-hunt-roadmap--december-15-2026) starts with the Mac’s built-in Wi-Fi. Directional hardware and Skywave Remote feedback are follow-ups.
 
+Added December 23 — [Skywave Live](#skywave-live-roadmap--december-23-2026) starts with live spectrum, waterfalls and optional audio for invited viewers. [Virtual receivers in 2.0](#20--independent-virtual-receivers) will let listeners choose different signals within the same captured band.
+
+## Skywave Live roadmap — December 23, 2026
+
+**Planned · No release dates.** The owner registered `skywavelive.com` through Route 53. Hosting and streaming are still at the design stage. The Mac retains control of each physical radio across all releases.
+
+Start with [Phase 0 — Development foundation](#phase-0--development-foundation). The first milestone is a working two-receiver dashboard in Codex Cloud using simulated signals, before connecting live radios or launching EC2.
+
+| Release | What invited viewers can do |
+| --- | --- |
+| [1.0](#10--live-viewing-and-optional-audio) | Explore the Station Profile, watch live spectrum and waterfalls, and listen to the current dial when the owner shares audio. |
+| [1.1](#11--shared-audio-clips-and-iq-downloads) | Play selected audio clips and download short I/Q samples for offline analysis. |
+| [1.2](#12--waterfall-rewind-and-capture-inspection) | Rewind a waterfall and inspect a captured signal in the browser. |
+| [1.3](#13--live-aircraft-map) | Follow locally received ADS-B aircraft and their recent flight paths. |
+| [1.4](#14--local-aprs-map) | Explore stations heard over local radio, their movement, weather and telemetry. |
+| [1.5](#15--digital-modes-and-radio-globe) | Follow FT8, FT4 and WSPR decodes and find reporting stations on the Radio Globe. |
+| [1.6](#16--activity-calendar-and-signal-discovery) | Compare activity by hour and explore selected discoveries, waterfalls and classifications. |
+| [2.0](#20--independent-virtual-receivers) | Choose a frequency, modulation and filter bandwidth independently of other listeners. |
+
+**Sharing rules for 1.3–1.6.** Let the owner enable each module separately and grant read-only access per viewer. Default each module to off. Publish only authorized data from the Mac. Opening a web page must never start a decoder, retune a radio or interrupt a monitoring plan. Test each module on desktop and iPhone Safari with two viewers who have different permissions, including revoking access while a page is open.
+
+### Phase 0 — Development foundation
+
+Develop the website and Mac publisher in parallel against the same versioned streaming protocol. Use the simulator for day-to-day web work so development can continue while the Mac is monitoring real signals.
+
+| Where | Development and testing responsibilities |
+| --- | --- |
+| Local Codex and Xcode · `skywave-sdr` | Build the Swift publisher alongside the Mac app. Check the shared protocol examples, test the RTL-SDR and SDRplay, and verify that Skywave Remote and Apple TV still work. |
+| Codex Cloud · private `skywave-live` repository | Develop the relay, website, authentication, SQLite database and simulator. Run browser tests against the simulator with test accounts and synthetic data. Keep production credentials and station recordings out of the cloud development environment. |
+| AWS · later integration and release | Test the Mac publisher against `dev.skywavelive.com` with real receivers. Promote a reviewed build to `skywavelive.com` after integration checks. Give staging and production separate services, credentials and data. Test resource use before deciding whether they can share an instance. |
+
+- [ ] **Create the web repository.** Organize `web/`, `server/`, `database/`, `simulator/`, `deployment/`, `tests/` and `docs/`. Document setup, test commands and review expectations in `AGENTS.md`. Keep releases independent of the native apps.
+- [ ] **Prepare Codex Cloud.** Connect the private repository to a [reusable environment](https://developers.openai.com/codex/environments/cloud-environments). Pin the Go and Node.js toolchains, install Playwright and its browsers, and document one command to start the relay, simulator and site. Verify that a fresh task can run the checks from a clean checkout.
+- [ ] **Define the streaming protocol.** Document how each connection identifies a receiver and reports frequency bounds, timestamps, sequence numbers, tuning changes and disconnects. Publish versioned example frames with expected results so Swift, the relay and the browser can test compatibility independently.
+- [ ] **Simulate the station.** Reproduce an RTL-SDR holding on GMRS and an SDRplay rotating through shortwave bands. Include repeatable AM, FM, SSB and digital signal patterns, changing noise floors, band hops and connection losses. Allow later releases to add aircraft, APRS and digital decode examples.
+- [ ] **Establish the visual design.** Adapt Skywave’s spectrum colors, frequency scales and waterfall controls for desktop and phone screens. Clearly label simulated feeds. Show when a feed is live, stale or reconnecting.
+- [ ] **Automate review.** Split work into focused Codex Cloud tasks for the relay, web interface and tests. Use GitHub Actions to build each pull request and run protocol, relay and Playwright checks. Review changes and browser results before merging.
+- [ ] **Prove the first prototype.** Start with a Go relay and a React/TypeScript dashboard using Canvas or WebGL. Simulate five viewers and slow one connection. Bound each viewer’s queue, discard outdated spectrum frames and check that the other viewers stay within the one-second latency target. Disconnect and reconnect one receiver, then change bands. Verify that the other feed stays current and that the recovered waterfall uses the correct frequency axis. Measure CPU, memory, latency and dropped frames before settling on the relay implementation.
+
+**Ready for Phase 1** when a fresh cloud task can reproduce both live displays and pass the disconnect, band change and slow-viewer tests without AWS infrastructure or physical radios. The next check pairs the real Mac publisher with a local copy of the relay.
+
+### 1.0 — Live viewing and optional audio
+
+Show an RTL-SDR holding on GMRS alongside an SDRplay rotating through shortwave bands. The Mac publishes each receiver’s spectrum and, when enabled, a single compressed audio feed from its current dial. The AWS relay distributes each feed to authorized viewers. Browsers draw their own displays and listeners on the same receiver hear the same tuning.
+
+#### Phase 1 — Mac publisher
+
+- [ ] Add **Settings → Skywave Live** with sharing off by default. Let the owner select receivers, see connection status, upload rate and viewer count, open the dashboard and stop sharing immediately.
+- [ ] Reuse [compact spectrum frames](Shared/RemoteSpectrum.swift) and [live monitoring readings](SkywaveSDR/ActivityMonitor.swift). Start with up to 512 one-byte levels per frame at five updates per second. Include a stream ID, timestamp, sequence, mode and actual frequency bounds.
+- [ ] Give each receiver a separate **Share live audio** switch, off by default. Compress the tuned audio on the Mac. Keep I/Q, recordings and training files local in 1.0. Local Listen Along, automatic captures and training previews never turn on web sharing.
+- [ ] Publish over an outbound connection to `wss://skywavelive.com/publish` using a revocable credential stored in Keychain. Keep network work off the receiver loop. Drop stale frames and reconnect with backoff after outages. Test against a local relay before provisioning AWS.
+
+#### Phase 2 — AWS hosting and relay
+
+Proposed starting configuration for the first load test
+
+| Component | Configuration |
+| --- | --- |
+| Compute | `skywave-live-prod-01` in US East (N. Virginia), `us-east-1`. On-Demand `t3.micro`, 2 vCPUs, 1 GiB RAM, [Standard CPU credits](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances-standard-mode.html). |
+| System | Amazon Linux 2023, x86_64, 8 GiB encrypted gp3 root volume. |
+| DNS | Verify the [Route 53 hosted zone](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/domain-register.html) and existing records. Point the `skywavelive.com` A record at one [Elastic IP](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/routing-to-ec2-instance.html) when ready. |
+| Network | Allow inbound TCP 443 for HTTPS and secure WebSockets, plus TCP 80 for redirects and certificate validation. Use [Session Manager](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager.html) for administration. Keep SSH and the relay’s internal port closed to the internet. |
+
+- [ ] Deploy the tested relay and web client from `skywave-live` to staging. Check the deployed protocol version against the Mac publisher and repeat the Phase 0 load tests on the proposed EC2 instance.
+- [ ] Use [Caddy](https://caddyserver.com/docs/automatic-https) for certificate issuance, renewal and HTTPS redirects. Serve the site and [proxy WebSockets](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy) to the relay on the loopback interface. Use systemd to start and recover both services.
+- [ ] Keep live frames in bounded memory. Use SQLite for accounts, invitations and permissions. Test restoring these records and rolling back a deployment without losing access settings.
+
+**Monthly planning estimate** at 730 hours in N. Virginia, before credits or taxes
+
+| Item | Estimate |
+| --- | ---: |
+| [EC2 t3.micro](https://aws.amazon.com/ec2/instance-types/t3/) at $0.0104/hour | $7.59 |
+| [Public IPv4](https://aws.amazon.com/vpc/pricing/) at $0.005/hour | $3.65 |
+| [gp3 storage](https://aws.amazon.com/ebs/pricing/) at $0.08/GB-month | $0.64 |
+| [Standard Route 53 hosted zone](https://aws.amazon.com/route53/pricing/), counted once | $0.50 |
+| **Total including the zone** | **$12.38** |
+
+The instance, address and disk add about **$11.88/month** if the zone is already billed. Budget separately for domain renewal, DNS queries, backups and [outbound traffic](https://aws.amazon.com/ec2/pricing/on-demand/). Two full 512-bin feeds at 5 Hz carry about 41 kbps combined, or 18.4 MB per viewer-hour. At a proposed 32 kbps, each audio feed adds 14.4 MB per listener-hour before overhead. Recheck rates and set a billing alert before launch.
+
+#### Phase 3 — Browser display
+
+- [ ] Serve sign-in at `/` and the private dashboard at `/live`. Use HTML, CSS and TypeScript with Canvas or WebGL. Draw the latest frame as a spectrum and each successive frame as a waterfall row.
+- [ ] Show frequency, mode, signal strength under the cursor, local time, UTC and connection status. Give each viewer independent zoom, color scale, contrast and full-screen controls. Mark interrupted feeds as stale and clear old data when sharing stops.
+- [ ] Start muted. Give authorized listeners a **Listen** button, volume control and a label showing the current dial and mode. Indicate when dial audio is unavailable, including during a silent scan.
+
+##### Station Profile for Skywave Live 1.0
+
+- [ ] Link the invitation-only **Station Profile** at `/station` from the live dashboard. Let the owner edit the callsign, station description, setup photos and optional approximate location or Maidenhead grid square in `/admin`. Strip embedded location metadata from photos before sharing.
+- [ ] Show the receiver and antenna inventory, frequency coverage and current monitoring schedules for equipment the viewer can access. Link each active receiver to its live display so visitors can go straight from the station tour to the signals on the air.
+
+#### Phase 4 — Invitations and multiple receivers
+
+- [ ] Give the owner an `/admin` page for invitations and per-receiver access. Rate-limit sign-in attempts. Require a signed-in viewer for `wss://skywavelive.com/stream` and check access to each requested feed. Keep publisher credentials separate from viewer sessions.
+- [ ] Grant listening separately from spectrum viewing. Confirm that a viewer without listening permission receives no audio data and that revoking audio stops playback while the waterfall continues.
+- [ ] Show authorized receivers side by side on desktop and in a mobile layout on iPhone. Revocation must end access to the affected stream immediately, including on an already open page. Preserve existing Skywave Remote and Apple TV pairing and control protocols.
+
+#### Phase 5 — Background Monitoring and release checks
+
+- [ ] Show the active range, hold or rotation status and detected signals. Account for tuner offsets and DC spike checks. Start a fresh waterfall when the displayed frequency bounds change so a shortwave hop never relabels earlier signals.
+- [ ] Check the Station Profile on desktop and iPhone Safari with two viewers who have different receiver permissions. Verify that each sees only authorized equipment, schedules and live links. Confirm that signed-out visitors cannot open the profile or its photos directly.
+- [ ] Run an overnight test with both radios and several invited viewers on desktop and iPhone Safari. Compare the website against Receiver Desk across a complete patrol. Verify that losing connectivity, restarting the relay or disconnecting viewers leaves monitoring and local captures running.
+- [ ] Measure end-to-end latency against a sub-second target. Track memory, CPU credits, dropped frames and outbound bytes. Use those measurements to decide whether to keep the micro or test a larger instance.
+
+### 1.1 — Shared audio clips and I/Q downloads
+
+- [ ] Let the owner explicitly select audio clips for browser playback and short I/Q samples for download. Keep both permissions off by default and independent of live listening. Show the captured frequency span before sharing an I/Q file because it can contain several signals.
+- [ ] Include center frequency, sample rate, capture time, duration and sample format with each I/Q download. Verify offline playback with a known sample. Define expiry and deletion, and explain that revoking access stops future downloads while existing copies remain with recipients.
+
+### 1.2 — Waterfall rewind and capture inspection
+
+- [ ] Add a short rolling waterfall history at `/history` with pause, rewind and **Return to live**. Keep frequency axes and timestamps tied to each visit. Mark patrol changes and gaps so viewers can tell when the receiver moved or lost coverage.
+- [ ] Bring the [Waterfall Inspector](SkywaveSDR/WaterfallInspectorView.swift) to the browser for shared captures. Support zoom, frequency and bandwidth measurements, and playback of authorized clips. Define retention limits and verify that replay respects the same access rules as live viewing.
+
+### 1.3 — Live Aircraft Map
+
+- [ ] Share [ADS-B tracks](Shared/RemoteAircraft.swift) from an active Mac aircraft session. Let viewers follow an aircraft and see its callsign, altitude, ground speed, track and climb or descent rate when available.
+- [ ] Draw recent trails from successive positions. List aircraft heard without a current position separately. Verify that stale positions expire and that the map indicates when reception stops.
+
+### 1.4 — Local APRS Map
+
+- [ ] Show callsigns, station symbols, last-heard times, recent paths, weather and telemetry from owner-selected local RF inputs. Label the receiving source and exclude internet-only APRS-IS reports from the local view.
+- [ ] Keep direct messages, raw packets and private station details on the Mac. Verify that excluded data never reaches the relay. Test a station heard both locally and online to confirm the map shows its local observations.
+
+### 1.5 — Digital Modes and Radio Globe
+
+- [ ] Stream [FT8, FT4 and WSPR decodes](Shared/RemoteDigital.swift) from active Mac sessions. Show UTC, mode, frequency, signal-to-noise ratio, decoded text, callsign and Maidenhead grid when available. Let viewers filter by band and mode.
+- [ ] Plot stations with valid locations on the Radio Globe. Keep decodes without coordinates in the list. Use only an owner-shared home grid for estimated paths and distances. Verify that selecting a decode highlights the matching station.
+
+### 1.6 — Activity Calendar and Signal Discovery
+
+- [ ] Show hourly activity for shared frequencies and receiver profiles. Include monitored time or check counts so viewers can distinguish a quiet hour from one with no coverage. Compare the browser totals with the [Mac calendar](SkywaveSDR/ChannelActivityCalendarView.swift).
+- [ ] Let the owner publish selected discoveries with their observed frequency, time, waterfall and classification. Link them from the corresponding calendar hour into the 1.2 inspector. Keep private notes and unshared training samples local.
+- [ ] Verify that calendar and discovery access work independently. Enforce the separate 1.1 permissions for audio and I/Q even when a viewer can open the associated waterfall.
+
+### 2.0 — Independent virtual receivers
+
+- [ ] Give each authorized listener a software receiver on the Mac. Let them select a frequency, modulation and filter bandwidth within the currently sampled and shared range. Keep these settings separate from the physical dial, other listeners and Background Monitoring.
+- [ ] Demodulate each selection from the same live I/Q buffer on the Mac. Evaluate the [off-dial preview decoder](SkywaveSDR/TrainingAudio.swift) for continuous listening. Send compressed audio for each selection through the relay and keep full-width live I/Q on the Mac.
+- [ ] When a patrol moves out of range, pause the affected listener and show the new coverage. Release processing resources when a listener disconnects or loses access.
+- [ ] Test simultaneous listeners on 5.920 and 6.090 MHz during the same 49-meter visit. Verify independent mode and bandwidth changes, uninterrupted local captures and correct behavior at the next band hop. Measure Mac CPU, upload, relay traffic and latency to set a safe listener limit.
+
 ## Wi-Fi Fox Hunt roadmap — December 15, 2026
 
 **Planned · No release date.** Help users find a 5 GHz access point they manage by showing how its signal changes as they move. The Mac’s built-in Wi-Fi supplies signal strength (RSSI) in dBm. A single reading cannot establish direction or distance, and indoor reflections can move the apparent peak away from the access point.
