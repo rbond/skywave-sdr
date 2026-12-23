@@ -71,9 +71,9 @@ Added December 23 — [Skywave Live](#skywave-live-roadmap--december-23-2026) st
 
 ## Skywave Live roadmap — December 23, 2026
 
-**Planned · No release dates.** The owner registered `skywavelive.com` through Route 53. Hosting and streaming are still at the design stage. The Mac retains control of each physical radio across all releases.
+**Phase 1 · Local publisher tests passed.** The two-receiver simulator passed acceptance in Codex Cloud. The Swift publisher now works against a local Go relay with test signals. The owner registered `skywavelive.com` through Route 53. Public hosting and real-radio verification remain planned. The Mac retains control of each physical radio across all releases.
 
-Start with [Phase 0 — Development foundation](#phase-0--development-foundation). The first milestone is a working two-receiver dashboard in Codex Cloud using simulated signals, before connecting live radios or launching EC2.
+Next, [verify the Mac publisher](Tests/SkywaveLiveCheck/README.md) with the physical receivers before provisioning AWS. Keep the [Phase 0 simulator](#phase-0--development-foundation) available for independent browser testing.
 
 | Release | What invited viewers can do |
 | --- | --- |
@@ -98,15 +98,17 @@ Develop the website and Mac publisher in parallel against the same versioned str
 | Codex Cloud · private `skywave-live` repository | Develop the relay, website, authentication, SQLite database and simulator. Run browser tests against the simulator with test accounts and synthetic data. Keep production credentials and station recordings out of the cloud development environment. |
 | AWS · later integration and release | Test the Mac publisher against `dev.skywavelive.com` with real receivers. Promote a reviewed build to `skywavelive.com` after integration checks. Give staging and production separate services, credentials and data. Test resource use before deciding whether they can share an instance. |
 
-- [ ] **Create the web repository.** Organize `web/`, `server/`, `database/`, `simulator/`, `deployment/`, `tests/` and `docs/`. Document setup, test commands and review expectations in `AGENTS.md`. Keep releases independent of the native apps.
-- [ ] **Prepare Codex Cloud.** Connect the private repository to a [reusable environment](https://developers.openai.com/codex/environments/cloud-environments). Pin the Go and Node.js toolchains, install Playwright and its browsers, and document one command to start the relay, simulator and site. Verify that a fresh task can run the checks from a clean checkout.
-- [ ] **Define the streaming protocol.** Document how each connection identifies a receiver and reports frequency bounds, timestamps, sequence numbers, tuning changes and disconnects. Publish versioned example frames with expected results so Swift, the relay and the browser can test compatibility independently.
-- [ ] **Simulate the station.** Reproduce an RTL-SDR holding on GMRS and an SDRplay rotating through shortwave bands. Include repeatable AM, FM, SSB and digital signal patterns, changing noise floors, band hops and connection losses. Allow later releases to add aircraft, APRS and digital decode examples.
-- [ ] **Establish the visual design.** Adapt Skywave’s spectrum colors, frequency scales and waterfall controls for desktop and phone screens. Clearly label simulated feeds. Show when a feed is live, stale or reconnecting.
-- [ ] **Automate review.** Split work into focused Codex Cloud tasks for the relay, web interface and tests. Use GitHub Actions to build each pull request and run protocol, relay and Playwright checks. Review changes and browser results before merging.
-- [ ] **Prove the first prototype.** Start with a Go relay and a React/TypeScript dashboard using Canvas or WebGL. Simulate five viewers and slow one connection. Bound each viewer’s queue, discard outdated spectrum frames and check that the other viewers stay within the one-second latency target. Disconnect and reconnect one receiver, then change bands. Verify that the other feed stays current and that the recovered waterfall uses the correct frequency axis. Measure CPU, memory, latency and dropped frames before settling on the relay implementation.
+- [x] **Create the web repository.** The private [skywave-live repository](https://github.com/rbond/skywave-live) contains the web client, relay, simulator, tests, setup scripts and review instructions. Its releases are independent of the native apps.
+- [x] **Prepare Codex Cloud.** A fresh task in the reusable `skywave-live` environment ran the suite and started both displays with `npm start`. The repository pins Go and Node.js versions.
+- [x] **Define the streaming protocol.** The [v1 protocol](https://github.com/rbond/skywave-live/blob/1de4235/docs/protocol.md) covers receiver identity, bounds, timestamps, sequence numbers, tuning changes and disconnects. Swift, Go and TypeScript passed the eight shared examples.
+- [x] **Simulate the station.** A simulated RTL-SDR holds on GMRS while an SDRplay rotates through four shortwave bands. Repeatable AM, FM, SSB and digital patterns include noise changes, band hops and connection losses.
+- [x] **Establish the visual design.** Desktop Chromium and phone-sized WebKit exercised the simulated spectrum and waterfall displays, independent controls and live, stale and reconnecting states.
+- [x] **Automate review.** The [review checklist](https://github.com/rbond/skywave-live/blob/1de4235/docs/phase-0.md) separates relay, interface and reproduction checks. [GitHub Actions](https://github.com/rbond/skywave-live/actions/runs/51365234262) passed on main and runs the suite on pull requests. Review the browser report before merging.
+- [x] **Prove the first prototype.** The Go relay and React/TypeScript Canvas dashboard passed all eight acceptance checks in Codex Cloud at [`1de4235`](https://github.com/rbond/skywave-live/commit/1de42359570f3401bdb4d14761db8a0b4ada0f72). GMRS continued through the SDRplay outage. Each band change started a fresh waterfall on the new axis.
 
-**Ready for Phase 1** when a fresh cloud task can reproduce both live displays and pass the disconnect, band change and slow-viewer tests without AWS infrastructure or physical radios. The next check pairs the real Mac publisher with a local copy of the relay.
+**Five-viewer Cloud test, December 23, 2026.** With one slow viewer, the four responsive viewers dropped zero updates and reached 94 ms maximum delivery latency against a one-second target. The relay discarded 100 superseded updates for the slow viewer. The live simulator and relay averaged 1.67% CPU and peaked at 11.72 MiB of resident memory. These measurements cover loopback traffic only.
+
+**Follow-ups.** Cloud WebKit passed after verifying the bundled graphics library and skipping Playwright’s host-library preflight. Fix the environment check for future runs. Phase 1 fixed zero-Hz lower bounds and rejection of tuning fields on header-only disconnects. Swift, Go and TypeScript now check 12 examples.
 
 ### 1.0 — Live viewing and optional audio
 
@@ -114,10 +116,13 @@ Show an RTL-SDR holding on GMRS alongside an SDRplay rotating through shortwave 
 
 #### Phase 1 — Mac publisher
 
-- [ ] Add **Settings → Skywave Live** with sharing off by default. Let the owner select receivers, see connection status, upload rate and viewer count, open the dashboard and stop sharing immediately.
-- [ ] Reuse [compact spectrum frames](Shared/RemoteSpectrum.swift) and [live monitoring readings](SkywaveSDR/ActivityMonitor.swift). Start with up to 512 one-byte levels per frame at five updates per second. Include a stream ID, timestamp, sequence, mode and actual frequency bounds.
-- [ ] Give each receiver a separate **Share live audio** switch, off by default. Compress the tuned audio on the Mac. Keep I/Q, recordings and training files local in 1.0. Local Listen Along, automatic captures and training previews never turn on web sharing.
-- [ ] Publish over an outbound connection to `wss://skywavelive.com/publish` using a revocable credential stored in Keychain. Keep network work off the receiver loop. Drop stale frames and reconnect with backoff after outages. Test against a local relay before provisioning AWS.
+- [x] **Owner controls.** [Settings → Skywave Live](SkywaveSDR/SkywaveLiveSettings.swift) starts with sharing off. Choose one RTL-SDR and one SDRplay independently, see status, upload rate and connected viewer count, and open the dashboard. Stop either feed in Settings or stop all sharing from Receiver Desk. Sleep and quit clear sharing.
+- [x] **Spectrum.** [Passive inputs](SkywaveSDR/LiveReceiverInputs.swift) reuse [compact spectrum frames](Shared/RemoteSpectrum.swift) and [settled monitoring visits](SkywaveSDR/ActivityMonitor.swift). Each feed carries up to 512 one-byte levels five times per second, actual bin edges, mode, dial, stream ID, timestamp and sequence.
+- [x] **Optional audio.** Each sharing session starts muted. Each receiver has its own **Share live audio** switch. The Mac encodes the current dial as 8 kHz mono G.711 μ-law. The browser requires a separate Listen action. I/Q, replay, recordings and training files stay local. Listen Along, automatic captures and training previews cannot start sharing.
+- [x] **Local integration.** The [outbound publisher](SkywaveSDR/LivePublisherLink.swift) uses destination-specific Keychain credentials, loopback for local development and TLS for staging and `wss://skywavelive.com/publish`. It drops stale samples and retries with backoff. Rotate the local token by restarting the relay with a new one. The [Swift-to-Go test](Tests/SkywaveLiveCheck/README.md) passed token rejection, receiver isolation, mute, retune, a forced relay restart, recovery and stop.
+- [ ] **Hardware acceptance.** Verify the Keychain, real RTL-SDR and SDRplay reception, audible playback, sleep, paired iPhone and Apple TV on the Mac. Staging and production WSS service tests follow provisioning. No AWS service was deployed in Phase 1.
+
+**December 23, 2026.** Mac, iOS and tvOS Debug builds and Remote and TV regression checks passed. The [receiver checks](Tests/LiveInputsCheck/main.swift) ran with simulated hardware. Local browser checks passed in desktop Chromium and phone-sized WebKit with synthetic spectrum and silent audio. The simulator remains on port 3000. Run `npm run publisher` in the separate web checkout for the local Mac relay on port 3001.
 
 #### Phase 2 — AWS hosting and relay
 

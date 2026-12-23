@@ -1,0 +1,194 @@
+import SwiftUI
+
+@MainActor struct SkywaveLiveSettings: View {
+    @ObservedObject var live: SkywaveLiveController
+    @ObservedObject private var session: RadioSession
+    @State private var token = ""
+    @State private var confirmRemoval = false
+    @State private var credentialExpanded = false
+
+    init(live: SkywaveLiveController) {
+        self.live = live
+        session = live.session
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Label("Skywave Live", systemImage: "antenna.radiowaves.left.and.right")
+                            .font(.title2.weight(.semibold))
+                        Text(live.sharing ? "Sharing enabled · " + live.destination.host : "Sharing is off")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if live.sharing {
+                        Button("Stop Sharing", role: .destructive) { live.stopAll() }
+                            .buttonStyle(.borderedProminent).tint(.red)
+                    }
+                }
+                HStack {
+                    Picker("Relay", selection: Binding(get: { live.destination }, set: {
+                        token = ""
+                        live.changeDestination($0)
+                        credentialExpanded = !live.hasToken
+                    })) {
+                        ForEach(LiveDestination.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    .disabled(live.sharing)
+                    Spacer(minLength: 8)
+                    Link(destination: live.destination.dashboard) {
+                        Label("Open Dashboard", systemImage: "arrow.up.right.square")
+                    }
+                }
+                Text(live.destination == .local
+                    ? "Run npm run publisher in skywave_live. Anyone on this Mac can view shared feeds at 127.0.0.1:3001."
+                    : "Sends live data to " + live.destination.host + ". Use only with a provisioned relay and its own publisher token.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                credentialPanel
+                if let error = live.error {
+                    Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                        .font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
+                if live.sharing {
+                    HStack {
+                        Label("\(live.viewerCount) connected", systemImage: "person.2")
+                        Spacer()
+                        Label(ByteCountFormatter.string(fromByteCount: Int64(live.uploadRate), countStyle: .decimal) + "/s",
+                              systemImage: "arrow.up.circle")
+                    }
+                    .font(.callout.monospacedDigit())
+                }
+                ForEach(LiveSlot.allCases, id: \.self) { slot in
+                    receiver(slot)
+                }
+                Text("Sharing follows the selected receiver’s live tuning, including changes made by paired devices. A silent monitor shares spectrum only. Recordings, replay, training files and I/Q stay on this Mac. Sharing stops on sleep or quit.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(20)
+        }
+        .frame(minWidth: 520, idealWidth: 590, minHeight: 460)
+        .studioToolWindow()
+        .onAppear {
+            live.refreshCredential()
+            credentialExpanded = !live.hasToken
+        }
+        .onDisappear { token = "" }
+    }
+
+    private var credentialPanel: some View {
+        DisclosureGroup(isExpanded: $credentialExpanded) {
+            VStack(alignment: .leading, spacing: 8) {
+                SecureField("Publisher token for " + live.destination.host, text: $token)
+                    .textFieldStyle(.roundedBorder).privacySensitive()
+                    .disabled(live.sharing)
+                HStack {
+                    Button(live.hasToken ? "Replace Token" : "Save Token") {
+                        live.saveToken(token)
+                        token = ""
+                        if live.error == nil { credentialExpanded = false }
+                    }
+                    .disabled(live.sharing || token.isEmpty)
+                    if live.hasToken {
+                        Button("Remove Token…", role: .destructive) { confirmRemoval = true }
+                    }
+                }
+                Text("Use a separate token for each destination. Stop sharing to change it.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.top, 6)
+        } label: {
+            Label(live.hasToken ? "Publisher token saved in Keychain" : "Save a publisher token in Keychain",
+                  systemImage: live.hasToken ? "lock.fill" : "key")
+        }
+        .alert("Remove this publisher token?", isPresented: $confirmRemoval) {
+            Button("Remove Token", role: .destructive) { token = ""; live.removeToken() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Sharing will stop. This removes the token from this Mac. To revoke it for all publishers, rotate it at the relay.")
+        }
+    }
+
+    private func deviceTitle(_ device: RadioDevice, in devices: [RadioDevice]) -> String {
+        let matches = devices.filter { $0.name == device.name }
+        guard matches.count > 1, let index = matches.firstIndex(of: device) else { return device.name }
+        return device.name + " · #" + String(index + 1)
+    }
+
+    private func receiver(_ slot: LiveSlot) -> some View {
+        let choices = session.receiverDevices.filter { $0.family == slot.family }
+        let selected = live.selected[slot]
+        let current = choices.first { $0.physicalIdentity == selected?.physicalIdentity }
+        let status = live.status[slot]
+        let audio = live.audio.contains(slot)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(slot.title).font(.headline)
+                Spacer()
+                if let status {
+                    Label(status.phase.label, systemImage: status.phase == .live ? "dot.radiowaves.left.and.right" : "circle")
+                        .foregroundStyle(status.phase == .live ? Color.green : Color.secondary)
+                        .font(.callout.weight(.medium))
+                }
+            }
+            HStack {
+                Picker(slot.title, selection: Binding(get: { selected?.physicalIdentity ?? "" }, set: { key in
+                    live.select(choices.first { $0.physicalIdentity == key }, for: slot)
+                })) {
+                    Text(choices.isEmpty ? "No receiver available" : "Choose receiver").tag("")
+                    if let selected, current == nil {
+                        Text(selected.name + " · Offline").tag(selected.physicalIdentity)
+                    }
+                    ForEach(choices) { device in
+                        Text(deviceTitle(device, in: choices)).tag(device.physicalIdentity)
+                    }
+                }
+                .labelsHidden().disabled(choices.isEmpty || status != nil)
+                if status != nil {
+                    Button("Stop") { live.stop(slot) }
+                } else {
+                    Button("Share Spectrum") { live.start(slot) }
+                        .disabled(!live.hasToken || current == nil || !token.isEmpty)
+                }
+            }
+            HStack {
+                Toggle("Share live audio", isOn: Binding(get: { audio }, set: { live.shareAudio($0, for: slot) }))
+                    .toggleStyle(.switch).controlSize(.small)
+                    .disabled(!audio && (current == nil || status == nil || status?.phase == .rejected))
+                Spacer()
+                if audio, let status {
+                    Text(status.audioLive && status.phase == .live ? "Audio live" : "Waiting for dial audio")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if status?.phase == .rejected {
+                Text("Stop sharing and check the token for this relay.").font(.caption).foregroundStyle(.orange)
+            } else if status?.phase == .waiting {
+                Text("Tune this receiver in Receiver Desk or run a monitoring plan.").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(14)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+@MainActor struct LiveSharingBar: View {
+    @ObservedObject var live: SkywaveLiveController
+    var body: some View {
+        if live.sharing {
+            HStack(spacing: 12) {
+                Label("Skywave Live", systemImage: "antenna.radiowaves.left.and.right").fontWeight(.semibold)
+                Text(live.destination.host)
+                Text(live.status.values.contains(where: { $0.phase == .live }) ? "Live" : "Waiting")
+                if live.status.keys.contains(where: { live.audio.contains($0) }) {
+                    Label("Audio enabled", systemImage: "speaker.wave.2")
+                }
+                Spacer()
+                Button("Stop Sharing", role: .destructive) { live.stopAll() }
+            }
+            .controlSize(.small).padding(.horizontal, 14).padding(.vertical, 7)
+            .background(.bar)
+        }
+    }
+}

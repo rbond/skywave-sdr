@@ -1,0 +1,139 @@
+import Foundation
+import Combine
+
+/// Sharing is a session-only, Mac-owned decision. No app preference, phone
+/// pairing, listening command or monitor plan can start a publisher.
+@MainActor final class SkywaveLiveController: ObservableObject {
+    let session: RadioSession
+    @Published private(set) var destination: LiveDestination = .local
+    @Published private(set) var selected: [LiveSlot: RadioDevice] = [:]
+    @Published private(set) var audio = Set<LiveSlot>()
+    @Published private(set) var status: [LiveSlot: LivePublisherStatus] = [:]
+    @Published private(set) var hasToken = false
+    @Published private(set) var error: String?
+    private var active: [LiveSlot: Publication] = [:]
+
+    private final class Publication {
+        let input: LiveReceiverInputs
+        let link: LivePublisherLink
+        var permission: LiveAudioPermission?
+        var task: Task<Void, Never>?
+
+        @MainActor init(slot: LiveSlot, destination: LiveDestination, token: String) throws {
+            input = LiveReceiverInputs()
+            link = try LivePublisherLink(slot: slot, destination: destination, token: token)
+        }
+    }
+
+    private let store: (LiveDestination) -> any LiveCredentialStore
+
+    init(session: RadioSession, store: @escaping (LiveDestination) -> any LiveCredentialStore = { LivePublisherCredential(destination: $0) }) {
+        self.session = session
+        self.store = store
+    }
+
+    var sharing: Bool { !status.isEmpty }
+    var uploadRate: Int { status.values.reduce(0) { $0 + $1.bytesPerSecond } }
+    // The relay reports connected viewer sockets, shared between both slots.
+    var viewerCount: Int { status.values.map(\.viewers).max() ?? 0 }
+    private var credential: any LiveCredentialStore { store(destination) }
+
+    func refreshCredential() {
+        do {
+            hasToken = try credential.exists()
+            error = nil
+        } catch {
+            hasToken = false
+            self.error = error.localizedDescription
+        }
+    }
+
+    func changeDestination(_ next: LiveDestination) {
+        guard !sharing, next != destination else { return }
+        selected.removeAll()
+        audio.removeAll()
+        destination = next
+        refreshCredential()
+    }
+
+    func saveToken(_ token: String) {
+        guard !sharing else { return }
+        do {
+            try credential.save(token)
+            refreshCredential()
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func removeToken() {
+        stopAll()
+        do {
+            try credential.remove()
+            refreshCredential()
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func select(_ device: RadioDevice?, for slot: LiveSlot) {
+        guard active[slot] == nil, device == nil || device?.family == slot.family else { return }
+        audio.remove(slot)
+        selected[slot] = device
+    }
+
+    func shareAudio(_ enabled: Bool, for slot: LiveSlot) {
+        guard let publication = active[slot], enabled != audio.contains(slot) else { return }
+        if enabled {
+            publication.permission = LiveAudioPermission()
+            audio.insert(slot)
+        } else {
+            audio.remove(slot)
+            publication.permission?.revoke()
+            publication.permission = nil
+            publication.input.stop()
+        }
+    }
+
+    func start(_ slot: LiveSlot) {
+        guard active[slot] == nil, let device = selected[slot],
+              session.receiverDevices.contains(where: { $0.physicalIdentity == device.physicalIdentity && $0.family == slot.family })
+        else { return }
+        do {
+            let publication = try Publication(slot: slot, destination: destination, token: credential.load())
+            error = nil
+            active[slot] = publication
+            status[slot] = LivePublisherStatus()
+            publication.task = Task { [weak self, weak publication] in
+                while !Task.isCancelled {
+                    guard let self, let publication, self.active[slot] === publication else { return }
+                    let permission = publication.permission
+                    let sample = publication.input.read(device, in: self.session, audio: permission != nil)
+                    let next = await publication.link.offer(sample, audio: permission)
+                    guard !Task.isCancelled, self.active[slot] === publication else { return }
+                    if self.status[slot] != next { self.status[slot] = next }
+                    if next.phase == .rejected {
+                        self.shareAudio(false, for: slot)
+                        publication.input.stop()
+                        return
+                    }
+                    try? await Task.sleep(for: .milliseconds(200))
+                }
+            }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func stop(_ slot: LiveSlot) {
+        audio.remove(slot)
+        guard let publication = active.removeValue(forKey: slot) else { return }
+        publication.permission?.revoke()
+        publication.task?.cancel()
+        publication.input.stop()
+        status[slot] = nil
+        Task { await publication.link.stop() }
+    }
+
+    func stopAll() {
+        for slot in LiveSlot.allCases { stop(slot) }
+    }
+}
+
+extension LiveSlot {
+    var family: ReceiverFamily { self == .rtl ? .rtlSDR : .sdrplay }
+}

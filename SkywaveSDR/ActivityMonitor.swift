@@ -152,6 +152,9 @@ final class ActivityMonitorManager: ObservableObject {
     @Published private(set) var status: [UUID: String] = [:]
     @Published private(set) var running: Set<UUID> = []
     @Published private(set) var operations: [UUID: MonitorOperation] = [:]
+    // Only the settled visit is visible to passive observers. No engine is
+    // acquired for the web, even when a saved assignment is enabled.
+    private(set) var liveVisits: [String: (radio: ReceiverRadio, range: SpectrumRange?)] = [:]
     @Published private(set) var notificationIssue: String?
     let history: BackgroundMonitorStore
     let journalIndex: MonitorJournalIndex
@@ -423,6 +426,10 @@ final class ActivityMonitorManager: ObservableObject {
                     guard plan.scheduled(at: tunedAt), session.channelActivity.policy != .off else { throw CancellationError() }
                     if target.slice?.patrol?.active(at: tunedAt) == false { continue }
                     recorder.begin(station, position: i + 1, range: target.slice?.range)
+                    if let radio = engine as? ReceiverRadio {
+                        liveVisits[device.physicalIdentity] = (radio, target.slice?.range)
+                    }
+                    defer { liveVisits[device.physicalIdentity] = nil }
                     if let slice = target.slice {
                         try await survey(slice, initial: initial, plan: plan, targets: targets, index: i, antenna: antenna,
                                          session: session, device: device, engine: engine, recorder: recorder, captures: captures)

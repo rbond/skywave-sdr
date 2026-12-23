@@ -22,16 +22,19 @@ struct RemoteSpectrumFrame: Codable, Sendable {
     }
 
     static func make(bins: [Float], frequency: UInt32, mode: String, sequence: Int,
-                     sampleRate: UInt32, offset: UInt32, span: Double) -> Self? {
+                     sampleRate: UInt32, offset: UInt32, span: Double, range: ClosedRange<Double>? = nil) -> Self? {
         guard !bins.isEmpty, bins.count <= 16_384, frequency > 0, sampleRate > 0,
               sampleRate <= 10_000_000, span.isFinite, span > 0 else { return nil }
         let captureLow = Double(frequency) + Double(offset) - Double(sampleRate) / 2
         let captureHigh = captureLow + Double(sampleRate)
-        let low = max(0, captureLow, Double(frequency) - span / 2)
-        let high = min(captureHigh, Double(frequency) + span / 2)
+        // A monitored band can be off the dial center (e.g. after a DC shift).
+        // Include bins intersecting that band and report the actual bin edges.
+        let low = max(0, captureLow, range?.lowerBound ?? (Double(frequency) - span / 2))
+        let high = min(captureHigh, range?.upperBound ?? (Double(frequency) + span / 2))
         guard high > low else { return nil }
-        let first = max(0, Int(((low - captureLow) / Double(sampleRate) * Double(bins.count)).rounded(.up)))
-        let end = min(bins.count, Int(((high - captureLow) / Double(sampleRate) * Double(bins.count)).rounded(.down)))
+        let firstNonnegative = max(0, Int((-captureLow / Double(sampleRate) * Double(bins.count)).rounded(.up)))
+        let first = max(firstNonnegative, Int(((low - captureLow) / Double(sampleRate) * Double(bins.count)).rounded(range == nil ? .up : .down)))
+        let end = min(bins.count, Int(((high - captureLow) / Double(sampleRate) * Double(bins.count)).rounded(range == nil ? .down : .up)))
         guard end > first else { return nil }
         let count = min(512, end - first)
         let levels = (0..<count).map { index -> UInt8 in

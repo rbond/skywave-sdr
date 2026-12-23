@@ -7,6 +7,7 @@ final class SkywaveAppDelegate: NSObject, NSApplicationDelegate {
     let spaceWeatherAlerts = SpaceWeatherAlerts()
     weak var channelActivity: ChannelActivityLog?
     weak var activityMonitors: ActivityMonitorManager?
+    weak var live: SkywaveLiveController?
     weak var transmissionInbox: TransmissionInbox?
     private var wakeObserver: NSObjectProtocol?
     private var terminationTask: Task<Void, Never>?
@@ -14,6 +15,7 @@ final class SkywaveAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard terminationTask == nil else { return .terminateLater }
+        live?.stopAll()
         let closingRadios = !KenwoodUseMonitor.shared.uses.isEmpty || FerriteRadioHub.shared.sessions.values.contains(where: \.active) || !RadtelAPRSManager.shared.activeReceivers.isEmpty || !RadtelAudioManager.shared.activeReceivers.isEmpty
         let monitoring = activityMonitors?.plans.contains(where: \.enabled) == true || activityMonitors?.running.isEmpty == false
         guard closingRadios || monitoring || transmissionInbox?.hasPendingSaves == true
@@ -51,6 +53,7 @@ final class SkywaveAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
+                self?.live?.stopAll()
                 RadtelAPRSManager.shared.stopAll()
                 await self?.activityMonitors?.stop()
                 self?.channelActivity?.flushAfterScan()
@@ -97,6 +100,7 @@ struct SkywaveApp: App {
     // Windows observe the session themselves. Observing it at App level also
     // rebuilds the entire scene/window graph for each receiver status update.
     @State private var session: RadioSession
+    @State private var live: SkywaveLiveController
     @StateObject private var iPhoneRemote: IPhoneRemoteServer
     @StateObject private var fccRefresh = FCCIndexRefreshController()
     @StateObject private var repeaterDirectory = AmateurRepeaterDirectory()
@@ -106,7 +110,10 @@ struct SkywaveApp: App {
         RadtelAPRSManager.shared.usbProvider = RadtelUSBPacketConnection.provider()
         let session = RadioSession()
         _session = State(initialValue: session)
+        let live = SkywaveLiveController(session: session)
+        _live = State(initialValue: live)
         _iPhoneRemote = StateObject(wrappedValue: IPhoneRemoteServer(session: session))
+        appDelegate.live = live
         appDelegate.channelActivity = session.channelActivity
         appDelegate.activityMonitors = session.activityMonitors
         appDelegate.transmissionInbox = session.transmissionInbox
@@ -115,6 +122,7 @@ struct SkywaveApp: App {
     var body: some Scene {
         Window("Skywave SDR", id:"receiver") {
             ReceiverDeskHostView(session: session, spaceWeatherAlerts: appDelegate.spaceWeatherAlerts)
+                .safeAreaInset(edge: .top, spacing: 0) { LiveSharingBar(live: live) }
         }
             .defaultSize(width: 1100, height: 800)
             .windowResizability(.contentMinSize)
@@ -146,8 +154,14 @@ struct SkywaveApp: App {
         Window("Skywave Help", id: SkywaveHelpGuide.windowID) { SkywaveHelpGuide() }
             .defaultSize(width: 886, height: 654)
             .windowResizability(.contentMinSize)
-        Settings { SkywaveSettingsView() }
-            .defaultSize(width: 590, height: 480)
+        Settings {
+            TabView {
+                SkywaveSettingsView().tabItem { Label("General", systemImage: "gearshape") }
+                SkywaveLiveSettings(live: live)
+                    .tabItem { Label("Skywave Live", systemImage: "antenna.radiowaves.left.and.right") }
+            }
+        }
+        .defaultSize(width: 590, height: 620)
         Window("Signal Discovery", id: "signal-discovery") { DiscoveryWorkspace(session: session, fleet: session.discoveryFleet) }
             .defaultSize(width: 960, height: 650)
             .windowResizability(.contentMinSize)

@@ -645,6 +645,31 @@ final class RadioSession: ObservableObject {
         return nil
     }
 
+    /// Resolve a physical receiver's current live tuning without opening it,
+    /// borrowing it from a decoder, or waking a saved Desk playback route.
+    func liveReceiver(for device: RadioDevice) -> (radio: ReceiverRadio, range: SpectrumRange?)? {
+        let key = device.physicalIdentity
+        if let lease = externalReceiverReservations.first(where: { $0.device.physicalIdentity == key }) {
+            guard lease.independentMonitor, lease.device.id == device.id else { return nil }
+            return activityMonitors.liveVisits[key]
+        }
+        let source: (any ScanRadio)?
+        if let band = receiverActivities.first(where: { assignedReceiver(for: $0)?.physicalIdentity == key }) {
+            guard case .channel = band else { return nil }
+            source = usesSpareReceiver(for: band) ? backgroundRadio : radio
+        } else if let route = phoneSession(for: device) {
+            guard !route.closing, !route.owners.isEmpty else { return nil }
+            source = route.radio
+        } else if keepsDeskPlayback, let route = deskSession(for: device), route.requestedPlayback, !route.closing {
+            source = route.radio
+        } else {
+            guard keepsDeskPlayback, !listeningBusy, listeningReceiver?.physicalIdentity == key else { return nil }
+            source = radio
+        }
+        guard let receiver = source as? ReceiverRadio else { return nil }
+        return (receiver, nil)
+    }
+
     func usesSpareReceiver(for band: ScanBand) -> Bool {
         if let concurrentReception, concurrentReception.band == band { return concurrentReception.usesSpareReceiver }
         return activeBand == band && backgroundScanReceiver != nil

@@ -212,6 +212,8 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
     private var audioTapForEpoch: (epoch: Int, receive: @Sendable ([Float], Date) -> Void)?
     private var remoteAudioTap: (@Sendable ([Float], Int) -> Void)?
     private var songAudioTap: (@Sendable (SongAudioFrame) -> Void)?
+    private weak var liveDial: LiveDialBuffer?
+    private var spectrumTime = Date.distantPast
     private var trainingTap: (generation: Int, tap: TrainingTap)?
     // A background visit has its own tuning epoch. It must never open the
     // normal Desk/Song/Remote observers, even when Listen Along is audible.
@@ -330,6 +332,38 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
     func setRemoteAudioTap(_ receive: (@Sendable ([Float], Int) -> Void)?) {
         lock.withLock { remoteAudioTap = receive }
     }
+
+    // Snapshot and subscribe atomically. Each tune, replay and restart changes
+    // the generation before another block can be delivered to the old tap.
+    func liveSnapshot(device: UInt32, audio: Bool) -> (snapshot: RadioSnapshot, date: Date, generation: Int, dial: LiveDialBuffer?)? {
+        lock.withLock {
+            guard activeDeviceID == device, !stopping, state.receiving, state.streamFailure == nil,
+                  !songReplayActive, !state.replaying, state.tuneEpoch == requestedEpoch,
+                  state.tunedFrequency == requestedFrequency, state.mode == requestedMode,
+                  state.mode != .adsb, state.mode != .ais,
+                  (0...1).contains(Date().timeIntervalSince(spectrumTime)) else { return nil }
+            let tap: LiveDialBuffer?
+            if audio, !scanMuted, audioTapForEpoch == nil {
+                tap = activeLiveDial ?? LiveDialBuffer(generation: songGeneration, rate: Int(state.mode.audioRate))
+            } else {
+                tap = nil
+            }
+            liveDial = tap
+            return (state, spectrumTime, songGeneration, tap)
+        }
+    }
+
+    func stopLiveAudio(_ tap: LiveDialBuffer) {
+        lock.withLock { if liveDial === tap { liveDial = nil } }
+    }
+
+    // Called while holding the acquisition lock. No decoding or network work.
+    private var activeLiveDial: LiveDialBuffer? {
+        guard let liveDial, liveDial.generation == songGeneration, !stopping, !scanMuted,
+              audioTapForEpoch == nil, !songReplayActive, !state.replaying else { return nil }
+        return liveDial
+    }
+
     func setSongAudioTap(_ receive: (@Sendable (SongAudioFrame) -> Void)?) {
         lock.withLock { songAudioTap = receive }
     }
@@ -622,8 +656,12 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                         transmission?.append(samples)
                         self.emitSongAudio(samples, frequency: tuned, mode: currentMode, program: hd?.info.selected ?? 0)
                         playback?.write(samples, volume: currentVolume)
-                        let tap = self.lock.withLock { self.scanMuted || self.measuringRF ? nil : self.remoteAudioTap }
+                        let (tap, live) = self.lock.withLock {
+                            (self.scanMuted || self.measuringRF ? nil : self.remoteAudioTap,
+                             self.requestedHDProgram == hd?.info.selected ? self.activeLiveDial : nil)
+                        }
                         tap?(samples, Int(currentMode.audioRate))
+                        live?.append(samples)
                     }
                     hd?.onDiscontinuity = {
                         playback?.flush()
@@ -707,6 +745,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                         let gateSettings = listening ? listeningSquelch[currentMode.rawValue] ?? ReceiverSquelchSettings()
                             : ReceiverSquelchSettings()
                         let remoteTap = scanMuted || measuringRF ? nil : remoteAudioTap
+                        let live = activeLiveDial
                         let canObserve = !scanMuted && !measure
                             && !songReplayActive && !state.replaying && !deskControlsSuspended && audioTap == nil
                         let exploreWide = canObserve && exploring && currentMode == .broadcastFM
@@ -821,7 +860,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                             }
                             if currentMode.supportsListeningFilters { audio = audioFilters.process(audio) }
                             emitSongAudio(audio, frequency: tuned, mode: currentMode)
-                            // Only gate playback and the phone relay. Keep the raw taps,
+                            // Only gate playback and listening relays. Keep the raw taps,
                             // decoder input and signal measurements running continuously.
                             if let width = bandwidth ?? currentMode.defaultDeskBandwidth(at: tuned) {
                                 audio = squelch.process(audio, bins: gateBins, mode: currentMode,
@@ -829,6 +868,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                             }
                             playback?.write(audio,volume:currentVolume)
                             remoteTap?(audio, Int(currentMode.audioRate))
+                            live?.append(audio)
                         }
                         let processingMS = (ProcessInfo.processInfo.systemUptime-processingStart)*1000
                         if Date().timeIntervalSince(lastFrame) > 0.05 {
@@ -855,6 +895,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                                                             wide: wide, sideband: currentMode.sideband)
                             } else { reading = nil }
                             update {
+                                spectrumTime = Date()
                                 $0.rfReading = reading
                                 $0.rfOverload = overload
                                 $0.replaySeconds = audioStats.historySeconds
