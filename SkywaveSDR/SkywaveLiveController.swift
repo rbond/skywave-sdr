@@ -12,6 +12,8 @@ import Combine
     @Published private(set) var hasToken = false
     @Published private(set) var error: String?
     private var active: [LiveSlot: Publication] = [:]
+    let contributions = LiveContributions()
+    private var updates: AnyCancellable?
 
     private final class Publication {
         let input: LiveReceiverInputs
@@ -30,9 +32,14 @@ import Combine
     init(session: RadioSession, store: @escaping (LiveDestination) -> any LiveCredentialStore = { LivePublisherCredential(destination: $0) }) {
         self.session = session
         self.store = store
+        updates = contributions.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
     }
 
-    var sharing: Bool { !status.isEmpty }
+    var sharing: Bool { !status.isEmpty || contributions.sharing }
+
+    func stationTransport() throws -> LiveStationTransport {
+        try LiveStationTransport(destination: destination, token: credential.load())
+    }
     var uploadRate: Int { status.values.reduce(0) { $0 + $1.bytesPerSecond } }
     // The relay reports connected viewer sockets, shared between both slots.
     var viewerCount: Int { status.values.map(\.viewers).max() ?? 0 }
@@ -52,6 +59,7 @@ import Combine
         guard !sharing, next != destination else { return }
         selected.removeAll()
         audio.removeAll()
+        contributions.forgetReceipts()
         destination = next
         refreshCredential()
     }
@@ -60,12 +68,14 @@ import Combine
         guard !sharing else { return }
         do {
             try credential.save(token)
+            contributions.forgetReceipts()
             refreshCredential()
         } catch { self.error = error.localizedDescription }
     }
 
     func removeToken() {
         stopAll()
+        contributions.forgetReceipts()
         do {
             try credential.remove()
             refreshCredential()
@@ -73,7 +83,7 @@ import Combine
     }
 
     func select(_ device: RadioDevice?, for slot: LiveSlot) {
-        guard active[slot] == nil, device == nil || device?.family == slot.family else { return }
+        guard active[slot] == nil, !contributions.using(slot), device == nil || device?.family == slot.family else { return }
         audio.remove(slot)
         selected[slot] = device
     }
@@ -130,6 +140,7 @@ import Combine
     }
 
     func stopAll() {
+        contributions.stopAll()
         for slot in LiveSlot.allCases { stop(slot) }
     }
 }

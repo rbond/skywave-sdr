@@ -154,7 +154,13 @@ final class ActivityMonitorManager: ObservableObject {
     @Published private(set) var operations: [UUID: MonitorOperation] = [:]
     // Only the settled visit is visible to passive observers. No engine is
     // acquired for the web, even when a saved assignment is enabled.
-    private(set) var liveVisits: [String: (radio: ReceiverRadio, range: SpectrumRange?)] = [:]
+    struct LiveVisit {
+        let radio: ReceiverRadio
+        let range: SpectrumRange?
+        let epoch: Int?
+        var monitor: LiveMonitor?
+    }
+    private(set) var liveVisits: [String: LiveVisit] = [:]
     @Published private(set) var notificationIssue: String?
     let history: BackgroundMonitorStore
     let journalIndex: MonitorJournalIndex
@@ -427,7 +433,8 @@ final class ActivityMonitorManager: ObservableObject {
                     if target.slice?.patrol?.active(at: tunedAt) == false { continue }
                     recorder.begin(station, position: i + 1, range: target.slice?.range)
                     if let radio = engine as? ReceiverRadio {
-                        liveVisits[device.physicalIdentity] = (radio, target.slice?.range)
+                        liveVisits[device.physicalIdentity] = LiveVisit(radio: radio, range: target.slice?.range,
+                            epoch: initial.tuneEpoch, monitor: nil)
                     }
                     defer { liveVisits[device.physicalIdentity] = nil }
                     if let slice = target.slice {
@@ -613,6 +620,9 @@ private extension ActivityMonitorManager {
                         saveAudio(finish: true)
                     } else if quietSince == nil { quietSince = instant }
                 }
+                liveVisits[device.physicalIdentity]?.monitor = LiveMonitor(
+                    state: single || holding ? .hold : .rotation, reliable: valid,
+                    signalsHz: active ? [station.frequency] : [])
                 let action = !valid ? "No reliable reading" : holding ? (capture == nil ? "Active" : "Recording") : "Monitoring"
                 let detail = action + " · " + station.frequencyLabel + " · " + station.mode.rawValue
                 setStatus(detail, for: plan.id)
@@ -650,6 +660,10 @@ private extension ActivityMonitorManager {
         var lastFrame: Int?
         var lastUpdate = ContinuousClock.now
         let started = lastUpdate
+        var detections: [UInt32] = []
+        var checked = false
+        var centerShifted = false
+        var dcFiltered = false
         var consecutiveSpikes = 0
         var triedShift = false
         let end = lastUpdate + .seconds(slice.dwell)
@@ -674,6 +688,9 @@ private extension ActivityMonitorManager {
                 if split || instant - lastUpdate > ChannelActivityObservation.freshness {
                     detector = newDetector()
                     consecutiveSpikes = 0
+                    checked = false
+                    detections = []
+                    dcFiltered = false
                     if split { observation = ChannelActivityObservation() }
                     latestCount = 0
                 }
@@ -699,6 +716,11 @@ private extension ActivityMonitorManager {
                     recorder.bandCheck(readings, at: now, spike: detector.spikeCenter)
                     let visible = readings.filter { $0.value.visible }
                     latestCount = visible.count
+                    checked = true
+                    dcFiltered = !detector.dcSuppressed.isEmpty
+                    detections = visible.sorted {
+                        $0.value.margin == $1.value.margin ? $0.key < $1.key : $0.value.margin > $1.value.margin
+                    }.prefix(8).map { $0.key }
                     if plan.notify {
                         for (hz, _) in visible.sorted(by: { $0.value.margin > $1.value.margin }) {
                             alert(plan, station: .init(frequency: hz, mode: station.mode, name: plan.name))
@@ -714,6 +736,8 @@ private extension ActivityMonitorManager {
                                                         device: device, antenna: antenna) {
                         triedShift = true
                         captures.endVisit()
+                        // Never join detections from the old tuning to an unsettled spectrum.
+                        liveVisits[device.physicalIdentity] = nil
                         let next = shifted.station
                         do {
                             sample = try await session.tuneForMeasurement(next.frequency, mode: next.mode,
@@ -723,6 +747,7 @@ private extension ActivityMonitorManager {
                                 throw RadioError.message("The receiver did not shift to the alternate tuning.")
                             }
                             slice = shifted
+                            centerShifted = true
                             recorder.movedCenter(from: center, to: next)
                         } catch is CancellationError {
                             throw CancellationError()
@@ -734,6 +759,13 @@ private extension ActivityMonitorManager {
                             sample = try await session.tuneForMeasurement(station.frequency, mode: station.mode,
                                 receiver: engine, device: device, antenna: antenna)
                         }
+                        if let radio = engine as? ReceiverRadio {
+                            liveVisits[device.physicalIdentity] = LiveVisit(radio: radio, range: slice.range,
+                                epoch: sample.tuneEpoch, monitor: nil)
+                        }
+                        checked = false
+                        detections = []
+                        dcFiltered = false
                         observation = ChannelActivityObservation()
                         detector = newDetector()
                         lastFrame = nil
@@ -742,10 +774,18 @@ private extension ActivityMonitorManager {
                         continue
                     }
                 } else if !detector.valid {
+                    checked = false
+                    detections = []
+                    dcFiltered = false
                     latestCount = 0
                     consecutiveSpikes = 0
                 }
                 recorder.publish()
+                let dc: LiveMonitor.DC = centerShifted ? .shifted : dcFiltered ? .filtered :
+                    (plan.detectsDCSpikes && station.mode != .broadcastFM ? .checking : .off)
+                liveVisits[device.physicalIdentity]?.monitor = LiveMonitor(
+                    state: targets.count == 1 ? .hold : .rotation,
+                    reliable: detector.valid && checked, dc: dc, signalsHz: detections)
                 let action = !detector.valid ? "No reliable reading" :
                     latestCount == 0 ? "Searching" : "\(latestCount) signal\(latestCount == 1 ? "" : "s")"
                 let detail = "Band Discovery · " + action

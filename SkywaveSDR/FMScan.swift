@@ -647,7 +647,7 @@ final class RadioSession: ObservableObject {
 
     /// Resolve a physical receiver's current live tuning without opening it,
     /// borrowing it from a decoder, or waking a saved Desk playback route.
-    func liveReceiver(for device: RadioDevice) -> (radio: ReceiverRadio, range: SpectrumRange?)? {
+    func liveReceiver(for device: RadioDevice) -> ActivityMonitorManager.LiveVisit? {
         let key = device.physicalIdentity
         if let lease = externalReceiverReservations.first(where: { $0.device.physicalIdentity == key }) {
             guard lease.independentMonitor, lease.device.id == device.id else { return nil }
@@ -667,7 +667,7 @@ final class RadioSession: ObservableObject {
             source = radio
         }
         guard let receiver = source as? ReceiverRadio else { return nil }
-        return (receiver, nil)
+        return .init(radio: receiver, range: nil, epoch: nil, monitor: nil)
     }
 
     func usesSpareReceiver(for band: ScanBand) -> Bool {
@@ -1089,14 +1089,26 @@ final class RadioSession: ObservableObject {
         stopReception(.rtty)
     }
 
+    // Only the active standalone WSPR session contributes live spots. Its
+    // imported recordings and archived reports are never station sources.
+    private(set) var liveWSPRDecodes: [FTDecode] = []
+
+    func noteWSPRDecodes(_ observations: [FTDecode]) {
+        guard receiverActivities.contains(.wspr) else { return }
+        liveWSPRDecodes = Array((observations + liveWSPRDecodes).prefix(500))
+    }
+
     func startWSPRListening(frequency: UInt32, receiverID: UInt32? = nil, antenna: ReceiverAntenna? = nil,
                             onAudio: @escaping @Sendable ([Float], Date) -> Void) -> Bool {
-        startDigitalReception(.wspr, frequency: frequency, mode: .amateurUSB, status: \.wsprReceiverStatus,
+        let started = startDigitalReception(.wspr, frequency: frequency, mode: .amateurUSB, status: \.wsprReceiverStatus,
                               receiving: "Receiving WSPR audio. Decodes use two-minute UTC slots.", receiverID: receiverID,
                               antenna: antenna, onAudio: onAudio)
+        if started { liveWSPRDecodes.removeAll() }
+        return started
     }
 
     func stopWSPRListening() {
+        liveWSPRDecodes.removeAll()
         stopReception(.wspr)
     }
 

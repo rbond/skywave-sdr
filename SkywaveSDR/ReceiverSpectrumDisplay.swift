@@ -42,11 +42,29 @@ enum SpectrumSmoothing: String, CaseIterable {
     }
 }
 
+/// Full-trace peak, matching the thresholds in the Skywave Live viewer.
+/// This is relative dBFS across the sampled span, including adjacent stations.
+struct SpectrumPeak {
+    let dbFS: Float
+    var bars: Int {
+        guard dbFS.isFinite else { return 0 }
+        return ([-100, -85, -70, -55, -40] as [Float]).filter { dbFS >= $0 }.count
+    }
+}
+
 struct ReceiverSpectrumTrace {
     private(set) var bins: [Float] = []
     private(set) var noiseFloor: Float?
 
-    mutating func update(_ frame: [Float], smoothing: SpectrumSmoothing) {
+    private var peak: SpectrumPeak?
+    private var updated: TimeInterval = 0
+
+    func livePeak(at uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> SpectrumPeak? {
+        (0..<1.2).contains(uptime - updated) ? peak : nil
+    }
+
+    mutating func update(_ frame: [Float], smoothing: SpectrumSmoothing,
+                         at uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         let levels = frame.map { $0.isFinite ? $0 : -120 }
         let weight = smoothing.newFrameWeight
         if smoothing == .raw || bins.count != levels.count {
@@ -58,6 +76,8 @@ struct ReceiverSpectrumTrace {
         }
         let sorted = bins.sorted()
         noiseFloor = sorted.isEmpty ? nil : sorted[sorted.count / 2]
+        peak = sorted.last.map { SpectrumPeak(dbFS: $0) }
+        updated = uptime
     }
 }
 

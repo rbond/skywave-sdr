@@ -431,6 +431,7 @@ struct WSPRView: View {
                         guard liveRun == id, !usesKenwood || kenwoodInput.receiving else { return }
                         if case .success(let spots) = result {
                             let hits = spots.filter { $0.source == .live }.map { FTDecode.fromWSPR($0, dial: frequency) }
+                            if !usesKenwood { session.noteWSPRDecodes(hits) }
                             training.receive(recording, decoded: hits, mode: .wspr, dial: frequency,
                                 source: source, store: session.discoveryFleet.journal.training)
                         }

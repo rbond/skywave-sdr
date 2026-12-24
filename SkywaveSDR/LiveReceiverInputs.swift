@@ -1,40 +1,5 @@
 import Foundation
 
-/// One dial generation, at most 250 ms of interleaved stereo after listening
-/// filters and squelch. Copying, compression and I/O stay off the radio queue.
-final class LiveDialBuffer: @unchecked Sendable {
-    let generation: Int
-    private let capacity: Int
-    private let lock = NSLock()
-    private var blocks: [(time: ContinuousClock.Instant, samples: [Float])] = []
-    private var count = 0
-
-    init(generation: Int, rate: Int) {
-        self.generation = generation
-        capacity = rate / 4 * 2
-    }
-
-    func append(_ samples: [Float]) {
-        guard !samples.isEmpty, samples.count.isMultiple(of: 2), samples.count <= capacity,
-              lock.try() else { return }
-        defer { lock.unlock() }
-        while count + samples.count > capacity {
-            count -= blocks.removeFirst().samples.count
-        }
-        blocks.append((.now, samples))
-        count += samples.count
-    }
-
-    func drain() -> [Float] {
-        let pending = lock.withLock {
-            defer { blocks = []; count = 0 }
-            return blocks
-        }
-        let cutoff = ContinuousClock.now - .milliseconds(250)
-        return pending.lazy.filter { $0.time >= cutoff }.flatMap(\.samples)
-    }
-}
-
 /// Owned by one publisher feed. This observer has no receiver controls. The
 /// optional audio subscription is independent of Remote and decoder taps.
 @MainActor final class LiveReceiverInputs {
@@ -57,6 +22,10 @@ final class LiveDialBuffer: @unchecked Sendable {
         source = visit.radio
         dial = input.dial
         let state = input.snapshot
+        guard visit.epoch == nil || visit.epoch == state.tuneEpoch else {
+            stop()
+            return nil
+        }
         let bins = state.activitySpectrum.isEmpty ? state.spectrum : state.activitySpectrum
         let span: Double
         switch state.mode {
@@ -72,8 +41,9 @@ final class LiveDialBuffer: @unchecked Sendable {
             stop()
             return nil
         }
-        let samples = dial?.drain() ?? []
-        return LiveReceiverInput(frame: frame, timestamp: input.date, audio: samples,
-            sampleRate: Int(state.mode.audioRate), audioAvailable: dial != nil, tuneEpoch: input.generation)
+        // Reading a frame must not consume PCM. The writer may still be busy.
+        return LiveReceiverInput(frame: frame, timestamp: input.date, dial: dial,
+            sampleRate: Int(state.mode.audioRate), tuneEpoch: input.generation, monitor: visit.monitor,
+            hdProgram: input.hdProgram)
     }
 }

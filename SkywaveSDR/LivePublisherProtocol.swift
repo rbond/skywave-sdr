@@ -1,14 +1,44 @@
 import AVFoundation
 import Foundation
 
+/// Public information for a single settled visit. Keep channel descriptions,
+/// schedule names, IDs, notes and saved discoveries out of the live feed.
+struct LiveMonitor: Encodable, Equatable, Sendable {
+    enum State: String, Encodable, Sendable { case hold, rotation }
+    enum DC: String, Encodable, Sendable { case off, checking, filtered, shifted }
+    let v = 1
+    let state: State
+    let reliable: Bool
+    let dc: DC
+    let signalsHz: [UInt32]
+
+    init(state: State, reliable: Bool, dc: DC = .off, signalsHz: [UInt32] = []) {
+        self.state = state
+        self.reliable = reliable
+        self.dc = dc
+        self.signalsHz = reliable ? Array(Set(signalsHz.filter { $0 > 0 }.prefix(8))).sorted() : []
+    }
+
+    func within(_ frame: RemoteSpectrumFrame) -> Self {
+        Self(state: state, reliable: reliable, dc: dc, signalsHz: signalsHz.filter {
+            (frame.lowerHz...frame.upperHz).contains(Double($0))
+        })
+    }
+}
+
 /// A local sample. Only the explicitly encoded properties below leave the Mac.
 struct LiveReceiverInput: Sendable {
     let frame: RemoteSpectrumFrame
     let timestamp: Date
-    let audio: [Float]
+    let dial: LiveDialBuffer?
     let sampleRate: Int
-    let audioAvailable: Bool
     let tuneEpoch: Int
+    var monitor: LiveMonitor? = nil
+    var hdProgram: UInt32? = nil
+
+    var audioAvailable: Bool {
+        (8_000...192_000).contains(sampleRate) && dial?.generation == tuneEpoch && dial?.rate == sampleRate
+    }
 }
 
 enum LiveSlot: String, CaseIterable, Sendable {
@@ -48,8 +78,9 @@ struct LiveSpectrumMessage: Encodable {
     let upperHz: Double
     let levels: Data
     let audioEnabled: Bool
+    let monitor: LiveMonitor?
 
-    init(_ input: LiveReceiverInput, slot: LiveSlot, streamID: String, sequence: Int, audio: Bool) {
+    init(_ input: LiveReceiverInput, slot: LiveSlot, streamID: String, sequence: Int, audio: Bool, monitoring: Bool = false) {
         receiver = slot.rawValue
         streamId = streamID
         self.sequence = sequence
@@ -60,7 +91,30 @@ struct LiveSpectrumMessage: Encodable {
         upperHz = input.frame.upperHz
         levels = input.frame.levels
         audioEnabled = audio && input.audioAvailable
+        monitor = monitoring ? input.monitor?.within(input.frame) : nil
     }
+}
+
+enum LiveAudioCodec: String, Encodable, Sendable {
+    case mulaw, opus
+
+    var sampleRate: Int { self == .opus ? 48_000 : 8_000 }
+    var label: String { self == .opus ? "Opus · 48 kHz stereo" : "μ-law · 8 kHz mono" }
+
+    // Match the exact v1 receiver modes. Narrowband FM stays on the voice path.
+    static func isBroadcast(_ mode: String) -> Bool {
+        mode == "Broadcast FM" || mode == "HD Radio / IBOC"
+    }
+}
+
+/// One bounded, timestamped audio message. Compressed byte counts are not durations.
+struct LiveAudioBlock: Sendable {
+    let codec: LiveAudioCodec
+    let timestampMs: Int64
+    let frames: Int
+    let data: Data
+
+    var duration: Double { Double(frames) / Double(codec.sampleRate) }
 }
 
 struct LiveAudioMessage: Encodable {
@@ -72,9 +126,23 @@ struct LiveAudioMessage: Encodable {
     let timestampMs: Int64
     let frequency: UInt32
     let mode: String
-    let codec = "mulaw"
-    let sampleRate = 8_000
+    let codec: LiveAudioCodec
+    let sampleRate: Int
+    let channels: Int?
     let data: Data
+
+    init(frame: LiveSpectrumMessage, sequence: Int, block: LiveAudioBlock) {
+        receiver = frame.receiver
+        streamId = frame.streamId
+        self.sequence = sequence
+        timestampMs = block.timestampMs
+        frequency = frame.frequency
+        mode = frame.mode
+        codec = block.codec
+        sampleRate = block.codec.sampleRate
+        channels = block.codec == .opus ? 2 : nil
+        data = block.data
+    }
 }
 
 /// Used only on the publisher actor. The converter's filter must never retain
@@ -90,9 +158,17 @@ final class LiveVoiceEncoder {
         epoch = nil
     }
 
-    func encode(_ input: LiveReceiverInput) -> Data {
-        guard input.audioAvailable, input.audio.count >= 2,
-              (8_000...192_000).contains(input.sampleRate) else { return Data() }
+    func blocks(_ chunk: LiveDialBuffer.Chunk, for input: LiveReceiverInput) -> [LiveAudioBlock] {
+        let sound = encode(chunk.samples, for: input)
+        return stride(from: 0, to: sound.count, by: 1_600).map { offset in
+            let end = min(sound.count, offset + 1_600)
+            return LiveAudioBlock(codec: .mulaw, timestampMs: chunk.timestampMs + Int64(offset / 8),
+                frames: end - offset, data: sound.subdata(in: offset..<end))
+        }
+    }
+
+    func encode(_ samples: [Float], for input: LiveReceiverInput) -> Data {
+        guard input.audioAvailable, samples.count >= 2, samples.count.isMultiple(of: 2) else { return Data() }
         if epoch != input.tuneEpoch || frequency != input.frame.frequency || mode != input.frame.mode ||
             converter?.inputFormat.sampleRate != Double(input.sampleRate) {
             reset()
@@ -104,14 +180,13 @@ final class LiveVoiceEncoder {
             frequency = input.frame.frequency
             mode = input.frame.mode
         }
-        // Bound conversion to the most recent quarter second of interleaved stereo.
-        let count = min(input.sampleRate / 4, input.audio.count / 2)
-        let first = input.audio.count / 2 - count
+        let count = samples.count / 2
+        guard count <= input.sampleRate * LiveDialBuffer.windowMS / 1_000 else { return Data() }
         guard let converter,
               let pcm = AVAudioPCMBuffer(pcmFormat: converter.inputFormat, frameCapacity: AVAudioFrameCount(count)),
               let mono = pcm.floatChannelData?[0],
-              let output = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: 2_048),
-              let samples = output.floatChannelData?[0] else { return Data() }
+              let output = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: 4_096),
+              let encoded = output.floatChannelData?[0] else { return Data() }
         var offset = 0
         var error: NSError?
         let status = converter.convert(to: output, error: &error) { requested, state in
@@ -119,8 +194,8 @@ final class LiveVoiceEncoder {
             guard size > 0 else { state.pointee = .noDataNow; return nil }
             pcm.frameLength = AVAudioFrameCount(size)
             for i in 0..<size {
-                let index = (first + offset + i) * 2
-                let value = (input.audio[index] + input.audio[index + 1]) * 0.5
+                let index = (offset + i) * 2
+                let value = (samples[index] + samples[index + 1]) * 0.5
                 mono[i] = value.isFinite ? max(-1, min(1, value)) : 0
             }
             offset += size
@@ -128,7 +203,7 @@ final class LiveVoiceEncoder {
             return pcm
         }
         guard status != .error else { reset(); return Data() }
-        return Data((0..<Int(output.frameLength)).map { Self.muLaw(samples[$0]) })
+        return Data((0..<Int(output.frameLength)).map { Self.muLaw(encoded[$0]) })
     }
 
     /// G.711 μ-law, 16-bit linear input with bias 132 and clip point 32635.

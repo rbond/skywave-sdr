@@ -52,6 +52,12 @@ private struct TestBackend: IQReceiverBackend {
 }
 
 @MainActor private func runChecks() async throws {
+    for mode in ReceiverMode.allCases {
+        precondition(LiveAudioCodec.isBroadcast(mode.rawValue) == (mode == .broadcastFM || mode == .hdRadio))
+    }
+    precondition(ReceiverMode.broadcastFM.audioRate == 48_000 && ReceiverMode.hdRadio.audioRate == 44_100)
+    print("PASS only Broadcast FM and HD Radio select stereo, including actual input rates")
+
     // The offset tuner centers on 1,100 Hz. A conventional Remote crop stays
     // inside the requested span. A monitor includes each intersecting bin.
     func crop(_ range: ClosedRange<Double>? = nil) -> RemoteSpectrumFrame? {
@@ -65,15 +71,29 @@ private struct TestBackend: IQReceiverBackend {
     precondition(crop(1_300...1_400) == nil)
     print("PASS conventional Remote bounds and off-center monitor bin edges")
 
-    let tap = LiveDialBuffer(generation: 1, rate: 8)
+    var trace = ReceiverSpectrumTrace()
+    for (dbFS, bars) in [(Float(-101), 0), (-100, 1), (-85, 2), (-70, 3), (-55, 4), (-40, 5), (-30, 5), (-110, 0)] {
+        trace.update([-115, -116, dbFS], smoothing: .raw, at: 1)
+        precondition(trace.livePeak(at: 1)?.dbFS == dbFS && trace.livePeak(at: 1)?.bars == bars)
+    }
+    precondition(trace.livePeak(at: 2.21) == nil)
+    trace.update([-80, -110, -40], smoothing: .smooth, at: 3)
+    precondition(trace.livePeak(at: 3)?.dbFS == trace.bins.max())
+    trace.update([], smoothing: .raw, at: 4)
+    precondition(trace.livePeak(at: 4) == nil && SpectrumPeak(dbFS: .nan).bars == 0)
+    print("PASS Receiver Desk threshold edges, rise, fall, smoothing and stale peak reset")
+
+    let tap = LiveDialBuffer(generation: 1, rate: 6)
     tap.append([1, 2])
     tap.append([3, 4])
     tap.append([5, 6])
     tap.append([7])
-    precondition(tap.drain() == [3, 4, 5, 6] && tap.drain().isEmpty)
+    let latest = tap.drain()
+    precondition(latest.samples == [3, 4, 5, 6] && latest.discardedFrames == 1 && tap.drain().samples.isEmpty)
     tap.append([1, 2])
-    try await Task.sleep(for: .milliseconds(300))
-    precondition(tap.drain().isEmpty)
+    try await Task.sleep(for: .milliseconds(500))
+    let stale = tap.drain()
+    precondition(stale.samples.isEmpty && stale.discardedFrames == 1)
     print("PASS bounded stereo buffer drops oldest, partial and stale blocks")
 
     let rtl = RadioDevice(id: 0, name: "RTL-SDR", identity: "live-rtl")
@@ -86,7 +106,13 @@ private struct TestBackend: IQReceiverBackend {
     let suite = "LiveInputs-" + UUID().uuidString
     let prefs = UserDefaults(suiteName: suite)!
     defer { prefs.removePersistentDomain(forName: suite) }
-    let root = FileManager.default.temporaryDirectory
+    // Foundation can retain the login session's temporary directory even
+    // when the test script supplied a new TMPDIR. Never reuse a prior store.
+    let scratch = ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+    let root = (scratch ?? FileManager.default.temporaryDirectory)
+        .appendingPathComponent("receiver-tests-" + UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
     let fleet = DiscoveryFleet(root: root, preferences: prefs,
                                journal: SignalJournalStore(folder: root.appendingPathComponent("journal")))
     let session = RadioSession(radio: radio, preferences: prefs, pinDatabaseURL: root.appendingPathComponent("pins.sqlite"),
@@ -104,13 +130,15 @@ private struct TestBackend: IQReceiverBackend {
         desk.read(rtl, in: session, audio: false)
     }
     precondition(first.frame.valid && first.frame.frequency == initial && first.frame.mode == ReceiverMode.gmrsFM.rawValue)
-    precondition(first.audio.isEmpty && !first.audioAvailable && first.sampleRate == 48_000)
+    precondition(first.dial == nil && !first.audioAvailable && first.sampleRate == 48_000 && first.monitor == nil)
     precondition(background.read(rsp, in: session, audio: true) == nil && other.counts.opens == 0)
     let remoteStart = usb.remoteCount
-    let audible = await waitFor("No live PCM") {
-        desk.read(rtl, in: session, audio: true).flatMap { $0.audioAvailable && !$0.audio.isEmpty ? $0 : nil }
+    let audible: [Float] = await waitFor("No live PCM") {
+        guard let samples = desk.read(rtl, in: session, audio: true)?.dial?.drain().samples,
+              !samples.isEmpty else { return nil }
+        return samples
     }
-    precondition(audible.audio.count.isMultiple(of: 2) && (2...24_000).contains(audible.audio.count))
+    precondition(audible.count.isMultiple(of: 2) && (2...43_200).contains(audible.count))
     precondition(usb.remoteCount > remoteStart && usb.counts == (1, 1, false))
     // A subscription change must not let an in-flight block into the new dial.
     let held = radio.liveSnapshot(device: rtl.id, audio: true)!.dial!
@@ -125,7 +153,7 @@ private struct TestBackend: IQReceiverBackend {
     let next = await waitFor("Expected new dial after retuning") { desk.read(rtl, in: session, audio: true) }
     precondition(next.frame.frequency == 462_675_000 && next.tuneEpoch != first.tuneEpoch)
     precondition(radio.liveSnapshot(device: rtl.id, audio: true)?.dial !== fresh)
-    precondition(desk.read(rtl, in: session, audio: false)?.audio.isEmpty == true)
+    precondition(desk.read(rtl, in: session, audio: false)?.audioAvailable == false)
     radio.setAudioTap(epoch: radio.snapshot().tuneEpoch) { _, _ in }
     try await Task.sleep(for: .milliseconds(70))
     precondition(desk.read(rtl, in: session, audio: true)?.audioAvailable == false)
@@ -151,7 +179,12 @@ private struct TestBackend: IQReceiverBackend {
         background.read(rsp, in: session, audio: true)
     }
     precondition(band.frame.lowerHz == 9_400_000 && band.frame.upperHz == 9_900_000)
-    precondition(band.audio.isEmpty && !band.audioAvailable && other.counts == (1, 1, false))
+    precondition(band.dial == nil && !band.audioAvailable && other.counts == (1, 1, false))
+    let visit = await waitFor("Missing live monitoring state") {
+        background.read(rsp, in: session, audio: true)?.monitor
+    }
+    precondition(visit.state == .hold && visit.signalsHz.isEmpty)
+    precondition(desk.read(rtl, in: session, audio: false)?.monitor == nil)
     precondition(desk.read(rtl, in: session, audio: false)?.frame.frequency == next.frame.frequency)
     await manager.stop()
     fleet.notebook.waitForWrites()

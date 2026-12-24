@@ -19,10 +19,18 @@ struct LivePublisherStatus: Equatable, Sendable {
     var phase: Phase = .waiting
     var viewers = 0
     var bytesPerSecond = 0
-    var audioLive = false
+    var audioCodec: LiveAudioCodec?
+    var audioLive: Bool { audioCodec != nil }
+    // Connection totals in seconds, including across changes in codec.
+    var drainedDuration: Double = 0
+    var discardedDuration: Double = 0
+    var encodedDuration: Double = 0
+    var sentDuration: Double = 0
+    var audioPackets = 0
+    var busyTicks = 0
 }
 
-private final class LiveSessionDelegate: NSObject, URLSessionTaskDelegate {
+final class LiveSessionDelegate: NSObject, URLSessionTaskDelegate {
     // A redirect must never carry a publisher credential to another URL.
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
@@ -41,12 +49,15 @@ final class LiveAudioPermission: @unchecked Sendable {
 }
 
 /// One link per physical source. The receiver never waits for a network
-/// operation. At most one delivery is in flight and no older samples queue.
+/// operation. One write may be in flight. Unsent PCM stays in the dial's
+/// bounded buffer until the next opportunity to send it.
 actor LivePublisherLink {
     private struct Receipt: Decodable {
         let v: Int
         let type: String
         let viewers: Int
+        let monitoring: Int?
+        let opus: Int?
     }
 
     private let slot: LiveSlot
@@ -54,12 +65,21 @@ actor LivePublisherLink {
     private let session: URLSession
     private let encoder = JSONEncoder()
     private let voice = LiveVoiceEncoder()
+    private var stereo: LiveStereoEncoder?
+    private var stereoUnavailable = false
     private var socket: URLSessionWebSocketTask?
     private var streamID = ""
+    private var supportsMonitoring = false
+    private var supportsOpus: Bool?
     private var sequence = 0
     private var audioSequence = 0
-    private var lastFrame: (epoch: Int, sequence: Int)?
+    private var lastFrame: (epoch: Int, sequence: Int, frequency: UInt32, mode: String, hdProgram: UInt32?)?
     private var lastPermission: LiveAudioPermission?
+    private weak var lastDial: LiveDialBuffer?
+    #if LIVE_PUBLISHER_CHECK
+    private var writeDelay: Duration?
+    func delayNextWrite(_ delay: Duration) { writeDelay = delay }
+    #endif
     private var lastSample = ContinuousClock.now
     private var lastReceipt = ContinuousClock.now
     private var writingSince: ContinuousClock.Instant?
@@ -71,6 +91,8 @@ actor LivePublisherLink {
 
     init(slot: LiveSlot, destination: LiveDestination, token: String, loopbackPort: UInt16? = nil) throws {
         self.slot = slot
+        // Keep base64 under the relay's 8 KiB wire limit even for long runs of '/'.
+        encoder.outputFormatting = .withoutEscapingSlashes
         var url = destination.publisher
         if destination == .local, let loopbackPort {
             url = URL(string: "ws://127.0.0.1:\(loopbackPort)/publish")!
@@ -101,7 +123,8 @@ actor LivePublisherLink {
         writingSince = nil
         lastFrame = nil
         lastPermission = nil
-        voice.reset()
+        lastDial = nil
+        resetAudio()
         byteCount = 0
         status = LivePublisherStatus()
     }
@@ -121,6 +144,8 @@ actor LivePublisherLink {
 
     private func connect() {
         streamID = UUID().uuidString
+        supportsMonitoring = false
+        supportsOpus = nil
         sequence = 0
         audioSequence = 0
         status = LivePublisherStatus(phase: .connecting)
@@ -133,7 +158,7 @@ actor LivePublisherLink {
         Task { await readStatus(current) }
     }
 
-    // Viewer counts are the only information accepted from the relay.
+    // Receipts report viewer count and supported metadata. They have no radio controls.
     private func readStatus(_ current: URLSessionWebSocketTask) async {
         do {
             while current === socket {
@@ -145,12 +170,40 @@ actor LivePublisherLink {
                     failed(current)
                     return
                 }
+                supportsMonitoring = receipt.monitoring == 1
+                let opus = receipt.opus == 1
+                if let supportsOpus, supportsOpus != opus { resetAudio() }
+                supportsOpus = opus
                 status.viewers = receipt.viewers
                 status.phase = .live
                 backoff = 1
                 lastReceipt = .now
             }
         } catch { failed(current) }
+    }
+
+    private func resetAudio() {
+        voice.reset()
+        status.discardedDuration += stereo?.pendingDuration ?? 0
+        stereo = nil
+        stereoUnavailable = false
+        status.audioCodec = nil
+    }
+
+    private func encode(_ chunk: LiveDialBuffer.Chunk, for input: LiveReceiverInput) -> [LiveAudioBlock] {
+        if supportsOpus == true, LiveAudioCodec.isBroadcast(input.frame.mode), !stereoUnavailable {
+            if stereo?.interrupted(by: chunk) == true { resetAudio() }
+            if chunk.samples.isEmpty { return [] }
+            if stereo == nil { stereo = LiveStereoEncoder(rate: input.sampleRate) }
+            let pending = stereo?.pendingDuration ?? 0
+            if let blocks = stereo?.blocks(chunk) { return blocks }
+            // A local codec failure must not break spectrum or repeatedly
+            // switch formats. Retry on the next source or connection.
+            status.discardedDuration += pending
+            stereo = nil
+            stereoUnavailable = true
+        }
+        return voice.blocks(chunk, for: input)
     }
 
     /// Called at most five times a second. A missing source closes its socket,
@@ -168,50 +221,92 @@ actor LivePublisherLink {
             return status
         }
         let permission = input.audioAvailable && audio?.active == true ? audio : nil
-        if lastPermission === permission, let lastFrame, lastFrame.epoch == input.tuneEpoch, lastFrame.sequence == input.frame.sequence {
-            if now - lastSample > .milliseconds(1200) { close() }
+        let sameDial = lastFrame?.frequency == input.frame.frequency && lastFrame?.mode == input.frame.mode
+        let programChanged = sameDial && lastFrame?.hdProgram != input.hdProgram
+        let sameSource = sameDial && !programChanged && lastPermission === permission &&
+            lastDial === input.dial && lastFrame?.epoch == input.tuneEpoch
+        if (!sameSource && writingSince != nil) || (programChanged && lastPermission != nil) {
+            // Never let a stalled delivery carry old audio across a retune,
+            // source change or mute. A fresh socket gets a fresh stream ID.
+            // HD subchannels share the same public frequency and mode, so
+            // rotate the ID even when idle to flush the old browser decoder.
+            close()
+        }
+        let duplicate = sameSource && lastFrame?.sequence == input.frame.sequence
+        if duplicate && now - lastSample > .milliseconds(1200) {
+            close()
             return status
         }
-        guard now >= retryAt, writingSince == nil else { return status }
+        guard now >= retryAt else { return status }
+        guard writingSince == nil else {
+            if permission != nil { status.busyTicks += 1 }
+            return status
+        }
         if socket == nil { connect() }
         guard let current = socket else { return status }
-        lastSample = now
-        lastFrame = (input.tuneEpoch, input.frame.sequence)
-        writingSince = now
-        sequence += 1
-        let sound: Data
-        if lastPermission !== permission { voice.reset() }
+        if !sameSource { resetAudio() }
         lastPermission = permission
-        if permission != nil {
-            sound = voice.encode(input)
-        } else {
-            voice.reset()
-            sound = Data()
+        lastDial = input.dial
+        if !duplicate {
+            lastSample = now
+            lastFrame = (input.tuneEpoch, input.frame.sequence, input.frame.frequency, input.frame.mode, input.hdProgram)
+            sequence += 1
         }
-        let frame = LiveSpectrumMessage(input, slot: slot, streamID: streamID, sequence: sequence, audio: permission != nil)
-        Task { await write(frame, sound: sound, permission: permission, to: current) }
+        // An FFT may repeat even though the radio has produced fresh audio.
+        // Consume it only now, with permission and sole ownership of the writer.
+        // Wait for the first status before selecting a broadcast codec. The
+        // bounded dial holds this PCM while the relay negotiates capabilities.
+        var sound: [LiveAudioBlock] = []
+        if permission != nil, let dial = input.dial,
+           supportsOpus != nil || !LiveAudioCodec.isBroadcast(input.frame.mode) {
+            let chunk = dial.drain()
+            status.drainedDuration += Double(chunk.samples.count / 2) / Double(input.sampleRate)
+            status.discardedDuration += Double(chunk.discardedFrames) / Double(input.sampleRate)
+            sound = encode(chunk, for: input)
+            for block in sound { status.encodedDuration += block.duration }
+        }
+        guard !duplicate || !sound.isEmpty else { return status }
+        writingSince = now
+        let frame = LiveSpectrumMessage(input, slot: slot, streamID: streamID, sequence: sequence,
+            audio: permission != nil, monitoring: supportsMonitoring)
+        Task { await write(frame, sendSpectrum: !duplicate, sound: sound,
+                           permission: permission, to: current) }
         return status
     }
 
-    private func write(_ frame: LiveSpectrumMessage, sound: Data, permission: LiveAudioPermission?, to current: URLSessionWebSocketTask) async {
+    private func write(_ frame: LiveSpectrumMessage, sendSpectrum: Bool, sound: [LiveAudioBlock],
+                       permission: LiveAudioPermission?, to current: URLSessionWebSocketTask) async {
         do {
+            #if LIVE_PUBLISHER_CHECK
+            if let delay = writeDelay {
+                writeDelay = nil
+                try await Task.sleep(for: delay)
+            }
+            #endif
             guard current === socket else { return }
-            let data = try encoder.encode(frame)
-            try await current.send(.string(String(decoding: data, as: UTF8.self)))
-            guard current === socket else { return }
-            byteCount += data.count
-            for offset in stride(from: 0, to: sound.count, by: 1_600) {
+            if sendSpectrum {
+                let data = try encoder.encode(frame)
+                try await current.send(.string(String(decoding: data, as: UTF8.self)))
+                guard current === socket else { return }
+                byteCount += data.count
+            }
+            for block in sound {
                 guard permission?.active == true else { break }
+                if Int64(Date().timeIntervalSince1970 * 1000) - block.timestampMs > 600 {
+                    status.discardedDuration += block.duration
+                    continue
+                }
                 audioSequence += 1
-                let packet = LiveAudioMessage(receiver: slot.rawValue, streamId: streamID, sequence: audioSequence,
-                    timestampMs: frame.timestampMs, frequency: frame.frequency, mode: frame.mode,
-                    data: sound.subdata(in: offset..<min(sound.count, offset + 1_600)))
+                let packet = LiveAudioMessage(frame: frame, sequence: audioSequence, block: block)
                 let bytes = try encoder.encode(packet)
                 try await current.send(.string(String(decoding: bytes, as: UTF8.self)))
                 guard current === socket else { return }
                 byteCount += bytes.count
+                status.sentDuration += block.duration
+                status.audioPackets += 1
+                status.audioCodec = block.codec
             }
-            status.audioLive = frame.audioEnabled && permission?.active == true
+            if !frame.audioEnabled || permission?.active != true { status.audioCodec = nil }
             let elapsed = Date().timeIntervalSince(measurementStart)
             if elapsed >= 1 {
                 status.bytesPerSecond = Int(Double(byteCount) / elapsed)

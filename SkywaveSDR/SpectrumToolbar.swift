@@ -100,3 +100,31 @@ struct SpectrumReadouts: View {
         .padding(.vertical, 3)
     }
 }
+
+struct SpectrumPeakReadout: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let peak: SpectrumPeak
+
+    var body: some View {
+        let bars = peak.bars
+        HStack(spacing: 6) {
+            HStack(alignment: .bottom, spacing: 2) {
+                ForEach(0..<5) { index in
+                    let lit = index < bars
+                    Capsule()
+                        .fill(Color.cyan)
+                        .frame(width: 3, height: CGFloat(4 + index * 3))
+                        .opacity(lit ? 1 : 0.19)
+                        .animation(reduceMotion ? nil : .easeOut(duration: lit ? 0.06 : 0.42), value: lit)
+                }
+            }
+            Text(String(format: "Peak %.1f dBFS", peak.dbFS))
+                .monospacedDigit().font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        }
+        .fixedSize()
+        .help("Strongest signal across the full spectrum trace, including adjacent stations")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Full-span peak")
+        .accessibilityValue(String(format: "%.1f dBFS, %d of 5 bars", peak.dbFS, bars))
+    }
+}

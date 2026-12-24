@@ -213,7 +213,9 @@ Skywave SDR $version ($build)
 Apple Silicon · macOS 27.2 · $edition
 Source commit: $source_commit
 
+Stop sharing, finish any recordings and quit Skywave before installing.
 Drag Skywave SDR.app into Applications, then eject the image.
+This replaces an existing copy of Skywave SDR.app. Both layouts share data.
 Alternatively, run Install Skywave SDR.command from the mounted image.
 $signature_note
 macOS may ask you to confirm opening an app downloaded from the Internet.
@@ -223,13 +225,18 @@ $receiver
 Digital Modes uses the bundled WSJT-X decoding helpers. The Nearby window can
 download FCC data after installation.
 
-iPhone companion: install Skywave Remote 0.1.0 (54) or newer from TestFlight
-for the current APRS-IS, SDR controls and Kenwood/Radtel Through Mac messages
-and controls. Older builds retain their existing core features.
+Choose View → Receiver Layout → Studio to try the Studio layout.
+Select Classic from the same menu to switch back. The Mac and iPhone
+remember their own layout choices.
 
-Skywave Remote 0.1.0 (55), when available in TestFlight, adds the updated
-offline-map downloader, connection buffering and Radio Setup support manuals.
-Build 54 remains compatible with this Mac release.
+Open Settings → Skywave Live on the Mac to select a relay and share a
+receiver's spectrum. Use the publisher token for the selected environment.
+Audio and station sharing are separate choices. Choose Stop Sharing to
+end the feed. Quitting the Mac app also ends sharing.
+
+SDRplay receivers require the separately installed SDRplay Hardware API 3.15.
+Skywave Remote on iPhone and Skywave TV are optional companions.
+Pair them through Workspace → iPhone Remote on this Mac.
 
 HD Weather/Traffic places received HERE images over online or downloaded maps.
 Use Image Only to inspect transparency, associate downloaded areas with saved

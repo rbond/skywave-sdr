@@ -351,7 +351,8 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
 
     // Snapshot and subscribe atomically. Each tune, replay and restart changes
     // the generation before another block can be delivered to the old tap.
-    func liveSnapshot(device: UInt32, audio: Bool) -> (snapshot: RadioSnapshot, date: Date, generation: Int, dial: LiveDialBuffer?)? {
+    func liveSnapshot(device: UInt32, audio: Bool) -> (snapshot: RadioSnapshot, date: Date, generation: Int,
+                                                     dial: LiveDialBuffer?, hdProgram: UInt32?)? {
         lock.withLock {
             guard activeDeviceID == device, !stopping, state.receiving, state.streamFailure == nil,
                   !songReplayActive, !state.replaying, state.tuneEpoch == requestedEpoch,
@@ -365,7 +366,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                 tap = nil
             }
             liveDial = tap
-            return (state, spectrumTime, songGeneration, tap)
+            return (state, spectrumTime, songGeneration, tap, state.mode == .hdRadio ? requestedHDProgram : nil)
         }
     }
 

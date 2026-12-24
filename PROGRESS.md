@@ -71,22 +71,22 @@ Added December 23 — [Skywave Live](#skywave-live-roadmap--december-23-2026) st
 
 ## Skywave Live roadmap — December 23, 2026
 
-**Phase 1 · Local publisher tests passed.** The two-receiver simulator passed acceptance in Codex Cloud. The Swift publisher now works against a local Go relay with test signals. The owner registered `skywavelive.com` through Route 53. Public hosting and real-radio verification remain planned. The Mac retains control of each physical radio across all releases.
+**December 24, 2026 · Production rollout.** The Phase 11 release reached staging and production. The signed Mac development build shared one SDRplay receiver's spectrum with the authenticated production dashboard over HTTPS. Audio and station sharing stayed off. Two simultaneous viewers remain the initial target.
 
-Next, [verify the Mac publisher](Tests/SkywaveLiveCheck/README.md) with the physical receivers before provisioning AWS. Keep the [Phase 0 simulator](#phase-0--development-foundation) available for independent browser testing.
+**Next** — [Test simultaneous physical receivers](Tests/SkywaveLiveCheck/README.md), check iPhone Safari and repeat the [capacity and recovery tests on staging](#phase-2--aws-hosting-and-relay). Guest invitations, the overnight pilot and backup restore validation remain open.
 
-| Release | What invited viewers can do |
-| --- | --- |
-| [1.0](#10--live-viewing-and-optional-audio) | Explore the Station Profile, watch live spectrum and waterfalls, and listen to the current dial when the owner shares audio. |
-| [1.1](#11--shared-audio-clips-and-iq-downloads) | Play selected audio clips and download short I/Q samples for offline analysis. |
-| [1.2](#12--waterfall-rewind-and-capture-inspection) | Rewind a waterfall and inspect a captured signal in the browser. |
-| [1.3](#13--live-aircraft-map) | Follow locally received ADS-B aircraft and their recent flight paths. |
-| [1.4](#14--local-aprs-map) | Explore stations heard over local radio, their movement, weather and telemetry. |
-| [1.5](#15--digital-modes-and-radio-globe) | Follow FT8, FT4 and WSPR decodes and find reporting stations on the Radio Globe. |
-| [1.6](#16--activity-calendar-and-signal-discovery) | Compare activity by hour and explore selected discoveries, waterfalls and classifications. |
-| [2.0](#20--independent-virtual-receivers) | Choose a frequency, modulation and filter bandwidth independently of other listeners. |
+| Proposed phases | Release | What invited viewers can do |
+| --- | --- | --- |
+| 1–5 | [1.0](#10--live-viewing-and-optional-audio) | Explore the Station Profile, watch live spectrum and waterfalls, and listen to the current dial when the owner shares audio. |
+| 6 | [1.0](#phase-6--shared-audio-clips-and-iq-downloads) | Play selected audio clips and download short I/Q samples for offline analysis. |
+| 7 | [1.0](#phase-7--waterfall-rewind-and-capture-inspection) | Rewind a waterfall and inspect a captured signal in the browser. |
+| 8 | [1.0](#phase-8--live-aircraft-map) | Follow locally received ADS-B aircraft and their recent flight paths. |
+| 9 | [1.0](#phase-9--local-aprs-map) | Explore stations heard over local radio, their movement, weather and telemetry. |
+| 10 | [1.0](#phase-10--digital-modes-and-radio-globe) | Follow FT8, FT4 and WSPR decodes and find reporting stations on the Radio Globe. |
+| 11 | [1.0](#phase-11--activity-calendar-and-signal-discovery) | Compare activity by hour and explore selected discoveries, waterfalls and classifications. |
+| 12 | [2.0](#20--independent-virtual-receivers) | Choose a frequency, modulation and filter bandwidth independently of other listeners. |
 
-**Sharing rules for 1.3–1.6.** Let the owner enable each module separately and grant read-only access per viewer. Default each module to off. Publish only authorized data from the Mac. Opening a web page must never start a decoder, retune a radio or interrupt a monitoring plan. Test each module on desktop and iPhone Safari with two viewers who have different permissions, including revoking access while a page is open.
+**Sharing rules for Phases 6–11.** Let the owner enable each module separately and grant read-only access per viewer. Default each module to off. Publish only authorized data from the Mac. Opening a web page must never start a decoder, retune a radio or interrupt a monitoring plan. Test each module on desktop and iPhone Safari with two viewers who have different permissions, including revoking access while a page is open.
 
 ### Phase 0 — Development foundation
 
@@ -96,7 +96,7 @@ Develop the website and Mac publisher in parallel against the same versioned str
 | --- | --- |
 | Local Codex and Xcode · `skywave-sdr` | Build the Swift publisher alongside the Mac app. Check the shared protocol examples, test the RTL-SDR and SDRplay, and verify that Skywave Remote and Apple TV still work. |
 | Codex Cloud · private `skywave-live` repository | Develop the relay, website, authentication, SQLite database and simulator. Run browser tests against the simulator with test accounts and synthetic data. Keep production credentials and station recordings out of the cloud development environment. |
-| AWS · later integration and release | Test the Mac publisher against `dev.skywavelive.com` with real receivers. Promote a reviewed build to `skywavelive.com` after integration checks. Give staging and production separate services, credentials and data. Test resource use before deciding whether they can share an instance. |
+| AWS · staging and release | Test the Mac publisher against `dev.skywavelive.com` with real receivers. Promote a reviewed build to `skywavelive.com` after integration checks. Give staging and production separate services, credentials and data. Test resource use before deciding whether they can share an instance. |
 
 - [x] **Create the web repository.** The private [skywave-live repository](https://github.com/rbond/skywave-live) contains the web client, relay, simulator, tests, setup scripts and review instructions. Its releases are independent of the native apps.
 - [x] **Prepare Codex Cloud.** A fresh task in the reusable `skywave-live` environment ran the suite and started both displays with `npm start`. The repository pins Go and Node.js versions.
@@ -118,15 +118,24 @@ Show an RTL-SDR holding on GMRS alongside an SDRplay rotating through shortwave 
 
 - [x] **Owner controls.** [Settings → Skywave Live](SkywaveSDR/SkywaveLiveSettings.swift) starts with sharing off. Choose one RTL-SDR and one SDRplay independently, see status, upload rate and connected viewer count, and open the dashboard. Stop either feed in Settings or stop all sharing from Receiver Desk. Sleep and quit clear sharing.
 - [x] **Spectrum.** [Passive inputs](SkywaveSDR/LiveReceiverInputs.swift) reuse [compact spectrum frames](Shared/RemoteSpectrum.swift) and [settled monitoring visits](SkywaveSDR/ActivityMonitor.swift). Each feed carries up to 512 one-byte levels five times per second, actual bin edges, mode, dial, stream ID, timestamp and sequence.
-- [x] **Optional audio.** Each sharing session starts muted. Each receiver has its own **Share live audio** switch. The Mac encodes the current dial as 8 kHz mono G.711 μ-law. The browser requires a separate Listen action. I/Q, replay, recordings and training files stay local. Listen Along, automatic captures and training previews cannot start sharing.
+- [x] **Optional audio.** Each sharing session starts muted. Each receiver has its own **Share live audio** switch. On compatible relays, the Mac sends [48 kHz stereo Opus](SkywaveSDR/LiveStereoEncoder.swift) at 96 kbps for Broadcast FM and HD Radio. The FM decoder blends to mono when the stereo pilot is weak. Voice, shortwave, all other modes and older relays use 8 kHz mono G.711 μ-law. Settings shows the transmitted format. The browser requires a separate Listen action, including after switching HD programs. The live socket never sends files. Only the separate Station sharing controls can upload selected recordings. Listen Along, automatic captures and training previews cannot start sharing.
 - [x] **Local integration.** The [outbound publisher](SkywaveSDR/LivePublisherLink.swift) uses destination-specific Keychain credentials, loopback for local development and TLS for staging and `wss://skywavelive.com/publish`. It drops stale samples and retries with backoff. Rotate the local token by restarting the relay with a new one. The [Swift-to-Go test](Tests/SkywaveLiveCheck/README.md) passed token rejection, receiver isolation, mute, retune, a forced relay restart, recovery and stop.
-- [ ] **Hardware acceptance.** Verify the Keychain, real RTL-SDR and SDRplay reception, audible playback, sleep, paired iPhone and Apple TV on the Mac. Staging and production WSS service tests follow provisioning. No AWS service was deployed in Phase 1.
+
+**Hardware acceptance** continues in [Phases 2B and 2C](#phase-2--aws-hosting-and-relay). Keep the simulator available for independent browser testing.
 
 **December 23, 2026.** Mac, iOS and tvOS Debug builds and Remote and TV regression checks passed. The [receiver checks](Tests/LiveInputsCheck/main.swift) ran with simulated hardware. Local browser checks passed in desktop Chromium and phone-sized WebKit with synthetic spectrum and silent audio. The simulator remains on port 3000. Run `npm run publisher` in the separate web checkout for the local Mac relay on port 3001.
 
 #### Phase 2 — AWS hosting and relay
 
-Proposed starting configuration for the first load test
+- [x] **2A · Staging launch.** Deploy the relay and dashboard behind [Caddy](https://caddyserver.com/docs/automatic-https). Verify HTTPS, redirects, [secure WebSockets](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy), one physical receiver and automatic service startup after a reboot.
+- [ ] **2B · Audio reliability.** Compare Mac playback with Mac and iPhone Safari on Wi-Fi, then switch the phone to cellular. Measure playback delay and the number and duration of unexplained gaps. Separate deliberate mutes and retunes from dropouts. Reproduce any fault and repeat the comparison after the fix.
+- [ ] **2C · Hardware acceptance.** Run the RTL-SDR and SDRplay together with Skywave Remote and Apple TV. Verify Keychain persistence, independent audio, retuning, silent monitoring, stop, sleep and recovery. Losing one feed must leave the other running.
+- [ ] **2D · Capacity and recovery.** Test two responsive viewers on EC2 and over the deployed connection. Measure latency, drops and traffic. Verify service recovery and certificate expiry alerts. Keep live frames in bounded memory. Rehearse SQLite migrations, backup, restore and rollback with disposable accounts, invitations and permissions.
+- [x] **2E · Dynamic peak meters.** Show five cyan bars beside Peak dBFS on the Mac and in the browser. Each follows its own spectrum peak, including adjacent signals. Verify the thresholds, falling levels, stopped and stale data and both Mac layouts with synthetic tests.
+
+**Local checks.** The delayed-writer and repeated-spectrum tests, synthetic dual-radio routing, native Mac, iOS and tvOS builds and a five-viewer local TLS test passed. Real radios, the deployed relay, alert delivery and operations checks remain separate.
+
+**Original production proposal.** Use two-viewer staging measurements to revisit capacity and cost before launch.
 
 | Component | Configuration |
 | --- | --- |
@@ -135,11 +144,7 @@ Proposed starting configuration for the first load test
 | DNS | Verify the [Route 53 hosted zone](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/domain-register.html) and existing records. Point the `skywavelive.com` A record at one [Elastic IP](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/routing-to-ec2-instance.html) when ready. |
 | Network | Allow inbound TCP 443 for HTTPS and secure WebSockets, plus TCP 80 for redirects and certificate validation. Use [Session Manager](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager.html) for administration. Keep SSH and the relay’s internal port closed to the internet. |
 
-- [ ] Deploy the tested relay and web client from `skywave-live` to staging. Check the deployed protocol version against the Mac publisher and repeat the Phase 0 load tests on the proposed EC2 instance.
-- [ ] Use [Caddy](https://caddyserver.com/docs/automatic-https) for certificate issuance, renewal and HTTPS redirects. Serve the site and [proxy WebSockets](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy) to the relay on the loopback interface. Use systemd to start and recover both services.
-- [ ] Keep live frames in bounded memory. Use SQLite for accounts, invitations and permissions. Test restoring these records and rolling back a deployment without losing access settings.
-
-**Monthly planning estimate** at 730 hours in N. Virginia, before credits or taxes
+**December 2026 planning estimate** at 730 hours in N. Virginia, before credits or taxes
 
 | Item | Estimate |
 | --- | ---: |
@@ -149,62 +154,68 @@ Proposed starting configuration for the first load test
 | [Standard Route 53 hosted zone](https://aws.amazon.com/route53/pricing/), counted once | $0.50 |
 | **Total including the zone** | **$12.38** |
 
-The instance, address and disk add about **$11.88/month** if the zone is already billed. Budget separately for domain renewal, DNS queries, backups and [outbound traffic](https://aws.amazon.com/ec2/pricing/on-demand/). Two full 512-bin feeds at 5 Hz carry about 41 kbps combined, or 18.4 MB per viewer-hour. At a proposed 32 kbps, each audio feed adds 14.4 MB per listener-hour before overhead. Recheck rates and set a billing alert before launch.
+The instance, address and disk add about **$11.88/month** if the zone is already billed. Budget separately for domain renewal, DNS queries, backups and [outbound traffic](https://aws.amazon.com/ec2/pricing/on-demand/). Two full 512-bin feeds at 5 Hz carry about 41 kbps combined, or 18.4 MB per viewer-hour. Audio adds 64 kbps for mono μ-law or 96 kbps for stereo Opus, about 28.8 or 43.2 MB per listener-hour respectively before framing, base64 and network overhead. Recheck rates, measured traffic and billing alerts before launch.
 
 #### Phase 3 — Browser display
 
-- [ ] Serve sign-in at `/` and the private dashboard at `/live`. Use HTML, CSS and TypeScript with Canvas or WebGL. Draw the latest frame as a spectrum and each successive frame as a waterfall row.
-- [ ] Show frequency, mode, signal strength under the cursor, local time, UTC and connection status. Give each viewer independent zoom, color scale, contrast and full-screen controls. Mark interrupted feeds as stale and clear old data when sharing stops.
-- [ ] Start muted. Give authorized listeners a **Listen** button, volume control and a label showing the current dial and mode. Indicate when dial audio is unavailable, including during a silent scan.
+Phases 3 and 4 are implemented and checked with disposable accounts in local desktop Chromium and phone-sized WebKit. Repeat the checks on staging with real Safari before inviting guests.
+
+- [x] **3A · Live dashboard.** Finish the existing Canvas spectrum and waterfall at `/live`. Test two receivers side by side on desktop and by touch on iPhone. Distinguish shared receivers from connected browser tabs.
+- [x] Show frequency, mode, signal strength under the cursor, local time, UTC and connection status. Give each viewer independent zoom, color scale, contrast and full-screen controls. Mark interrupted feeds as stale and clear old data when sharing stops.
+- [x] Start muted. Give authorized listeners a **Listen** button, volume control and a label showing the current dial and mode. Indicate when dial audio is unavailable, including during a silent scan.
 
 ##### Station Profile for Skywave Live 1.0
 
-- [ ] Link the invitation-only **Station Profile** at `/station` from the live dashboard. Let the owner edit the callsign, station description, setup photos and optional approximate location or Maidenhead grid square in `/admin`. Strip embedded location metadata from photos before sharing.
-- [ ] Show the receiver and antenna inventory, frequency coverage and current monitoring schedules for equipment the viewer can access. Link each active receiver to its live display so visitors can go straight from the station tour to the signals on the air.
+- [x] **3B · Owner preview.** Keep the profile owner-only until Phase 4B. Link the invitation-only **Station Profile** at `/station` from the live dashboard. Let the owner edit the callsign, station description, setup photos and optional approximate location or Maidenhead grid square in `/admin`. Strip embedded location metadata from photos before sharing.
+- [x] Show the receiver and antenna inventory, frequency coverage and current monitoring schedules for equipment the viewer can access. Link each active receiver to its live display so visitors can go straight from the station tour to the signals on the air.
 
 #### Phase 4 — Invitations and multiple receivers
 
-- [ ] Give the owner an `/admin` page for invitations and per-receiver access. Rate-limit sign-in attempts. Require a signed-in viewer for `wss://skywavelive.com/stream` and check access to each requested feed. Keep publisher credentials separate from viewer sessions.
-- [ ] Grant listening separately from spectrum viewing. Confirm that a viewer without listening permission receives no audio data and that revoking audio stops playback while the waterfall continues.
-- [ ] Show authorized receivers side by side on desktop and in a mobile layout on iPhone. Revocation must end access to the affected stream immediately, including on an already open page. Preserve existing Skywave Remote and Apple TV pairing and control protocols.
+- [x] **4A · Accounts.** Serve sign-in at `/`. Give the owner an `/admin` page for expiring invitations and per-receiver access. Rate-limit sign-in attempts. Require a signed-in viewer for `wss://skywavelive.com/stream` and check access to each requested feed. Keep publisher credentials separate from viewer sessions.
+- [x] **4B · Permissions.** Start with no grants. Grant listening separately from spectrum viewing. Confirm that a viewer without listening permission receives no audio data and that revoking audio stops playback while the waterfall continues.
+- [x] Show authorized receivers side by side on desktop and in a mobile layout on iPhone. Revocation must end access to the affected stream immediately, including on an already open page. Preserve existing Skywave Remote and Apple TV pairing and control protocols.
+- [x] Check the Station Profile on desktop and iPhone Safari with two viewers who have different receiver permissions. Verify that each sees only authorized equipment, schedules and live links. Confirm that signed-out visitors cannot open the profile or its photos directly.
 
 #### Phase 5 — Background Monitoring and release checks
 
-- [ ] Show the active range, hold or rotation status and detected signals. Account for tuner offsets and DC spike checks. Start a fresh waterfall when the displayed frequency bounds change so a shortwave hop never relabels earlier signals.
-- [ ] Check the Station Profile on desktop and iPhone Safari with two viewers who have different receiver permissions. Verify that each sees only authorized equipment, schedules and live links. Confirm that signed-out visitors cannot open the profile or its photos directly.
-- [ ] Run an overnight test with both radios and several invited viewers on desktop and iPhone Safari. Compare the website against Receiver Desk across a complete patrol. Verify that losing connectivity, restarting the relay or disconnecting viewers leaves monitoring and local captures running.
+- [x] **5A · Monitoring.** Show the active range, hold or rotation status and detected signals. Account for tuner offsets and DC spike checks. Start a fresh waterfall when the displayed frequency bounds change so a shortwave hop never relabels earlier signals.
+- [ ] **5A · Hardware acceptance.** Compare a complete real monitoring patrol with the deployed website and confirm ongoing local captures.
+- [ ] **5B · Private pilot (deferred).** Run an overnight test with both radios and several invited viewers on desktop and iPhone Safari. Compare the website against Receiver Desk across a complete patrol. Verify that losing connectivity, restarting the relay or disconnecting viewers leaves monitoring and local captures running.
 - [ ] Measure end-to-end latency against a sub-second target. Track memory, CPU credits, dropped frames and outbound bytes. Use those measurements to decide whether to keep the micro or test a larger instance.
+- [ ] **5C · Invitation-only launch.** Verify a signed Mac release with publishing available and sharing off by default. After owner approval, deploy the reviewed release at `skywavelive.com` with separate services, data and credentials. Rehearse restore and rollback before launch. Verify sign-in, listening, revocation and signed-out restrictions from an outside network.
 
-### 1.1 — Shared audio clips and I/Q downloads
+**Local implementation through Phase 11.** Select **Settings → Skywave Live → Station sharing → Manage**. The [station controls](SkywaveSDR/LiveStationSheet.swift) publish selected data through separate authenticated HTTP requests. Spectrum and optional dial audio keep their existing socket. The [local module check](Tests/LiveModulesCheck/run.sh) uses a private relay with disposable accounts. The following checklists describe implemented functionality and physical acceptance still to verify.
 
-- [ ] Let the owner explicitly select audio clips for browser playback and short I/Q samples for download. Keep both permissions off by default and independent of live listening. Show the captured frequency span before sharing an I/Q file because it can contain several signals.
+### Phase 6 — Shared audio clips and I/Q downloads
+
+- [x] Let the owner explicitly select audio clips for browser playback and short I/Q samples for download. Keep both permissions off by default and independent of live listening. Show the captured frequency span before sharing an I/Q file because it can contain several signals.
 - [ ] Include center frequency, sample rate, capture time, duration and sample format with each I/Q download. Verify offline playback with a known sample. Define expiry and deletion, and explain that revoking access stops future downloads while existing copies remain with recipients.
 
-### 1.2 — Waterfall rewind and capture inspection
+### Phase 7 — Waterfall rewind and capture inspection
 
-- [ ] Add a short rolling waterfall history at `/history` with pause, rewind and **Return to live**. Keep frequency axes and timestamps tied to each visit. Mark patrol changes and gaps so viewers can tell when the receiver moved or lost coverage.
+- [x] Add a short rolling waterfall history at `/history` with pause, rewind and **Return to live**. Keep frequency axes and timestamps tied to each visit. Mark patrol changes and gaps so viewers can tell when the receiver moved or lost coverage.
 - [ ] Bring the [Waterfall Inspector](SkywaveSDR/WaterfallInspectorView.swift) to the browser for shared captures. Support zoom, frequency and bandwidth measurements, and playback of authorized clips. Define retention limits and verify that replay respects the same access rules as live viewing.
 
-### 1.3 — Live Aircraft Map
+### Phase 8 — Live Aircraft Map
 
-- [ ] Share [ADS-B tracks](Shared/RemoteAircraft.swift) from an active Mac aircraft session. Let viewers follow an aircraft and see its callsign, altitude, ground speed, track and climb or descent rate when available.
+- [x] Share [ADS-B tracks](Shared/RemoteAircraft.swift) from an active Mac aircraft session. Let viewers follow an aircraft and see its callsign, altitude, ground speed, track and climb or descent rate when available.
 - [ ] Draw recent trails from successive positions. List aircraft heard without a current position separately. Verify that stale positions expire and that the map indicates when reception stops.
 
-### 1.4 — Local APRS Map
+### Phase 9 — Local APRS Map
 
-- [ ] Show callsigns, station symbols, last-heard times, recent paths, weather and telemetry from owner-selected local RF inputs. Label the receiving source and exclude internet-only APRS-IS reports from the local view.
+- [x] Show callsigns, station symbols, last-heard times, recent paths, weather and telemetry from owner-selected local RF inputs. Label the receiving source and exclude internet-only APRS-IS reports from the local view.
 - [ ] Keep direct messages, raw packets and private station details on the Mac. Verify that excluded data never reaches the relay. Test a station heard both locally and online to confirm the map shows its local observations.
 
-### 1.5 — Digital Modes and Radio Globe
+### Phase 10 — Digital Modes and Radio Globe
 
-- [ ] Stream [FT8, FT4 and WSPR decodes](Shared/RemoteDigital.swift) from active Mac sessions. Show UTC, mode, frequency, signal-to-noise ratio, decoded text, callsign and Maidenhead grid when available. Let viewers filter by band and mode.
+- [x] Stream [FT8, FT4 and WSPR decodes](Shared/RemoteDigital.swift) from active Mac sessions. Show UTC, mode, frequency, signal-to-noise ratio, decoded text, callsign and Maidenhead grid when available. Let viewers filter by band and mode.
 - [ ] Plot stations with valid locations on the Radio Globe. Keep decodes without coordinates in the list. Use only an owner-shared home grid for estimated paths and distances. Verify that selecting a decode highlights the matching station.
 
-### 1.6 — Activity Calendar and Signal Discovery
+### Phase 11 — Activity Calendar and Signal Discovery
 
 - [ ] Show hourly activity for shared frequencies and receiver profiles. Include monitored time or check counts so viewers can distinguish a quiet hour from one with no coverage. Compare the browser totals with the [Mac calendar](SkywaveSDR/ChannelActivityCalendarView.swift).
-- [ ] Let the owner publish selected discoveries with their observed frequency, time, waterfall and classification. Link them from the corresponding calendar hour into the 1.2 inspector. Keep private notes and unshared training samples local.
-- [ ] Verify that calendar and discovery access work independently. Enforce the separate 1.1 permissions for audio and I/Q even when a viewer can open the associated waterfall.
+- [x] Let the owner publish selected discoveries with their observed frequency, time, waterfall and classification. Link them from the corresponding calendar hour into the 1.2 inspector. Keep private notes and unshared training samples local.
+- [ ] Verify that calendar and discovery access work independently. Enforce the separate Phase 6 permissions for audio and I/Q even when a viewer can open the associated waterfall.
 
 ### 2.0 — Independent virtual receivers
 
@@ -212,6 +223,14 @@ The instance, address and disk add about **$11.88/month** if the zone is already
 - [ ] Demodulate each selection from the same live I/Q buffer on the Mac. Evaluate the [off-dial preview decoder](SkywaveSDR/TrainingAudio.swift) for continuous listening. Send compressed audio for each selection through the relay and keep full-width live I/Q on the Mac.
 - [ ] When a patrol moves out of range, pause the affected listener and show the new coverage. Release processing resources when a listener disconnects or loses access.
 - [ ] Test simultaneous listeners on 5.920 and 6.090 MHz during the same 49-meter visit. Verify independent mode and bandwidth changes, uninterrupted local captures and correct behavior at the next band hop. Measure Mac CPU, upload, relay traffic and latency to set a safe listener limit.
+
+### Future work — Multiple publishers and a headless Linux station
+
+**Unscheduled.** Phases 5B and 5C can proceed independently. The goal is to keep dedicated receivers online while the Mac is asleep, off or away.
+
+- [ ] **Register publishers and receivers.** Give each publisher its own credentials and each physical receiver a stable ID. Support several radios of the same model without replacing another feed. Preserve existing Mac connections and separate viewing and listening permissions per receiver.
+- [ ] **Build a headless publisher.** Run a Linux service on the Lenovo M900 that controls its attached SDRs, generates spectrum and optional dial audio, and sends monitoring updates over the Skywave Live WebSocket protocol. Keep tuning on the host and web viewers read-only.
+- [ ] **Verify continuous operation.** Publish from the Mac and M900 together, then shut down the Mac and confirm the M900 feeds continue. Test automatic startup after reboot, recovery after network loss and isolation when one radio disconnects.
 
 ## Wi-Fi Fox Hunt roadmap — December 15, 2026
 

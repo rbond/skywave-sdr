@@ -6,6 +6,7 @@ import SwiftUI
     @State private var token = ""
     @State private var confirmRemoval = false
     @State private var credentialExpanded = false
+    @State private var showStation = false
 
     init(live: SkywaveLiveController) {
         self.live = live
@@ -43,7 +44,7 @@ import SwiftUI
                     }
                 }
                 Text(live.destination == .local
-                    ? "Run npm run publisher in skywave_live. Anyone on this Mac can view shared feeds at 127.0.0.1:3001."
+                    ? "For accounts and station sharing, run npm run accounts -- --publisher in skywave_live. The local dashboard runs on port 3001."
                     : "Sends live data to " + live.destination.host + ". Use only with a provisioned relay and its own publisher token.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 credentialPanel
@@ -51,9 +52,9 @@ import SwiftUI
                     Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                         .font(.callout).fixedSize(horizontal: false, vertical: true)
                 }
-                if live.sharing {
+                if !live.status.isEmpty {
                     HStack {
-                        Label("\(live.viewerCount) connected", systemImage: "person.2")
+                        Label(live.viewerCount == 1 ? "1 connected tab" : "\(live.viewerCount) connected tabs", systemImage: "person.2")
                         Spacer()
                         Label(ByteCountFormatter.string(fromByteCount: Int64(live.uploadRate), countStyle: .decimal) + "/s",
                               systemImage: "arrow.up.circle")
@@ -63,7 +64,22 @@ import SwiftUI
                 ForEach(LiveSlot.allCases, id: \.self) { slot in
                     receiver(slot)
                 }
-                Text("Sharing follows the selected receiver’s live tuning, including changes made by paired devices. A silent monitor shares spectrum only. Recordings, replay, training files and I/Q stay on this Mac. Sharing stops on sleep or quit.")
+                GroupBox {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Label("Station sharing", systemImage: "square.and.arrow.up").font(.headline)
+                            Spacer()
+                            Button("Manage…") { showStation = true }.disabled(!live.hasToken || !token.isEmpty)
+                        }
+                        Text("Share decoder observations, calendar hours, discoveries or individual recordings. Each needs your approval.")
+                        if live.contributions.sharing {
+                            Text(live.contributions.posting ? "Uploading a recording" : "\(live.contributions.status.count) station sources enabled")
+                                .fontWeight(.medium).foregroundStyle(.tint)
+                        }
+                        if let message = live.contributions.message { Text(message) }
+                    }.font(.callout).padding(6)
+                }
+                Text("Live sharing follows the selected receiver’s tuning, including changes made by paired devices. Silent monitors share spectrum only. Sleep or quit stops publishing. Uploaded files remain available until deleted or expired.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             .padding(20)
@@ -75,6 +91,7 @@ import SwiftUI
             credentialExpanded = !live.hasToken
         }
         .onDisappear { token = "" }
+        .sheet(isPresented: $showStation) { LiveStationSheet(live: live) }
     }
 
     private var credentialPanel: some View {
@@ -144,7 +161,7 @@ import SwiftUI
                         Text(deviceTitle(device, in: choices)).tag(device.physicalIdentity)
                     }
                 }
-                .labelsHidden().disabled(choices.isEmpty || status != nil)
+                .labelsHidden().disabled(choices.isEmpty || status != nil || live.contributions.using(slot))
                 if status != nil {
                     Button("Stop") { live.stop(slot) }
                 } else {
@@ -158,9 +175,16 @@ import SwiftUI
                     .disabled(!audio && (current == nil || status == nil || status?.phase == .rejected))
                 Spacer()
                 if audio, let status {
-                    Text(status.audioLive && status.phase == .live ? "Audio live" : "Waiting for dial audio")
+                    Text(status.audioCodec?.label ?? "Waiting for dial audio")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+            }
+            if audio, let status, status.audioLive {
+                let dropped = Int((status.discardedDuration * 1_000).rounded())
+                Text("\(status.audioPackets) packets sent · \(dropped) ms discarded · \(status.busyTicks) busy writes")
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    .help(String(format: "This connection · %.2f s collected, %.2f s encoded, %.2f s transmitted. Busy writes defer audio until the next update. Discards count expired or excess audio on this Mac.",
+                                 status.drainedDuration, status.encodedDuration, status.sentDuration))
             }
             if status?.phase == .rejected {
                 Text("Stop sharing and check the token for this relay.").font(.caption).foregroundStyle(.orange)
@@ -180,7 +204,7 @@ import SwiftUI
             HStack(spacing: 12) {
                 Label("Skywave Live", systemImage: "antenna.radiowaves.left.and.right").fontWeight(.semibold)
                 Text(live.destination.host)
-                Text(live.status.values.contains(where: { $0.phase == .live }) ? "Live" : "Waiting")
+                Text(live.contributions.sharing ? "Station sharing" : live.status.values.contains(where: { $0.phase == .live }) ? "Live" : "Waiting")
                 if live.status.keys.contains(where: { live.audio.contains($0) }) {
                     Label("Audio enabled", systemImage: "speaker.wave.2")
                 }

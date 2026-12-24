@@ -1715,9 +1715,12 @@ struct ReceiverView: View {
         let tuned = state.running && state.tunedFrequency > 0 && spectrumTrace.noiseFloor != nil
         return SpectrumToolbar(title: "Band", expanded: $liveBandExpanded, spectrumRange: $spectrumRange,
                                spectrumSmoothing: $spectrumSmoothing) {
-            SpectrumReadouts(frequencyLabel: tuned ? "\(frequencyText(state.tunedFrequency)) MHz" : nil,
-                             noiseFloor: tuned ? spectrumTrace.noiseFloor : nil,
-                             rfOverload: tuned ? state.rfOverload : nil, cpuCores: cpuMeter.cores)
+            HStack(spacing: 8) {
+                SpectrumReadouts(frequencyLabel: tuned ? "\(frequencyText(state.tunedFrequency)) MHz" : nil,
+                                 noiseFloor: tuned ? spectrumTrace.noiseFloor : nil,
+                                 rfOverload: tuned ? state.rfOverload : nil, cpuCores: cpuMeter.cores)
+                peakReadout
+            }
         }
     }
 
@@ -1763,6 +1766,14 @@ struct ReceiverView: View {
     private var supportsWideCaptureDisplay: Bool { layout == .studio && explorer == nil }
     private var showsWideCapture: Bool { supportsWideCaptureDisplay && !wideCapture.rows.isEmpty }
     private var displayedTrace: ReceiverSpectrumTrace { showsWideCapture ? wideCapture.trace : spectrumTrace }
+    @ViewBuilder private var peakReadout: some View {
+        if state.receiving, let peak = displayedTrace.livePeak() {
+            SpectrumPeakReadout(peak: peak)
+                .id(state.tuneEpoch)
+                .id(showsWideCapture)
+        }
+    }
+
     private var wideWaterfall: Bool {
         supportsWideCaptureDisplay && !(frozenWaterfall?.wideRows ?? wideCapture.rows).isEmpty
     }
@@ -3429,10 +3440,7 @@ private extension ReceiverView {
                         StudioIconButton("Shortwave Guide", "book") { openWindow(id: "shortwave-guide") }
                     }
                     Spacer(minLength: 0)
-                    if state.running, let peak = displayedTrace.bins.max() {
-                        Text(String(format: "Peak %.1f dBFS", peak))
-                            .monospacedDigit().font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    }
+                    peakReadout
                 } else {
                     Button("Live band") { spectrumDisplay = .live }
                     Spacer()
