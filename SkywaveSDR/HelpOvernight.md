@@ -82,6 +82,10 @@ Open **Signal Discovery → Saved → Journal…** or **Signal ID → Journal**.
 ## Collect classifier training samples | save
 Enable **Collect training samples**. Tuned audio, off-dial previews, fine spectrum detail and raw I/Q are separate choices. Some require a compatible live stream. Raw I/Q can include other signals within the receiver span. Open **Signal Discovery → Saved → Training samples…** for the separate training library.
 
+For a **Band Discovery** plan, you can also choose **Save decoder-confirmed digital samples**. Check the list of matching USB dials below the switch. Apply the changes and save the plan. Skywave checks standard FT8, FT4 and WSPR USB dials inside the current range using the same SDR stream, even if the listening mode is LSB. For 40 m FT8, include 7.074–7.078 MHz. A single tuning can stay put. When rotating, allow at least a minute per tuning for FT8 or FT4 and four minutes for WSPR. The usual eight-second visit is too short. The plan keeps its schedule.
+
+This option needs the matching WSJT-X helper and a compatible 2.048 MHz receiver stream. It adds local processing. Each complete UTC recording can yield one isolated, resolved signal. Tuning, profile changes and gaps discard incomplete recordings. The **Samples** total in **Live** includes these separate digital captures. See **Training samples** for how to review them.
+
 ## Set storage limits and expiry | save
 Scroll to **Storage**. Per session the defaults are 100 waterfall-only saves and, for Band Discovery, 30 Journal clips. Each limit accepts 0–500. Zero disables that kind of save. **Keep free on disk** defaults to 2 GB and accepts 1–100 GB.
 
@@ -242,13 +246,22 @@ For archived Signal Discovery sessions, **Training contribution** shows current 
 **Copy report** and **Save…** include all rows for the selected morning and receiver, even when search hides some. Background sessions follow Activity History retention. Save a text copy to keep them longer. The folder button opens archived Signal Discovery reports in Finder.
 
 # samples | Training samples
-@keywords: collect while detecting overnight training library capacity full storage maximum fine spectrum labels review queue decision confirm reject recordings audio raw IQ I/Q FFT disk space
+@keywords: decoder confirmed training samples FT8 FT4 JT9 WSPR RTTY MFSK collect while detecting overnight training library capacity full storage maximum fine spectrum labels review queue decision confirm reject recordings audio raw IQ I/Q FFT disk space
 @related: autoCaptures, guidedReview, readiness, quality, modelCheck, retraining, synthetic, glossary, classifier
 
 Open **Signal Discovery → Saved → Training samples…** to review the whole library without an SDR. For live collection, go to **Receiver → Watchlist → Training samples… → Samples**. For scheduled collection, turn on **Collect training samples** under the plan’s **Automatic Captures…** and apply the changes. The collection controls apply to the named SDR. The session picker filters saved samples across receivers.
 
 ## Collect while detecting | background
 Enable **Collect while detecting** and run **Detect Signals** on a live receiver. After five seconds of activity Skywave can save a waterfall, measurements and setup information locally. Collection works during ordinary detection too.
+
+## Save decoder-confirmed samples | save
+On the Mac, choose **Save decoder-confirmed training samples** before starting **Digital Modes Activity Map**, **WSPR Propagation Map** or **Amateur RTTY**. For a scheduled band plan use **Automatic Captures** instead. Phone-initiated sessions and imported files do not collect these samples.
+
+FT8, FT4 and WSPR require a successful decode in the same complete UTC slot. A live JT9 decode supplies an **MFSK** example. RTTY supplies a two-tone **FSK** example only after a six-second check of both tones, character framing and text. RTTY has no checksum, so inspect doubtful results. Even a successful decode can be skipped if nearby signals overlap, the trace is weak or the recording ends early.
+
+Skywave saves a narrow waterfall measured from that recording, with the receiver profile, dial, time and decoder evidence. It discards the training audio and leaves the message out of the sample. Three-second previews, frequency matches and classifier hints cannot confirm a sample. Existing captures keep their reviews.
+
+Choose **Show → Decoder confirmed** to inspect the results. Change **Family** or the verdict and click **Save review** to correct a decision. The original decoder evidence remains visible. Training a local model is a separate action under **Train & compare**.
 
 ## Choose optional media | save
 For live detection, click **Media options…** in **Samples**. For a monitoring plan, choose the media under **Automatic Captures… → Collect training samples**. These choices apply to future captures. You can set them before starting collection. Each option starts off and works independently.
@@ -263,10 +276,10 @@ For live detection, click **Media options…** in **Samples**. For a monitoring 
 3. Add notes and click **Save review** before changing rows. Each decision affects only that sample. **Delete…** removes it and its media after confirmation.
 
 ## Why aren’t more samples appearing?
-Each SDR collects at most once per minute and skips the same frequency group for 30 minutes. Check **Refresh**, the search and **All samples**. Journal entries are separate.
+Ordinary detection collects at most once per minute per SDR and skips the same frequency group for 30 minutes. Decoder collection can add up to one example per minute for each mode and dial. Check **Refresh**, the search and **All samples**. Journal entries are separate.
 
 ## What happens when the training library is full?
-All receivers share **10,000 samples** or **4 GiB**, whichever comes first. Two SDRs running for ten hours can add up to 1,200 samples. Audio and raw I/Q use more space. Check the library totals and the plan’s free-space reserve before starting.
+All receivers share **10,000 samples** or **4 GiB**, whichever comes first. Two SDRs running ordinary detection for ten hours can add up to 1,200 samples. Decoder samples count toward the same limits. Audio and raw I/Q use more space. Check the library totals and the plan’s free-space reserve before starting.
 
 Skywave keeps older samples when the library fills. For a backup, choose **Samples → Open folder** and copy the Training folder in Finder. **Export dataset…** includes only eligible examples and omits the original media. If needed, use **Delete…** on unwanted examples, then re-enable collection.
 
@@ -294,7 +307,8 @@ Choose **Compare & learn**. Pick a family under **Compare with** to see your cap
 - **AM** often has a steady central carrier and similar activity to either side. For a typical shortwave broadcast try Shortwave AM in Receiver Desk.
 - **SSB** voice often clusters on one side with gaps between words. USB and LSB both belong to SSB. Shortwave is a frequency range and can carry many signal types.
 - **NFM** often appears as narrow bursts of voice. **WFM** can occupy a much broader channel, as in FM broadcasting. Check the scale before comparing widths.
-- **FSK** here means two tones that alternate. **Carrier** means a steady line without detectable modulation. A weak AM station can also look like a single line.
+- **FT8**, **FT4** and **WSPR** have distinct tone spacing and timing. Use **MFSK** for other multi-tone frequency shift keying such as JT9. Multiple audible pitches alone can also be several unrelated stations. Leave the family unreviewed if unsure.
+- **FSK** here means two tones that alternate, as in RTTY. **Carrier** means a steady line without detectable modulation. A weak AM station can also look like a single line.
 - **Noise / interference** is a separate control. Only confirm interference you can independently recognize. An unfamiliar signal, silence or a rejected label is insufficient.
 
 ## Listen or tune | tune
@@ -310,13 +324,13 @@ Choose **Family** only when you have independent evidence. Set **Confirmed** for
 Choose **Skip** if you are unsure. It leaves the saved sample untouched. **Restore skipped** brings skipped rows back. Changing the session, filter or search also resets skips. If you have unsaved edits, Skip asks before discarding them. Save edits before changing rows.
 
 # readiness | Training readiness
-@keywords: CNN readiness dashboard neural network 600 goal family progress signal diversity coverage collection suggestions review priorities missing bands controls noise interference low contrast training contribution
+@keywords: CNN readiness dashboard neural network 1000 goal family progress signal diversity coverage collection suggestions review priorities missing bands controls noise interference low contrast training contribution
 @related: samples, quality, retraining, modelCheck, classifier, report, combined
 
 Open **Signal Discovery → Saved → Training samples… → Readiness**. The dashboard uses all receivers and sessions, including samples outside an overnight run. Opening it leaves your labels and radios alone.
 
-## What counts toward 600?
-The six signal families each have a goal of 100 usable confirmations. The bars show actual counts. AM example 101 stays available for training or testing, but adds no credit toward another family. The total includes captures reserved for testing. This collection goal helps plan an experimental convolutional neural network (CNN). It cannot predict accuracy. The current classifier uses boosted trees and can train before you reach the goal.
+## What counts toward 1,000?
+The ten signal families each have a goal of 100 usable confirmations. The bars show actual counts. AM example 101 stays available for training or testing, but adds no credit toward another family. The total includes captures reserved for testing. This collection goal helps plan an experimental convolutional neural network (CNN). It cannot predict accuracy. The current classifier uses boosted trees and can train before you reach the goal.
 
 **Excluded confirmations** opens reviews with an unsupported label, conflicting labels, repeated inputs, quality problems or unsuitable resolution. **Dataset quality** also checks whether individual waterfall files can be exported.
 
@@ -331,7 +345,7 @@ Choose **Review priorities** to open unreviewed traces in **Samples**. The list 
 ## Confirm noise or interference | save
 Use **Low contrast** to inspect faint, unreviewed traces. A weak signal may still be genuine. If you can independently recognize noise or interference, choose **Family → Noise / interference**, select **Confirmed**, then click **Save review**. Leave uncertain captures **Unreviewed**. Rejecting one label does not establish noise.
 
-**View controls** shows usable controls. They teach the model when to decline identification and count separately from the 600 signals. Controls can include low-contrast traces with real variation. Flat, clipped or malformed captures still fail. **Model check → Your captures** reports how often the model correctly answers **Unknown** for these controls.
+**View controls** shows usable controls. They teach the model when to decline identification and count separately from the 1,000 signals. Controls can include low-contrast traces with real variation. Flat, clipped or malformed captures still fail. **Model check → Your captures** reports how often the model correctly answers **Unknown** for these controls.
 
 # quality | Dataset quality
 @keywords: training dataset export JSON duplicates held out labels conflicts quality notes unusable waterfall session groups review samples exportable disabled
@@ -348,42 +362,47 @@ Choose an archived Signal Discovery session to see how many saved samples fell i
 **Quality notes** lists problems such as missing or clipped waterfalls. Only usable confirmations with a label qualify. Skywave holds back repeat images, repeats in the same group and conflicting confirmations. Review conflicting labels independently. A warning about an optional audio file alone still allows a usable waterfall through.
 
 ## Export dataset | save
-**Export dataset…** writes eligible examples from the selected scope to local JSON. The file includes labels, normalized 32 × 32 waterfalls, measurement scale, sample and session identifiers and frequency groups. Audio, raw I/Q, review notes and profile names stay in the library. Exporting leaves the model unchanged.
+**Export dataset…** writes eligible examples from the selected scope to local JSON. The file includes labels, the confirming decoder mode where applicable, normalized 32 × 32 waterfalls, measurement scale, sample and session identifiers and frequency groups. Audio, raw I/Q, review notes and profile names stay in the library. Exporting leaves the model unchanged.
 
 For a better evaluation, collect examples of each family across independent sessions.
 
 # classifier | How the Core ML classifier works
-@keywords: SkywaveModulation v1.0 Apple Create ML CoreML machine learning AI model prediction inference boosted decision trees feature engineering unknown confidence threshold AM depth slider sidebands synthetic accuracy training CPU neural engine waterfall classifier
+@keywords: SkywaveModulation v2.0 Apple Create ML CoreML machine learning AI model prediction inference boosted decision trees feature engineering unknown confidence threshold AM depth slider sidebands synthetic accuracy training CPU neural engine waterfall classifier
 @related: synthetic, modelCheck, retraining, samples, quality, idMatches, glossary
 
 Skywave looks at the shape of a waterfall and asks which family of signals it resembles. A steady line might be a bare carrier or an AM broadcast whose sidebands are too faint to see. Try changing the modulation depth to see why the distinction matters.
 
 ## Try the waterfall experiment | model
-Start at **0%** and move the AM depth slider toward **100%**. Watch for energy appearing on both sides of the center line. Choose a signal from the menu to compare seven other examples.
+Start at **0%** and move the AM depth slider toward **100%**. Watch for energy appearing on both sides of the center line. Choose a signal from the menu to compare eleven other examples, including FT4, FT8, WSPR and MFSK.
 
-These are recorded predictions from **SkywaveModulation v1.0**. The slider steps through 51 simulated waterfalls. It works offline and leaves your receiver and recordings alone.
+These are recorded predictions from **SkywaveModulation v2.0**. The slider steps through 51 simulated waterfalls. It works offline and leaves your receiver and recordings alone.
 
 ## Why does 48% depth give Unknown?
 Modulation depth describes how much the AM signal varies. The scores alongside the waterfall describe the model’s choices. These numbers answer different questions.
 
-- At **0%**, the example has a steady carrier. Up to **38%**, the model still picks Carrier, even though modulation is already present.
-- From **40% to 48%**, Skywave returns **Unknown**. At 48%, AM leads with about **0.753** and Carrier scores **0.243**. The top score passes, but the lead of **0.510** falls short of the required **0.55**.
-- At **50%**, AM scores about **0.800** and leads by about **0.604**. Skywave accepts AM. It continues to do so through 100% in this example.
+- At **0%**, the example has a steady carrier. Up to **26%**, the model still picks Carrier, even though modulation is already present.
+- From **28% to 48%**, Skywave returns **Unknown**. At **30%**, Carrier scores about **0.763**. That passes the score check, but its lead of **0.534** falls short of **0.55**.
+- At **48%**, AM leads with about **0.609** and Carrier scores **0.387**. Both the top score and the lead fall short.
+- At **50%**, AM scores about **0.803** and leads by about **0.610**. Skywave accepts AM. It continues to do so through 100% in this example.
 
 Those transition points belong to this simulation. Noise, fading and receiver settings can change how much of a real broadcast you see.
 
 ## Which signals can Skywave recognize?
-The model learns seven categories. Look for these clues as you compare the examples.
+The model learns ten signal families and a control category. Look for these clues as you compare the examples.
 
 - **AM** often shows a steady center carrier with energy on both sides.
 - **NFM** is narrow frequency modulation. Look for activity confined to a relatively narrow channel.
 - **WFM** is wide frequency modulation, such as broadcast FM. Check the frequency span under the image. Each picture fills the same space on screen.
 - **SSB** combines upper and lower sideband signals. Energy tends to concentrate on one side.
-- **FSK** here means a signal switching between two distinguishable tones.
+- **FSK** here means a signal switching between two distinguishable tones, including RTTY.
 - **Carrier** is a persistent, relatively steady line with little visible modulation.
-- **Other** includes noise, interference and simulated patterns outside the six target families. If Other wins, Skywave displays **Unknown**.
+- **FT4** shifts among four tones about 20.83 Hz apart.
+- **FT8** shifts among eight tones 6.25 Hz apart. Multiple stations can appear side by side.
+- **WSPR** beacons use four tones only about 1.46 Hz apart. A wide view can make one look like a carrier.
+- **MFSK** covers other signals that shift among several tones, including JT9.
+- **Other** includes noise, interference and simulated patterns outside those ten families. If Other wins, Skywave displays **Unknown**.
 
-An **Unknown** result can also mean the evidence was ambiguous. A family prediction cannot name a station, identify a specific protocol such as FT8 or decode a message.
+An **Unknown** result can also mean the evidence was ambiguous. A digital prediction describes a shape. For example, an **FT8** prediction means the trace resembles simulated FT8. A successful decode provides separate evidence of the mode. Hearing several tones alone cannot distinguish one multitone transmission from several stations.
 
 ## From antenna to 29 measurements
 1. The SDR supplies I/Q samples. An FFT separates the signal into frequency bins. Successive spectra form a waterfall. Frequency runs left to right, the newest row is at the top and color shows relative strength.
@@ -392,43 +411,47 @@ An **Unknown** result can also mean the evidence was ambiguous. A family predict
 
 For example, **occupiedHz** represents occupied width, **pairedEnergy** measures energy on both sides of a peak, **peakPersistence** tracks how often that peak is present and **peakSpacing** describes the distance between peaks. Other measurements capture asymmetry, drift, motion, contrast and changes in width.
 
-The prediction uses only those measurements. Station names, absolute frequency, receiver mode, schedules, location, optional fine spectrum, audio and raw I/Q files stay out of the model.
+The prediction uses only those measurements. For decoder-validated examples, Skywave first builds a narrow waterfall from the received signal. The decoder text and mode, notes, station names, absolute frequency, receiver mode, schedules, location, optional fine spectrum, audio and raw I/Q files stay out of the feature vector.
 
 ## How machine learning uses boosted decision trees
 Imagine one tree asking whether a signal is narrow, then whether its peak is steady. Another might examine sideband energy. Each branch compares one measurement with a learned threshold. A leaf contributes to a family’s score.
 
-**Gradient boosting** builds trees in stages. Each stage learns from the errors of the preceding ones. The bundled v1.0 model combines **322 trees** across seven categories, with **46 trees per category**, **9,952 nodes** and a maximum configured depth of five.
+**Gradient boosting** builds trees in stages. Each stage learns from the errors of the preceding ones. The bundled v2.0 model combines **506 trees** across eleven categories, with **46 trees per category**, **14,440 nodes** and a maximum configured depth of five.
 
-One real split compares **peakGap** with about **0.443**. This measurement describes the strength difference between the main peak and a second peak farther away. That split contributes one part of a much larger decision.
+One real split compares **peakGap** with about **0.442**. This measurement describes the strength difference between the main peak and a second peak farther away. That split contributes one part of a much larger decision.
 
 ## What do Apple’s frameworks do?
-**Accelerate** helps compute spectra. **TabularData** organizes the measurements and known family labels into columns. **Create ML** trains the boosted trees and saves the learned rules in a model file. The bundled model is about 320 KB.
+**Accelerate** helps compute spectra. **TabularData** organizes the measurements and known family labels into columns. **Create ML** trains the boosted trees and saves the learned rules in a model file. The source model is about 478 KB.
 
 **Xcode** compiles the model into the Mac app. When you open **Model check**, **Core ML** runs it on this Mac’s CPU. Applying a trained model to an example is called **inference**. This version runs without the GPU, Neural Engine or an internet connection. **SwiftUI** displays the results.
 
 Skywave supplies the radio measurements and makes the final acceptance decision. Receiver Desk’s Explore suggestions, live detection and Signal ID library rankings run separately. Skywave Remote receives no classifier data.
 
 ## When does Skywave decline a prediction?
-The top category must score at least **0.75** and lead the runner-up by at least **0.55**. The original waterfall must also have a scale of **100 to 8,000 Hz per stored column** before resizing. Above **1,000 Hz per column**, only WFM can be reported.
+The top category must score at least **0.75** and lead the runner-up by at least **0.55**. Skywave also checks the width in Hz of each stored waterfall column before resizing.
+
+- **WSPR**, **FT8** and **FT4** need columns no wider than their tone spacing, about **1.46**, **6.25** and **20.83 Hz** respectively. **MFSK** accepts up to **100 Hz** per column. A 250 Hz waterfall cannot resolve any of these. Zooming or adding a single fine spectrum does not change its resolution.
+- **FSK** and **Carrier** accept up to **1,000 Hz** per column. **AM**, **NFM** and **SSB** require **100 to 1,000 Hz**. **WFM** accepts **100 to 8,000 Hz**.
+- All supported inputs, including controls, must fall within **0.25 to 8,000 Hz** per column.
 
 When any check fails or **Other** wins, Skywave returns **Unknown**. This is called **abstention**. Try the Other example. Even a score above 0.98 produces Unknown because that example represents a control.
 
 These scores have yet to be calibrated on real receivers. A score of 0.95 by itself cannot establish a 95% chance of a correct identification.
 
 ## How was the model trained?
-Skywave’s radio simulator generated **1,200 examples per category**, for **8,400 training examples**. It varied signal level, noise, drift, fading, modulation depth, frequency deviation, keying speed, nearby signals and receiver resolution. The simulated samples went through spectrum analysis and waterfall preparation.
+Skywave’s radio simulator generated **1,200 examples per category**, for **13,200 training examples**. It varied signal level, noise, drift, fading, modulation depth, frequency deviation, keying speed, nearby signals and receiver resolution. The simulated samples went through spectrum analysis and waterfall preparation.
 
-The simulator knew which family it generated. Learning from examples paired with known answers is called **supervised learning**. Every training example in v1.0 was synthetic. Real equipment and propagation can produce patterns the simulator missed.
+The simulator knew which family it generated. Learning from examples paired with known answers is called **supervised learning**. Every training example in v2.0 was synthetic. Real equipment and propagation can produce patterns the simulator missed.
 
 ## How accurate is it?
-Each test used **1,200 target signals** held apart from training and **200 separate controls**. Unknown counts against a target signal. For a noise or interference control, Unknown is the desired response.
+Each test used **2,000 target signals** held apart from training and **200 separate controls**. Unknown counts against a target signal. For a noise or interference control, Unknown is the desired response.
 
-- **Held out** had 1,046 correct (87.2%), 15 incorrect and 139 Unknown. Skywave rejected 197 of 200 controls (98.5%).
-- **Changed conditions** varied fading, interference, drift and other settings. It had 963 correct (80.25%), 42 incorrect and 195 Unknown. Skywave rejected 193 of 200 controls (96.5%).
+- **Held out** had 1,831 correct (91.55%), 33 incorrect and 136 Unknown. Skywave rejected 198 of 200 controls (99%).
+- **Changed conditions** varied fading, interference, drift and other settings. It had 1,695 correct (84.75%), 48 incorrect and 257 Unknown. Skywave rejected 194 of 200 controls (97%).
 
-Each family had 200 targets per test. Correct rates in **Held out** and **Changed conditions**, respectively, were AM 74% and 58%, NFM 86% and 85%, WFM 97.5% and 97%, SSB 97% and 89.5%, FSK 99% and 92.5%, and Carrier 69.5% and 59.5%.
+Each family had 200 targets per test. For example, Skywave recognized 199 of 200 simulated FT8 signals in **Held out** and 184 in **Changed conditions**. In the first test, it also called four other MFSK signals FT8. Open **Model check → Synthetic tests** and select a family for its full breakdown.
 
-The two tests share the same simulator. They show why weak AM and a bare carrier are hard to separate. **Accuracy on real receivers remains unverified.**
+The two tests share the same simulator. The mix of families and examples changed in v2.0, so the overall rates cannot establish an improvement over v1.0. **Accuracy on real receivers remains unverified.**
 
 ## Does Skywave learn from my recordings?
 The shipped model stays fixed. Confirmations help you evaluate it. Saving a label or exporting a dataset never retrains the model or uploads a recording.
@@ -447,14 +470,14 @@ To train a separate model using confirmed waterfalls, choose **Train & compare**
 Open **Training samples… → Model check → Your captures** to compare the bundled classifier with your own reviews. It runs locally and leaves tuning, saved labels and Signal ID rankings unchanged. To train a separate model, open **Train & compare**.
 
 ## Why does Compared show zero? | model
-**Unreviewed preview** counts usable traces awaiting a decision, including repeats. **Targets compared** requires exportable confirmations in the six supported signal families. Confirmed controls appear separately. You can have hundreds of previews and zero comparisons.
+**Unreviewed preview** counts usable traces awaiting a decision, including repeats. **Targets compared** requires exportable confirmations in the ten supported signal families at a suitable frequency resolution. Confirmed controls appear separately. You can have hundreds of previews and zero comparisons.
 
 1. Choose **Review samples** or open **Samples**. Confirm only a family you recognize, then **Save review**.
 2. Check **Dataset quality** for exclusions. Choose the same session when returning to **Model check**.
 3. Use **Show predictions** after your independent review. It shows guesses across the remaining unreviewed traces. These never become labels automatically.
 
 ## Which labels work?
-Use **AM**, **NFM**, **WFM**, **SSB** (including USB or LSB), **FSK** for two-tone frequency shift keying, or **Carrier**. Plain FM is ambiguous. A station name or a specific protocol such as FT8 falls outside these families.
+Use **AM**, **NFM**, **WFM**, **SSB** (including USB or LSB), **FSK** for two-tone frequency shift keying such as RTTY, **Carrier**, **FT4**, **FT8**, **WSPR** or **MFSK** for other verified multitone modes. Plain FM is ambiguous. Keep an accurate digital label even if a coarse waterfall cannot qualify for comparison.
 
 ## Read the results
 **Targets compared** includes **Correct**, **Incorrect** and **Unknown**. **Controls compared** lists recognized noise and interference examples. **Correctly rejected** counts Unknown responses on these controls. **False identifications** counts controls mistaken for real signals. **Unsupported labels** counts otherwise exportable labels outside these families. Keep accurate labels even when unsupported.
@@ -480,7 +503,7 @@ Above each waterfall is the generated family. Below it is this Mac’s predictio
 These tests show how the model handles simulated signals. Real antennas and local interference can produce different patterns. Use **Your captures** with independent confirmations to measure performance on received signals.
 
 # retraining | Train & compare
-@keywords: retrain retraining local model candidate confirmed captures Create ML v1.1-local holdout test night compare performance train disabled review samples
+@keywords: retrain retraining local model candidate confirmed captures Create ML v2.1-local holdout test night compare performance train disabled review samples
 @related: samples, readiness, quality, modelCheck, classifier, synthetic
 
 Open **Signal Discovery → Saved → Training samples… → Train & compare**. Build a separate model on your Mac to see whether your confirmed waterfalls improve recognition. Training starts only when you request it. **Model check** keeps using the bundled model.
@@ -491,10 +514,10 @@ Open **Signal Discovery → Saved → Training samples… → Train & compare**.
 3. Check **Dataset quality** for conflicting labels, repeated images and unusable traces. Return to **Train & compare** to check the counts across all receivers and sessions.
 
 ## Why can’t I train yet?
-You need at least one exportable confirmation in a supported family. Choose **AM**, **NFM**, **WFM**, **SSB** (including USB or LSB), two-tone **FSK** or **Carrier**. The model accepts 100 to 8,000 Hz per original waterfall column. Above 1,000 Hz per column only WFM and confirmed noise or interference controls qualify.
+You need at least one exportable confirmation at a suitable resolution. Choose **AM**, **NFM**, **WFM**, **SSB** (including USB or LSB), two-tone **FSK**, **Carrier**, **FT4**, **FT8**, **WSPR**, **MFSK** or a known **Noise / interference** control. Ordinary 250 Hz columns cannot resolve the four multitone families. Above 1,000 Hz per column only WFM and confirmed controls qualify. See **How the Core ML classifier works** for all scale limits.
 
 ## Retrain the model on this Mac | save
-Click **Train & compare**. Create ML trains **v1.1-local** from 8,400 simulated examples plus the eligible captures assigned to training. It uses the waterfall shape and frequency scale. Audio and raw I/Q stay out of the model. Nothing is uploaded.
+Click **Train & compare**. Create ML trains **v2.1-local** from 13,200 simulated examples plus the eligible captures assigned to training. It uses the waterfall shape and frequency scale. Audio and raw I/Q stay out of the model. Nothing is uploaded.
 
 **Open model folder** shows the selected saved comparison. Each completed run has its own folder under **Training/Models**, including the model and **Comparison.json**. Running the comparison leaves your reviews and receiver settings alone.
 

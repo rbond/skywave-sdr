@@ -125,6 +125,7 @@ struct TrainingDataset: Sendable {
             let binHz: Double
             let widthHz: Double?
             let pixels: [UInt8]
+            var confirmedByDecoder: String? = nil
         }
         let schema: Int
         let rows: Int
@@ -139,7 +140,8 @@ struct TrainingDataset: Sendable {
             return Package.Example(id: item.id, label: item.label, sessionGroup: item.group.session,
                 frequencyGroupHz: item.group.frequency, originalColumns: image.originalColumns,
                 originalRows: image.originalRows, binHz: image.effectiveBinHz,
-                widthHz: item.sample.entry.measurements.width, pixels: image.pixels)
+                widthHz: item.sample.entry.measurements.width, pixels: image.pixels,
+                confirmedByDecoder: item.sample.isDecoderConfirmed ? item.sample.decoderValidation?.mode : nil)
         }.sorted { $0.id.uuidString < $1.id.uuidString }
         guard !examples.isEmpty else { throw RadioError.message("No confirmed, usable waterfalls to export.") }
         return Package(schema: 1, rows: TrainingWaterfall.rows, columns: TrainingWaterfall.columns,

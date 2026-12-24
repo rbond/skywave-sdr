@@ -51,6 +51,21 @@ struct MonitorCaptureEditor: View {
                     Toggle("Collect training samples", isOn: $options.training)
                     if options.training {
                         VStack(alignment: .leading, spacing: 8) {
+                            if plan.isBandDiscovery {
+                                Toggle("Save decoder-confirmed digital samples", isOn: Binding(
+                                    get: { options.trainingDigital == true }, set: { options.trainingDigital = $0 ? true : nil }))
+                                if options.trainingDigital == true {
+                                    let dials = DigitalMonitorChannel.dials(in: plan.ranges)
+                                    if dials.isEmpty {
+                                        Label("No standard FT8, FT4 or WSPR dial in these ranges.", systemImage: "exclamationmark.triangle")
+                                            .font(.callout).foregroundStyle(.orange)
+                                    } else {
+                                        Text(dials.joined(separator: "\n")).font(.callout.monospacedDigit())
+                                        Text("Allow 1 minute per tuning for FT8 or FT4 and 4 minutes for WSPR. Each confirmed signal saves a separate waterfall without audio or I/Q.")
+                                            .font(.callout).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
                             Toggle("Include tuned audio", isOn: $options.trainingAudio)
                             Toggle("Include off-dial audio previews", isOn: $options.trainingPreview)
                             Toggle("Include fine spectrum detail", isOn: $options.trainingDetail)
@@ -86,7 +101,9 @@ struct MonitorCaptureEditor: View {
                         options.trainingDetail = false
                         options.trainingIQ = false
                         options.trainingPreview = false
+                        options.trainingDigital = nil
                     }
+                    if !plan.isBandDiscovery { options.trainingDigital = nil }
                     updated.captures = options
                     updated.recordAudio = !plan.isBandDiscovery && recordAudio
                     accept(updated)

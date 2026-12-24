@@ -70,7 +70,7 @@ struct GuidedEvidence: Sendable {
             var rank = item.audio ? (item.sample.spectrum == nil ? 8 : 16) : 0
             if hasDetail(item) { rank += 4 }
             if savedStation(item) != nil { rank += 2 }
-            if (100...1_000).contains(image.effectiveBinHz) { rank += 1 }
+            if SignalClassifier.binRange.contains(image.effectiveBinHz), image.effectiveBinHz <= 1_000 { rank += 1 }
             ranked.append((index, item.group, rank))
         }
         ranked.sort { a, b in
@@ -103,8 +103,8 @@ struct GuidedEvidence: Sendable {
                 GuidedEvidence(family: nil, score: nil, model: message, clues: clues)
             }
             guard let shape else { return unavailable("No model score · waterfall unavailable or unsuitable.") }
-            guard (100...8_000).contains(shape.binHz) else {
-                return unavailable("No model score · outside 100–8,000 Hz per column.")
+            guard SignalClassifier.binRange.contains(shape.binHz) else {
+                return unavailable("No model score · waterfall resolution outside the model’s range.")
             }
             guard !Task.isCancelled else { return unavailable("Check cancelled.") }
             do {
@@ -120,6 +120,10 @@ struct GuidedEvidence: Sendable {
                 guard family != "Unknown", let score = scores[family] else {
                     if shape.binHz > 1_000 {
                         return unavailable("Unknown · only WFM can be suggested at this resolution.")
+                    }
+                    if let top = scores.max(by: { $0.value < $1.value }),
+                       !SignalClassifier.supports(top.key, binHz: shape.binHz) {
+                        return unavailable("Unknown · the leading family needs a different waterfall resolution.")
                     }
                     if let other = scores["Other"], other >= SignalClassifier.minimumScore {
                         return unavailable("Unknown · no supported family stood out. This does not prove noise.")
@@ -168,7 +172,7 @@ struct GuidedEvidence: Sendable {
     private static func pattern(_ shape: SignalShape) -> String {
         let f = shape.features
         if f["peakPair", default: 0] < -0.06 {
-            return "Two peaks brighten in turn. Look for switching between two tones."
+            return "Two peaks brighten in turn. Check for other pitches before deciding this is two-tone FSK."
         }
         if f["peakPersistence", default: 0] >= 0.75, f["contrast", default: 0] >= 0.35,
            f["peakGap", default: 0] >= 0.18 {

@@ -70,6 +70,40 @@ struct Train {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             try encoder.encode(report).write(to: folder.appendingPathComponent(SignalClassifier.name + "Report.json"), options: .atomic)
+            try recordHelpExamples(classifier, examples: examples, folder: folder)
         }
+    }
+
+    /// Replay the original AM-depth sweep and the current held-out examples.
+    /// The sweep pixels are fixed demonstration inputs and never enter training.
+    private static func recordHelpExamples(_ model: SignalClassifier, examples: [SignalClassifier.Benchmark.Example],
+                                           folder: URL) throws {
+        struct Source: Decodable {
+            struct Frame: Decodable { let pixels: Data }
+            let sweep: [Frame]
+        }
+        let filename = "ClassifierExamples.json"
+        let original = URL(fileURLWithPath: "SkywaveSDR").appendingPathComponent(filename)
+        let input = try JSONDecoder().decode(Source.self, from: Data(contentsOf: original))
+        guard input.sweep.count == 51 else { throw SignalClassifier.Failure.incompatible }
+        func replay(_ image: TrainingWaterfall) throws -> [String: Any] {
+            let scores = try model.scores(SignalShape(image))
+            let ranked = scores.sorted { $0.value > $1.value }
+            guard ranked.count >= 2 else { throw SignalClassifier.Failure.incompatible }
+            return ["pixels": Data(image.pixels).base64EncodedString(),
+                    "span": Int(Double(image.originalColumns) * image.effectiveBinHz),
+                    "first": ranked[0].key, "second": ranked[1].key,
+                    "top": ranked[0].value, "next": ranked[1].value,
+                    "result": SignalClassifier.decision(scores, binHz: image.effectiveBinHz)]
+        }
+        var archive = [String: Any]()
+        archive["sweep"] = try input.sweep.map { frame in
+            try replay(SignalClassifier.Benchmark.Example(family: "AM", pixels: frame.pixels,
+                                                         columns: 32, rows: 32, binHz: 250).image())
+        }
+        for example in examples { archive[example.family] = try replay(example.image()) }
+        let data = try JSONSerialization.data(withJSONObject: archive,
+                                              options: [.sortedKeys, .prettyPrinted, .withoutEscapingSlashes])
+        try data.write(to: folder.appendingPathComponent(filename), options: .atomic)
     }
 }

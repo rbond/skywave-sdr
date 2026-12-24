@@ -20,6 +20,7 @@ struct SignalModelEvaluation: Sendable {
     let controls: Int
     let rejectedControls: Int
     let controlsOutsideScale: Int
+    let targetsOutsideScale: Int
     let previews: [String: Int]
     var preview: Int { previews.values.reduce(0, +) }
     var correct: Int { classes.reduce(0) { $0 + $1.correct } }
@@ -34,7 +35,7 @@ struct SignalModelEvaluation: Sendable {
         var results = [String: ClassResult]()
         var pending = [String: Int]()
         var unsupported = 0
-        var controls = 0, rejectedControls = 0, controlsOutsideScale = 0
+        var controls = 0, rejectedControls = 0, controlsOutsideScale = 0, targetsOutsideScale = 0
         for item in items {
             guard item.eligible else {
                 if item.sample.verdict == .pending, item.waterfall != nil, let guess = predictions[item.id] {
@@ -46,14 +47,15 @@ struct SignalModelEvaluation: Sendable {
                 unsupported += 1
                 continue
             }
-            guard let guess = predictions[item.id] else { continue }
-            if label == "Other", let image = item.waterfall {
-                // Unknown is the desired response to a control. Out-of-range
-                // inputs always return Unknown, so they cannot prove rejection.
-                guard SignalClassifier.supports(label, binHz: image.effectiveBinHz) else {
-                    controlsOutsideScale += 1
-                    continue
-                }
+            guard let guess = predictions[item.id], let image = item.waterfall else { continue }
+            // Out-of-scale captures cannot demonstrate target recognition or
+            // control rejection. A coarse FT8 label is still a valid review.
+            guard SignalClassifier.supports(label, binHz: image.effectiveBinHz) else {
+                if label == "Other" { controlsOutsideScale += 1 }
+                else { targetsOutsideScale += 1 }
+                continue
+            }
+            if label == "Other" {
                 controls += 1
                 if guess == "Unknown" { rejectedControls += 1 }
                 continue
@@ -70,12 +72,12 @@ struct SignalModelEvaluation: Sendable {
         self.controls = controls
         self.rejectedControls = rejectedControls
         self.controlsOutsideScale = controlsOutsideScale
+        self.targetsOutsideScale = targetsOutsideScale
         previews = pending
         classes = results.values.sorted { $0.label < $1.label }
     }
 
-    /// Full labels only. A station name, receiver setting, protocol or a bare
-    /// "FM" cannot establish the signal family used by this model. "Other"
+    /// Full labels only. A bare 4-FSK label cannot establish WSPR. "Other"
     /// is a model key only. A reviewer may have used it for an unfamiliar mode.
     static func canonicalLabel(_ value: String) -> String? {
         switch value.uppercased().split(whereSeparator: \.isWhitespace).joined(separator: " ") {
@@ -83,7 +85,13 @@ struct SignalModelEvaluation: Sendable {
         case "NFM", "NBFM", "NARROW FM", "NARROWBAND FM": "NFM"
         case "WFM", "WBFM", "WIDE FM", "WIDEBAND FM", "BROADCAST FM", "FM BROADCAST": "WFM"
         case "SSB", "USB", "LSB", "SINGLE SIDEBAND", "UPPER SIDEBAND", "LOWER SIDEBAND": "SSB"
-        case "FSK", "2FSK", "2-FSK", "BFSK", "BINARY FSK", "FREQUENCY SHIFT KEYING": "FSK"
+        case "FSK", "2FSK", "2-FSK", "BFSK", "BINARY FSK", "FREQUENCY SHIFT KEYING",
+             "RTTY", "RADIOTELETYPE", "FSK · 2-FSK / RTTY": "FSK"
+        case "FT4", "FT-4", "4-GFSK", "4GFSK", "FT4 · 4-GFSK", "FT4 (4-GFSK)": "FT4"
+        case "FT8", "FT-8", "8-GFSK", "8GFSK", "FT8 · 8-GFSK", "FT8 (8-GFSK)": "FT8"
+        case "WSPR", "WSPR · 4-FSK", "WSPR (4-FSK)", "WEAK SIGNAL PROPAGATION REPORTER": "WSPR"
+        case "MFSK", "MFSK16", "MFSK32", "JT9", "JT65", "MULTIPLE FREQUENCY SHIFT KEYING",
+             "MULTITONE FSK", "MFSK · OTHER MULTITONE": "MFSK"
         case "CARRIER", "CARRIER ONLY", "UNMODULATED CARRIER": "Carrier"
         case "NOISE / INTERFERENCE", "NOISE/INTERFERENCE", "NOISE", "INTERFERENCE": "Other"
         default: nil

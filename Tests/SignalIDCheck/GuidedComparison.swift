@@ -34,6 +34,14 @@ import SwiftUI
     let am = reference("Amplitude Modulation (AM)", "AM.png", "AM", "AM")
     let ssb = reference("Single Sideband Voice", "SSB.png", "SSB", "AM")
     let rtty = reference("Radio Teletype (RTTY)", "RTTY.png", "USB", "FSK", categories: ["Digital"])
+    let digitalFamilies = ["FSK", "FT4", "FT8", "WSPR", "MFSK"]
+    for (name, modulation, expected) in [("FT8", "8FSK", "FT8"), ("FT4", "4GFSK", "FT4"),
+                                         ("WSPR", "4FSK", "WSPR"), ("JT9", "9FSK", "MFSK")] {
+        let entry = reference(name, "digital.png", "USB", modulation, categories: ["Digital"])
+        precondition(digitalFamilies.filter { GuidedExample.matches(entry, family: $0) } == [expected])
+    }
+    let ambiguous = reference("Digital radio", "other.png", "NFM", "4FSK", categories: ["Digital"])
+    precondition(!digitalFamilies.contains { GuidedExample.matches(ambiguous, family: $0) })
     for (family, name) in [("NFM", "NFM Voice"), ("WFM", "FM Broadcast Radio")] {
         let entry = reference(name, "voice.png", family, "FM")
         precondition(GuidedExample.matches(entry, family: family))
@@ -69,10 +77,12 @@ import SwiftUI
     precondition(reference == am && thumb.width <= 900 && thumb.height > 6)
     let sideband = await load("USB")
     let fsk = await load("FSK")
+    let ft8 = await load("FT8")
     let noise = await load(SignalModelEvaluation.controlLabel)
     let narrow = await load("NFM")
     precondition(sideband.map(\.title) == [ssb.name, "Synthetic SSB"])
     precondition(fsk.map(\.title) == [rtty.name, "Synthetic FSK"])
+    precondition(ft8.map(\.title) == ["FT8", "Synthetic FT8"])
     precondition(noise.map(\.title) == ["Interference", "Synthetic control"])
     precondition(narrow.map(\.title) == ["Synthetic NFM"])
     print("PASS: offline guide comparisons, appropriate families, bounded previews and labeled synthetic fallback")

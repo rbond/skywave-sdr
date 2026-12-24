@@ -1,10 +1,11 @@
 import SwiftUI
 
-/// The Help experiment replays fixed v1.0 predictions. Neither changing the
+/// The Help experiment replays recorded predictions. Neither changing the
 /// slider nor opening Help runs a model or requests samples from a receiver.
 struct ClassifierExamples: Decodable, Sendable {
     enum Source: String, CaseIterable, CodingKey, Sendable {
-        case sweep, am = "AM", nfm = "NFM", wfm = "WFM", ssb = "SSB", fsk = "FSK", carrier = "Carrier", other = "Other"
+        case sweep, am = "AM", nfm = "NFM", wfm = "WFM", ssb = "SSB", fsk = "FSK", carrier = "Carrier"
+        case ft4 = "FT4", ft8 = "FT8", wspr = "WSPR", mfsk = "MFSK", other = "Other"
 
         var label: String {
             switch self {
@@ -13,8 +14,12 @@ struct ClassifierExamples: Decodable, Sendable {
             case .nfm: "NFM · narrow FM"
             case .wfm: "WFM · wide FM"
             case .ssb: "SSB · single sideband"
-            case .fsk: "FSK · two tones"
+            case .fsk: "FSK · two tones / RTTY"
             case .carrier: "Carrier · unmodulated"
+            case .ft4: "FT4 · 4-GFSK"
+            case .ft8: "FT8 · 8-GFSK"
+            case .wspr: "WSPR · 4-FSK"
+            case .mfsk: "MFSK · other multitone"
             case .other: "Other · control"
             }
         }
@@ -98,7 +103,7 @@ struct ClassifierExperiment: View {
                 else { shape.fill(.quaternary.opacity(0.5)) }
             }
         } else {
-            Text("The recorded examples are unavailable. See the 48% example below for the score calculation.")
+            Text("The recorded examples are unavailable.")
                 .foregroundStyle(.secondary)
         }
     }
@@ -117,7 +122,7 @@ struct ClassifierExperiment: View {
 
     private func results(_ sample: Example) -> some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text("Core ML scores · Top two of seven").font(.callout.bold())
+            Text("Core ML scores · Top two of \(SignalClassifier.families.count)").font(.callout.bold())
             score(sample.first, sample.top)
             score(sample.second, sample.next)
             Divider()
@@ -151,13 +156,19 @@ struct ClassifierExperiment: View {
     }
 
     private func explanation(_ sample: Example) -> String {
-        if sample.first == "Other" { return "Other won. Skywave returns Unknown for this noise or interference control." }
+        if sample.first == "Other" { return "Other had the highest score. Skywave returns Unknown for a possible noise or interference control." }
         if sample.top < SignalClassifier.minimumScore { return "The leading score falls below the acceptance threshold." }
         if sample.lead < SignalClassifier.minimumLead { return "The top score passes, but the two choices are too close together." }
+        if sample.result == "Unknown" { return "The waterfall resolution doesn’t support the leading family." }
         if source == .sweep && depth > 0 && sample.result == "Carrier" {
             return "The simulator added AM, but the model still sees a bare carrier."
         }
-        if source == .wfm { return "At this coarse resolution Skywave can report only wide FM." }
+        if source != .sweep && sample.result != source.rawValue {
+            return "The classifier missed this simulated example. A model score is only a hint."
+        }
+        if [.ft4, .ft8, .wspr, .mfsk].contains(source) {
+            return "The model recognized this simulated signal from its narrow waterfall. Only a matching decode can supply a decoder confirmation."
+        }
         return "The predicted family matches this simulated signal."
     }
 }

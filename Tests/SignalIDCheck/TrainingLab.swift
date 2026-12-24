@@ -36,11 +36,11 @@ import SwiftUI
     }
     let pending = row(1, previous, "AM", .pending)
     let rejected = row(2, previous, "NFM", .rejected)
-    let unsupported = row(3, previous, "FT8")
+    let unsupported = row(3, previous, "FM")
     let coarse = row(4, previous, "AM", binHz: 1001)
-    let excluded = [pending, rejected, unsupported, coarse]
+    let excluded = [pending, rejected, unsupported, coarse, row(20, previous, "FT8")]
     let empty = SignalTrainingPlan(items: excluded, runs: runs)
-    precondition(empty.training.isEmpty && empty.unsupported == 1 && empty.scaleExcluded == 1 && empty.unreviewed == 1)
+    precondition(empty.training.isEmpty && empty.unsupported == 1 && empty.scaleExcluded == 2 && empty.unreviewed == 1)
     let root = folder.appendingPathComponent("TrainingLab/Models")
     let lab = SignalTrainingLab()
     do {
@@ -94,7 +94,7 @@ import SwiftUI
     precondition(Set(local.candidate.matrix.keys) == ["NFM", "SSB", "Other"])
     for (comparison, test) in zip(result.comparisons.dropFirst(), baseline.tests) {
         precondition(comparison.bundled.matrix == test.matrix)
-        precondition(comparison.candidate.controls == 200 && comparison.candidate.count == 1_400)
+        precondition(comparison.candidate.controls == 200 && comparison.candidate.count == 200 * SignalClassifier.families.count)
     }
     let restored = try await SignalTrainingLab().latest(in: root)
     precondition(restored?.folder.lastPathComponent == saved.folder.lastPathComponent)
@@ -150,6 +150,15 @@ private func checkTrainingHistory(_ root: URL, original: SignalTrainingPlan.Summ
             comparisons: [Comparison(bundled: baseline, candidate: score)] + synthetic, modelDigest: Data(count: 32))
     }
     let old = report(original, baseline), next = report(added, better), different = report(replaced, better)
+    let oldTests = synthetic.map { pair in
+        let labels = ["AM", "NFM", "WFM", "SSB", "FSK", "Carrier", "Other"]
+        let test = Test(name: pair.bundled.name, matrix: pair.bundled.matrix.filter { labels.contains($0.key) })
+        return Comparison(bundled: test, candidate: test)
+    }
+    let v1 = SignalTrainingReport(created: old.created, bundledVersion: "1.0", candidateVersion: "1.1-local",
+        plan: original, comparisons: [old.comparisons[0]] + oldTests, modelDigest: old.modelDigest)
+    precondition(v1.isConsistent && !v1.matches(original))
+    precondition(next.change(in: next.comparisons[0], from: v1) == nil)
     let delta = next.change(in: next.comparisons[0], from: old)
     precondition(delta?.accuracyPoints == 50 && delta?.controlsRejected == 1)
     precondition(replaced.testing == original.testing && replaced.reservedMorning == original.reservedMorning)

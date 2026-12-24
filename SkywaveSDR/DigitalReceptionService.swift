@@ -18,29 +18,36 @@ final class DigitalReceptionService: ObservableObject {
     private var capture: WSPRCapture?
     private var continuity: FTStreamContinuity?
     private let audio = DigitalMonitorRelay()
+    let training = DecoderTraining()
     private let decode: @Sendable (WSPRRecording, FTDecodeSettings, UInt32, URL) async -> Result<[FTDecode], Error>
     var running: Bool { runID != nil }
+    var locallyStarted: Bool { running && owner == nil }
 
     init(session: RadioSession,
          decode: (@Sendable (WSPRRecording, FTDecodeSettings, UInt32, URL) async -> Result<[FTDecode], Error>)? = nil) {
         self.session = session
         self.decode = decode ?? { recording, settings, frequency, executable in
-            if settings.mode == .wspr {
-                do {
-                    let decoder = try WSPRDecoder(executable: executable)
-                    return await withCheckedContinuation { continuation in
-                        decoder.submit(recording, frequency: frequency, source: .live) { result in
-                            continuation.resume(returning: result.map { $0.map { FTDecode.fromWSPR($0, dial: frequency) } })
-                        }
-                    }
-                } catch { return .failure(error) }
-            }
-            return await Task.detached(priority: .utility) {
-                Result {
-                    return try FTDecoder(executable: executable).decode(recording, settings: settings, frequency: frequency)
-                }
-            }.value
+            await Self.decodeSlot(recording, settings, frequency, executable)
         }
+    }
+
+    nonisolated static func decodeSlot(_ recording: WSPRRecording, _ settings: FTDecodeSettings,
+                                       _ frequency: UInt32, _ executable: URL) async -> Result<[FTDecode], Error> {
+        if settings.mode == .wspr {
+            do {
+                let decoder = try WSPRDecoder(executable: executable)
+                return await withCheckedContinuation { continuation in
+                    decoder.submit(recording, frequency: frequency, source: .live) { result in
+                        continuation.resume(returning: result.map { $0.map { FTDecode.fromWSPR($0, dial: frequency) } })
+                    }
+                }
+            } catch { return .failure(error) }
+        }
+        return await Task.detached(priority: .utility) {
+            Result {
+                return try FTDecoder(executable: executable).decode(recording, settings: settings, frequency: frequency)
+            }
+        }.value
     }
 
     func setAudioMonitor(_ callback: (@Sendable ([Float]) -> Void)?, reset: (@Sendable () -> Void)? = nil) { audio.set(callback, reset: reset) }
@@ -56,6 +63,9 @@ final class DigitalReceptionService: ObservableObject {
         }
         guard let device = session.receiverForDigitalReception(.ftDigital, frequency: frequency, mode: .amateurUSB,
                   requestedID: receiverID, antenna: antenna) else { throw RadioError.message("Choose a free, compatible receiver.") }
+        // A remote start never opts the Mac into training, even if a previous
+        // local session used it. Bind the receiver profile before the first slot.
+        let source = owner == nil && training.enabled ? DecoderTrainingSource.live(device, in: session) : nil
         let run = UUID(), continuity = FTStreamContinuity(), spectrum = FTAudioSpectrum()
         let capture = WSPRCapture(slotSeconds: settings.period,
             captureSeconds: settings.mode == .wspr ? Double(WSPRRecording.captureSeconds) : settings.period,
@@ -71,6 +81,10 @@ final class DigitalReceptionService: ObservableObject {
                     guard continuity.contains(generation) else { return }
                     switch result {
                     case .success(let decoded):
+                        if let source {
+                            self.training.receive(recording, decoded: decoded, mode: settings.mode, dial: frequency,
+                                source: source, store: session.discoveryFleet.journal.training)
+                        }
                         var seen = Set<String>()
                         self.messages = Array((decoded + self.messages).filter { seen.insert($0.id).inserted }.prefix(500))
                         self.status = "\(decoded.count) decoded in the last \(settings.period.formatted())-second slot."

@@ -36,6 +36,8 @@ private actor CatalogServer {
     defer { try? FileManager.default.removeItem(at: folder) }
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     try checkSkywaveHelp(folder)
+    try DecodedWaterfallChecks.run()
+    try await checkDecoderTraining(folder)
     try await checkDiscoveries(folder)
     let server = CatalogServer()
     let library = SignalLibrary(folder: folder, fetch: { url, _ in try await server.data(url) })

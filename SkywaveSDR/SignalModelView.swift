@@ -7,6 +7,7 @@ actor SignalModelRunner {
         let benchmark: SignalClassifier.Benchmark
         let demonstrations: [String: String]
         let evaluation: SignalModelEvaluation
+        let decoderTargets: Int
     }
 
     func run(_ items: [TrainingDataset.Item], bundle: Bundle = .main) throws -> Results {
@@ -17,14 +18,18 @@ actor SignalModelRunner {
             demos[example.family] = try model.predict(SignalShape(example.image()))
         }
         var predictions = [UUID: String]()
+        var decoderTargets = 0
         for item in items where item.eligible || item.sample.verdict == .pending {
             try Task.checkCancellation()
             if let image = item.waterfall {
                 predictions[item.id] = try model.predict(SignalShape(image))
+                if item.sample.isDecoderConfirmed, let label = TrainingReadiness.family(for: item), label != "Other" {
+                    decoderTargets += 1
+                }
             }
         }
         return Results(benchmark: benchmark, demonstrations: demos,
-                       evaluation: SignalModelEvaluation(items: items, predictions: predictions))
+                       evaluation: SignalModelEvaluation(items: items, predictions: predictions), decoderTargets: decoderTargets)
     }
 }
 
@@ -52,6 +57,9 @@ struct SignalModelView: View {
             return "Unknown counts as a miss for a signal and a correct rejection for confirmed noise or interference. Controls are scored separately."
         }
         if data.attempted == 0 {
+            if data.targetsOutsideScale > 0 {
+                return "The confirmed signals have the wrong waterfall resolution for their labels. Keep the reviews and collect finer digital samples in Digital Modes."
+            }
             if data.preview > 0 {
                 return "The preview includes \(data.preview) unreviewed \(data.preview == 1 ? "trace" : "traces"). Comparison needs an exportable sample with a confirmed, supported label. Review independently before revealing predictions."
             }
@@ -142,7 +150,15 @@ struct SignalModelView: View {
             }.monospacedDigit()
                 .frame(maxWidth: .infinity, alignment: .leading).studioToolPanel(studio)
         }
-        Text("Confirm only signals you recognize. Supported labels are AM, NFM, WFM, SSB (including USB or LSB), two-tone FSK and Carrier. Only exportable samples with supported labels count. Unknown stays in the total.")
+        if let decoded = results?.decoderTargets, decoded > 0 {
+            Label("\(decoded) of \(data.attempted) targets confirmed by a decoder", systemImage: "checkmark.seal")
+                .font(.callout)
+        }
+        if data.targetsOutsideScale > 0 {
+            Text("\(data.targetsOutsideScale) confirmed signals excluded because the waterfall resolution doesn’t support the label.")
+                .font(.callout).foregroundStyle(.secondary)
+        }
+        Text("Supported signals include AM, NFM, WFM, SSB, FSK (two tones, including RTTY), Carrier, FT4, FT8, WSPR and MFSK. A comparison requires an exportable waterfall at a suitable resolution. Unknown stays in the total.")
             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         Divider()
         Text("Noise / interference controls").font(.headline)
@@ -159,7 +175,7 @@ struct SignalModelView: View {
                 .font(.callout).foregroundStyle(.secondary)
         }
         if data.controlsOutsideScale > 0 {
-            Text("Outside the model’s 100–8,000 Hz per bin range · \(data.controlsOutsideScale) controls excluded")
+            Text("Outside the model’s resolution range · \(data.controlsOutsideScale) controls excluded")
                 .font(.callout).foregroundStyle(.secondary)
         }
         Divider()
@@ -170,7 +186,7 @@ struct SignalModelView: View {
             Button(preview ? "Hide predictions" : "Show predictions") { preview.toggle() }.disabled(data.preview == 0)
         }
         if preview && data.preview > 0 {
-            HStack {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 126), spacing: 10)], spacing: 10) {
                 ForEach(Array(SignalClassifier.families.dropLast()) + ["Unknown"], id: \.self) { family in
                     TrainingMetric(family, data.previews[family] ?? 0)
                 }
@@ -210,7 +226,7 @@ struct SignalModelView: View {
             Spacer()
             Text("Select a trace for its test results").font(.callout).foregroundStyle(.secondary)
         }
-        HStack(spacing: 10) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 126), spacing: 10)], spacing: 10) {
             ForEach(report.examples, id: \.family) { example in
                 let guess = result.demonstrations[example.family] ?? "Unknown"
                 let match = guess == (example.family == "Other" ? "Unknown" : example.family)

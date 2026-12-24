@@ -33,6 +33,7 @@ struct TrainingQualityView: View {
         let queue = TrainingDataset.reviewQueue(items)
         let labels = Dictionary(grouping: eligible, by: \.label)
         let notes = items.compactMap(\.warning)
+        let decoded = TrainingFilter.decoderConfirmed.matching(items)
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: studio ? 8 : 14) {
                 TrainingMetric("Samples", items.count)
@@ -63,7 +64,17 @@ struct TrainingQualityView: View {
                     if items.isEmpty {
                         Text("No training samples in this selection. Journal traces are stored separately.")
                     } else {
-                        Text("Capture quality").font(.headline)
+                        HStack {
+                            Text("Capture quality").font(.headline)
+                            Spacer()
+                            if !decoded.isEmpty {
+                                Text("\(decoded.filter(\.eligible).count) exportable from decoders")
+                                    .font(.callout).foregroundStyle(.secondary)
+                                Button("Decoder confirmed (\(decoded.count))", systemImage: "checkmark.seal") {
+                                    review(.decoderConfirmed)
+                                }
+                            }
+                        }
                         Text("\(Set(items.map { $0.group.frequency }).count) frequency groups · \(items.filter { $0.sample.detail != nil }.count) fine spectra · \(items.filter(\.audio).count) audio clips · \(items.filter(\.iq).count) I/Q files")
                             .monospacedDigit()
                         let bins = Set(usable.compactMap { $0.waterfall?.effectiveBinHz })
@@ -106,7 +117,7 @@ struct TrainingQualityView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(labels.isEmpty ? "No confirmed examples ready for export" :
                         "\(labels.count) labels · \(eligible.count) examples ready for export").font(.headline)
-                    Text("Local JSON includes labels, normalized 32 × 32 waterfalls, scale, sample and session IDs and frequency groups. Repeats and conflicting labels are withheld. Audio, raw I/Q, notes and profile names stay here.")
+                    Text("Local JSON includes labels, confirming decoder mode when available, normalized 32 × 32 waterfalls, scale, sample and session IDs and frequency groups. Repeats and conflicting labels are withheld. Audio, raw I/Q, notes and profile names stay here.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     if !message.isEmpty { Text(message).font(.callout) }
                 }

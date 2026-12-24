@@ -6,7 +6,8 @@ import TabularData
 /// The Mac and the developer tool share the synthetic corpus, feature extraction,
 /// tree parameters and prediction policy. Local examples never enter the app bundle.
 enum SignalModelTrainer {
-    static let version = "1.1-local"
+    static let version = "2.1-local"
+    static let trainingPerClass = 1_200
 
     struct Example: Sendable {
         let label: String
@@ -83,8 +84,8 @@ enum SignalModelTrainer {
         return comparisons
     }
 
-    /// Seed partitions 1–4 and 6–7 were used for development. Keep the original
-    /// v1 partitions fixed so a local run uses the same benchmark as --check.
+    /// Reserve 1–9 for v1 and 10–12 for development. Keep the v2 partitions
+    /// fixed so local runs and --check reproduce the same synthetic benchmark.
     static func syntheticCorpus(excluding localInputs: Set<[UInt8]> = [],
                                 progress: @Sendable (String) -> Void = { _ in }) throws
         -> (training: [Example], tests: [(name: String, examples: [Example])]) {
@@ -93,7 +94,7 @@ enum SignalModelTrainer {
         func batch(_ perClass: Int, partition: Int, challenge: Bool = false) throws -> [Example] {
             var result = [Example]()
             for (id, label) in SignalClassifier.families.enumerated() {
-                let stage = partition == 5 ? "training" : "test"
+                let stage = partition == 13 ? "training" : "test"
                 progress("Generating synthetic \(stage) samples · \(label)…")
                 var kept = 0
                 for attempt in 0..<(perClass * 10) {
@@ -113,9 +114,9 @@ enum SignalModelTrainer {
             }
             return result
         }
-        let training = try batch(1_200, partition: 5)
-        let heldOut = try batch(200, partition: 8)
-        let changed = try batch(200, partition: 9, challenge: true)
+        let training = try batch(trainingPerClass, partition: 13)
+        let heldOut = try batch(200, partition: 14)
+        let changed = try batch(200, partition: 15, challenge: true)
         return (training, [("Held out", heldOut), ("Changed conditions", changed)])
     }
 

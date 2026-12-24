@@ -115,6 +115,11 @@ struct TrainingSample: Identifiable, Codable, Sendable {
     var detail: TrainingDetail? = nil
     // Older captures with audio always used the dial.
     var previewFrequency: UInt32? = nil
+    // Keep the initial evidence when a reviewer corrects a label or verdict.
+    var decoderValidation: DecoderValidation? = nil
+    var isDecoderConfirmed: Bool {
+        verdict == .accepted && decoderValidation?.family == label
+    }
     var verdict = Verdict.pending
     var label = ""
     var notes = ""
@@ -247,8 +252,23 @@ actor TrainingStore {
             iqBytes: raw?.count ?? 0, iqFormat: raw == nil ? nil : "Interleaved unsigned 8-bit I,Q · full receiver span",
             audioBytes: clip?.count ?? 0, waterfall: SignalWaterfallPrint(rows: media.rows),
             spectrum: clip.flatMap(SignalAudioPrint.preview), detail: detail, previewFrequency: previewHz)
+        return try publish(sample, rows: media.rows, clip: clip, raw: raw, tap: tap, reserveGB: reserveGB)
+    }
+
+    func saveDecoded(_ example: DecoderExample, source: DecoderTrainingSource, reserveGB: Int) throws -> TrainingSample {
+        try Task.checkCancellation()
+        let sample = try example.sample(source: source)
+        let saved = try publish(sample, rows: example.crop.rows, clip: nil, raw: nil, tap: nil, reserveGB: reserveGB)
+        NotificationCenter.default.post(name: .decoderTrainingSaved, object: self)
+        return saved
+    }
+
+    private func publish(_ sample: TrainingSample, rows: [[Float]], clip: Data?, raw: Data?,
+                         tap: TrainingTap?, reserveGB: Int) throws -> TrainingSample {
+        let entry = sample.entry
+        let detail = sample.detail
         var files = ["Sample.json": try JSONEncoder().encode(sample),
-                     "Waterfall.json": try JSONEncoder().encode(media.rows)]
+                     "Waterfall.json": try JSONEncoder().encode(rows)]
         files["Audio.wav"] = clip
         files["Capture.cu8"] = raw
         let size = files.values.reduce(0) { $0 + $1.count }

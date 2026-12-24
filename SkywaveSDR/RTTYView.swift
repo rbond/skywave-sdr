@@ -15,6 +15,7 @@ struct RTTYView: View {
     @State private var baud = RTTYBaud.baud45
     @State private var shift = 170
     @State private var reversed = false
+    @StateObject private var training = DecoderTraining()
     @State private var decoder: RTTYDecoder?
     @State private var transcript = ""
 
@@ -58,6 +59,7 @@ struct RTTYView: View {
                     .disabled(!listening && device == nil)
             }
             controls.studioToolPanel(studio)
+            DecoderTrainingControl(training: training, running: listening)
             decodedText.studioToolPanel(studio)
             HStack {
                 Text("Presets are starting points. Adjust the upper RF tone to match the signal.")
@@ -192,8 +194,13 @@ struct RTTYView: View {
         guard let dial, let device else { return }
         receiverChoice.run(on: device, session: session) { id in
             let decoder = RTTYDecoder(baud: baud, shift: shift, reversed: reversed)
+            let capture = training.rttyCapture(dial: dial, baud: baud, shift: shift, reversed: reversed,
+                source: .live(device, in: session), store: session.discoveryFleet.journal.training)
             if session.startRTTY(frequency: dial, receiverID: id, antenna: antenna,
-                                 onAudio: { samples, _ in decoder.ingest(samples) }) {
+                                 onAudio: { samples, time in
+                                     decoder.ingest(samples)
+                                     capture?.append(samples, endingAt: time)
+                                 }) {
                 self.decoder = decoder
             }
         }

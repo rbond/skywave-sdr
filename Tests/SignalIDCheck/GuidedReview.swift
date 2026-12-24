@@ -45,6 +45,12 @@ import SwiftUI
     precondition(visible.count == 4 && visible.first?.audio == true)
     precondition(visible.map(\.id) == TrainingFilter.guided.matching(data.items).map(\.id))
     precondition(FamilyLesson.all.map(\.id) == Array(SignalClassifier.families.dropLast()) + [SignalModelEvaluation.controlLabel])
+    for lesson in FamilyLesson.all {
+        precondition(SignalModelEvaluation.canonicalLabel(lesson.menuTitle) == SignalModelEvaluation.canonicalLabel(lesson.id))
+    }
+    precondition(FamilyLesson.all.first { $0.id == "FSK" }?.menuTitle.contains("RTTY") == true)
+    precondition(FamilyLesson.all.first { $0.id == "FT8" }?.menuTitle.contains("8-GFSK") == true)
+    precondition(TrainingFilter.decoderConfirmed.matching(data.items).isEmpty)
     let first = visible[0]
     checkWaterfallInspector(first.sample.entry)
     let url = store.folder(first.id).appendingPathComponent("Sample.json")

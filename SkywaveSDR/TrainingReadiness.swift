@@ -23,10 +23,13 @@ struct TrainingReadiness: Sendable {
         guard let label = SignalModelEvaluation.canonicalLabel(item.label) else {
             return "This label falls outside the model’s supported families. Keep it if it is accurate."
         }
-        guard SignalClassifier.supports(label, binHz: image.effectiveBinHz) else {
-            return "Waterfall resolution outside the supported range for this family."
-        }
-        return nil
+        return resolutionWarning(for: label, binHz: image.effectiveBinHz)
+    }
+
+    static func resolutionWarning(for label: String, binHz: Double) -> String? {
+        guard !SignalClassifier.supports(label, binHz: binHz) else { return nil }
+        let name = label == "Other" ? "a control" : label
+        return "You can keep this label. At \(SignalReference.hz(binHz)) per column, the model can’t use this waterfall for \(name)."
     }
 
     struct Count: Sendable {
@@ -77,18 +80,36 @@ struct TrainingReadiness: Sendable {
         let family: String
         let low, high: Double
         let action: String
+        let dial: Bool
         init(_ family: String, _ low: Double, _ high: Double, _ action: String) {
             self.family = family
             self.low = low
             self.high = high
             self.action = action
+            dial = false
+        }
+        init(_ family: String, preset: FTFrequencyPreset, mode: FTDigitalMode) {
+            self.family = family
+            low = Double(preset.frequency) / 1e6
+            // A decoded transmission is above the USB dial. Include the
+            // passband in coverage, but display only the actual dial preset.
+            high = low + 0.0032
+            action = "\(mode.rawValue) · USB dial"
+            dial = true
         }
         func contains(_ hz: Double) -> Bool { (low * 1e6...high * 1e6).contains(hz) }
         var range: String {
+            if dial { return String(format: "%.4f", low) }
             func mhz(_ value: Double) -> String { String(format: "%.3f", value) }
             return mhz(low) + "–" + mhz(high)
         }
     }
+
+    private static func digitalWindows(_ mode: FTDigitalMode, family: String? = nil) -> [Window] {
+        mode.presets.filter { ["20 m", "40 m"].contains($0.band) }
+            .map { Window(family ?? mode.rawValue, preset: $0, mode: mode) }
+    }
+
     private static let windows = [
         Window("AM", 5.90, 6.20, "Shortwave broadcasts"),
         Window("AM", 9.30, 9.99, "Shortwave broadcasts"),
@@ -102,7 +123,7 @@ struct TrainingReadiness: Sendable {
         Window("FSK", 7.07, 7.10, "Check for RTTY"),
         Window("Carrier", 4.75, 5.10, "Check steady tones"),
         Window("Carrier", 7.20, 7.60, "Check steady tones")
-    ]
+    ] + digitalWindows(.ft4) + digitalWindows(.ft8) + digitalWindows(.wspr) + digitalWindows(.jt9, family: "MFSK")
 
     private(set) var counts = [String: Int]()
     private(set) var diversity = [Dimension: [String: Count]]()
@@ -110,6 +131,7 @@ struct TrainingReadiness: Sendable {
     private(set) var priorities = [Item]()
     private(set) var reasons = [UUID: String]()
     private(set) var confirmed = 0
+    private(set) var decoderConfirmed = 0
     private(set) var pending = 0
     private(set) var lowContrast = 0
     private(set) var savedFrequencies = 0
@@ -125,6 +147,7 @@ struct TrainingReadiness: Sendable {
         var coverage = [Int](repeating: 0, count: Self.windows.count)
         for item in items {
             if item.sample.verdict == .accepted { confirmed += 1 }
+            if item.sample.isDecoderConfirmed { decoderConfirmed += 1 }
             if item.sample.verdict == .pending {
                 pending += 1
                 if item.problem == TrainingWaterfall.Issue.lowContrast.rawValue { lowContrast += 1 }
@@ -165,7 +188,7 @@ struct TrainingReadiness: Sendable {
         typealias Candidate = (item: Item, score: Int, reason: String)
         var ranked = [Candidate]()
         for item in items where item.sample.verdict == .pending {
-            guard let image = item.waterfall, (100...8_000).contains(image.effectiveBinHz),
+            guard let image = item.waterfall, SignalClassifier.binRange.contains(image.effectiveBinHz),
                   !seenGroups.contains(item.group), !seenImages.contains(image.pixels) else { continue }
             let newChannel = !seen.contains(item.group.frequency)
             var score = newChannel ? 100 : 0

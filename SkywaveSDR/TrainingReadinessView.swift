@@ -21,6 +21,11 @@ struct TrainingReadinessView: View {
                 .padding(14)
                 .background(.quaternary.opacity(studio ? 0 : 0.45), in: RoundedRectangle(cornerRadius: 10))
                 .studioToolPanel(studio, padding: 0)
+                VStack(alignment: .leading, spacing: 5) {
+                    Label("Decoder confirmations", systemImage: "checkmark.seal").font(.headline)
+                    Text("Before starting, turn on **Save decoder-confirmed training samples** in Digital Modes Activity Map for FT4, FT8, WSPR or JT9 (MFSK), or in Amateur RTTY for two-tone FSK. Background Monitoring band plans can collect FT4, FT8 and WSPR.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }.studioToolPanel(studio, padding: 12)
                 controls.studioToolPanel(studio, padding: 12)
                 if !studio { Divider() }
                 diversity.studioToolPanel(studio, padding: 12)
@@ -47,6 +52,11 @@ struct TrainingReadinessView: View {
                 Text(summary.targets == 1 ? "1 usable signal" : "\(summary.targets) usable signals").bold()
                 Text(summary.controls == 1 ? "1 control" : "\(summary.controls) controls")
                 Text("\(summary.pending) unreviewed")
+                if summary.decoderConfirmed > 0 {
+                    Button("\(summary.decoderConfirmed) decoder confirmed") { review(.decoderConfirmed) }
+                        .buttonStyle(.link)
+                        .help("Includes decoder confirmations that are excluded from training.")
+                }
                 if summary.excluded > 0 {
                     Button(summary.excluded == 1 ? "1 excluded confirmation" : "\(summary.excluded) excluded confirmations") { review(.excluded) }
                         .buttonStyle(.link)
@@ -77,7 +87,7 @@ struct TrainingReadinessView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Collection suggestions · MHz").font(.headline)
             if summary.suggestions.isEmpty {
-                Label("All six family targets reached", systemImage: "checkmark.circle.fill").foregroundStyle(.mint)
+                Label("All family targets reached", systemImage: "checkmark.circle.fill").foregroundStyle(.mint)
                 Text("Try a different antenna, signal strength or time of day. Keep a separate night for testing.")
                     .fixedSize(horizontal: false, vertical: true)
             } else {
@@ -91,6 +101,8 @@ struct TrainingReadinessView: View {
                         }.help("\(row.missing) more \(row.id) examples to reach the goal")
                     }
                 }
+                Text("Use these as starting points. A frequency alone can’t confirm the mode.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
     }

@@ -208,7 +208,11 @@ private struct MonitorIndicators: View {
                     Text(training ? "Enabled" : "Off")
                 }
             }
-            metric("Samples") { Text((run?.trainingCount ?? 0).formatted()) }
+            metric("Samples") {
+                if training && plan.isBandDiscovery && plan.captures?.trainingDigital == true {
+                    Text("\(run?.trainingCount ?? 0) · \(run?.decoderSampleCount ?? 0) decoded")
+                } else { Text((run?.trainingCount ?? 0).formatted()) }
+            }
                 .help("Training samples saved in this session")
             metric("Waterfalls") { Text((run?.journalIDs?.count ?? 0).formatted()) }
                 .help("Waterfalls saved to the Signal Journal in this session")

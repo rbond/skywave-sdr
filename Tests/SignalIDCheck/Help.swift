@@ -87,7 +87,8 @@ private func checkClassifierHelp(_ resources: URL) throws {
     let examples = try JSONDecoder().decode(ClassifierExamples.self, from: bytes)
     let report = try JSONDecoder().decode(SignalClassifier.Benchmark.self, from: Data(contentsOf:
         resources.appendingPathComponent("SkywaveModulationReport.json")))
-    precondition(report.version == "1.0" && SignalClassifier.version == report.version)
+    precondition(report.version == "2.0" && SignalClassifier.version == report.version)
+    precondition(report.training == 13_200 && report.examples.map(\.family) == SignalClassifier.families)
     let config = MLModelConfiguration()
     config.computeUnits = .cpuOnly
     let model = try MLModel(contentsOf: resources.appendingPathComponent("SkywaveModulation.mlmodelc"), configuration: config)
@@ -106,7 +107,7 @@ private func checkClassifierHelp(_ resources: URL) throws {
     }
     for (i, item) in examples.sweep.enumerated() {
         let depth = 2 * i
-        precondition(item.result == (depth < 40 ? "Carrier" : depth < 50 ? "Unknown" : "AM"))
+        precondition(item.result == (depth < 28 ? "Carrier" : depth < 50 ? "Unknown" : "AM"))
         // Each AM frame uses a fixed 32-column crop, sampled at 250 Hz per bin.
         try check(item, TrainingWaterfall(pixels: Array(item.pixels), originalRows: 32,
                                           originalColumns: 32, effectiveBinHz: 250))
@@ -117,5 +118,5 @@ private func checkClassifierHelp(_ resources: URL) throws {
         precondition(item.pixels == original.pixels)
         try check(item, original.image())
     }
-    print("PASS: 51 AM depths and 7 family examples agree with the compiled model and decision rules")
+    print("PASS: 51 AM depths and 11 family examples agree with the compiled model and decision rules")
 }

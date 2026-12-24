@@ -98,7 +98,9 @@ struct SignalTrainingReport: Codable, Sendable {
     // Reject inconsistent or unbounded counts before adding or displaying
     // values from a report on disk. A bad report must not hide earlier runs.
     var isConsistent: Bool {
-        let labels = SignalClassifier.families
+        // Experiments remain readable across a change of the model vocabulary.
+        let labels = bundledVersion == "1.0" ? ["AM", "NFM", "WFM", "SSB", "FSK", "Carrier", "Other"]
+            : SignalClassifier.families
         let outputs = Set(labels.dropLast() + ["Unknown"])
         for groups in [plan.training, plan.testing] {
             guard groups.allSatisfy({ labels.contains($0.key) && (1...TrainingStore.maximumSamples).contains($0.value) })

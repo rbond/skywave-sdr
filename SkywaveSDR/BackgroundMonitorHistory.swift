@@ -15,7 +15,7 @@ struct BackgroundMonitorHit: Identifiable, Codable, Sendable {
 
 private enum SavedMonitorCapture {
     case journal(id: UUID, audio: Bool)
-    case training(preview: Bool)
+    case training(preview: Bool, decoded: Bool)
 }
 
 /// A session keeps the actual receiving setup and plan settings, even after
@@ -57,6 +57,7 @@ struct BackgroundMonitorRun: Identifiable, Codable, Sendable {
     var trainingCount: Int?
     // Missing on older sessions. New sessions count only saved off-dial WAVs.
     var trainingPreviewCount: Int? = 0
+    var decoderSampleCount: Int? = 0
     // One entry per affected RF center, never one per detector frame.
     var dcSpikeChecks: [UInt32: Int]?
     var dcShift: MonitorDCShift?
@@ -68,7 +69,8 @@ struct BackgroundMonitorRun: Identifiable, Codable, Sendable {
             if journalIDs == nil { journalIDs = [] }
             journalIDs?.append(journalID)
             if audio { journalClipCount = (journalClipCount ?? 0) + 1 }
-        case let .training(preview):
+        case let .training(preview, decoded):
+            if decoded { decoderSampleCount = (decoderSampleCount ?? 0) + 1 }
             trainingCount = (trainingCount ?? 0) + 1
             if preview { trainingPreviewCount = (trainingPreviewCount ?? 0) + 1 }
         }
@@ -383,7 +385,7 @@ private final class MonitorArchive: Sendable {
     func savedTrainingSample(_ sample: TrainingSample) {
         guard let runID = sample.runID else { return }
         // TrainingTap supplies a preview frequency only for a nonempty off-dial recording.
-        savedCapture(.training(preview: sample.previewFrequency != nil && sample.audioBytes > 0), runID: runID)
+        savedCapture(.training(preview: sample.previewFrequency != nil && sample.audioBytes > 0, decoded: sample.isDecoderConfirmed), runID: runID)
     }
 
     func savedCapture(runID: UUID, journalID: UUID, audio: Bool = false) {

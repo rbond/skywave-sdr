@@ -69,8 +69,8 @@ func checkGuidedEvidence() async throws {
     }
     let unavailable = await GuidedEvidence.analyze(faint, schedule: schedule)
     precondition(unavailable.score == nil && unavailable.family == nil)
-    let unsupported = await GuidedEvidence.analyze(item(image(9, bin: 99)), schedule: schedule)
-    precondition(unsupported.family == nil && unsupported.model.contains("100"))
+    let unsupported = await GuidedEvidence.analyze(item(image(9, bin: 0.1)), schedule: schedule)
+    precondition(unsupported.family == nil && unsupported.model.contains("resolution"))
     precondition(text(unsupported, "Schedule").contains("Station 1") && text(unsupported, "Schedule").contains("+1 more"))
     precondition(text(unsupported, "Band").contains("49 m"))
     let conflict = GuidedEvidence(family: "NFM", score: 0.79, model: "Possible NFM", clues: unsupported.clues)
@@ -97,11 +97,13 @@ func checkGuidedEvidence() async throws {
     let classifier = try SignalClassifier(bundle: bundle)
     let samples = try SignalClassifier.Benchmark.load(in: bundle).examples
     var shown = 0
+    var fineFamilies = Set<String>()
     for demo in samples {
         let crop = try demo.image()
         let row = item(crop, hints: ["HFCC · Fixture", "Possible AM"])
         let guided = await GuidedEvidence.analyze(row, schedule: schedule, bundle: bundle)
         let shape = SignalShape(crop)
+        if shape.binHz < 100 { fineFamilies.insert(demo.family) }
         let decision = try classifier.predict(shape)
         if decision == "Unknown" {
             precondition(guided.family == nil && guided.score == nil && guided.model.contains("Unknown"))
@@ -114,5 +116,6 @@ func checkGuidedEvidence() async throws {
         precondition(row.sample.label.isEmpty && row.sample.verdict == .pending && !row.eligible)
     }
     precondition(shown > 0)
+    precondition(fineFamilies.isSuperset(of: ["FT4", "FT8", "WSPR"]))
     print("PASS: Guided review ordering, waterfall clues, capture-time HFCC, Core ML scores and review isolation")
 }

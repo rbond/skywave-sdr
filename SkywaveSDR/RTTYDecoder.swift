@@ -39,6 +39,8 @@ final class RTTYDecoder: @unchecked Sendable {
     private var markRun = 0
     private var tick = 0
     private var nextSample: Double?
+    private(set) var attemptedFrames = 0
+    private(set) var validFrames = 0
     private var bitIndex = -1
     private var word = 0
     private var figuresMode = false
@@ -60,16 +62,30 @@ final class RTTYDecoder: @unchecked Sendable {
             decimationSum += Double(stereo[index])
             decimationCount += 1
             guard decimationCount == 4 else { continue }
-            samples[position] = decimationSum / 4
-            position = (position + 1) % Self.windowSize
+            if let character = push(decimationSum / 4) { text.append(character) }
             decimationCount = 0
             decimationSum = 0
-            sampleCount += 1
-            if sampleCount >= Self.windowSize, sampleCount % Self.hop == 0,
-               let character = receive(tone()) {
-                text.append(character)
-            }
         }
+        append(text)
+    }
+
+    func ingestMono12k(_ input: [Int16]) {
+        var text = ""
+        for value in input {
+            if let character = push(Double(value) / 32_767) { text.append(character) }
+        }
+        append(text)
+    }
+
+    private func push(_ value: Double) -> Character? {
+        samples[position] = value
+        position = (position + 1) % Self.windowSize
+        sampleCount += 1
+        guard sampleCount >= Self.windowSize, sampleCount % Self.hop == 0 else { return nil }
+        return receive(tone())
+    }
+
+    private func append(_ text: String) {
         guard !text.isEmpty else { return }
         lock.withLock {
             pending.append(text)
@@ -116,6 +132,7 @@ final class RTTYDecoder: @unchecked Sendable {
 
         guard let nextSample else {
             if mark == false, Double(markRun) >= 0.3 * ticksPerBit {
+                attemptedFrames += 1
                 self.nextSample = Double(tick) + 0.5 * ticksPerBit
                 bitIndex = -1
                 word = 0
@@ -127,7 +144,9 @@ final class RTTYDecoder: @unchecked Sendable {
         if bitIndex == -1, mark { self.nextSample = nil; return nil }
         if bitIndex == 5 {
             self.nextSample = nil
-            return mark ? character(for: word) : nil
+            guard mark else { return nil }
+            validFrames += 1
+            return character(for: word)
         }
         if bitIndex >= 0, mark { word |= 1 << bitIndex }
         bitIndex += 1

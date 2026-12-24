@@ -10,8 +10,12 @@
           <option value="NFM">NFM · narrow FM</option>
           <option value="WFM">WFM · wide FM</option>
           <option value="SSB">SSB · single sideband</option>
-          <option value="FSK">FSK · two tones</option>
+          <option value="FSK">FSK · two tones / RTTY</option>
           <option value="Carrier">Carrier · unmodulated</option>
+          <option value="FT4">FT4 · four tones</option>
+          <option value="FT8">FT8 · eight tones</option>
+          <option value="WSPR">WSPR · four-tone beacon</option>
+          <option value="MFSK">MFSK · other multitone</option>
           <option value="Other">Other · control</option>
         </optgroup>
       </select>
@@ -34,7 +38,7 @@
       <div class="pair"><small>Frequency →</small><small id="rf-span"></small></div>
     </div>
     <div aria-live="polite" aria-atomic="true">
-      <div class="pair"><strong>Core ML scores</strong><small>Top two of seven</small></div>
+      <div class="pair"><strong>Core ML scores</strong><small>Top two of eleven</small></div>
       <div class="score">
         <span id="rf-first"></span>
         <span class="track" aria-hidden="true"><span id="rf-bar1"></span></span>
@@ -86,7 +90,8 @@ document.addEventListener('DOMContentLoaded', () => {
         const raw = atob(sample.pixels)
         for (let i = 0; i < pixels.length; i++) pixels[i] = lookup[raw.charCodeAt(i)]
         context.putImageData(image, 0, 0)
-        const span = (sample.span / 1000).toLocaleString('en-US', {maximumFractionDigits: 3}) + ' kHz span'
+        const span = sample.span < 1000 ? sample.span + ' Hz span' :
+            (sample.span / 1000).toLocaleString('en-US', {maximumFractionDigits: 3}) + ' kHz span'
         const name = sweep ? 'AM at ' + percent + '% modulation depth' : source.value
         canvas.setAttribute('aria-label', name + ', 32 by 32 relative power waterfall, ' + span +
             ', increasing frequency to the right, newest at top')
@@ -107,7 +112,7 @@ document.addEventListener('DOMContentLoaded', () => {
             lowScore ? 'The score is too low.' :
             lowLead ? 'The score passes, but the lead is too small.' :
             sweep && percent > 0 && sample.result === 'Carrier' ? 'The model missed the modulation and chose Carrier.' :
-            source.value === 'WFM' ? 'At this coarse resolution, only WFM can be reported.' :
+            !sweep && sample.result !== source.value ? 'The prediction differs from this simulated signal.' :
             'The prediction matches the simulated signal.')
     }
     source.addEventListener('change', draw)

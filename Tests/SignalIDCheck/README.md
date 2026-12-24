@@ -2,9 +2,9 @@
 
 ## Skywave Help
 
-The suite also reruns all 51 AM depths and seven held-out samples in the classifier help experiment through the built Core ML model. It compares the top two scores and the decision against `ClassifierExamples.json`. When updating the model, refresh the recorded examples and review the version, thresholds and benchmark figures in the article together.
+The suite also reruns all 51 AM depths and eleven held-out samples in the classifier help experiment through the built Core ML model. It compares the top two scores and the decision against `ClassifierExamples.json`. When updating the model, refresh the recorded examples and review the version, thresholds and benchmark figures in the article together.
 
-Use `zsh Tools/Help/export.sh .build/Hunt-Mac/Build/Products/Debug/SkywaveSDR.app/Contents/Resources "Skywave Help - Offline.html"` to export the built guide. Open the file offline and search for **Core ML**. Try 0%, 48% and 50% AM depth. Expect Carrier, Unknown and AM respectively. Choose Other and check that the result stays Unknown even with a high score.
+Use `zsh Tools/Help/export.sh .build/Hunt-Mac/Build/Products/Debug/SkywaveSDR.app/Contents/Resources "Skywave Help - Offline.html"` to export the built guide. Open the file offline and search for **Core ML**. Try 0%, 48% and 50% AM depth. Expect Carrier, Unknown and AM respectively. Inspect the narrow spans on the FT4, FT8 and WSPR examples and switch to MFSK. Choose Other and check that the result stays Unknown even with a high score.
 
 The browser suite checks the actual Debug app bundle for readable, current help files, validates every topic and related link, and exercises searches such as “Why is Live only empty?” and “Where is Watch?”. To add a topic, register its ID and sidebar group in `SkywaveHelpCatalog.swift`, add a section to the corresponding `Help*.md` file in the Mac target and place a `SkywaveHelpButton` on the screen. Pass a read-only status expression when an action can be blocked. Skywave evaluates it when the button is clicked.
 
@@ -131,7 +131,7 @@ Use a test library and open **Signal Discovery → Saved → Training samples…
 1. Start with only unreviewed samples. Open **Train & compare** and verify the app points you to **Review samples** before training. Use **Family** to label an independently verified example, select **Confirmed** and click **Save review**.
 2. With one night of eligible confirmations, run **Train & compare**. Both models should have results on the same two synthetic tests. No real comparison should appear for observations used for training.
 3. Confirm a distinct example on a second night. Include observations from both receivers on either side of midnight. Verify that the newest eligible night stays together for testing, including both receivers. Confirm that unsupported labels, unreviewed captures and conflicting examples stay out of the comparison.
-4. Check **Open model folder** in **Train & compare** for a new model and `Comparison.json`. Verify the previous run is still in its own folder. Reopen the panel and verify the latest result. **Model check** should still use bundled v1.0. Verify review decisions and receiver tuning are unchanged. Search the offline guide for **Train & compare**.
+4. Check **Open model folder** in **Train & compare** for a new model and `Comparison.json`. Verify the previous run is still in its own folder. Reopen the panel and verify the latest result. **Model check** should still use bundled v2.0. Verify review decisions and receiver tuning are unchanged. Search the offline guide for **Train & compare**.
 
 ### Phase 14.2 · Synthetic signals and Core ML
 
@@ -155,7 +155,7 @@ On a live SDR, tune a strong local FM station and choose **Mode → Explore**. S
 
 Run the browser suite with `SIGNAL_ID_LIVE_LAYOUT=1 SIGNAL_MODEL_TRAIN=1` for all checks, including offscreen dashboard snapshots, temporary training runs and matching test results. These tests use isolated files.
 
-1. Open **Training samples… → Readiness**. With a fresh library, check that all six bars show zero and that the suggestions cover all six families. An unreviewed library can show priority reviews with zero progress.
+1. Open **Training samples… → Readiness**. With a fresh library, check that all ten bars show zero and that the suggestions cover all ten families. An unreviewed library can show priority reviews with zero progress.
 2. Review a known trace. Use **Family**, select **Confirmed**, then **Save review**. Verify its credit and the receiver, antenna, band, margin and time counts. A family with 103 usable samples contributes 100 toward the goal. Its other three remain usable.
 3. Check **Collection suggestions**. Adding examples in one search window favors a less represented alternative for the same family. At 100 examples that family leaves the suggestions. The dial and patrol settings stay unchanged.
 4. Choose **Review priorities**. Check that repeated session groups and images are skipped, that multiple bands are represented near the top and that the form has no preselected label. Return to **All samples** to see repeats.

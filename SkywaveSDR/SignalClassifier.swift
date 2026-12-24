@@ -5,16 +5,28 @@ import Foundation
 /// scores have not been calibrated against real receiver data.
 struct SignalClassifier {
     static let name = "SkywaveModulation"
-    static let version = "1.0"
-    static let families = ["AM", "NFM", "WFM", "SSB", "FSK", "Carrier", "Other"]
+    static let version = "2.0"
+    static let families = ["AM", "NFM", "WFM", "SSB", "FSK", "Carrier", "FT4", "FT8", "WSPR", "MFSK", "Other"]
+    static let binRange = 0.25...8_000.0
     static let minimumScore = 0.75
     static let minimumLead = 0.55
 
-    /// Coarse bins can still supply wide FM and noise controls. Use the same
-    /// scale limits when planning a run and when measuring library readiness.
+    /// A mode-specific crop must sample at least once per tone spacing.
+    /// Resizing a wide waterfall cannot recover missing frequency detail.
+    /// Apply these same limits to training, evaluation and prediction.
     static func supports(_ label: String, binHz: Double) -> Bool {
-        families.contains(label) && (100...8_000).contains(binHz) &&
-            (binHz <= 1_000 || label == "WFM" || label == "Other")
+        guard binRange.contains(binHz) else { return false }
+        switch label {
+        case "WSPR": return binHz <= 12_000.0 / 8_192
+        case "FT8": return binHz <= 6.25
+        case "FT4": return binHz <= 12_000.0 / 576
+        case "MFSK": return binHz <= 100
+        case "FSK", "Carrier": return binHz <= 1_000
+        case "AM", "NFM", "SSB": return (100...1_000).contains(binHz)
+        case "WFM": return binHz >= 100
+        case "Other": return true
+        default: return false
+        }
     }
 
     enum Failure: LocalizedError {
@@ -38,7 +50,7 @@ struct SignalClassifier {
             func image() throws -> TrainingWaterfall {
                 guard pixels.count == TrainingWaterfall.rows * TrainingWaterfall.columns,
                       (8...512).contains(columns), (6...64).contains(rows),
-                      (100...8_000).contains(binHz) else { throw Failure.incompatible }
+                      binRange.contains(binHz) else { throw Failure.incompatible }
                 return TrainingWaterfall(pixels: Array(pixels), originalRows: rows,
                     originalColumns: columns, effectiveBinHz: binHz)
             }
@@ -98,7 +110,7 @@ struct SignalClassifier {
         let ranked = scores.sorted { $0.value > $1.value }
         guard ranked.count >= 2, let top = ranked.first, top.key != "Other",
               top.value >= minimumScore, top.value - ranked[1].value >= minimumLead,
-              (100...8_000).contains(binHz), binHz <= 1_000 || top.key == "WFM" else { return "Unknown" }
+              supports(top.key, binHz: binHz) else { return "Unknown" }
         return top.key
     }
 
@@ -108,7 +120,7 @@ struct SignalClassifier {
 
     /// Guided review shows a raw score only after the ordinary decision gates pass.
     func scores(_ shape: SignalShape) throws -> [String: Double] {
-        guard (100...8_000).contains(shape.binHz), shape.features.values.allSatisfy(\.isFinite) else { return [:] }
+        guard Self.binRange.contains(shape.binHz), shape.features.values.allSatisfy(\.isFinite) else { return [:] }
         let input = try MLDictionaryFeatureProvider(dictionary: shape.features)
         let output = try model.prediction(from: input)
         guard let distribution = output.featureValue(for: probabilities)?.dictionaryValue else { throw Failure.incompatible }

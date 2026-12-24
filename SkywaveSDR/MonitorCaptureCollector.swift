@@ -11,6 +11,7 @@ struct MonitorCaptureSettings: Codable, Equatable, Sendable {
     var trainingDetail = false
     var trainingAudio = false
     var trainingPreview = false
+    var trainingDigital: Bool?
     var limit = 100
     var clipLimit = 30
     var reserveGB = 2
@@ -67,6 +68,10 @@ extension DiscoveryFleet {
     private var trainingRecent = [PinnedStation.ID: Date]()
     private var previousTraining = Date.distantPast
     private var jobs = [UUID: Task<Void, Never>]()
+    private var digitalTap: DigitalMonitorTap?
+    private var checkedDigital = false
+    private var decoding = Set<DigitalMonitorChannel>()
+    private var lastDecoded = [DigitalMonitorChannel: Date]()
     private var retryAfter = Date.distantPast
     private(set) var issue: String?
 
@@ -148,6 +153,9 @@ extension DiscoveryFleet {
         guard settings.enabled else { return }
         guard detector.valid else { endVisit(); return }
         guard frame(sample, run: run, at: date) else { return }
+        if settings.training && settings.trainingDigital == true && !checkedDigital {
+            beginDigital(sample, run: run)
+        }
         for (frequency, signal) in detector.captureSignals.sorted(by: { $0.value.margin > $1.value.margin }) {
             consider(signal, frequency: frequency, row: detector.captureRow, run: run, at: date)
         }
@@ -310,7 +318,69 @@ extension DiscoveryFleet {
         }
     }
 
+    private func beginDigital(_ sample: RadioSnapshot, run: BackgroundMonitorRun) {
+        checkedDigital = true
+        guard let radio = engine as? ReceiverRadio, run.isBandDiscovery,
+              sample.inputRate == TrainingAudio.inputRate,
+              let lower = run.lower, let upper = run.upper,
+              let center = UInt32(exactly: Int(sample.tunedFrequency) + Int(sample.tunerOffset)) else { return }
+        let channels = DigitalMonitorChannel.channels(lower: lower, upper: upper, center: center)
+        let available = channels.filter { DigitalReceptionService.executable(mode: $0.mode) != nil }
+        if available.count < channels.count {
+            issue = "Digital training needs the matching WSJT-X decoder. Check Digital Modes on this Mac."
+        }
+        guard !available.isEmpty else { return }
+        let epoch = sample.tuneEpoch
+        let tap = DigitalMonitorTap(channels: available) { [weak self] channel, recording in
+            Task { @MainActor in
+                guard let self, self.runID == run.id, self.epoch == epoch, self.digitalTap != nil else { return }
+                self.validate(recording, channel: channel, run: run)
+            }
+        }
+        if radio.observeDigitalMonitor(tap, epoch: epoch) { digitalTap = tap }
+        else { checkedDigital = false }
+    }
+
+    private func validate(_ recording: WSPRRecording, channel: DigitalMonitorChannel, run: BackgroundMonitorRun) {
+        guard jobs.count < 8, !decoding.contains(channel), recording.start >= retryAfter,
+              recording.start.timeIntervalSince(lastDecoded[channel] ?? .distantPast) >= 60,
+              let executable = DigitalReceptionService.executable(mode: channel.mode) else { return }
+        let mode = channel.mode
+        let settings = FTDecodeSettings(mode: mode, period: mode.defaultPeriod, submode: "A",
+            audioCenter: 1_500, tolerance: mode.defaultTolerance)
+        let key = UUID()
+        decoding.insert(channel)
+        jobs[key] = Task(priority: .utility) {
+            defer { jobs[key] = nil; decoding.remove(channel) }
+            do {
+                let result = await DigitalReceptionService.decodeSlot(recording, settings, channel.dial, executable)
+                let hits = try result.get()
+                guard !hits.isEmpty else { return }
+                let example = await Task.detached(priority: .utility) {
+                    DecoderExample.select(recording, decoded: hits, mode: mode, dial: channel.dial)
+                }.value
+                guard let example, let lower = run.lower, let upper = run.upper else { return }
+                let crop = example.crop
+                let low = crop.firstHz
+                let high = low + Double((crop.rows.first?.count ?? 1) - 1) * crop.binHz
+                let rules = fleet.monitoringOptions(for: device).rules
+                guard low >= Double(lower), high <= Double(upper),
+                      !rules.exclusions.contains(where: { Double($0.lower) <= high && Double($0.upper) >= low }) else { return }
+                let source = DecoderTrainingSource(name: run.receiverName, setup: run.setup, monitor: run)
+                let sample = try await fleet.journal.training.saveDecoded(example, source: source, reserveGB: self.settings.reserveGB)
+                lastDecoded[channel] = recording.start
+                recorder?.savedTrainingSample(sample)
+            } catch {
+                issue = "Digital training · " + error.localizedDescription
+                lastDecoded[channel] = recording.start
+            }
+        }
+    }
+
     func endVisit() {
+        if let digitalTap { (engine as? ReceiverRadio)?.stopDigitalMonitor(digitalTap) }
+        digitalTap = nil
+        checkedDigital = false
         finishAudio()
         finishTraining()
         epoch = nil

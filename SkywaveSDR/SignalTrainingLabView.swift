@@ -38,7 +38,8 @@ struct SignalTrainingLabView: View {
                         .disabled(loading || plan?.training.isEmpty != false)
                 }
             }
-            Text("Create ML fits a new model on this Mac using 8,400 synthetic examples and your confirmed waterfalls. The bundled classifier stays active. Each completed run saves a model and a comparison.")
+            let synthetic = SignalModelTrainer.trainingPerClass * SignalClassifier.families.count
+            Text("Create ML trains on this Mac using \(synthetic.formatted()) synthetic examples and usable waterfalls confirmed by you or a decoder. Each run saves a model and comparison. The bundled classifier stays active.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if fitting {
                 HStack {
@@ -134,7 +135,7 @@ struct SignalTrainingOverview: View {
                 TrainingMetric("Unreviewed", plan.unreviewed)
             }
             if summary.trainCount == 0 {
-                Text("Start with a signal you recognize. In Samples, choose Confirmed, select the Family and click Save review. Unreviewed captures and predictions never become training labels automatically.")
+                Text("In Samples, choose Confirmed, select a family you recognize and click Save review. Digital Modes can also collect decoder-confirmed examples. Model predictions never supply training labels.")
             } else {
                 Text("Training · " + counts(summary.training)).font(.callout)
                 if let night = summary.reservedMorning {

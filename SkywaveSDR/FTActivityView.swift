@@ -210,6 +210,9 @@ struct FTActivityView: View {
                 controls
                 if studio { Divider() }
                 decoderStatus
+                if DecoderExample.modes.contains(mode), usesKenwood || !digital.running || digital.locallyStarted {
+                    DecoderTrainingControl(training: digital.training, running: listening)
+                }
             }
             .studioToolPanel(studio)
             .fixedSize(horizontal: false, vertical: true)
@@ -492,6 +495,8 @@ struct FTActivityView: View {
                       !usesKenwood || kenwoodInput.receiving else { return }
                 switch result {
                 case .success(let spots):
+                    digital.training.receive(recording, decoded: spots, mode: settings.mode, dial: frequency,
+                        source: .live(nil, in: session), store: session.discoveryFleet.journal.training)
                     messages = Array((spots + messages).prefix(500))
                     status = "\(Self.utcClock.string(from: recording.start)) · \(spots.count) decoded in the last slot."
                 case .failure(let error):

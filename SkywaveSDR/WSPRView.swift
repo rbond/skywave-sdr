@@ -22,6 +22,7 @@ struct WSPRView: View {
     @State private var band: WSPRBand = .meters20
     @State private var spots: [WSPRSpot] = []
     @State private var loadedHistory = false
+    @StateObject private var training = DecoderTraining()
     @State private var decoderURL: URL?
     @State private var liveRun: UUID?
     @State private var resultStatus: String?
@@ -232,6 +233,7 @@ struct WSPRView: View {
                     Link("Get WSJT-X", destination: url)
                 }
             }
+            DecoderTrainingControl(training: training, running: running)
             Text(usesKenwood ? kenwoodInput.status : !running && session.scanning && receiver == nil
                  ? "Choose a free receiver to listen for WSPR." : session.wsprReceiverStatus)
                 .font(.callout).foregroundStyle(.secondary)
@@ -422,10 +424,16 @@ struct WSPRView: View {
             let decoder = try WSPRDecoder(executable: decoderURL)
             let id = UUID()
             let frequency = band.rawValue
+            let source = DecoderTrainingSource.live(receiver, in: session)
             let capture = WSPRCapture { recording in
                 decoder.submit(recording, frequency: frequency, source: .live) { result in
                     Task { @MainActor in
                         guard liveRun == id, !usesKenwood || kenwoodInput.receiving else { return }
+                        if case .success(let spots) = result {
+                            let hits = spots.filter { $0.source == .live }.map { FTDecode.fromWSPR($0, dial: frequency) }
+                            training.receive(recording, decoded: hits, mode: .wspr, dial: frequency,
+                                source: source, store: session.discoveryFleet.journal.training)
+                        }
                         apply(result, time: recording.start)
                         if case .failure = result { stop() }
                     }

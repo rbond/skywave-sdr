@@ -79,8 +79,10 @@ private actor DecodeGate {
     defer { preferences.removePersistentDomain(forName: suite) }
     let main = DigitalTestRadio(), spare = DigitalTestRadio()
     main.devices = [rtl, rsp]; spare.devices = main.devices
+    let journal = SignalJournalStore(folder: folder.appendingPathComponent("Journal"))
+    let fleet = DiscoveryFleet(root: folder, preferences: preferences, journal: journal)
     let session = RadioSession(radio: main, preferences: preferences, pinDatabaseURL: folder.appendingPathComponent("pins.sqlite"),
-        transmissionFolder: folder.appendingPathComponent("clips"), backgroundRadio: spare)
+        transmissionFolder: folder.appendingPathComponent("clips"), backgroundRadio: spare, discoveryFleet: fleet)
     session.updateReceiverSelection(main.devices); session.selectReceiver(rtl.id)
     let phone = UUID(), other = UUID(), gate = DecodeGate()
     let service = DigitalReceptionService(session: session, decode: { recording, settings, frequency, _ in
@@ -95,7 +97,10 @@ private actor DecodeGate {
     route.radio.tune(94_900_000, mode: .broadcastFM); route.radio.start(device: rtl.id, frequency: 94_900_000)
     session.updateUSBAPRSActivity(.init(receiverName: "TH-D74", source: .kiss, isConnected: true, status: "Receiving", packetCount: 7))
     let start = RemoteDigitalRequest(id: UUID(), receiverID: IPhoneReceiverRouter.key(rsp), mode: .ft8, frequency: 14_074_000)
+    precondition(!service.training.enabled)
+    service.training.enabled = true // A phone start must never inherit a local opt-in.
     try service.startRemote(start, owner: phone)
+    precondition(!service.locallyStarted)
     await wait("receiving slot") { session.ftReceptionPhase == .receiving && spare.audioEpoch != nil }
     precondition(main.frequency == 94_900_000 && main.running && spare.frequency == 14_074_000)
     precondition(session.usbAPRSActivity?.packetCount == 7)
@@ -129,10 +134,13 @@ private actor DecodeGate {
     do { try service.startRemote(start, owner: phone); preconditionFailure("Phone stole Mac audio") } catch {}
     precondition(session.radio.settings().frequency == 100_000_000 && session.radio.snapshot().running)
     session.radio.stop()
+    let before = try await journal.training.list()
+    precondition(before.samples.isEmpty)
     // Actual bundled WSJT-X decoders, fed upstream example WAV audio through
     // the real UTC capture/spectrum/service pipeline; no physical radio opens.
     for (mode, name) in [(RemoteDigitalMode.ft8, "FT8/210703_133430.wav"), (.ft4, "FT4/000000_000002.wav"), (.wspr, "WSPR/150426_0918.wav")] {
         let real = DigitalReceptionService(session: session); session.digitalReception = real
+        real.training.enabled = true
         let settings = FTDecodeSettings(mode: FTDigitalMode(rawValue: mode.rawValue)!, period: mode.period,
             submode: "A", audioCenter: 1_500, tolerance: 500)
         try real.start(settings: settings, frequency: mode.defaultFrequency, receiverID: rsp.id, antenna: .a,
@@ -143,10 +151,35 @@ private actor DecodeGate {
         await wait("real \(mode) decoder", timeout: 60) { !real.messages.isEmpty || !real.running }
         precondition(!real.messages.isEmpty, "\(mode.rawValue) decoder produced no examples: \(real.status)")
         precondition(real.remoteState(for: phone).valid)
+        await wait("decoder training") { real.training.saved == 1 || real.training.issue != nil }
+        precondition(real.training.issue == nil, real.training.issue ?? "")
+        let dataset = try await journal.training.assess()
+        let item = dataset.items.first { $0.sample.label == mode.rawValue }!
+        precondition(item.eligible && item.sample.isDecoderConfirmed && !item.audio && !item.iq)
+        precondition(item.sample.entry.receiver == rsp.discoveryLabel)
+        precondition(item.sample.decoderValidation?.dial == mode.defaultFrequency)
+        precondition(item.sample.decoderValidation?.start == real.messages.first?.time)
+        precondition(item.sample.decoderValidation?.mode == mode.rawValue)
+        let packet = try dataset.package(only: [item.id])
+        precondition(packet.examples.first?.confirmedByDecoder == mode.rawValue)
+        let metadata = String(decoding: try JSONEncoder().encode(item.sample), as: UTF8.self)
+        precondition(!real.messages.contains { metadata.contains($0.message) })
+        var corrected = item.sample
+        corrected.label = "Carrier"
+        corrected.notes = "Reviewer correction"
+        try await journal.training.review(corrected)
+        let archive = try await journal.training.list()
+        let saved = archive.samples.first { $0.id == item.id }!
+        precondition(!saved.isDecoderConfirmed && saved.label == "Carrier" && saved.decoderValidation == item.sample.decoderValidation)
+        precondition(saved.notes == corrected.notes)
+        print("PASS: isolated decoder waterfall, profile, provenance, private export and manual correction")
         print("PASS: real \(mode.rawValue) decoder through shared UTC capture: \(real.messages.count) messages")
         session.stopFTListening()
         await wait("real service stopped") { !session.receiverActivities.contains(.ftDigital) }
         precondition(!real.running, "Receiver Desk Stop left a headless session behind")
+    }
+    if ProcessInfo.processInfo.environment["SKYWAVE_DIGITAL_BAND"] == "1" {
+        try await verifyBand(jt9: jt9)
     }
     print("PASS: RTL phone + SDRplay Digital + Kenwood APRS isolation, ownership, stale-result rejection, decoded grid mapping, direct Stop and real decoder fixtures")
 }
@@ -167,6 +200,52 @@ private func readPCM(_ url: URL) throws -> [Int16] {
     throw RadioError.message("Invalid fixture WAV")
 }
 
+private final class BandSlot: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: WSPRRecording?
+    var recording: WSPRRecording? { lock.withLock { value } }
+    func submit(_ channel: DigitalMonitorChannel, _ rec: WSPRRecording) {
+        if channel.mode == .ft8 { lock.withLock { value = rec } }
+    }
+}
+
+private func verifyBand(jt9: URL) async throws {
+    // Place the upstream FT8 example at a -76 kHz offset in the
+    // 2.048 MS/s stream of an ordinary 40 m band survey. Do not open a radio.
+    let source = try readPCM(URL(fileURLWithPath: ".build/tools/wsjt-x/source/samples/FT8/210703_133430.wav"))
+    let amplitude = 80.0 / Double(source.max()!)
+    let channels = DigitalMonitorChannel.channels(lower: 7_000_000, upper: 7_300_000, center: 7_150_000)
+    let output = BandSlot()
+    let tap = DigitalMonitorTap(channels: channels) { output.submit($0, $1) }
+    let time = Date(timeIntervalSince1970: 1_800_000_000)
+    let size = 65_536
+    tap.append([UInt8](repeating: 128, count: size * 2), endingAt: time)
+    let start = ContinuousClock.now
+    let table = (0..<512).map { Double($0) * 2 * Double.pi * (-76_000.0) / 2_048_000 }
+    let real = table.map(cos), imag = table.map(sin)
+    // 32 ms blocks, one full 15-second UTC slot and a little headroom.
+    for block in 0..<470 {
+        var bytes = [UInt8](repeating: 128, count: size * 2)
+        for i in 0..<size {
+            let frame = (block * size + i) * 3 / 512
+            if frame >= source.count { break }
+            let value = Double(source[frame]) * amplitude
+            bytes[i * 2] = UInt8(clamping: Int(128 + real[i % 512] * value))
+            bytes[i * 2 + 1] = UInt8(clamping: Int(128 + imag[i % 512] * value))
+        }
+        try await Task.sleep(until: start + .milliseconds(32 * (block + 1)), clock: .continuous)
+        tap.append(bytes, endingAt: time.addingTimeInterval(0.032 * Double(block + 1)))
+    }
+    try await Task.sleep(for: .seconds(1))
+    tap.stop()
+    guard let rec = output.recording else { throw RadioError.message("No complete slot") }
+    let config = FTDecodeSettings(mode: .ft8, period: 15, submode: "A", audioCenter: 1500, tolerance: 500)
+    let results = try await DigitalReceptionService.decodeSlot(rec, config, 7_074_000, jt9).get()
+    guard let selected = DecoderExample.select(rec, decoded: results, mode: .ft8, dial: 7_074_000) else {
+        throw RadioError.message("No eligible crop from \(results.count) decodes")
+    }
+    print("PASS: Three parallel band subchannels, \(results.count) FT8 messages and a clean crop at \(selected.crop.centerHz) Hz")
+}
 @_cdecl("digital_remote_check_main")
 func digitalRemoteCheckMain() -> Int32 {
     MainActor.assumeIsolated {

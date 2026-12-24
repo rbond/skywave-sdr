@@ -23,7 +23,8 @@ enum GuidedExample: Identifiable, Sendable {
 
     private static let primary = [
         "AM": "Amplitude Modulation (AM)", "NFM": "NFM Voice", "WFM": "FM Broadcast Radio",
-        "SSB": "Single Sideband Voice", "FSK": "Radio Teletype (RTTY)", "Carrier": "Unmodulated Carrier"
+        "SSB": "Single Sideband Voice", "FSK": "Radio Teletype (RTTY)", "Carrier": "Unmodulated Carrier",
+        "FT4": "FT4", "FT8": "FT8", "WSPR": "Weak Signal Propagation Reporter (WSPR)", "MFSK": "MFSK"
     ]
 
     // The guide lists the listening mode independently of the modulation.
@@ -33,6 +34,13 @@ enum GuidedExample: Identifiable, Sendable {
         guard !entry.unidentified, entry.picture != nil, SignalLibrary.valid(entry.source) else { return false }
         if entry.categories.contains("Interfering") { return family == "Other" }
         if primary.values.contains(entry.name) { return primary[family] == entry.name }
+        // Tone count alone cannot identify a protocol. Prefer an explicit
+        // name even if the catalog lists the receiver mode as USB.
+        switch entry.name.uppercased() {
+        case "FT4", "FT8", "WSPR": return entry.name.uppercased() == family
+        case "MFSK16", "MFSK32", "JT9", "JT65": return family == "MFSK"
+        default: break
+        }
         let modes = Set(entry.modes.map { $0.uppercased() })
         let modulations = Set(entry.modulations.map { $0.uppercased() })
         switch family {

@@ -1,5 +1,9 @@
 import SwiftUI
 
+extension Notification.Name {
+    static let decoderTrainingSaved = Notification.Name("Skywave.decoderTrainingSaved")
+}
+
 /// Keep reviews at the window level. A change of physical receiver replaces
 /// the Live view, but must not tear down a draft or a training experiment.
 @MainActor final class DiscoveryTrainingPresentation: ObservableObject {
@@ -67,7 +71,7 @@ struct TrainingControls: View {
 
 enum TrainingFilter: String, CaseIterable {
     case all = "All samples", guided = "Guided review", queue = "Review queue", priority = "Review priorities"
-    case pending = "Unreviewed", confirmed = "Confirmed"
+    case pending = "Unreviewed", confirmed = "Confirmed", decoderConfirmed = "Decoder confirmed"
     case rejected = "Rejected", issues = "Quality notes", export = "Exportable"
 
     case excluded = "Excluded confirmations"
@@ -88,6 +92,7 @@ enum TrainingFilter: String, CaseIterable {
             return rows.filter { $0.sample.verdict == .pending && $0.problem == TrainingWaterfall.Issue.lowContrast.rawValue }
         case .pending: return rows.filter { $0.sample.verdict == .pending }
         case .confirmed: return rows.filter { $0.sample.verdict == .accepted }
+        case .decoderConfirmed: return rows.filter { $0.sample.isDecoderConfirmed }
         case .rejected: return rows.filter { $0.sample.verdict == .rejected }
         case .issues: return rows.filter { $0.warning != nil }
         case .export: return rows.filter(\.eligible)
@@ -163,10 +168,18 @@ struct TrainingLibrary: View {
     }
     @State private var page = Page.samples
     @State private var revision = 0
+    @State private var editingReview = false
+    @State private var deferredCapture = false
     @State private var loading = true
     @State private var fullRefresh = true
     @State private var fitting = false
     @Environment(\.dismiss) private var dismiss
+
+    private func captureSaved() {
+        guard !fitting else { return } // Finishing a fit already refreshes the library.
+        if editingReview { deferredCapture = true }
+        else { revision += 1 }
+    }
 
     private func refresh() async {
         loading = true
@@ -180,6 +193,13 @@ struct TrainingLibrary: View {
             guard !Task.isCancelled else { return }
             let dashboard = await store.readiness(next.items)
             guard !Task.isCancelled else { return }
+            // A decoder can confirm the same group while someone is typing.
+            // Don't let a new queue ranking unmount their draft.
+            if editingReview && !fullRefresh {
+                deferredCapture = true
+                loading = false
+                return
+            }
             readiness = dashboard
             fullRefresh = false
             data = next
@@ -299,7 +319,15 @@ struct TrainingLibrary: View {
         .studioDetailCanvas(studio)
         .interactiveDismissDisabled(fitting)
         .task(id: revision) { await refresh() }
-        .onChange(of: collector.saved) { _, _ in if !fitting { revision += 1 } }
+        .onChange(of: collector.saved) { _, _ in captureSaved() }
+        .onReceive(NotificationCenter.default.publisher(for: .decoderTrainingSaved, object: store)
+            .receive(on: RunLoop.main)) { _ in captureSaved() }
+        .onChange(of: editingReview) { _, editing in
+            if !editing && deferredCapture {
+                deferredCapture = false
+                captureSaved()
+            }
+        }
         .onChange(of: fitting) { _, running in if !running { revision += 1 } }
         .task(id: RankKey(scope: scope, version: dataVersion)) {
             // Ranking only uses previously assessed metadata. Don't repeat it
@@ -358,7 +386,13 @@ struct TrainingLibrary: View {
             return "Skipped samples are still in your library. Choose Restore skipped to see them again."
         }
         if visible == 0 && filter == .guided && !data.items.isEmpty {
+            if readiness.decoderConfirmed > 0 {
+                return "Guided review shows unreviewed samples. Choose Show → Decoder confirmed to inspect saved decodes."
+            }
             return "Guided review needs a distinct, usable, unreviewed waterfall. Try All samples, clear the search or change the session."
+        }
+        if visible == 0 && filter == .decoderConfirmed {
+            return "No decoder confirmations match this selection. Check the session and search. A dial frequency or short audio preview alone cannot confirm a mode."
         }
         if reviewOnly { return "Review saved samples here. For scheduled collection, choose Automatic Captures in Background Monitoring. Live collection is under Watchlist." }
         if !collector.issue.isEmpty && !collector.enabled { return collector.issue }
@@ -413,7 +447,8 @@ struct TrainingLibrary: View {
             let sample = item.sample
             return !navigation.skipped.contains(item.id) && (search.isEmpty ||
                 [sample.description, sample.label, sample.notes, sample.verdict.rawValue,
-                 sample.entry.title, item.warning ?? ""].contains { $0.localizedStandardContains(search) })
+                 sample.entry.title, sample.decoderValidation?.summary ?? "", item.warning ?? ""]
+                    .contains { $0.localizedStandardContains(search) })
         }
         let item = visible.first { $0.id == selected } ?? visible.first
         return VStack(alignment: .leading, spacing: 9) {
@@ -441,6 +476,9 @@ struct TrainingLibrary: View {
             } else if filter == .queue {
                 Text("One usable trace per session and frequency group without a confirmation. A decision applies only to that sample.")
                     .font(.callout).foregroundStyle(.secondary)
+            } else if filter == .decoderConfirmed {
+                Text("A decoder identified these transmissions. You can change the family or decision and save your review.")
+                    .font(.callout).foregroundStyle(.secondary)
             }
             HStack(spacing: studio ? 10 : 14) {
                 if !studio || !visible.isEmpty {
@@ -454,7 +492,11 @@ struct TrainingLibrary: View {
                 }
                 if let item {
                     TrainingReview(store: store, assessment: item, schedule: schedule,
-                                   showHints: showHints, refresh: { revision += 1 }) {
+                                   showHints: showHints, editingReview: $editingReview, refresh: {
+                        deferredCapture = false
+                        editingReview = false
+                        revision += 1
+                    }) {
                         selected = navigation.skip(item.id, in: visible)
                     }.id(item.id).studioToolPanel(studio, padding: 9)
                 } else if loading || waiting {
@@ -488,8 +530,13 @@ struct TrainingLibrary: View {
             } else {
                 Text(sample.entry.observation.frequencyLabel + " · " + sample.verdict.rawValue).bold().lineLimit(1)
             }
-            Text(sample.label.isEmpty ? row.measurements : sample.label).lineLimit(1)
-                .font(.callout).foregroundStyle(.secondary)
+            HStack(spacing: 6) {
+                Text(sample.label.isEmpty ? row.measurements : sample.label).lineLimit(1)
+                if sample.isDecoderConfirmed {
+                    Label("Decoder", systemImage: "checkmark.seal").font(.caption)
+                        .fixedSize().foregroundStyle(Color.accentColor)
+                }
+            }.font(.callout).foregroundStyle(.secondary)
             Text(SignalDiscovery.utc(sample.entry.date)).font(.caption).foregroundStyle(.secondary)
             if filter == .guided {
                 Text(GuidedEvidence.reason(row)).font(.caption).lineLimit(2)

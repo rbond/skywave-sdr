@@ -217,6 +217,22 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
     private var trainingTap: (generation: Int, tap: TrainingTap)?
     // A background visit has its own tuning epoch. It must never open the
     // normal Desk/Song/Remote observers, even when Listen Along is audible.
+    private var monitorDigitalTap: (epoch: Int, tap: DigitalMonitorTap)?
+    func observeDigitalMonitor(_ tap: DigitalMonitorTap, epoch: Int) -> Bool {
+        lock.withLock {
+            guard measuringRF, !stopping, state.receiving, !state.replaying, state.tuneEpoch == epoch,
+                  requestedEpoch == epoch, monitorDigitalTap == nil else { return false }
+            monitorDigitalTap = (epoch, tap)
+            return true
+        }
+    }
+    func stopDigitalMonitor(_ tap: DigitalMonitorTap) {
+        lock.withLock {
+            if monitorDigitalTap?.tap === tap { monitorDigitalTap = nil }
+        }
+        tap.stop()
+    }
+
     private var monitorTrainingTap: (epoch: Int, tap: TrainingTap)?
     func observeMonitorTraining(_ tap: TrainingTap, epoch: Int) -> Bool {
         lock.withLock {
@@ -750,6 +766,8 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                             && !songReplayActive && !state.replaying && !deskControlsSuspended && audioTap == nil
                         let exploreWide = canObserve && exploring && currentMode == .broadcastFM
                         let signalObserver = canObserve && signalIDTap?.generation == songGeneration ? signalIDTap?.receive : nil
+                        let digital = measure && monitorDigitalTap?.epoch == epoch && !state.replaying && !songReplayActive
+                            ? monitorDigitalTap?.tap : nil
                         let training = measure && monitorTrainingTap?.epoch == epoch && !state.replaying && !songReplayActive
                             ? monitorTrainingTap?.tap
                             : (canObserve && trainingTap?.generation == songGeneration ? trainingTap?.tap : nil)
@@ -786,7 +804,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                             appliedBandwidth = bandwidth
                             decoder.setDeskBandwidth(bandwidth)
                         }
-                        let receivedAt = audioTap.map { _ in Date() }
+                        let receivedAt = audioTap != nil || digital != nil ? Date() : nil
                         let buffer = UnsafeBufferPointer(start: pointer, count: length)
                         let bytes = signedAircraftIQ ? [] : (wide?.decodeInput(buffer) ?? Array(buffer))
                         if !hasAudio {
@@ -842,6 +860,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                             signalObserver?(bytes, audio)
                             huntBuffer?.append(audio)
                             training?.append(bytes, audio)
+                            if let digital, let receivedAt { digital.append(bytes, endingAt: receivedAt) }
                             if let audioTap, let receivedAt, !audio.isEmpty { audioTap(audio, receivedAt) }
                             transmission?.append(audio)
                             // Wide RSP reads arrive more often. Reuse the same

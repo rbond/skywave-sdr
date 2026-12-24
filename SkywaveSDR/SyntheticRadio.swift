@@ -4,7 +4,7 @@ import Foundation
 /// Synthetic complex RF snapshots for the Mac and command-line trainers. Each row is a short
 /// observation of a channelized stream, separated by a receiver display interval.
 final class SyntheticRadio {
-    private enum Kind: String { case AM, NFM, WFM, SSB, FSK, Carrier, Other }
+    private enum Kind: String { case AM, NFM, WFM, SSB, FSK, Carrier, FT4, FT8, WSPR, MFSK, Other }
 
     // SplitMix64 gives repeatable examples even when the caller changes generation order.
     private struct Random {
@@ -20,6 +20,58 @@ final class SyntheticRadio {
         mutating func range(_ a: Double, _ b: Double) -> Double { a + (b - a) * unit() }
         mutating func index(_ n: Int) -> Int { Int(next() % UInt64(n)) }
         mutating func sign() -> Double { next() & 1 == 0 ? -1 : 1 }
+    }
+
+    /// Match the duration and frequency scale of narrow decoder crops. Simulate
+    /// baseband at a lower sample rate with the same time window, bin spacing
+    /// and zero padding ratio. No messages, decoder results or RF dial hints.
+    private struct Narrow {
+        let tones: Int
+        let spacing: Double
+        let baud: Double
+        let symbols: Int
+        let binHz: Double
+        let columns: Int
+
+        init?(_ kind: Kind, _ rng: inout Random, challenge: Bool) {
+            let mode: Kind
+            switch kind {
+            case .FT4, .FT8, .WSPR, .MFSK: mode = kind
+            case .FSK where rng.unit() < 0.45: mode = .FSK
+            case .Carrier, .Other:
+                // Include controls and unmodulated signals at the very same
+                // scales so a narrow crop alone is never a digital label.
+                guard rng.unit() < 0.4 else { return nil }
+                mode = [Kind.FT4, .FT8, .WSPR, .MFSK, .FSK][rng.index(5)]
+            default: return nil
+            }
+            let step: Double
+            switch mode {
+            case .FT4:
+                tones = 4; spacing = 12_000.0 / 576; symbols = 105; step = 12_000.0 / 2_048
+            case .FT8:
+                tones = 8; spacing = 6.25; symbols = 79; step = 12_000.0 / 4_096
+            case .WSPR:
+                tones = 4; spacing = 12_000.0 / 8_192; symbols = 162; step = 12_000.0 / 16_384
+            case .FSK:
+                tones = 2; spacing = [85, 170, 200, 425, 850][rng.index(5)]
+                symbols = 160 + rng.index(320); step = 12_000.0 / 512
+            case .MFSK where rng.unit() < 0.24:
+                tones = 9; spacing = 12_000.0 / 6_912; symbols = 85; step = 12_000.0 / 16_384
+            case .MFSK:
+                // Other multitone signals span a range of widths and tone counts.
+                tones = [4, 8, 9, 16, 16][rng.index(5)]
+                spacing = [1.736, 3.125, 7.8125, 15.625, 31.25, 62.5, 125][rng.index(7)]
+                symbols = 72 + rng.index(154); step = spacing / 2
+            default: return nil
+            }
+            baud = mode == .FSK ? 45.45 : spacing
+            // Vary the observation grid independently of each transmitted mode.
+            let jitter = challenge || rng.unit() < 0.45 ? rng.range(0.82, 1.35) : 1
+            binHz = step * jitter
+            let span = Double(tones - 1) * spacing / binHz
+            columns = max(48, Int(ceil(span)) + 10)
+        }
     }
 
     private let setup: FFTSetup
@@ -48,21 +100,25 @@ final class SyntheticRadio {
     func generate(label: String, seed: UInt64, challenge: Bool) -> (rows: [[Float]], binHz: Double) {
         guard let kind = Kind(rawValue: label) else { preconditionFailure("Unknown synthetic label") }
         var rng = Random(state: seed)
+        let narrow = Narrow(kind, &rng, challenge: challenge)
         let wide = kind == .WFM
         let deviation = wide ? rng.range(challenge ? 16_000 : 23_000, 75_000) : rng.range(1_800, 5_500)
         // The broadcast display pools four 2 kHz bins into each 8 kHz column.
         // A channelized FFT can reproduce that display with fewer input samples.
-        let coarse = (wide || kind == .Carrier || kind == .Other) && rng.unit() < (wide ? 0.38 : 0.08)
+        let coarse = narrow == nil && (wide || kind == .Carrier || kind == .Other) && rng.unit() < (wide ? 0.38 : 0.08)
         let pool = coarse ? 4 : 1
         let step: Double
-        if coarse { step = 2_000 }
+        if let narrow { step = narrow.binHz }
+        else if coarse { step = 2_000 }
         else if wide { step = deviation < 27_000 ? 250 : deviation < 56_000 ? 500 : 1_000 }
         else { step = rng.unit() < 0.85 ? 250 : (challenge || rng.unit() < 0.5 ? 125 : 500) }
         let logSize = coarse ? 8 : wide ? 9 : step == 125 ? 8 : 7
         let n = 1 << logSize
         let rate = step * Double(n)
-        let count = 32 + rng.index(33)
-        let window = vDSP.window(ofType: Float.self, usingSequence: .hanningDenormalized, count: n, isHalfWindow: false)
+        let count = narrow == nil ? 32 + rng.index(33) : 64
+        let samples = narrow.map { Int((rate / ($0.tones == 2 ? 50 : $0.baud)).rounded()) } ?? n
+        var window = vDSP.window(ofType: Float.self, usingSequence: .hanningDenormalized, count: samples, isHalfWindow: false)
+        window += [Float](repeating: 0, count: n - samples)
         var i = [Float](repeating: 0, count: n), q = i, power = i
         var frames = [[Float]]()
         var profile = [Float](repeating: 0, count: n / pool)
@@ -75,7 +131,7 @@ final class SyntheticRadio {
         let snr = rng.range(challenge ? 17 : 18, challenge ? 42 : 49)
         // A Hann window has 1.5 bins of equivalent noise bandwidth. The two
         // differences of independent uniforms below each have variance 1/6.
-        let noise = Float(sqrt(2 * Double(n)) * pow(10, -snr / 20) / 65_536)
+        let noise = Float(sqrt(2 * Double(samples)) * pow(10, -snr / 20) / 65_536)
         let neighbor = rng.unit() < (challenge ? 0.42 : 0.28)
         let adjacentHz = rng.sign() * min(rate * 0.42, wide ? deviation * 1.1 : step * rng.range(6, 22))
         let adjacentLevel = rng.range(0.05, challenge ? 0.45 : 0.25)
@@ -94,6 +150,11 @@ final class SyntheticRadio {
         let parts = (0..<5).map { rng.range(0.5, 1.5) * exp(-tilt * Double($0)) }
         let total = parts.reduce(0, +)
         let weights = challenge ? [0.14, 0.21, 0.18, 0.3, 0.17] : parts.map { $0 / total }
+        let sequence = narrow.map { spec in
+            (0..<(spec.symbols + 2)).map { _ in
+                (Double(rng.index(spec.tones)) - Double(spec.tones - 1) / 2) * spec.spacing
+            }
+        } ?? []
 
         for row in 0..<count {
             let t = Double(row) * cadence
@@ -127,12 +188,34 @@ final class SyntheticRadio {
                         q[j] = Float(sin(phase))
                     }
                 }
-            case .FSK:
+            case .FSK where narrow == nil:
                 var phase = 0.0, symbol = rng.unit(), mark = rng.sign()
                 for j in i.indices {
                     symbol += baud / rate
                     if symbol >= 1 { symbol -= 1; mark = rng.sign() }
                     phase += mark * Double.pi * shift / rate
+                    i[j] = Float(cos(phase))
+                    q[j] = Float(sin(phase))
+                }
+            case .FSK, .FT4, .FT8, .WSPR, .MFSK:
+                // Sample one symbol window at regular intervals across the
+                // transmission. Preserve continuous phase across symbol edges.
+                // FT4 and FT8 use an approximate smooth frequency transition.
+                guard let spec = narrow else { preconditionFailure("Missing digital mode") }
+                let first = Double(row * (spec.symbols - 1)) / Double(count - 1)
+                let smooth = kind == .FT4 || kind == .FT8
+                var phase = 0.0
+                for j in 0..<samples {
+                    let time = first + Double(j) * spec.baud / rate
+                    let index = Int(time)
+                    var hz = sequence[index + 1]
+                    if smooth {
+                        let fraction = time - Double(index)
+                        let edge = max(0, 1 - min(fraction, 1 - fraction) * 4)
+                        let next = sequence[fraction < 0.5 ? index : index + 2]
+                        hz += (next - hz) * edge * edge * 0.5
+                    }
+                    phase += tau * hz / rate
                     i[j] = Float(cos(phase))
                     q[j] = Float(sin(phase))
                 }
@@ -190,6 +273,11 @@ final class SyntheticRadio {
                 profile[k] += bins[k] / Float(count)
             }
             frames.append(bins)
+        }
+
+        if let narrow {
+            let start = (n - narrow.columns) / 2
+            return (frames.reversed().map { Array($0[start..<(start + narrow.columns)]) }, step)
         }
 
         // The detected span, rather than a class-specific box, determines the
