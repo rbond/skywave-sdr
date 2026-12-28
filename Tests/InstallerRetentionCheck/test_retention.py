@@ -174,11 +174,30 @@ class InstallerRetentionTests(unittest.TestCase):
         for filename in (M1, M2):
             self.assertEqual(digest(target / filename), digest(self.current / filename))
 
+    def test_application_cleanup_follows_successful_delivery_only(self):
+        args = ["deliver_installers.py", self.current.name]
+        with patch.object(delivery, "main_checkout", return_value=self.main), \
+                patch.object(delivery, "deliver") as installer, \
+                patch.object(delivery, "retain_apps") as apps, \
+                patch.object(sys, "argv", args):
+            delivery.main()
+            apps.assert_called_once_with(self.main, dry_run=False)
+            args.append("--dry-run")
+            delivery.main()
+            apps.assert_called_with(self.main, dry_run=True)
+            self.assertEqual(apps.call_count, 2)
+            args.pop()
+            installer.side_effect = ValueError("delivery failed")
+            with self.assertRaises(ValueError):
+                delivery.main()
+            self.assertEqual(apps.call_count, 2)
+
     @unittest.skipUnless(sys.platform == "darwin", "Exercises the macOS packaging command and mount query")
     def test_package_command_delivers_from_a_linked_worktree(self):
         tools = self.main / "Tools"
         tools.mkdir()
-        for name in ("package_skywave.sh", "deliver_installers.py"):
+        for name in ("package_skywave.sh", "deliver_installers.py", "retain_apps.py",
+                     "retire_xcode_apps.py"):
             shutil.copy2(Path(delivery.__file__).parent / name, tools / name)
         def git(*args):
             subprocess.run(["git", *args], cwd=self.main, check=True, capture_output=True)

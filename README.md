@@ -182,6 +182,8 @@ Native macOS receiver preview for Apple silicon. Open `SkywaveSDR.xcodeproj` in 
 
 Project checkpoints and bookmarked future features are in [PROGRESS.md](PROGRESS.md). Start with the [current roadmap status](PROGRESS.md#roadmap-status--december-10-2026) for completed, partial and deferred items; dated implementation/release history is retained below it.
 
+The planned [Skywave VNA and Antenna Lab](PROGRESS.md#skywave-vna-and-antenna-lab-roadmap--december-27-2026) will let Mac users measure antennas, cables and filters over USB with a NanoVNA-F V2 running factory firmware. Later phases add optional handheld firmware, comparisons with SDR reception and live readings on Skywave Remote.
+
 [Skywave Live](PROGRESS.md#skywave-live-roadmap--december-23-2026) is planned as an invitation-only website at `skywavelive.com`. The [Phase 0 prototype](PROGRESS.md#phase-0--development-foundation) passed all eight Codex Cloud acceptance checks using simulated GMRS and shortwave receivers. [Phase 1](PROGRESS.md#phase-1--mac-publisher) adds a local Mac publisher. Run `npm run publisher` in the sibling `skywave_live` checkout and save the same local token under **Settings → Skywave Live → This Mac**. Choose an active RTL-SDR or SDRplay, then select **Share Spectrum** and **Open Dashboard**. Sharing and per-receiver audio start off. Only this Mac can start sharing. Other apps on this Mac can view enabled feeds. See the [local setup and test guide](Tests/SkywaveLiveCheck/README.md).
 
 Version **1.0** will include the [Station Profile](PROGRESS.md#station-profile-for-skywave-live-10), live spectrum and waterfall displays, and optional live audio from the receiver’s current dial. **1.1** adds shared audio clips and downloadable I/Q samples. **1.2** adds waterfall rewind and capture inspection.
@@ -580,6 +582,26 @@ Once all requested editions have passed verification, finish the release from th
 The command reads the completed release in `.build/releases/<version>-build-<number>/`, including `RELEASE-NOTES.txt`, the source and release manifests, checksums, and an `installer-verification-<edition>.json` receipt for each DMG. It verifies the copies in the main checkout’s `Deliverables/Installers/` before removing older installer images. A delivery conflict stops cleanup.
 
 The two highest verified build numbers retain all their editions. For example, once build 71 is delivered, builds 70 and 71 keep their installers even if both are M2 only. Earlier folders keep the original notes, manifests, recorded checksums, verification and notarization evidence, and all other files. Mounted or unverified sets are skipped and checked again on the next delivery.
+
+### Local application retention
+
+After a successful Mac delivery, the packaging command also runs the [application retention tool](Tools/retain_apps.py) in the main checkout. To run it independently on macOS, use `python3 -B Tools/retain_apps.py --dry-run` to preview or `python3 -B Tools/retain_apps.py --apply` to apply. A preview does not create archives. A busy build or an unavailable process check stops cleanup. Run again when idle.
+
+- Keep the two newest verified SDR checkpoints in `Deliverables/Baselines/` and the two newest verified Studio checkpoints across `Deliverables/Baselines/Studio/` and `Deliverables/Studio/`. The checkpoint folder creation time determines recency, with the folder path as the tie breaker. Many app copies share a build number and internal file dates.
+- To keep a milestone unpacked, place an empty `.keep` file beside its app. Pinned, active, unverified and `pre-*` checkpoints stay outside rotation. The two installed apps, TestFlight submissions, Xcode archives and notarization records are outside this cleanup.
+- Older checkpoints are saved in full under `Deliverables/Baseline Archives/`, mirroring the path below `Deliverables/`. Each archive is extracted and compared with the original, including SHA-256 for each file, permissions, existing checksum records and the app's strict nested signature. Only the loose app is retired. Original screenshots, notes and other supporting files remain available. Existing archives are never overwritten or automatically expired. These ZIPs stay on this Mac.
+- The [Xcode cleanup](Tools/retire_xcode_apps.py) checks for project-owned Debug apps after seven days of inactivity. It checks Xcode access metadata, file changes, references and open files. A `.keep` file beside the DerivedData root's `info.plist` protects that root. Release products, shared tools and caches stay in place. The next relevant build regenerates removed Debug apps.
+
+To inspect an archived checkpoint, open its archive folder in Terminal and run the following commands. They extract a separate copy in a fresh temporary directory. Verify historical checksums in that complete copy because the original checksum list may reference the retired app.
+
+```sh
+shasum -a 256 -c SHA256SUMS &&
+  restored=$(mktemp -d) &&
+  /usr/bin/ditto -x -k Checkpoint.zip "$restored" &&
+  printf 'Restored to %s\n' "$restored"
+```
+
+Do not start a restored copy alongside an app using the same receivers or preferences.
 
 ## Apple TV companion
 

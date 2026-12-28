@@ -4,7 +4,7 @@ set -euo pipefail
 usage() {
     echo "Usage: $0 [--both|--with-atsc|--without-atsc] [version] [build-number]"
     echo "       $0 --deliver version build-number [--dry-run]"
-    echo "Delivery saves a verified release and keeps DMGs for the newest two builds."
+    echo "Delivery saves the release, rotates DMGs and applies local application retention."
     echo "Developer ID signing is required. Notarization uses Xcode or SKYWAVE_NOTARY_PROFILE."
 }
 root="$(cd -- "$(dirname -- "$0")/.." && pwd)"
@@ -12,7 +12,7 @@ variant="${1:---both}"
 case "$variant" in
     --deliver)
         [[ $# == 3 || ( $# == 4 && "$4" == --dry-run ) ]] || { usage >&2; exit 2; }
-        exec python3 "$root/Tools/deliver_installers.py" "$2-build-$3" "${@:4}"
+        exec python3 -B "$root/Tools/deliver_installers.py" "$2-build-$3" "${@:4}"
         ;;
     --both|--with-atsc|--without-atsc) ;;
     --help|-h) usage; exit 0 ;;

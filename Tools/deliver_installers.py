@@ -11,6 +11,8 @@ import subprocess
 import sys
 import tempfile
 
+from retain_apps import main_checkout, retain_apps
+
 
 BUILD = re.compile(r"([0-9]+\.[0-9]+\.[0-9]+)-build-([1-9][0-9]*)")
 IMAGES = {
@@ -204,12 +206,9 @@ def main():
     parser.add_argument("--dry-run", action="store_true", help="Preview delivery and removal without writing")
     args = parser.parse_args()
     checkout = Path(__file__).resolve().parents[1]
-    worktrees = subprocess.check_output(
-        ["git", "-C", checkout, "worktree", "list", "--porcelain", "-z"])
-    first = worktrees.split(b"\0", 1)[0].decode()
-    if not first.startswith("worktree "):
-        raise SystemExit("Could not locate the main checkout")
-    deliver(checkout, Path(first[len("worktree "):]), args.release, dry_run=args.dry_run)
+    primary = main_checkout(checkout)
+    deliver(checkout, primary, args.release, dry_run=args.dry_run)
+    retain_apps(primary, dry_run=args.dry_run)
 
 
 if __name__ == "__main__":

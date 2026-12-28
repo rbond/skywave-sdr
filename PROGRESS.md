@@ -69,6 +69,30 @@ Added December 15 — [Wi-Fi Fox Hunt](#wi-fi-fox-hunt-roadmap--december-15-2026
 
 Added December 23 — [Skywave Live](#skywave-live-roadmap--december-23-2026) starts with live spectrum, waterfalls and optional audio for invited viewers. [Virtual receivers in 2.0](#20--independent-virtual-receivers) will let listeners choose different signals within the same captured band.
 
+Added December 27 — [Skywave VNA and Antenna Lab](#skywave-vna-and-antenna-lab-roadmap--december-27-2026) starts with a Mac USB connection to a NanoVNA-F V2 running factory firmware. Optional handheld firmware, receiver comparisons and Skywave Remote follow.
+
+## Skywave VNA and Antenna Lab roadmap — December 27, 2026
+
+**Planned · No release date.** Measure an antenna, cable or filter with a NanoVNA, then compare those measurements with actual SDR reception. Start with the SYSJOINT NanoVNA-F V2 Rev.D, LCD `004000`, running factory firmware v0.6.5. Keep factory firmware supported throughout.
+
+### Phase 1 — Antenna Lab on Mac
+
+- [ ] Connect the selected analyzer over [USB serial](SkywaveSDR/SerialPacketPort.swift) without reserving an SDR. Verify the [SYSJOINT sweep commands](https://www.sysjoint.com/ueditor/php/upload/file/NanoVNA-F_V2.pdf#page=32), point limits and calibration behavior on v0.6.5. Test cancellation, unplugging and reconnecting.
+- [ ] Add **Antenna Lab** to Classic and Studio. Plot antenna reflection (S11) and forward transmission (S21) with markers for SWR, impedance, return loss, bandwidth and filter loss. Preserve magnitude, phase, frequency and calibration coverage. Flag missing or uncalibrated readings.
+- [ ] Save and overlay labeled sweeps, support Touchstone files (`.s1p` and `.s2p`) and record factory baselines with a 50 Ω load, a through connection, a known attenuator and a filter. Compare USB results with the handheld display and exported files.
+
+### Phase 2 — Optional Skywave VNA firmware
+
+- [ ] Fork [DipStick for Rev.D](https://github.com/HamRadioDude/NanoVNA-DipStick/releases/tag/fv2-2.0) in a separate repository under GPLv3 or later. Adapt guided calibration, antenna and cable tests, filter and amplifier measurements, band presets and advanced charts for Skywave. Keep the factory bootloader intact.
+- [ ] Send measured S11 and S21 with calibration status over a versioned USB interface. The [DipStick 2.0 USB scan handler](https://github.com/HamRadioDude/NanoVNA-DipStick/blob/fv2-2.0/NANOVNA_F_V2/dipstick.c#L808-L823) returns zeros for S21 even though the handheld can measure it.
+- [ ] Secure the matching v0.6.5 recovery image before flashing. Before release, verify restoration, recalibrate and repeat the reference measurements on the target hardware. Document accuracy limits and provide corresponding firmware source and build instructions.
+
+### Phase 3 — Reception comparisons and Skywave Remote
+
+- [ ] Link saved sweeps to **Antenna A/B Test**. For example, measure the match at 1090 MHz, reconnect each antenna to the SDR and compare ADS-B message rates over repeated, equal intervals with the same receiver settings. Show match and reception separately.
+- [ ] Add a read-only live sweep and SWR marker to the paired iPhone and iPad for field adjustments. Keep USB and calibration on the Mac. Negotiate a dedicated VNA capability with [Skywave Remote](Shared/RemoteProtocol.swift), mark stale readings and test disconnects and older clients.
+- [ ] Explore optional AI explanations of saved measurements and suggestions for the next test. Keep the original readings and calibration status visible.
+
 ## Skywave Live roadmap — December 23, 2026
 
 **December 24, 2026 · Production rollout.** The Phase 11 release reached staging and production. The signed Mac development build shared one SDRplay receiver's spectrum with the authenticated production dashboard over HTTPS. Audio and station sharing stayed off. Two simultaneous viewers remain the initial target.
