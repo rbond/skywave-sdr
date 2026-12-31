@@ -45,6 +45,7 @@
 		BCA1064149BAA432AFAE3AF2 /* Shared/APRSConnectionHealth.swift in Sources */ = {isa = PBXBuildFile; fileRef = 722114BA542995B9DE474463 /* Shared/APRSConnectionHealth.swift */; };
 		C00000000000000000000010 /* SkywaveSDR/AudioBuffer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000020 /* SkywaveSDR/AudioBuffer.swift */; };
 		C00000000000000000000011 /* SkywaveSDR/RadioAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000021 /* SkywaveSDR/RadioAudio.swift */; };
+		C00000000000000000000022 /* SkywaveSDR/NOAASpaceWeather.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000023 /* SkywaveSDR/NOAASpaceWeather.swift */; };
 		C4D2BBAE7C93D976CB8D9EBB /* Shared/APRSReception.swift in Sources */ = {isa = PBXBuildFile; fileRef = 488F8086C2E3B8A4F599D984 /* Shared/APRSReception.swift */; };
 		C72AF2290311A8B6CBBCF4E7 /* Shared/OrbitVendorSatellite.swift in Sources */ = {isa = PBXBuildFile; fileRef = 643FC897D35418C6031D4835 /* Shared/OrbitVendorSatellite.swift */; };
 		C8B0BC692BA606136B85EF0B /* Shared/OrbitVendorSatelliteKit.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0D411DCB0CEC1DEB7CE37B3 /* Shared/OrbitVendorSatelliteKit.swift */; };
@@ -150,6 +151,7 @@
 		C00000000000000000000006 /* SkywaveRemote.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SkywaveRemote.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		C00000000000000000000020 /* SkywaveSDR/AudioBuffer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkywaveSDR/AudioBuffer.swift; sourceTree = SOURCE_ROOT; };
 		C00000000000000000000021 /* SkywaveSDR/RadioAudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkywaveSDR/RadioAudio.swift; sourceTree = SOURCE_ROOT; };
+		C00000000000000000000023 /* SkywaveSDR/NOAASpaceWeather.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkywaveSDR/NOAASpaceWeather.swift; sourceTree = SOURCE_ROOT; };
 		C4661E201C2EACC9AB03F4E3 /* Shared/OrbitVendorSGP4.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/OrbitVendorSGP4.swift; sourceTree = SOURCE_ROOT; };
 		CC2C2B4653DA6804D9DF5F6F /* Shared/OrbitVendorAstronomy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/OrbitVendorAstronomy.swift; sourceTree = SOURCE_ROOT; };
 		D00000000000000000000006 /* SkywaveLiveActivity.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = SkywaveLiveActivity.appex; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -269,6 +271,7 @@
 			children = (
 				C00000000000000000000020 /* SkywaveSDR/AudioBuffer.swift */,
 				C00000000000000000000021 /* SkywaveSDR/RadioAudio.swift */,
+				C00000000000000000000023 /* SkywaveSDR/NOAASpaceWeather.swift */,
 				E00000000000000000000032 /* Shared/SatelliteOfflineLand.geojson */,
 				F00000000000000000000032 /* Shared/PlanningWeatherData.swift */,
 				F00000000000000000000034 /* Shared/PlanningWeatherClient.swift */,
@@ -523,6 +526,7 @@
 			files = (
 				C00000000000000000000010 /* SkywaveSDR/AudioBuffer.swift in Sources */,
 				C00000000000000000000011 /* SkywaveSDR/RadioAudio.swift in Sources */,
+				C00000000000000000000022 /* SkywaveSDR/NOAASpaceWeather.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -773,7 +777,7 @@
 				CLANG_ENABLE_OBJC_WEAK = YES;
 				CODE_SIGN_ENTITLEMENTS = Config/RemoteCarPlay.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 62;
+				CURRENT_PROJECT_VERSION = 63;
 				DEVELOPMENT_TEAM = 44R8K53EEV;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = SkywaveRemoteInfo.plist;
@@ -803,7 +807,7 @@
 				CLANG_ENABLE_OBJC_WEAK = YES;
 				CODE_SIGN_ENTITLEMENTS = Config/RemoteCarPlay.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 62;
+				CURRENT_PROJECT_VERSION = 63;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 44R8K53EEV;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -834,7 +838,7 @@
 				CLANG_ENABLE_OBJC_WEAK = YES;
 				CODE_SIGN_ENTITLEMENTS = Config/RemoteWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 62;
+				CURRENT_PROJECT_VERSION = 63;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 44R8K53EEV;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -866,7 +870,7 @@
 				CLANG_ENABLE_OBJC_WEAK = YES;
 				CODE_SIGN_ENTITLEMENTS = Config/RemoteWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 62;
+				CURRENT_PROJECT_VERSION = 63;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 44R8K53EEV;
 				GENERATE_INFOPLIST_FILE = YES;

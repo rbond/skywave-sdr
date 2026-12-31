@@ -14,6 +14,7 @@ struct RemoteRootView: View {
     @State private var showingConnection = false
     @State private var showingRadioSetup = false
     @State private var showingWidgetHelp = false
+    @State private var showingSpaceWeather = false
     @State private var pairingMac: RemoteMac?
     @State private var pairingKey = ""
     @AppStorage("remotePhoneName") private var phoneName = UIDevice.current.name
@@ -86,6 +87,7 @@ struct RemoteRootView: View {
             PhoneAppearanceView(layout: $layout, appearance: $appearance)
         }
         .sheet(isPresented: $showingWidgetHelp) { SatelliteWidgetHelpView() }
+        .sheet(isPresented: $showingSpaceWeather) { PhoneSpaceWeatherView(client: client) }
         .sheet(isPresented: $showingRadioSetup) {
             NavigationStack {
                 RadioSetupGuideView()
@@ -99,6 +101,7 @@ struct RemoteRootView: View {
     }
 
     private func dismissReferenceGuides() {
+        showingSpaceWeather = false
         showingRadioSetup = false
         showingWidgetHelp = false
         showingAppearance = false
@@ -127,13 +130,14 @@ struct RemoteRootView: View {
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
                         Menu {
+                            Button("Space Weather", systemImage: "sun.max") { showingSpaceWeather = true }
                             Button("Radio Setup", systemImage: "antenna.radiowaves.left.and.right") { showingRadioSetup = true }
                             Button("Home Screen Widget", systemImage: "square.grid.2x2") { showingWidgetHelp = true }
                         } label: {
                             Label("Menu", systemImage: "line.3.horizontal").labelStyle(.iconOnly)
                                 .foregroundStyle(studio ? PhoneStudio.accent : Color(uiColor: .secondaryLabel))
                         }.accessibilityLabel("Menu")
-                            .accessibilityHint("Opens Radio Setup, Home Screen Widget help and reference guides.")
+                            .accessibilityHint("Opens Space Weather, Radio Setup and Home Screen Widget help.")
                     }
                     ToolbarItemGroup(placement: .topBarTrailing) {
                         if studio {

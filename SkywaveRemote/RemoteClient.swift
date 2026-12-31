@@ -37,6 +37,8 @@ final class RemoteClient: ObservableObject {
     private var satelliteTransfer: SatelliteTransfer?
     private var satelliteTimeout: Task<Void, Never>?
     private var digitalVisible = false
+    private var wsprMapVisible = false
+    private var watchingDigital: Bool { digitalVisible || wsprMapVisible }
     private var digitalTimeout: Task<Void, Never>?
     private var lastDigitalFrame = Date.distantPast
     @Published private(set) var aprsSupported = false
@@ -490,10 +492,16 @@ final class RemoteClient: ObservableObject {
         if !value { spectrum.clear() }
     }
 
-    func setDigitalVisible(_ value: Bool) {
-        digitalVisible = value
-        if connected, digitalSupported { connection?.send(.watchDigital(value && foreground)) }
-        if !value { digital.signal.clear() }
+    func setDigitalVisible(_ value: Bool, wsprMapOnly: Bool = false) {
+        // The Space Weather sheet can cover the Digital tab. Only the tab
+        // needs spectrum frames or permits decoder commands.
+        let wasWatching = watchingDigital
+        if wsprMapOnly { wsprMapVisible = value }
+        else { digitalVisible = value }
+        if connected, digitalSupported, wasWatching != watchingDigital {
+            connection?.send(.watchDigital(watchingDigital && foreground))
+        }
+        if !value, !wsprMapOnly { digital.signal.clear() }
     }
 
     func startDigital(receiver: String?, mode: RemoteDigitalMode, frequency: UInt32) {
@@ -552,7 +560,7 @@ final class RemoteClient: ObservableObject {
     private func updateDisplaySubscriptions() {
         guard connected else { return }
         if spectrumSupported { connection?.send(.watchSpectrum(spectrumVisible && foreground)) }
-        if digitalSupported { connection?.send(.watchDigital(digitalVisible && foreground)) }
+        if digitalSupported { connection?.send(.watchDigital(watchingDigital && foreground)) }
         if aprsSupported { connection?.send(.watchAPRS(aprsVisible && foreground)) }
         if !foreground {
             spectrum.clear(); digital.signal.clear(); aprs.cancelReview()
@@ -826,7 +834,7 @@ final class RemoteClient: ObservableObject {
             lastSpectrum = Date()
             spectrum.accept(frame)
         case .digital(let state):
-            guard connected, foreground, digitalSupported, digitalVisible else { return }
+            guard connected, foreground, digitalSupported, watchingDigital else { return }
             guard state.valid else { connection?.close("Invalid Digital Modes state."); return }
             digital.accept(state)
         case .digitalSpectrum(let frame):

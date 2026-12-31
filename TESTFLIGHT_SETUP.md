@@ -1,5 +1,11 @@
 # Skywave Remote: from idea to TestFlight
 
+## Skywave Remote 0.1.0 (63) for iPhone and iPad — December 31, 2026
+
+Apple [confirmed the upload and began processing](Deliverables/TestFlight/skywave-space-weather/TestFlight-63/upload-63.log) at 11:56 AM Eastern for [internal TestFlight](https://appstoreconnect.apple.com/apps/6838005560/testflight). Xcode Organizer signed and uploaded the archive after the command-line export could not access the Apple account. The [release record](Deliverables/TestFlight/skywave-space-weather/TestFlight-63/release-63.json) covers the archive, symbols and separate distribution export. Tester availability and on-device behavior remain unverified.
+
+Open **Menu → Space Weather** from any tab. Check the NOAA readings, charts and expandable bulletins without a Mac, then try **Refresh** and reopen offline to check the cached results. The [device checklist](Deliverables/TestFlight/skywave-space-weather/TestFlight-63/what-to-test-63.txt) also covers the five-minute foreground schedule and read-only WSPR map with a compatible Mac. The weather checks passed in three time zones and all 20 remote connection checks passed.
+
 ## Skywave Remote 0.1.0 (62) for iPhone — December 21, 2026
 
 Apple [confirmed the upload and began processing](Deliverables/TestFlight/skywave-carplay/TestFlight-62/upload-62.log) at 2:36 PM Eastern for [internal TestFlight](https://appstoreconnect.apple.com/apps/6838005560/testflight). The [build record](Deliverables/TestFlight/skywave-carplay/TestFlight-62/release-62.json) covers the signed archive and 730 simulated checks. Tester availability and physical radio and vehicle behavior remain unverified.

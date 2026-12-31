@@ -1,7 +1,7 @@
 import Foundation
 
-struct NOAASpaceWeather {
-    enum Feed: String, CaseIterable {
+struct NOAASpaceWeather: Codable, Sendable {
+    enum Feed: String, CaseIterable, Codable, Sendable {
         case solar = "Daily solar data"
         case forecast = "Kp forecast"
         case xrays = "GOES X-rays"
@@ -25,7 +25,7 @@ struct NOAASpaceWeather {
 
     static let bulletinURL = URL(string: "https://services.swpc.noaa.gov/products/alerts.json")!
 
-    enum Index: String, CaseIterable, Sendable {
+    enum Index: String, CaseIterable, Codable, Sendable {
         case ap, kp
 
         var name: String { self == .ap ? "Planetary A (Ap)" : "Planetary Kp" }
@@ -59,20 +59,20 @@ struct NOAASpaceWeather {
         }
     }
 
-    struct Reading: Identifiable {
+    struct Reading: Identifiable, Codable, Sendable {
         let time: Date
         let value: Double
         var id: Date { time }
     }
 
-    struct Solar {
+    struct Solar: Codable, Sendable {
         let day: Date
         let flux: Double?
         let sunspots: Int?
     }
 
-    struct Scales: Decodable {
-        struct Severity: Decodable {
+    struct Scales: Codable, Sendable {
+        struct Severity: Codable, Sendable {
             let Scale: String?
             var number: Int? { Scale.flatMap(Int.init).flatMap { (0...5).contains($0) ? $0 : nil } }
         }
@@ -86,7 +86,7 @@ struct NOAASpaceWeather {
         var time: Date? { NOAASpaceWeather.date(DateStamp + "T" + TimeStamp) }
     }
 
-    struct Bulletin: Decodable, Identifiable, Sendable {
+    struct Bulletin: Codable, Identifiable, Sendable {
         let product_id: String
         let issue_datetime: String
         let message: String
@@ -121,6 +121,7 @@ struct NOAASpaceWeather {
         let reports = try JSONDecoder().decode([Bulletin].self, from: data)
         var ids = Set<String>()
         let dated = reports.compactMap { report in report.time.map { ($0, report) } }
+        guard reports.isEmpty || !dated.isEmpty else { throw URLError(.cannotParseResponse) }
         return dated.sorted { $0.0 > $1.0 }.map(\.1).filter { ids.insert($0.id).inserted }
     }
 
@@ -187,7 +188,9 @@ struct NOAASpaceWeather {
             solar = value
         case .scales:
             let reports = try decoder.decode([String: Scales].self, from: data)
-            guard let latest = reports["0"], latest.time != nil else { throw URLError(.cannotParseResponse) }
+            guard let latest = reports["0"], latest.time != nil,
+                  latest.R.number != nil || latest.S.number != nil || latest.G.number != nil
+            else { throw URLError(.cannotParseResponse) }
             scales = latest
         default:
             let samples = try decoder.decode([Sample].self, from: data)

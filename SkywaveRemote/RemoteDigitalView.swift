@@ -4,6 +4,7 @@ import SwiftUI
 struct RemoteDigitalView: View {
     @Environment(\.studioMapDetail) private var studio
     @ObservedObject var client: RemoteClient
+    var wsprMapOnly = false
     var body: some View {
         Group {
             if !client.connected {
@@ -13,12 +14,13 @@ struct RemoteDigitalView: View {
                 ContentUnavailableView("Update Skywave on the Mac", systemImage: "desktopcomputer",
                     description: Text("This Mac version does not support remote Digital Modes."))
             } else {
-                RemoteDigitalContent(model: client.digital, start: client.startDigital, stop: client.stopDigital)
+                RemoteDigitalContent(model: client.digital, start: client.startDigital, stop: client.stopDigital,
+                                     wsprMapOnly: wsprMapOnly)
             }
         }
         .studioDetailCanvas(studio)
-        .onAppear { client.setDigitalVisible(true) }
-        .onDisappear { client.setDigitalVisible(false) }
+        .onAppear { client.setDigitalVisible(true, wsprMapOnly: wsprMapOnly) }
+        .onDisappear { client.setDigitalVisible(false, wsprMapOnly: wsprMapOnly) }
     }
 }
 
@@ -28,6 +30,7 @@ struct RemoteDigitalContent: View {
     @ObservedObject var model: RemoteDigitalModel
     let start: (String?, RemoteDigitalMode, UInt32) -> Void
     let stop: () -> Void
+    var wsprMapOnly = false
     @State private var receiver = "auto"
     @State private var mode = RemoteDigitalMode.ft8
     @State private var frequency: UInt32 = 14_074_000
@@ -44,7 +47,10 @@ struct RemoteDigitalContent: View {
     }
     private var stations: [RemoteDigitalDecode] {
         var seen = Set<String>()
-        return (model.state?.decodes ?? []).filter { seen.insert($0.station ?? $0.message).inserted }
+        return (model.state?.decodes ?? []).filter {
+            (!wsprMapOnly || $0.mode == RemoteDigitalMode.wspr.rawValue)
+                && seen.insert($0.station ?? $0.message).inserted
+        }
     }
     private var compatible: [RemoteDigitalReceiver] {
         (model.state?.receivers ?? []).filter { $0.available && ($0.minimum...$0.maximum).contains(frequency) }
@@ -57,12 +63,24 @@ struct RemoteDigitalContent: View {
         ScrollView {
             VStack(alignment: .leading, spacing: studio ? 12 : 20) {
                 if let state = model.state {
-                    controls(state).studioDetailPanel(studio, padding: 12)
-                    RemoteDigitalSignalView(model: model.signal).studioDetailPanel(studio, padding: 10)
-                    heard.studioDetailPanel(studio, padding: 12)
-                    map.studioDetailPanel(studio, padding: 12)
-                    Text("Decoding runs on the Mac. Changing tabs keeps the session running. Disconnecting stops a session started by this phone. Grid locations are approximate; keep the Mac’s clock accurate.")
-                        .font(.footnote).foregroundStyle(.secondary)
+                    if wsprMapOnly {
+                        map.studioDetailPanel(studio, padding: 12)
+                        if stations.isEmpty {
+                            let listening = state.running && state.mode == RemoteDigitalMode.wspr.rawValue
+                            Text(listening ? "Waiting for WSPR stations. Each UTC slot lasts two minutes."
+                                 : "To see stations here, start WSPR from the Digital tab or Digital Modes on your Mac.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        } else {
+                            heard.studioDetailPanel(studio, padding: 12)
+                        }
+                    } else {
+                        controls(state).studioDetailPanel(studio, padding: 12)
+                        RemoteDigitalSignalView(model: model.signal).studioDetailPanel(studio, padding: 10)
+                        heard.studioDetailPanel(studio, padding: 12)
+                        map.studioDetailPanel(studio, padding: 12)
+                        Text("Decoding runs on the Mac. Changing tabs keeps the session running. Disconnecting stops a session started by this phone. Grid locations are approximate; keep the Mac’s clock accurate.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 } else { ProgressView("Loading Digital Modes…").frame(maxWidth: .infinity) }
             }.padding(.all, studio ? 12 : nil)
         }

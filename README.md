@@ -609,6 +609,10 @@ Do not start a restored copy alongside an app using the same receivers or prefer
 
 ## iPhone companion
 
+From any tab, open the top-left **Menu → Space Weather**. Skywave Remote shows the last saved NOAA readings immediately, checks for updates when you open the screen or return to it, and refreshes every five minutes while it’s visible and the app is active. Tap **Refresh** to check now. NOAA scales, solar and geomagnetic readings, the three-day Kp forecast, six-hour GOES X-ray chart and eight latest bulletins come directly from NOAA. Times are UTC. If a feed fails, the screen identifies it and keeps any saved readings. Tap a bulletin to read its full text.
+
+Space Weather works without a Mac. When a connected Mac supports Digital Modes, **Open WSPR Map** shows its WSPR stations without starting or changing a decoder session. The phone makes no background weather requests and sends no space weather notifications.
+
 1. Build and run the **SkywaveSDR** scheme on the Mac. In Receiver Desk’s **Workspace** sidebar, open **iPhone Remote** and enable **Enable iPhone Remote**. Remote access starts off each time Skywave launches.
 2. Select **SkywaveRemote** in the same Xcode project. In **Signing & Capabilities**, choose your Apple development team. Select your connected iPhone as the run destination and run the app. Device signing is intentionally left for your own Apple account.
 3. Keep both devices on the same local network. Allow Local Network access on each device and incoming connections on the Mac if prompted. Use the iPhone’s **top-right connection button** to select the Mac (older builds use the Connect tab). On the Mac choose **Show pairing key**, then enter or paste that key on the phone. The phone remembers it in Keychain; leave the key field blank on subsequent connections.

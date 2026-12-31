@@ -101,6 +101,33 @@ import Network
         }
     }
 
+    static func checkWSPRMap(_ client: RemoteClient, _ server: TestMac) async throws {
+        server.messages = []
+        func watches() -> [Bool] {
+            server.messages.compactMap { if case .watchDigital(let value) = $0 { value } else { nil } }
+        }
+        // Open and dismiss the map over the Digital tab, then open it on its own.
+        client.setDigitalVisible(true, wsprMapOnly: true)
+        client.setDigitalVisible(false, wsprMapOnly: true)
+        client.setDigitalVisible(false)
+        client.setDigitalVisible(true, wsprMapOnly: true)
+        try await wait("WSPR map subscription") { watches().count >= 2 }
+        precondition(watches() == [false, true], "The map must preserve an underlying Digital subscription")
+        let state = RemoteDigitalState(sessionID: nil, running: false, receiving: false, decoding: false,
+            canControl: true, mode: "WSPR", frequency: 14_095_600, receiverID: nil, receiver: "Test SDR",
+            detail: "Stopped", availableModes: [.wspr], receivers: [], decodes: [])
+        for peer in server.peers.values { peer.send(.digital(state)) }
+        try await wait("WSPR map state") { client.digital.state == state }
+        client.startDigital(receiver: nil, mode: .wspr, frequency: state.frequency)
+        client.stopDigital()
+        precondition(client.digital.pending == nil, "A map alone cannot control the decoder")
+        client.setDigitalVisible(false, wsprMapOnly: true)
+        client.setDigitalVisible(true)
+        try await wait("Digital tab subscription") { watches().count >= 4 }
+        precondition(watches() == [false, true, false, true])
+        print("PASS: read-only WSPR map subscription alone and over the Digital tab")
+    }
+
     static func checkSquelch(_ client: RemoteClient, _ server: TestMac, _ legacy: RemoteSignalControls) async throws {
         var current = legacy
         current.squelch = ReceiverSquelchSettings()
@@ -495,6 +522,7 @@ import Network
             throw error
         }
         precondition(client.kenwoodListeningSupported)
+        try await checkWSPRMap(client, server)
         precondition(client.aprs.conversationScope == "through-mac:" + mac!.account,
                      "The production client supplies its selected Mac identity for radio conversation read status")
         precondition(client.signalControlsSupported)
