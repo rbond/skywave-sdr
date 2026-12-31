@@ -355,6 +355,15 @@ final class RadioSession: ObservableObject {
     @Published var muted=false { didSet { radio.setAudio(volume:Float(volume),muted:muted); updateDeskAudioState() } }
     @Published var channelVolume = 0.25 { didSet { backgroundRadio?.setAudio(volume: Float(channelVolume), muted: channelMuted) } }
     @Published var channelMuted = false { didSet { backgroundRadio?.setAudio(volume: Float(channelVolume), muted: channelMuted) } }
+    // Like Skywave Live, recall the curve for each physical receiver during
+    // this session, even when it moves to a different playback engine.
+    private var equalizers: [String: PlaybackEqualizer] = [:]
+    func playbackEqualizer(for device: RadioDevice) -> PlaybackEqualizer {
+        if let existing = equalizers[device.physicalIdentity] { return existing }
+        let equalizer = PlaybackEqualizer()
+        equalizers[device.physicalIdentity] = equalizer
+        return equalizer
+    }
     @Published private var primaryScanning = false
     private struct ConcurrentReception {
         let band: ScanBand
@@ -546,6 +555,7 @@ final class RadioSession: ObservableObject {
         })
         radio.setDeskControls(gain: deskGain, bandwidths: bandwidths)
         radio.setSignalControls(deskSignalSettings)
+        radio.setPlaybackEqualizer(listeningReceiver.map { playbackEqualizer(for: $0).controls })
         radio.setListeningSquelch(listeningSquelch(for: listeningReceiver))
         if let spare = receiverActivities.first(where: { usesSpareReceiver(for: $0) }) {
             backgroundRadio?.setListeningSquelch(listeningSquelch(for: assignedReceiver(for: spare)))
@@ -1406,6 +1416,7 @@ final class RadioSession: ObservableObject {
         radio.tune(frequency,mode:mode)
         if !radio.snapshot().running {
             radio.setWideCaptureEnabled(wideCaptureEnabled)
+            radio.setPlaybackEqualizer(listeningReceiver.map { playbackEqualizer(for: $0).controls })
             radio.start(device:selectedDevice,frequency:frequency)
         }
         if let device = listeningReceiver {
@@ -1792,7 +1803,11 @@ final class RadioSession: ObservableObject {
             activeBand = band
         }
         SkywaveLog.event(.scan, "\(band.logName) started on the \(backgroundDevice == nil ? "listening" : "spare") receiver.")
-        if !silent { radio.setListeningSquelch(listeningSquelch(for: backgroundDevice ?? listeningReceiver)) }
+        if !silent {
+            let device = backgroundDevice ?? listeningReceiver
+            radio.setPlaybackEqualizer(device.map { playbackEqualizer(for: $0).controls })
+            radio.setListeningSquelch(listeningSquelch(for: device))
+        }
         radio.setScanMuted(silent)
         radio.setRFMeasurement(measureRF)
         if backgroundDevice == nil { radio.suspendDeskControls(true) }

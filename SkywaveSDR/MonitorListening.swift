@@ -62,6 +62,7 @@ extension RadioSession {
         engine.setMonitoringAudio(listen)
         engine.setScanMuted(!listen)
         guard listen else { return }
+        engine.setPlaybackEqualizer(playbackEqualizer(for: device).controls)
         let parked = deskSession(for: device)
         let current = listeningReceiver?.physicalIdentity == device.physicalIdentity
         let initial = MonitorListening.Levels(volume: parked?.volume ?? (current ? volume : 0.25),
@@ -115,6 +116,9 @@ struct MonitorListeningControls: View {
                     .frame(minWidth: 60, maxWidth: 156)
                     Text(output.levels.volume.formatted(.percent.precision(.fractionLength(0))))
                         .font(.callout.monospacedDigit()).frame(width: 42, alignment: .trailing)
+                    if let device = session.externalReservation(for: owner)?.device {
+                        PlaybackEqualizerButton(equalizer: session.playbackEqualizer(for: device))
+                    }
                     if !inDesk {
                         Button("View in Desk", systemImage: "radio") {
                             guard let lease = session.externalReservation(for: owner), lease.independentMonitor,

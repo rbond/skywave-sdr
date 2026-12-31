@@ -113,7 +113,7 @@ import SwiftUI
                 }
             }
             .disabled(model.saving || (!model.recording && (!model.active || model.starting || model.stopping)))
-            .help("Record incoming samples before Mac volume and mute. Source changes, gaps and quiet periods start new WAV parts.")
+            .help("Record incoming samples before Mac volume, mute and EQ. Source changes, gaps and quiet periods start new WAV parts.")
             StudioIconButton("Open Recordings", "folder") { NSWorkspace.shared.open(model.recordingsFolder) }
                 .disabled(!FileManager.default.fileExists(atPath: model.recordingsFolder.path))
             Spacer(minLength: 0)
@@ -127,6 +127,7 @@ import SwiftUI
             Text("\(Int((model.volume * 100).rounded()))%")
                 .font(.caption.monospacedDigit()).frame(width: 34, alignment: .trailing)
                 .foregroundStyle(StudioDeskColors.secondary)
+            PlaybackEqualizerButton(equalizer: model.playbackEqualizer, sampleRate: 12_000)
         }
     }
 
@@ -139,7 +140,7 @@ import SwiftUI
             }
             Text("\(model.blocks) blocks · \(model.missingSequences) missing · \(model.rejectedSequences) duplicate or out of order")
             Text("USB Link delivers 12 kHz mono µ-law audio. Each change of source or tuning and each gap clears the plots. Newest samples appear at the top.")
-            Text("Mac mute and volume leave recordings unchanged. Bluetooth and iPhone relay do not carry this audio.")
+            Text("Mac mute, volume and EQ leave recordings unchanged. Bluetooth and iPhone relay do not carry this audio.")
         }.font(.caption.monospacedDigit()).foregroundStyle(StudioDeskColors.secondary)
     }
 }

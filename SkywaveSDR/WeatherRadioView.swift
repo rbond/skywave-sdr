@@ -223,6 +223,11 @@ struct WeatherRadioView: View {
                     .toggleStyle(.button).disabled(!listening)
                 Slider(value: usesKenwood ? $kenwoodInput.volume : backgroundAudio ? $session.channelVolume : $session.volume, in: 0...1) { Text("Volume") }
                     .frame(width: 95).disabled(!listening)
+                if usesKenwood {
+                    PlaybackEqualizerButton(equalizer: kenwoodInput.playbackEqualizer)
+                } else if let device = assignedReceiver ?? receiver {
+                    PlaybackEqualizerButton(equalizer: session.playbackEqualizer(for: device))
+                }
             }
             if !usesKenwood {
                 HStack {

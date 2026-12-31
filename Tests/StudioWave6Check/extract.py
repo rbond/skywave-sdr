@@ -51,6 +51,7 @@ export("Guides", guides[:guides.index("enum RadioSetupRadio:")] + guides[guides.
 for name in ["APRSSymbolReferenceView", "APRSMessageLibraryViews", "RadioDiagnosticsView"]:
     export(name, (shared / (name + ".swift")).read_text().replace("#if os(macOS)", "#if false"))
 export("Help", (shared / "SignalControlsHelpView.swift").read_text().replace("#if os(macOS)", "#if false"))
+export("Equalizer", (shared / "PlaybackEqualizerView.swift").read_text().replace("#if os(macOS)", "#if false"))
 widget = (phone / "SatelliteWidgetPublisher.swift").read_text()
 export("Widget", widget[widget.index("struct SatelliteWidgetHelpView:"):].replace(
     "@ObservedObject private var publisher = SatelliteWidgetPublisher.shared", "private let publisher = SamplePublisher()"))

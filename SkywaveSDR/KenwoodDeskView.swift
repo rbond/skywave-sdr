@@ -505,6 +505,7 @@ struct KenwoodDeskView: View {
                     .help("Mutes Mac playback. The handheld speaker uses its own volume control.")
                 Slider(value: $model.volume, in: 0...1) { Text("Volume") }.frame(maxWidth: 160)
                 Text("\(Int(model.volume * 100))%").monospacedDigit().frame(width: 38)
+                PlaybackEqualizerButton(equalizer: model.playbackEqualizer)
                 }.disabled(externalActivity != nil)
                 receiverSelector
             }
@@ -796,6 +797,7 @@ private extension KenwoodDeskView {
             Slider(value: $model.volume, in: 0...1) { Text("Mac playback volume") }
                 .labelsHidden().frame(minWidth: 60, maxWidth: 138)
             Text("\(Int(model.volume * 100))%").monospacedDigit().frame(width: 38)
+            PlaybackEqualizerButton(equalizer: model.playbackEqualizer)
         }
     }
 

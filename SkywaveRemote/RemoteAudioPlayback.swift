@@ -6,13 +6,15 @@ final class RemoteAudioPlayback: @unchecked Sendable {
     private let lock = NSLock()
     private var active = false
     private var player: RadioAudio?
+    private var equalizer: PlaybackEqualizerControls?
     private var sampleRate: Int?
     var onFailure: (@Sendable (String) -> Void)?
 
-    func setActive(_ value: Bool) {
+    func setActive(_ value: Bool, equalizer: PlaybackEqualizerControls? = nil) {
         lock.withLock {
+            if !value || self.equalizer !== equalizer { resetLocked() }
             active = value
-            if !value { resetLocked() }
+            self.equalizer = value ? equalizer : nil
         }
     }
     func reset() { lock.withLock { resetLocked() } }
@@ -26,13 +28,14 @@ final class RemoteAudioPlayback: @unchecked Sendable {
                 let samples = try chunk.stereoSamples()
                 if sampleRate != chunk.sampleRate {
                     resetLocked()
-                    let audio = RadioAudio(sampleRate: Double(chunk.sampleRate), prebufferSeconds: 0.35, capacitySeconds: 2)
+                    let audio = RadioAudio(sampleRate: Double(chunk.sampleRate), prebufferSeconds: 0.35,
+                                           capacitySeconds: 2, equalizer: equalizer)
                     try audio.start()
                     player = audio; sampleRate = chunk.sampleRate
                 }
                 player?.write(samples, volume: 0.7)
             } catch {
-                active = false; resetLocked()
+                active = false; equalizer = nil; resetLocked()
                 failure = error.localizedDescription
             }
         }

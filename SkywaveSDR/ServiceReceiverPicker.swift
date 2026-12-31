@@ -150,5 +150,8 @@ struct ChannelAudioControls: View {
         Toggle("Mute", isOn: secondary ? $session.channelMuted : $session.muted).toggleStyle(.button)
         Slider(value: secondary ? $session.channelVolume : $session.volume, in: 0...1) { Text("Volume") }
             .frame(width: 150)
+        if let device = session.channelReceiver(owner: owner) ?? session.listeningReceiver {
+            PlaybackEqualizerButton(equalizer: session.playbackEqualizer(for: device))
+        }
     }
 }

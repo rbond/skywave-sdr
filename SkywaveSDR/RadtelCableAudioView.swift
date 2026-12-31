@@ -198,6 +198,7 @@ import SwiftUI
                 Toggle("Mac Mute", isOn: $model.muted).toggleStyle(.button)
                     .help("Mutes Mac playback. Radio speaker volume and recorded samples are unchanged.")
                 Slider(value: $model.volume, in: 0...1) { Text("Volume") }.frame(minWidth: 80, maxWidth: 180)
+                PlaybackEqualizerButton(equalizer: model.playbackEqualizer, sampleRate: 12_000)
                 Text("12 kHz · Mono · µ-law").font(.caption).foregroundStyle(.secondary)
             }
             Button("Recordings…") { NSWorkspace.shared.open(model.recordingsFolder) }
@@ -208,7 +209,7 @@ import SwiftUI
                     if let folder = model.savedFolder { Button("Show Recording") { NSWorkspace.shared.open(folder) }.controlSize(.small) }
                 }
             }
-            Text("USB Link carries audio; keep KISS off Cable. Recording saves decoded receive samples before playback volume/mute, with separate WAV parts for source changes, detected gaps and quiet periods. Bluetooth audio and iPhone relay are not enabled.")
+            Text("USB Link carries audio. Keep KISS off Cable. Recordings capture decoded audio before Mac volume, mute and EQ. Source changes, gaps and quiet periods start new WAV parts. Bluetooth audio and iPhone relay are not enabled.")
                 .font(.caption).foregroundStyle(.secondary)
             if model.active {
                 Text("\(model.blocks) audio blocks · \(model.missingSequences) missing sequence numbers · \(model.rejectedSequences) duplicate/out-of-order frames")

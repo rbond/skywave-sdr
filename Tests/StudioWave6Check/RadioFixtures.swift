@@ -16,6 +16,7 @@ struct RadtelPhoneRadioSetupView: View {
 }
 @MainActor final class RemoteClient: ObservableObject {
     var radio: RemoteRadioStatus?
+    let playbackEqualizer = PlaybackEqualizer()
     var songIdentification: RemoteSongIdentificationState?
     var connected = true, listening = false, connecting = false, showLiveActivity = true
     let signalControlsSupported = true, songIdentificationSupported = true, kenwoodListeningSupported = true
@@ -60,6 +61,10 @@ struct RadtelPhoneRadioSetupView: View {
     client.connected = true
     client.radio = state
     try await capturePhone(desk, "radio", height: 1030)
+    client.playbackEqualizer.apply(.speech)
+    try await capturePhone(PlaybackEqualizerPanel(equalizer: client.playbackEqualizer, sampleRate: 48_000)
+        .padding(20), "equalizer", height: 490)
+    precondition(client.playbackEqualizer.settings.preset == .speech)
     state.mode = "HD Radio / IBOC"
     state.frequency = 99_700_000
     precondition(PhoneTuningReadout.matchingStation(state) == "Local FM")

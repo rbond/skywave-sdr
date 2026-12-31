@@ -14,6 +14,7 @@ final class KenwoodDeskModel: ObservableObject {
     @Published private(set) var audioState = KenwoodDeskAudioState()
     @Published var volume = 0.25 { didSet { audio?.setAudio(volume: Float(volume), muted: muted) } }
     @Published var muted = false { didSet { audio?.setAudio(volume: Float(volume), muted: muted) } }
+    let playbackEqualizer = PlaybackEqualizer()
     var receiving: Bool { listening && audioState.frames > 0 }
     var receptionPhase: String {
         if stopping { return "Restoring settings" }
@@ -111,7 +112,7 @@ final class KenwoodDeskModel: ObservableObject {
                     if self.input == nil && self.audioFailure == nil {
                         do {
                             let audio = KenwoodDeskAudio()
-                            try audio.start(monitor: self.monitorAudio)
+                            try audio.start(monitor: self.monitorAudio, equalizer: self.playbackEqualizer.controls)
                             audio.setAudio(volume: Float(self.volume), muted: self.muted)
                             self.audio = audio
                             let input = self.audioInput()

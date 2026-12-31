@@ -372,6 +372,7 @@ private struct RemoteRadioView: View {
                     Section("Listen on iPhone") {
                         Toggle("Live Audio", isOn: Binding(get: { client.listening }, set: client.setListening))
                             .disabled(!radio.running || !radio.canControl)
+                        PlaybackEqualizerButton(equalizer: client.playbackEqualizer)
                         Text("Use the iPhone’s volume buttons to adjust listening volume. Mac volume and mute are separate.")
                             .font(.footnote).foregroundStyle(.secondary)
                         if client.listening {

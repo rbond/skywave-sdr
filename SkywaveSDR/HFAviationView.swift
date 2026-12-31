@@ -202,6 +202,11 @@ struct HFAviationView: View {
                     .toggleStyle(.button).disabled(usesKenwood ? !kenwood.active : assigned == nil)
                 Slider(value: usesKenwood ? $kenwood.volume : session.usesSpareReceiver(for: .hfAviation) ? $session.channelVolume : $session.volume, in: 0...1)
                     .frame(width: 110).disabled(usesKenwood ? !kenwood.active : assigned == nil)
+                if usesKenwood {
+                    PlaybackEqualizerButton(equalizer: kenwood.playbackEqualizer)
+                } else if let device = assigned ?? displayedChannel.flatMap(receiver(for:)) {
+                    PlaybackEqualizerButton(equalizer: session.playbackEqualizer(for: device))
+                }
                 if active { Button("Stop", action: stop) }
             }
             if usesKenwood {

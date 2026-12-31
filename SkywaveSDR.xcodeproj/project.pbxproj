@@ -12,6 +12,7 @@
 		265B5A9F6E8933667053AFBA /* Shared/OrbitVendorTimeUtility.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A8AADC62BC27736744FDE1E /* Shared/OrbitVendorTimeUtility.swift */; };
 		2ED137FC9F049DA9CAE646A7 /* Shared/OrbitVendorMathUtility.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1B799CF40F524C9A0B4C393 /* Shared/OrbitVendorMathUtility.swift */; };
 		400D111687E26D3BCD75018F /* Shared/APRSMessaging.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDA63C989FA4AB820F57F1DC /* Shared/APRSMessaging.swift */; };
+		41317EF1C17F4FAEB468ED0A /* Shared/PlaybackEqualizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6D768ACCC2C4BD1999671FF /* Shared/PlaybackEqualizer.swift */; };
 		4797D1A0577316C782012B0C /* SkywaveSDR/AudioBuffer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000020 /* SkywaveSDR/AudioBuffer.swift */; };
 		48A47D7AD675733A649E12ED /* Shared/OrbitVendorElementsJSON.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51E0EF83774F38341FF73751 /* Shared/OrbitVendorElementsJSON.swift */; };
 		4E26F2FBF38316437D2B4A07 /* Shared/APRSRadioConversations.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E7468BB1451CD315940508E /* Shared/APRSRadioConversations.swift */; };
@@ -141,6 +142,7 @@
 		A00000000000000000000006 /* SkywaveSDR.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SkywaveSDR.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A07CB9CEB9C2FC37D6511EC6 /* Shared/APRSMessageInbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/APRSMessageInbox.swift; sourceTree = SOURCE_ROOT; };
 		A11F1F996D5678E73C4BD8B0 /* Shared/APRSPosition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/APRSPosition.swift; sourceTree = SOURCE_ROOT; };
+		A6D768ACCC2C4BD1999671FF /* Shared/PlaybackEqualizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/PlaybackEqualizer.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000020 /* Vendor/receiver-runtime/librtlsdr.0.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; path = "Vendor/receiver-runtime/librtlsdr.0.dylib"; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000021 /* Vendor/receiver-runtime/libusb-1.0.0.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; path = "Vendor/receiver-runtime/libusb-1.0.0.dylib"; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000022 /* Vendor/receiver-runtime/libskywavehd.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; path = "Vendor/receiver-runtime/libskywavehd.dylib"; sourceTree = SOURCE_ROOT; };
@@ -222,6 +224,7 @@
 				767C3C0AB4D5E685EB21BEA3 /* Shared/SatelliteVisibility.swift */,
 				7235C3717005E442858046D1 /* Shared/SongIdentification.swift */,
 				FC1BB8EBE05F45F179EC2424 /* Shared/ReceiverSignalSettings.swift */,
+				A6D768ACCC2C4BD1999671FF /* Shared/PlaybackEqualizer.swift */,
 				04776FAAC38D4F7F022D9257 /* Shared/APRSPacket.swift */,
 				488F8086C2E3B8A4F599D984 /* Shared/APRSReception.swift */,
 				722114BA542995B9DE474463 /* Shared/APRSConnectionHealth.swift */,
@@ -497,6 +500,7 @@
 				EE667C8E7621C4B53D7526FB /* Shared/SatelliteVisibility.swift in Sources */,
 				58D0C2790250E5FB96C6138F /* Shared/SongIdentification.swift in Sources */,
 				D6FAD868D89E1142DF23D6AF /* Shared/ReceiverSignalSettings.swift in Sources */,
+				41317EF1C17F4FAEB468ED0A /* Shared/PlaybackEqualizer.swift in Sources */,
 				F14445488224082D3FA783A0 /* Shared/APRSPacket.swift in Sources */,
 				C4D2BBAE7C93D976CB8D9EBB /* Shared/APRSReception.swift in Sources */,
 				BCA1064149BAA432AFAE3AF2 /* Shared/APRSConnectionHealth.swift in Sources */,
@@ -694,7 +698,7 @@
 				CODE_SIGN_ENTITLEMENTS = Config/MacWeather.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 68;
+				CURRENT_PROJECT_VERSION = 73;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = NO;
@@ -736,7 +740,7 @@
 				CODE_SIGN_IDENTITY = "Developer ID Application";
 				CODE_SIGN_STYLE = Manual;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 68;
+				CURRENT_PROJECT_VERSION = 73;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 44R8K53EEV;
@@ -777,7 +781,7 @@
 				CLANG_ENABLE_OBJC_WEAK = YES;
 				CODE_SIGN_ENTITLEMENTS = Config/RemoteCarPlay.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 63;
+				CURRENT_PROJECT_VERSION = 64;
 				DEVELOPMENT_TEAM = 44R8K53EEV;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = SkywaveRemoteInfo.plist;
@@ -807,7 +811,7 @@
 				CLANG_ENABLE_OBJC_WEAK = YES;
 				CODE_SIGN_ENTITLEMENTS = Config/RemoteCarPlay.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 63;
+				CURRENT_PROJECT_VERSION = 64;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 44R8K53EEV;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -838,7 +842,7 @@
 				CLANG_ENABLE_OBJC_WEAK = YES;
 				CODE_SIGN_ENTITLEMENTS = Config/RemoteWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 63;
+				CURRENT_PROJECT_VERSION = 64;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 44R8K53EEV;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -870,7 +874,7 @@
 				CLANG_ENABLE_OBJC_WEAK = YES;
 				CODE_SIGN_ENTITLEMENTS = Config/RemoteWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 63;
+				CURRENT_PROJECT_VERSION = 64;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 44R8K53EEV;
 				GENERATE_INFOPLIST_FILE = YES;

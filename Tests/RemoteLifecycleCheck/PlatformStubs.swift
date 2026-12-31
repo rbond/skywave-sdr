@@ -44,8 +44,12 @@ final class RemoteAudioPlayback: @unchecked Sendable {
     private static let counterLock = NSLock()
     nonisolated(unsafe) private static var count = 0
     static var received: Int { counterLock.withLock { count } }
+    @MainActor private(set) static var activeEqualizer: PlaybackEqualizerControls?
     var onFailure: (@Sendable (String) -> Void)?
-    func setActive(_ value: Bool) { lock.withLock { active = value } }
+    @MainActor func setActive(_ value: Bool, equalizer: PlaybackEqualizerControls? = nil) {
+        Self.activeEqualizer = value ? equalizer : nil
+        lock.withLock { active = value }
+    }
     func reset() {}
     func diagnostics() -> String { "Test audio sink" }
     func receive(_ chunk: RemoteAudioChunk) {

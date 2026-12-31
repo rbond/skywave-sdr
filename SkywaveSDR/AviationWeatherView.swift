@@ -229,6 +229,11 @@ struct AviationWeatherView: View {
                     .toggleStyle(.button).disabled(usesKenwood ? !kenwoodInput.active : assignedReceiver == nil)
                 Slider(value: usesKenwood ? $kenwoodInput.volume : session.usesSpareReceiver(for: .aviationWeather) ? $session.channelVolume : $session.volume, in: 0...1)
                     .frame(width: 120).disabled(usesKenwood ? !kenwoodInput.active : assignedReceiver == nil)
+                if usesKenwood {
+                    PlaybackEqualizerButton(equalizer: kenwoodInput.playbackEqualizer)
+                } else if let device = assignedReceiver ?? receiver {
+                    PlaybackEqualizerButton(equalizer: session.playbackEqualizer(for: device))
+                }
             }
             if usesKenwood {
                 KenwoodDigitalControls(input: kenwoodInput, portID: $kenwoodPortID, audioID: $kenwoodAudioID, receiveMode: .am)

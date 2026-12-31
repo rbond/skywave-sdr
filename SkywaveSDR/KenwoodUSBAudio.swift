@@ -118,9 +118,9 @@ final class KenwoodDeskAudio: @unchecked Sendable {
     private var playback: RadioAudio?
     private var nextSpectrum = ContinuousClock.now
 
-    func start(monitor: Bool) throws {
+    func start(monitor: Bool, equalizer: PlaybackEqualizerControls) throws {
         if monitor {
-            let audio = RadioAudio(replaySeconds: 60)
+            let audio = RadioAudio(replaySeconds: 60, equalizer: equalizer)
             audio.setPlaybackVolume(lock.withLock { muted ? 0 : volume })
             try audio.start(); playback = audio
         }

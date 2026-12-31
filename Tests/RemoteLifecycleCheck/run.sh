@@ -33,7 +33,7 @@ PY
 # SwiftUI windows, maps or their Studio presentation dependencies.
 xcrun swiftc "${swift_plugin_flags[@]}" -parse-as-library -module-cache-path .build/module-cache \
     Shared/Remote{Aircraft,APRS,Connection,Digital,Pairing,Protocol,SongIdentification,Spectrum}.swift \
-    Shared/ReceiverSignalSettings.swift Shared/SongIdentification.swift \
+    Shared/ReceiverSignalSettings.swift Shared/SongIdentification.swift Shared/PlaybackEqualizer.swift \
     Shared/APRS{ConnectionHealth,MessageInbox,MessageLibrary,Messaging,Packet,PacketInput}.swift \
     Shared/APRS{RadioConversations,Reception,SetupSummary}.swift \
     Shared/OrbitVendor*.swift Shared/Satellite{PlannerData,PlannerStore,Prediction,Transfer,Visibility}.swift \

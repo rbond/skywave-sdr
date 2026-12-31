@@ -88,6 +88,11 @@ struct FTActivityView: View {
                                                   requestedID: receiverChoice.requestedID, antenna: antenna)
     }
 
+    private var monitorEqualizer: PlaybackEqualizer? {
+        if usesKenwood { return kenwoodInput.playbackEqualizer }
+        return (assignedReceiver ?? device).map { session.playbackEqualizer(for: $0) }
+    }
+
     private var showsAntennaPicker: Bool {
         guard !usesKenwood else { return false }
         return receiverChoice.showsSDRplayInput(in: session, assigned: assignedReceiver,
@@ -397,6 +402,7 @@ struct FTActivityView: View {
                 if monitorAudio {
                     Slider(value: $monitorVolume, in: 0...1) { Text("Audio volume") }
                         .frame(width: 110)
+                    if let monitorEqualizer { PlaybackEqualizerButton(equalizer: monitorEqualizer) }
                 }
                 Spacer()
                 TextField("My grid", text: $receiverGrid, prompt: Text("e.g. FM05"))
@@ -558,7 +564,7 @@ struct FTActivityView: View {
         guard let audioMonitor else { return }
         guard monitorAudio else { audioMonitor.stop(); return }
         do {
-            try audioMonitor.start(volume: Float(monitorVolume))
+            try audioMonitor.start(volume: Float(monitorVolume), equalizer: monitorEqualizer?.controls)
             audioError = nil
         } catch {
             audioError = "Couldn’t play receiver audio. \(error.localizedDescription)"
@@ -578,9 +584,9 @@ private final class FTAudioMonitor: @unchecked Sendable {
     private var output: RadioAudio?
     private var volume: Float = 0.25
 
-    @MainActor func start(volume: Float) throws {
+    @MainActor func start(volume: Float, equalizer: PlaybackEqualizerControls?) throws {
         guard lock.withLock({ output == nil }) else { return }
-        let playback = RadioAudio(sampleRate: ReceiverMode.amateurUSB.audioRate)
+        let playback = RadioAudio(sampleRate: ReceiverMode.amateurUSB.audioRate, equalizer: equalizer)
         try playback.start()
         lock.withLock {
             self.volume = volume

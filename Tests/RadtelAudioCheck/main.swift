@@ -91,9 +91,10 @@ private let outputDirectory = URL(fileURLWithPath: CommandLine.arguments[0]).del
     }
     private var uiRemainder:[UInt8]=[]
     func send(_ frame: FerriteFrame) { onEvent?(.bytes(try! FerriteWire.encode(frame))) }
+    static let tone = (0..<192).map { n in AudioRadio.encode(Int16(12_000 * sin(2 * .pi * Double(n)/12))) }
     func block(_ sequence: UInt16, slot: UInt8 = 1, quiet: Bool = false) {
         var payload:[UInt8]=[UInt8(truncatingIfNeeded:sequence),UInt8(sequence>>8),quiet ? 255:slot,quiet ? 0:1]
-        if !quiet { payload += (0..<192).map { n in Self.encode(Int16(12_000 * sin(2 * .pi * Double(n)/12))) } }
+        if !quiet { payload += Self.tone }
         send(.init(type:0x57,sequence:0,payload:payload))
     }
     static func encode(_ sample: Int16) -> UInt8 {
@@ -370,6 +371,7 @@ private final class NoRadio: ScanRadio,@unchecked Sendable {
                 check(rig.usb.tuningWrites.isEmpty,"Tuning review sent a write")
                 try await rig.session.applyTuning(review)
                 check(rig.usb.tuningWrites.count==1 && rig.session.state?.slots[0].frequencyHz==145_520_000 && model.source?.slot==1,"Reviewed A tuning changed B audio or failed readback")
+                model.playbackEqualizer.setGain(-12, at: 2) // Cut the 1 kHz test tone only in Mac playback.
                 model.muted=true;model.volume=0;model.startRecording()
                 check(model.recording,"Explicit recording failed")
                 for i in 16..<24 {rig.usb.block(UInt16(i))}
@@ -397,7 +399,10 @@ private final class NoRadio: ScanRadio,@unchecked Sendable {
                 check(decoded.sampleRate == 8000 && decoded.channels == 2 && decoded.encoding == "PCM" &&
                       decoded.timing == "sample clock", "Manifest decoder replaced saved metadata with defaults")
                 let buffer=AVAudioPCMBuffer(pcmFormat:first.processingFormat,frameCapacity:AVAudioFrameCount(first.length))!;try first.read(into:buffer)
-                check((0..<Int(buffer.frameLength)).contains{abs(buffer.floatChannelData![0][$0])>0.1},"Mute/volume changed recording samples")
+                let expected = AudioRadio.tone.map { Float(FerriteAudioBlock.decode($0)) / 32768 }
+                check(Int(buffer.frameLength) == 8 * expected.count && (0..<Int(buffer.frameLength)).allSatisfy {
+                    abs(buffer.floatChannelData![0][$0] - expected[$0 % expected.count]) < 0.0001
+                }, "Mac mute, volume or EQ changed the recorded samples")
                 model.tick()
                 let diag=rig.hub.diagnosticSnapshot(rig.endpoint)
                 let report=RadioDiagnosticReport(snapshot:diag,symptom:.audio)

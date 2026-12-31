@@ -147,13 +147,14 @@ private struct DStarPlaybackControls: View {
             HStack {
                 Slider(value: $model.volume, in: 0...1) { Text("Mac volume") }
                 Text("\(Int(model.volume * 100))%").monospacedDigit().frame(width: 42)
+                PlaybackEqualizerButton(equalizer: model.playbackEqualizer)
             }
             Text(model.phase == .listening
                  ? String(format: "USB audio %.1f dBFS · %.0f seconds available for replay", audio.level, Double(audio.replaySeconds))
                  : "Replay keeps up to 60 seconds of this listening session.")
                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, minHeight: 18, alignment: .leading)
-            Text("Mac volume and mute are independent of the handheld speaker. Replay returns to live audio with Go Live.")
+            Text("Mac volume, mute and EQ affect only this Mac. Choose Go Live to end replay.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }

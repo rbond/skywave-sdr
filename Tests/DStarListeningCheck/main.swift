@@ -165,13 +165,14 @@ func dstarListeningCheckMain() -> Int32 {
             precondition(model.active && input.starts == 1 && KenwoodUseMonitor.shared.uses.count == 1)
             let firstRemoteSession = model.remoteStatus.sessionID
             model.volume = 0; model.muted = true; model.replay(true)
+            model.playbackEqualizer.apply(.speech)
             model.setRemoteDelivery { sink.receive($0) }
             input.emit([0.25, -0.25, 0, 0.5])
             await wait { !sink.received.isEmpty }
             let samples = try! sink.received[0].stereoSamples()
             precondition(sink.received[0].sampleRate == 48_000 && samples.count == 8)
             precondition(abs(samples[0] - 0.25) < 0.0001 && abs(samples[2] + 0.25) < 0.0001 && abs(samples[6] - 0.5) < 0.0001,
-                         "Phone audio followed Mac mute/volume/replay instead of live speaker input")
+                         "Mac mute, volume, EQ or replay changed live phone audio")
             router.updateAudio([:])
             let pausedCount = sink.received.count
             input.emit(); try? await Task.sleep(for: .milliseconds(100))
@@ -200,7 +201,7 @@ func dstarListeningCheckMain() -> Int32 {
             input.emit(); try? await Task.sleep(for: .milliseconds(100))
             precondition(sink.received.count == pausedCount, "An old phone delivery resumed on a new Mac session")
             model.stop()
-            print("PASS: capability-gated D-STAR source, shared single input/lease, phone tune/Stop refusal, live PCM independent of Mac mute/volume/replay, pause/disconnect preserves Mac listening, new session invalidates old delivery; no fabricated frequency or phone spectrum")
+            print("PASS: capability-gated D-STAR source, shared single input/lease, phone tune/Stop refusal, live PCM independent of Mac mute/volume/EQ/replay, pause/disconnect preserves Mac listening, new session invalidates old delivery; no fabricated frequency or phone spectrum")
 
             let permission = Permission(), pendingInput = AudioInput()
             let pending = DStarListeningModel(discover: { [port] }, devices: { [device] }, makeInput: { pendingInput }, permission: { await permission.wait() }, monitorAudio: false)

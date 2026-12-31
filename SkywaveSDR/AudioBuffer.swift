@@ -39,20 +39,24 @@ final class AudioSampleBuffer: @unchecked Sendable {
         guard historyCount > 0 else { return }
         replayHead = (historyHead + history.count - historyCount) % history.count
         replayRemaining = historyCount
+        resetPending = true
     }
 
     func goLive() {
         lock.lock(); defer { lock.unlock() }
+        if replayRemaining > 0 { resetPending = true }
         replayRemaining = 0
     }
 
     private var head = 0, tail = 0, count = 0
     private var primed = false
+    private var resetPending = false
     private var underruns = 0, overruns = 0
     private let prebuffer: Int // 150 ms at the active audio rate
     func reset() {
         lock.lock(); defer { lock.unlock() }
         head = 0; tail = 0; count = 0; primed = false
+        resetPending = true
         historyHead = 0; historyCount = 0; replayRemaining = 0
     }
     func write(_ samples: [Float], volume: Float) {
@@ -65,7 +69,10 @@ final class AudioSampleBuffer: @unchecked Sendable {
         }
         count += samples.count
     }
-    func render(into output: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>? = nil, frames: Int) {
+    /// Return discontinuities with the samples so output filters can clear their
+    /// history on the render thread, even when a player is reused across tunes.
+    @discardableResult
+    func render(into output: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>? = nil, frames: Int) -> Bool {
         lock.lock(); defer { lock.unlock() }
         if !primed && count >= max(prebuffer, frames)*channels { primed = true }
         if primed && count < frames*channels { underruns += 1; primed = false }
@@ -94,6 +101,8 @@ final class AudioSampleBuffer: @unchecked Sendable {
             }
         }
         if primed { count -= frames * channels }
+        defer { resetPending = false }
+        return resetPending
     }
 
     func stats() -> AudioBufferStats {

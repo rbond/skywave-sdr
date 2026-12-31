@@ -10,6 +10,7 @@ final class DStarListeningModel: ObservableObject {
     @Published private(set) var status = "Select the TH-D74 and its USB audio input. Set the D-STAR channel and DV/DR mode on the handheld."
     @Published var volume = 0.25 { didSet { audio?.setAudio(volume: Float(volume), muted: muted) } }
     @Published var muted = false { didSet { audio?.setAudio(volume: Float(volume), muted: muted) } }
+    let playbackEqualizer = PlaybackEqualizer()
     let controls: DStarReceiveControls
     var active: Bool { ![.stopped, .failed].contains(phase) }
     private let discover: @Sendable () -> [SerialPacketPort]
@@ -74,7 +75,7 @@ final class DStarListeningModel: ObservableObject {
         let gate = DStarAudioGate(audio: audio)
         self.audio = audio; self.input = input; self.gate = gate
         do {
-            try audio.start(monitor: monitorAudio)
+            try audio.start(monitor: monitorAudio, equalizer: playbackEqualizer.controls)
             audio.setAudio(volume: Float(volume), muted: muted)
             try input.start(device: device) { samples in gate.receive(samples) }
         } catch { finish(error: error.localizedDescription); return }
@@ -114,7 +115,7 @@ final class DStarListeningModel: ObservableObject {
     func replay(_ enabled: Bool) { audio?.replay(enabled) }
     func stop() { if active { finish() } else { controls.cancel() } }
 
-    /// Relays live input before Mac volume/mute/replay. No second audio input,
+    /// Relays live input before Mac volume, mute, EQ and replay. No second audio input,
     /// permission request, serial command or radio lease is opened for a phone.
     func setRemoteDelivery(_ deliver: (@Sendable (RemoteAudioChunk) -> Void)?) {
         guard let deliver, remoteStatus.canListen, let gate else {

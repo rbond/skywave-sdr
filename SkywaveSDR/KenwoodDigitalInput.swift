@@ -184,6 +184,7 @@ final class KenwoodDigitalInput: ObservableObject {
     @Published private(set) var audioID = ""
     @Published var volume = 0.25 { didSet { model.volume = volume } }
     @Published var muted = false { didSet { model.muted = muted } }
+    var playbackEqualizer: PlaybackEqualizer { model.playbackEqualizer }
     private let model: KenwoodDeskModel
     private var job: Task<Void, Never>?
     private var bridge: KenwoodDigitalAudioBridge?

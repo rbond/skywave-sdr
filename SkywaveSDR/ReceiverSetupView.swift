@@ -587,6 +587,7 @@ struct ReceiverSetupView: View {
 struct ReceiverDemoView: View {
     @Environment(\.studioMapDetail) private var studio
     @State private var frequency = 94.9
+    @StateObject private var equalizer = PlaybackEqualizer()
     @State private var playback: RadioAudio?
     @State private var sampleIndex = 0
     @State private var stats = AudioBufferStats()
@@ -609,6 +610,7 @@ struct ReceiverDemoView: View {
                     stats = AudioBufferStats()
                 }
                 Spacer()
+                PlaybackEqualizerButton(equalizer: equalizer)
                 Button(playback == nil ? "Play Demo" : "Stop Demo") {
                     if playback == nil { start() }
                     else { stop() }
@@ -636,7 +638,7 @@ struct ReceiverDemoView: View {
     }
 
     private func start() {
-        let audio = RadioAudio(replaySeconds: 60)
+        let audio = RadioAudio(replaySeconds: 60, equalizer: equalizer.controls)
         do {
             try audio.start()
             playback = audio

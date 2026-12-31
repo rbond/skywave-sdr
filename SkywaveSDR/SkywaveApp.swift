@@ -1267,6 +1267,7 @@ struct ReceiverView: View {
                 Slider(value: $session.volume, in: 0...1) { Text("Volume") }
                     .frame(maxWidth: 160)
                 Text("\(Int(session.volume * 100))%").monospacedDigit().frame(width: 38)
+                playbackEqualizerButton
                 compactReceiverSelector
                 Button {
                     showingDetails.toggle()
@@ -1292,6 +1293,12 @@ struct ReceiverView: View {
                 }
                 .disabled(session.listeningBusy)
             }
+        }
+    }
+
+    @ViewBuilder private var playbackEqualizerButton: some View {
+        if let receiver = session.listeningReceiver {
+            PlaybackEqualizerButton(equalizer: session.playbackEqualizer(for: receiver))
         }
     }
 
@@ -3238,6 +3245,7 @@ private extension ReceiverView {
                              active: session.muted) { session.muted.toggle() }
             Slider(value: $session.volume, in: 0...1) { Text("Volume") }.labelsHidden().frame(maxWidth: 105)
             Text("\(Int(session.volume * 100))%").monospacedDigit().font(.caption).frame(width: 35)
+            playbackEqualizerButton
             StudioIconButton("Song Identification", "music.note") { openWindow(id: "song-identification") }
         }
         .padding(.horizontal, 6)

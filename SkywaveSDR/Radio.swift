@@ -110,6 +110,7 @@ protocol ScanRadio: RadioSource {
     func setAntenna(_ antenna: ReceiverAntenna)
     func setMonitoringAudio(_ enabled: Bool)
     func setListeningSquelch(_ settings: [String: ReceiverSquelchSettings])
+    func setPlaybackEqualizer(_ controls: PlaybackEqualizerControls?)
     func startReplay()
     func goLive()
     func setRFMeasurement(_ enabled: Bool)
@@ -136,6 +137,7 @@ extension ScanRadio {
     var wideCaptureEnabled: Bool { false }
     func waitUntilDiscoveryFinished() async {}
     func setListeningSquelch(_ settings: [String: ReceiverSquelchSettings]) {}
+    func setPlaybackEqualizer(_ controls: PlaybackEqualizerControls?) {}
     func songAudioState() -> SongAudioState? { nil }
     func setSongAudioTap(_ receive: (@Sendable (SongAudioFrame) -> Void)?) {}
     func setAntenna(_ antenna: ReceiverAntenna) {}
@@ -464,6 +466,10 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
     private var requestedFrequency: UInt32 = 100_000_000
     private var audioVolume: Float = 0.25
     private var audioMuted = false
+    private var playbackEqualizer: PlaybackEqualizerControls?
+    func setPlaybackEqualizer(_ controls: PlaybackEqualizerControls?) {
+        lock.withLock { playbackEqualizer = controls }
+    }
     private var forceMono = false
     private var listeningSquelch: [String: ReceiverSquelchSettings] = [:]
     func setListeningSquelch(_ settings: [String: ReceiverSquelchSettings]) {
@@ -617,6 +623,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                     var captureReplay = hasAudio && !scanMuted && !measuringRF
                     let shouldCaptureTransmissions = hasAudio && captureTransmissions
                     let playAudio = hasAudio && monitorAudio
+                    let equalizer = playbackEqualizer
                     let listenAlong = playAudio && measuringRF && !scanMuted
                     lock.unlock()
                     let transmission = shouldCaptureTransmissions
@@ -628,7 +635,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                     let playback: RadioAudio?
                     if listenAlong {
                         if listeningOutput == nil {
-                            let player = RadioAudio(sampleRate: currentMode.audioRate)
+                            let player = RadioAudio(sampleRate: currentMode.audioRate, equalizer: equalizer)
                             do {
                                 try player.start()
                                 listeningOutput = (currentMode.audioRate, player)
@@ -640,7 +647,8 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                         }
                         playback = listeningOutput?.player
                     } else {
-                        playback = playAudio ? RadioAudio(sampleRate: currentMode.audioRate, replaySeconds: captureReplay ? 60 : 0) : nil
+                        playback = playAudio ? RadioAudio(sampleRate: currentMode.audioRate, replaySeconds: captureReplay ? 60 : 0,
+                                                          equalizer: equalizer) : nil
                         try playback?.start()
                     }
                     lock.lock()

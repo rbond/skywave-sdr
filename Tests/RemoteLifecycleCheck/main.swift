@@ -634,8 +634,18 @@ import Network
         server.status = initialStatus
         try await wait("restore lifecycle test status") { client.radio?.running == true && client.radio?.listeningBand == nil }
         print("PASS: iPhone listening-band capability, stopped-only selection, Band A status and Start Current Tuning without a tune command")
+        let sdrEQ = client.playbackEqualizer
+        sdrEQ.apply(.music)
+        server.status.receivers = nil
+        server.status.selectedReceiverID = nil
+        try await wait("legacy Mac with no receiver IDs") { client.radio != nil && client.radio?.selectedReceiverID == nil }
+        let legacyEQ = client.playbackEqualizer
+        precondition(!legacyEQ.settings.enabled && legacyEQ === client.playbackEqualizer)
+        server.status = initialStatus
+        try await wait("restore SDR selection") { client.radio?.selectedReceiverID == "sdr:test" }
         client.setListening(true)
         try await wait("initial live audio") { RemoteAudioPlayback.received > 2 }
+        precondition(RemoteAudioPlayback.activeEqualizer === sdrEQ.controls)
         let activityID = client.liveActivity.sessionID!
         let activityProof = client.liveActivity.state!.confirmedAt!
         precondition(client.liveActivity.state?.frequency == 94_900_000)
@@ -663,6 +673,7 @@ import Network
         print("PASS: live audio/receiver/TLS session and heartbeat survive background/foreground; hidden displays unsubscribe and resume")
         server.status.frequency = 145_525_000
         try await wait("Live Activity follows actual tuning") { client.liveActivity.state?.frequency == 145_525_000 }
+        precondition(client.playbackEqualizer === sdrEQ && RemoteAudioPlayback.activeEqualizer === sdrEQ.controls)
         client.showLiveActivity = false
         precondition(client.liveActivity.state == nil && client.listening)
         client.showLiveActivity = true
@@ -680,6 +691,8 @@ import Network
         client.activate()
         try await wait("silent foreground reconnect with saved key") { client.connected && client.radio != nil }
         precondition(!client.listening && server.connections == 2)
+        precondition(client.playbackEqualizer === sdrEQ && RemoteAudioPlayback.activeEqualizer == nil)
+        precondition(sdrEQ.settings.enabled && sdrEQ.settings.preset == .music)
         client.suspend()
         try await wait("silent background disconnect") { !client.connected && server.disconnects == 2 }
         client.activate()
@@ -702,6 +715,10 @@ import Network
             selectedReceiverID: "dstar:test", dstarAudio: .init(sessionID: firstDStar, phase: .waiting))
         try await wait("D-STAR source status") { client.radio?.dstarAudio?.sessionID == firstDStar }
         precondition(!client.listening)
+        let dstarEQ = client.playbackEqualizer
+        precondition(!dstarEQ.settings.enabled)
+        dstarEQ.apply(.speech)
+        precondition(sdrEQ.settings.preset == .music)
         let dstarBefore = RemoteAudioPlayback.received
         client.setListening(true)
         try await wait("D-STAR PCM playback") { RemoteAudioPlayback.received > dstarBefore + 2 }
@@ -724,6 +741,8 @@ import Network
         precondition(client.liveActivity.state == nil)
         client.setListening(true)
         precondition(client.listening)
+        precondition(RemoteAudioPlayback.activeEqualizer === dstarEQ.controls)
+        print("PASS: phone playback EQ follows the selected receiver across retunes, reconnects and D-STAR restarts, including legacy Mac fallback")
         server.status.running = false; server.status.receiving = false; server.status.canControl = false
         server.status.dstarAudio = .init(sessionID: nil, phase: .failed)
         try await wait("D-STAR failure stops phone audio") { client.radio?.dstarAudio?.phase == .failed && !client.listening }

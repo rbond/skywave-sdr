@@ -35,7 +35,7 @@ Choose **Help** or the question mark beside the control. The panel describes tha
 **Open Full Guide** opens a separate window. Searching and following related topics only change what you read. They never tune, record or change a running session.
 
 # desk | Explore a listening mode
-@keywords: Receiver Desk modulation AM shortwave broadcast radio FM NFM WFM amateur unclear signal suggestion decoder listen as USB LSB recommended settings
+@keywords: Receiver Desk modulation AM shortwave broadcast radio FM NFM WFM amateur unclear signal suggestion decoder listen as USB LSB recommended settings EQ equalizer bass treble speech music soft highs replay
 @related: squelch, waterfall, monitorLive, explorer, idTune, signalID, glossary
 
 Use **Explore** in Receiver Desk when you can see a transmission and want to work out how to listen. It examines the signal at the dial. For discovery across many frequencies, open **Signal Discovery → Explorer**.
@@ -50,6 +50,11 @@ Use **Explore** in Receiver Desk when you can see a transmission and want to wor
 - **AM** suits many medium-wave and shortwave broadcasters. Broadcast AM and Shortwave AM both recover amplitude modulation. Their tuning ranges and station tools differ. Choose **Shortwave AM** for shortwave schedules and carrier hunting.
 - **NFM** means narrow FM, common on voice channels. **WFM** means wide FM, used by FM broadcast stations.
 - **USB** and **LSB** listen to the upper or lower sideband. Try the other sideband if voice sounds distorted, then fine-tune.
+
+## Adjust the playback equalizer | listen
+Choose **EQ** beside volume. Try **Speech** for voices, **Music** for broadcasts or **Soft highs** for a gentler treble. Choose **Flat** to reset all five bands to 0 dB. Drag a slider up to boost a band or down to cut it. **Auto trim** lowers the input level by the largest boost.
+
+Switch EQ off to compare with the original sound. The sliders keep their positions. Each SDR keeps its own settings until you quit. EQ affects live audio and Replay on this Mac. It leaves recordings and shared audio unchanged. On iPhone, adjust your own sound in **Radio → Listen on iPhone → Equalizer**.
 
 ## Why does it say Unclear signal?
 The analyzer needs steady energy around the dial. A carrier alone, a brief burst, noise or several overlapping signals may leave too little evidence. Check the center frequency, wait for the next transmission or try the modes manually. A suggestion cannot confirm a station or decode arbitrary digital audio.

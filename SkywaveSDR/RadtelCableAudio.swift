@@ -23,6 +23,7 @@ import Foundation
     @Published private(set) var recordingStatus: String?
     @Published var volume = 0.25 { didSet { playback?.setPlaybackVolume(muted ? 0 : Float(volume)) } }
     @Published var muted = false { didSet { playback?.setPlaybackVolume(muted ? 0 : Float(volume)) } }
+    let playbackEqualizer = PlaybackEqualizer()
     private(set) var lastFrameAt: Date?
     private(set) var sampleFrames = 0
     private var lastAudioAt: Date?
@@ -84,7 +85,8 @@ import Foundation
                 try await link.startCableAudio(owner: owner) { [weak self] block in self?.receive(block) }
                 guard !self.stopping else { self.starting = false; return }
                 if self.monitor {
-                    let audio = RadioAudio(sampleRate: 12_000, prebufferSeconds: 0.2, capacitySeconds: 1)
+                    let audio = RadioAudio(sampleRate: 12_000, prebufferSeconds: 0.2, capacitySeconds: 1,
+                                           equalizer: self.playbackEqualizer.controls)
                     audio.setPlaybackVolume(self.muted ? 0 : Float(self.volume)); try audio.start(); self.playback = audio
                 }
                 self.starting = false; self.status = "USB audio enabled · waiting for receive audio."

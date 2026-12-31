@@ -81,6 +81,20 @@ final class RemoteClient: ObservableObject {
     private var connection: RemoteConnection?
     private var timer: Task<Void, Never>?
     private let playback = RemoteAudioPlayback()
+    // Local to this phone. Older Macs without receiver selection have one
+    // listening stream, represented by a nil receiver ID for that Mac.
+    private struct PlaybackSource: Hashable {
+        let mac: String?
+        let receiver: String?
+    }
+    private var equalizers: [PlaybackSource: PlaybackEqualizer] = [:]
+    var playbackEqualizer: PlaybackEqualizer {
+        let source = PlaybackSource(mac: selectedMac?.id, receiver: radio?.selectedReceiverID)
+        if let saved = equalizers[source] { return saved }
+        let equalizer = PlaybackEqualizer()
+        equalizers[source] = equalizer
+        return equalizer
+    }
     private var spectrumVisible = false
     private var lastSpectrum = Date.distantPast
     private var lastStatus = Date()
@@ -266,6 +280,7 @@ final class RemoteClient: ObservableObject {
 
     func forget(_ mac: RemoteMac) {
         if selectedMac?.id == mac.id { disconnect() }
+        equalizers = equalizers.filter { $0.key.mac != mac.id }
         do { try RemotePairing.forget(account: mac.account) }
         catch { problem = error.localizedDescription }
     }
@@ -331,7 +346,7 @@ final class RemoteClient: ObservableObject {
                 try session.setCategory(.playback, mode: .default)
                 try session.setActive(true)
                 listening = true
-                playback.setActive(true)
+                playback.setActive(true, equalizer: playbackEqualizer.controls)
                 connection?.send(.listen(true))
             } catch { problem = "Couldn’t start iPhone audio. \(error.localizedDescription)" }
         } else {

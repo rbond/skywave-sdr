@@ -10,6 +10,7 @@ private final class SignalTestRadio: ScanRadio, @unchecked Sendable {
     var running = false
     var deviceID: UInt32?
     var filters = ReceiverSignalSettings()
+    var equalizer: PlaybackEqualizerControls?
     var squelch: [String: ReceiverSquelchSettings] = [:]
     var gains = ReceiverGainSettings()
     var bandwidths: [String: Int] = [:]
@@ -25,6 +26,7 @@ private final class SignalTestRadio: ScanRadio, @unchecked Sendable {
             tunedFrequency: frequency, mode: mode, deskGainDevice: deviceID, rtlTunerGains: deviceID == 0 ? [0, 125, 297, 496] : [], tunerBandwidthSupported: true)
     }
     func setSignalControls(_ value: ReceiverSignalSettings) { filters = value }
+    func setPlaybackEqualizer(_ value: PlaybackEqualizerControls?) { equalizer = value }
     func setListeningSquelch(_ value: [String: ReceiverSquelchSettings]) { squelch = value }
     func setDeskControls(gain: ReceiverGainSettings, bandwidths: [String: Int]) { gains = gain; self.bandwidths = bandwidths }
     func scanTune(_ value: UInt32, mode: ReceiverMode) -> Int { tune(value, mode: mode); return 1 }
@@ -351,10 +353,21 @@ func signalControlsNativeMain() -> Int32 {
                     pinDatabaseURL: folder.appendingPathComponent("pins-\(UUID()).sqlite"), transmissionFolder: folder,
                     independentRadioFactory: { _ in let engine = SignalTestRadio(); engine.devices = [rtl, rsp]; engines.append(engine); return engine })
                 session.updateReceiverSelection([rtl, rsp]); session.selectReceiver(rtl.id)
+                let rtlEQ = session.playbackEqualizer(for: rtl)
+                rtlEQ.apply(.music)
+                precondition(radio.equalizer === rtlEQ.controls)
+                session.selectReceiver(rsp.id)
+                let rspEQ = session.playbackEqualizer(for: rsp)
+                precondition(!rspEQ.settings.enabled && radio.equalizer === rspEQ.controls)
+                rspEQ.apply(.speech)
+                session.selectReceiver(rtl.id)
+                precondition(session.playbackEqualizer(for: rtl) === rtlEQ && radio.equalizer === rtlEQ.controls)
+                precondition(rtlEQ.settings.preset == .music)
                 var first = ReceiverSignalSettings(); first.audio.highPass = 300; first.audio.lowPass = 3_200
                 session.setDeskSignalSettings(first)
                 precondition(radio.filters == first)
                 let phone = try session.acquirePhoneReceiver(rsp, owner: UUID())
+                precondition((phone.radio as! SignalTestRadio).equalizer === rspEQ.controls)
                 phone.radio.tune(7_200_000, mode: .amateurUSB); phone.radio.start(device: rsp.id, frequency: 7_200_000)
                 var second = ReceiverSignalSettings(); second.audio.noiseReduction = .medium; second.hardware.broadcastNotch = true
                 session.setSignalSettings(second, for: rsp)
@@ -437,6 +450,8 @@ func signalControlsNativeMain() -> Int32 {
                 phone.radio.tune(7_200_000, mode: .amateurUSB)
                 request = router.signalControls(key)!
                 precondition(request.squelch == adaptive, "Returning to USB must restore the receiver's squelch")
+                precondition(rtlEQ.settings.preset == .music && rspEQ.settings.preset == .speech)
+                print("PASS: independent Mac playback EQ across receiver changes, shared audio and remote filter edits")
                 print("PASS: remote RTL tuner gain, SDRplay LNA/manual/automatic IF, receiver isolation, hardware-derived limits, HD gain and build-34 compatibility")
                 let encoded = try SkywaveRemote.frame(.setSignalControls(request))
                 let decoded = try JSONDecoder().decode(RemoteMessage.self, from: encoded.dropFirst(4))
