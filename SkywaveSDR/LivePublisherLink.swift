@@ -20,7 +20,14 @@ struct LivePublisherStatus: Equatable, Sendable {
     var viewers = 0
     var bytesPerSecond = 0
     var audioCodec: LiveAudioCodec?
+    var meter: LivePublisherMeter?
     var audioLive: Bool { audioCodec != nil }
+
+    mutating func clearAudio() {
+        audioCodec = nil
+        meter = nil
+    }
+
     // Connection totals in seconds, including across changes in codec.
     var drainedDuration: Double = 0
     var discardedDuration: Double = 0
@@ -187,30 +194,44 @@ actor LivePublisherLink {
         status.discardedDuration += stereo?.pendingDuration ?? 0
         stereo = nil
         stereoUnavailable = false
-        status.audioCodec = nil
+        status.clearAudio()
     }
 
-    private func encode(_ chunk: LiveDialBuffer.Chunk, for input: LiveReceiverInput) -> [LiveAudioBlock] {
+    private func encode(_ chunk: LiveDialBuffer.Chunk, for input: LiveReceiverInput,
+                        gain: LivePublisherGain) -> [LiveAudioBlock] {
         if supportsOpus == true, LiveAudioCodec.isBroadcast(input.frame.mode), !stereoUnavailable {
             if stereo?.interrupted(by: chunk) == true { resetAudio() }
             if chunk.samples.isEmpty { return [] }
             if stereo == nil { stereo = LiveStereoEncoder(rate: input.sampleRate) }
             let pending = stereo?.pendingDuration ?? 0
-            if let blocks = stereo?.blocks(chunk) { return blocks }
+            if let stereo, let blocks = stereo.blocks(chunk, gain: gain) {
+                if !blocks.isEmpty {
+                    status.meter = LivePublisherMeter(left: stereo.peaks.x, right: stereo.peaks.y, previous: status.meter)
+                }
+                return blocks
+            }
             // A local codec failure must not break spectrum or repeatedly
             // switch formats. Retry on the next source or connection.
             status.discardedDuration += pending
             stereo = nil
             stereoUnavailable = true
+            status.clearAudio()
         }
-        return voice.blocks(chunk, for: input)
+        let blocks = voice.blocks(chunk, for: input, gain: gain)
+        if !blocks.isEmpty {
+            status.meter = LivePublisherMeter(left: voice.peak, previous: status.meter)
+        }
+        return blocks
     }
 
     /// Called at most five times a second. A missing source closes its socket,
     /// which lets the relay invalidate that receiver even on an abrupt exit.
-    func offer(_ input: LiveReceiverInput?, audio: LiveAudioPermission?) -> LivePublisherStatus {
+    func offer(_ input: LiveReceiverInput?, audio: LiveAudioPermission?,
+               gain: LivePublisherGain = .init()) -> LivePublisherStatus {
         guard status.phase != .stopped, status.phase != .rejected else { return status }
         let now = ContinuousClock.now
+        // FFTs can keep arriving without PCM, even while a write is stalled.
+        if status.meter?.stale(at: now) == true { status.clearAudio() }
         if let socket, now - lastReceipt > .seconds(7) ||
             writingSince.map({ now - $0 > .seconds(2) }) == true {
             failed(socket)
@@ -262,7 +283,7 @@ actor LivePublisherLink {
             let chunk = dial.drain()
             status.drainedDuration += Double(chunk.samples.count / 2) / Double(input.sampleRate)
             status.discardedDuration += Double(chunk.discardedFrames) / Double(input.sampleRate)
-            sound = encode(chunk, for: input)
+            sound = encode(chunk, for: input, gain: gain)
             for block in sound { status.encodedDuration += block.duration }
         }
         guard !duplicate || !sound.isEmpty else { return status }
@@ -304,9 +325,9 @@ actor LivePublisherLink {
                 byteCount += bytes.count
                 status.sentDuration += block.duration
                 status.audioPackets += 1
-                status.audioCodec = block.codec
+                if status.meter?.codec == block.codec { status.audioCodec = block.codec }
             }
-            if !frame.audioEnabled || permission?.active != true { status.audioCodec = nil }
+            if !frame.audioEnabled || permission?.active != true { status.clearAudio() }
             let elapsed = Date().timeIntervalSince(measurementStart)
             if elapsed >= 1 {
                 status.bytesPerSecond = Int(Double(byteCount) / elapsed)

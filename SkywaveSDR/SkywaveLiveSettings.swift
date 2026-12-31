@@ -175,11 +175,18 @@ import SwiftUI
                     .disabled(!audio && (current == nil || status == nil || status?.phase == .rejected))
                 Spacer()
                 if audio, let status {
-                    Text(status.audioCodec?.label ?? "Waiting for dial audio")
+                    Text(status.audioCodec?.label ?? (status.meter == nil ? "Waiting for dial audio" : "Encoding audio"))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            if audio, let status, status.audioLive {
+            if selected != nil {
+                LivePublisherAudioControls(slot: slot, gain: Binding(
+                    get: { live.publisherGain(for: slot).decibels },
+                    set: { live.setPublisherGain($0, for: slot) }
+                ), meter: audio ? status?.meter : nil)
+            }
+            if audio, let status,
+               status.audioPackets > 0 || status.busyTicks > 0 || status.discardedDuration > 0 {
                 let dropped = Int((status.discardedDuration * 1_000).rounded())
                 Text("\(status.audioPackets) packets sent · \(dropped) ms discarded · \(status.busyTicks) busy writes")
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -194,6 +201,94 @@ import SwiftUI
         }
         .padding(14)
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+struct LivePublisherAudioControls: View {
+    let slot: LiveSlot
+    @Binding var gain: Double
+    let meter: LivePublisherMeter?
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                Text("Publisher Audio Gain").font(.callout.weight(.medium))
+                Slider(value: $gain, in: LivePublisherGain.range, step: 1)
+                    .controlSize(.small)
+                    .accessibilityLabel("\(slot.title) publisher audio gain")
+                    .accessibilityValue("\(Int(gain)) decibels")
+                Text("\(Int(gain)) dB")
+                    .font(.callout.monospacedDigit()).frame(width: 48, alignment: .trailing)
+            }
+            .help("Adjust only this receiver’s Skywave Live audio from −24 to 0 dB. Both channels share the same gain. Default is −6 dB.")
+            if let meter {
+                meters(meter)
+            }
+        }
+    }
+
+    private func meters(_ meter: LivePublisherMeter) -> some View {
+        VStack(spacing: 5) {
+            HStack(spacing: 8) {
+                Text(meter.right == nil ? "Mono mix · after gain, before clipping" : "Opus input · after gain, before clipping")
+                Spacer()
+                Text("Peak dBFS").frame(width: 62, alignment: .trailing)
+                Text("2 s hold").frame(width: 54, alignment: .trailing)
+            }
+            .foregroundStyle(.secondary)
+            if let right = meter.right {
+                channel("L", meter.left)
+                channel("R", right)
+            } else {
+                channel("Mono", meter.left)
+            }
+        }
+        .font(.caption.monospacedDigit())
+        .help("Sample peaks from −60 to 0 dBFS before limiting, resampling and encoding. Full scale means possible clipping. Clipped means the Mac limited a peak above 0 dBFS. Warnings last 3 seconds. Browser levels can differ after decoding.")
+    }
+
+    private func channel(_ label: String, _ level: LivePublisherMeter.Channel) -> some View {
+        let warning = level.clipped ? "Clipped" : level.fullScale ? "Full scale" : ""
+        return HStack(spacing: 8) {
+            Text(label).fontWeight(.medium).frame(width: meter?.right == nil ? 32 : 12, alignment: .leading)
+            GeometryReader { geometry in
+                let width = geometry.size.width
+                let fill = width * fraction(level.dbFS)
+                let hold = width * fraction(level.heldDBFS)
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.quaternary).frame(height: 7)
+                    LinearGradient(stops: [
+                        .init(color: .green, location: 0.78), .init(color: .yellow, location: 0.9),
+                        .init(color: .red, location: 1)
+                    ], startPoint: .leading, endPoint: .trailing)
+                    .frame(height: 7)
+                    .mask(alignment: .leading) { Capsule().frame(width: fill) }
+                    if hold > 0 {
+                        Rectangle().fill(.primary).frame(width: 2, height: 11).offset(x: max(0, hold - 2))
+                    }
+                }
+                .frame(height: 11)
+            }
+            .frame(height: 11)
+            Text(warning)
+                .foregroundStyle(level.clipped ? Color.red : .orange).bold()
+                .frame(width: 60, alignment: .trailing)
+            Text(readout(level.dbFS)).frame(width: 62, alignment: .trailing)
+            Text(readout(level.heldDBFS)).foregroundStyle(.secondary).frame(width: 54, alignment: .trailing)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(label) publisher peak")
+        .accessibilityValue("\(readout(level.dbFS)) dBFS, hold \(readout(level.heldDBFS)) dBFS. \(warning)")
+    }
+
+    private func fraction(_ value: Float) -> CGFloat {
+        CGFloat(min(1, max(0, (value + 60) / 60)))
+    }
+
+    private func readout(_ value: Float) -> String {
+        guard value.isFinite else { return "−∞" }
+        if value != 0, abs(value) < 0.05 { return value > 0 ? ">0" : "<0" }
+        return String(format: value > 0 ? "+%.1f" : "%.1f", value)
     }
 }
 

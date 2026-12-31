@@ -11,6 +11,10 @@ final class LiveStereoEncoder {
     private let compressed: AVAudioCompressedBuffer
     private let rate: Int
     private var firstSampleMs: Int64 = 0
+    // Carry the peak of a partial packet with its PCM. Only report samples
+    // actually supplied to the converter, even across a live gain change.
+    private var pendingPeaks = SIMD2<Float>.zero
+    private(set) var peaks = SIMD2<Float>.zero
 
     init?(rate: Int) {
         guard rate == 44_100 || rate == 48_000,
@@ -48,7 +52,8 @@ final class LiveStereoEncoder {
 
     /// Each v1 message contains up to ten length-prefixed, raw 20 ms packets.
     /// nil means the system encoder failed, [] means more PCM is needed.
-    func blocks(_ chunk: LiveDialBuffer.Chunk) -> [LiveAudioBlock]? {
+    func blocks(_ chunk: LiveDialBuffer.Chunk, gain: LivePublisherGain = .init()) -> [LiveAudioBlock]? {
+        peaks = .zero
         let samples = chunk.samples
         let count = samples.count / 2
         guard samples.count.isMultiple(of: 2), count <= rate * LiveDialBuffer.windowMS / 1_000,
@@ -73,14 +78,18 @@ final class LiveStereoEncoder {
             pcm.frameLength += AVAudioFrameCount(length)
             for channel in 0..<2 {
                 let output = channels[channel]
+                var peak = pendingPeaks[channel]
                 for i in 0..<length {
                     let value = samples[(offset + i) * 2 + channel]
-                    output[start + i] = value.isFinite ? max(-1, min(1, value)) : 0
+                    output[start + i] = gain.apply(value, peak: &peak)
                 }
+                pendingPeaks[channel] = peak
             }
             offset += length
             guard pcm.frameLength == pcm.frameCapacity else { continue }
             guard encodePacket() else { return nil }
+            peaks = pointwiseMax(peaks, pendingPeaks)
+            pendingPeaks = .zero
             let size = Int(compressed.byteLength)
             if packets == 10 || bytes.count + 2 + size > 5_500 { flush() }
             bytes.append(UInt8(size >> 8))

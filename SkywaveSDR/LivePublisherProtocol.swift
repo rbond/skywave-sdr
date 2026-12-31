@@ -152,14 +152,16 @@ final class LiveVoiceEncoder {
     private var epoch: Int?
     private var frequency: UInt32?
     private var mode: String?
+    private(set) var peak: Float = 0
 
     func reset() {
         converter = nil
         epoch = nil
+        peak = 0
     }
 
-    func blocks(_ chunk: LiveDialBuffer.Chunk, for input: LiveReceiverInput) -> [LiveAudioBlock] {
-        let sound = encode(chunk.samples, for: input)
+    func blocks(_ chunk: LiveDialBuffer.Chunk, for input: LiveReceiverInput, gain: LivePublisherGain) -> [LiveAudioBlock] {
+        let sound = encode(chunk.samples, for: input, gain: gain)
         return stride(from: 0, to: sound.count, by: 1_600).map { offset in
             let end = min(sound.count, offset + 1_600)
             return LiveAudioBlock(codec: .mulaw, timestampMs: chunk.timestampMs + Int64(offset / 8),
@@ -167,7 +169,8 @@ final class LiveVoiceEncoder {
         }
     }
 
-    func encode(_ samples: [Float], for input: LiveReceiverInput) -> Data {
+    func encode(_ samples: [Float], for input: LiveReceiverInput, gain: LivePublisherGain = .init()) -> Data {
+        peak = 0
         guard input.audioAvailable, samples.count >= 2, samples.count.isMultiple(of: 2) else { return Data() }
         if epoch != input.tuneEpoch || frequency != input.frame.frequency || mode != input.frame.mode ||
             converter?.inputFormat.sampleRate != Double(input.sampleRate) {
@@ -188,6 +191,7 @@ final class LiveVoiceEncoder {
               let output = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: 4_096),
               let encoded = output.floatChannelData?[0] else { return Data() }
         var offset = 0
+        var monoPeak: Float = 0
         var error: NSError?
         let status = converter.convert(to: output, error: &error) { requested, state in
             let size = min(Int(requested), count - offset)
@@ -195,14 +199,15 @@ final class LiveVoiceEncoder {
             pcm.frameLength = AVAudioFrameCount(size)
             for i in 0..<size {
                 let index = (offset + i) * 2
-                let value = (samples[index] + samples[index + 1]) * 0.5
-                mono[i] = value.isFinite ? max(-1, min(1, value)) : 0
+                let value = samples[index] * 0.5 + samples[index + 1] * 0.5
+                mono[i] = gain.apply(value, peak: &monoPeak)
             }
             offset += size
             state.pointee = .haveData
             return pcm
         }
         guard status != .error else { reset(); return Data() }
+        peak = monoPeak
         return Data((0..<Int(output.frameLength)).map { Self.muLaw(encoded[$0]) })
     }
 

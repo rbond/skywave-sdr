@@ -95,6 +95,8 @@ import Foundation
 
     static func main() async throws {
         let messages = try checkStereo()
+        try checkMeter()
+        try checkEncodedGain()
         if CommandLine.arguments.contains("--impulses") {
             let directory = URL(fileURLWithPath: ".build/skywave-live/stereo", isDirectory: true)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -116,6 +118,17 @@ import Foundation
         precondition(body["audioEnabled"] as? Bool == false)
         let decoded = try JSONDecoder().decode(RemoteSpectrumFrame.self, from: encoded)
         precondition(decoded.valid && decoded.sequence == 1 && decoded.levels == input.frame.levels)
+        // The trim and meters belong to the Mac, never to a relay message.
+        let frame = LiveSpectrumMessage(input, slot: .rtl, streamID: "one", sequence: 1, audio: true)
+        let voiceBlock = LiveAudioBlock(codec: .mulaw, timestampMs: 1, frames: 1, data: Data([255]))
+        let voiceMessage = LiveAudioMessage(frame: frame, sequence: 1, block: voiceBlock)
+        for message in [messages[0], voiceMessage] {
+            var fields: Set<String> = ["v", "type", "receiver", "streamId", "sequence", "timestampMs",
+                                       "frequency", "mode", "codec", "sampleRate", "data"]
+            if message.codec == .opus { fields.insert("channels") }
+            let payload = try JSONSerialization.jsonObject(with: JSONEncoder().encode(message)) as! [String: Any]
+            precondition(Set(payload.keys) == fields)
+        }
         let coder = LiveVoiceEncoder()
         for rate in [44100,48000] {
             let dial = LiveDialBuffer(generation: 1, rate: rate)
@@ -129,7 +142,8 @@ import Foundation
             precondition(!sample(4, .rsp, rate: 8000, buffer: dial).audioAvailable)
         }
         precondition(LiveVoiceEncoder.muLaw(-1) == 0 && LiveVoiceEncoder.muLaw(1) == 128 && LiveVoiceEncoder.muLaw(.nan) == 255)
-        print("PASS credential validation, dedicated endpoints, spectrum allowlist and 44.1/48 kHz silent PCM conversion")
+        print("PASS credential validation, dedicated endpoints, spectrum/audio allowlists and 44.1/48 kHz silent PCM conversion")
+        if CommandLine.arguments.contains("--audio") { return }
         let environment = ProcessInfo.processInfo.environment
         let port = UInt16(environment["SKYWAVE_TEST_PORT"]!)!
         let token = environment["SKYWAVE_PUBLISH_TOKEN"]!
@@ -169,10 +183,12 @@ import Foundation
             if i == 6 {
                 precondition(abs(stats.drainedDuration - 0.6) < 0.001 && stats.discardedDuration == 0)
                 precondition(stats.audioLive && stats.audioPackets >= 3)
+                precondition(stats.meter?.codec == .mulaw && stats.meter?.left.dbFS == -.infinity)
                 precondition(stats.audioCodec == .mulaw && (0.5875...0.601).contains(stats.sentDuration) &&
                     stats.sentDuration == stats.encodedDuration)
                 print("PASS delayed writer, repeated FFT, 600 ms of PCM and independent audio sequence")
             }
+            if i == 10 { precondition(stats.meter == nil && !stats.audioLive) }
             let second = await rsp.offer(i == 11 ? nil : sample(i, .rsp), audio: nil)
             if stats.phase == .live && stats.viewers == 1 && stats.bytesPerSecond > 0 { live = true }
             if stats.phase == .reconnecting { reconnect = true }
@@ -207,21 +223,38 @@ import Foundation
                 shortwave.monitor = nil
                 tick = shortwave
             }
-            let status = await rtl.offer(tick, audio: listen)
+            let gain = LivePublisherGain(i == 40 ? -24 : -6)
+            let status = await rtl.offer(tick, audio: listen, gain: gain)
+            if [37, 39, 40, 42].contains(i) {
+                let meter = status.meter!
+                precondition(meter.codec == expected)
+                let expectedDB = Float(gain.decibels) + 20 * log10(Float(expected == .opus ? 0.8 : 0.4))
+                if expected == .opus && (i == 39 || i == 40) {
+                    precondition(meter.left.heldDBFS == -.infinity && abs(meter.right!.dbFS - expectedDB) < 0.01)
+                } else {
+                    precondition(abs(meter.left.dbFS - expectedDB) < 0.01)
+                    if expected == .opus { precondition(meter.right!.heldDBFS == -.infinity) }
+                }
+            }
             if [38, 40, 43].contains(i) { precondition(status.audioCodec == expected) }
             if i == 39 && expected == .opus { precondition(abs(status.discardedDuration - 0.005) < 0.001) }
-            if i == 41 { precondition(status.phase == .connecting && status.drainedDuration == 0) }
+            if i == 41 { precondition(status.phase == .connecting && status.drainedDuration == 0 && status.meter == nil) }
             if i == 43 && expected == .opus {
                 precondition(status.sentDuration == 0.4 && status.encodedDuration == 0.4)
             }
-            if i == 45 { precondition(status.audioCodec == .mulaw) }
+            if i == 45 {
+                precondition(status.audioCodec == .mulaw && status.meter?.right == nil && status.meter?.left.heldDBFS == -.infinity)
+            }
             _ = await rsp.offer(sample(i, .rsp), audio: nil)
             try await Task.sleep(for: .milliseconds(200))
         }
+        try await Task.sleep(for: .milliseconds(450))
+        let quiet = await rtl.offer(sample(46, .rsp, buffer: sw), audio: listen)
+        precondition(quiet.meter == nil && !quiet.audioLive, "Stale audio with fresh spectrum")
         print("PASS FM and HD", expected.label, "HD program reset, fresh negotiation and shortwave mono")
         await rtl.stop()
         let ended = await rtl.offer(input, audio: LiveAudioPermission())
-        precondition(ended.phase == .stopped)
+        precondition(ended.phase == .stopped && ended.meter == nil)
         _ = await rsp.offer(sample(46, .rsp), audio: nil)
         try await Task.sleep(for: .milliseconds(300))
         await rsp.stop()

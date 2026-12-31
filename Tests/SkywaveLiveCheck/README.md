@@ -27,6 +27,14 @@ Keep in mind that sharing follows a selected device across tuning changes, inclu
 
 Check the format beside **Share live audio**. On a compatible relay, **Broadcast FM** and **HD Radio / IBOC** use **Opus · 48 kHz stereo** at 96 kbps. HD audio is resampled from 44.1 kHz. The transport preserves the receiver's two channels, including when a weak FM pilot, Force Mono or a mono program makes them identical. Voice, shortwave and other modes use **μ-law · 8 kHz mono**. The publisher also uses mono when a relay lacks Opus support or the Mac cannot initialize the system encoder.
 
+### Publisher Audio Gain
+
+Choose a receiver to set its gain before sharing or adjust it during a broadcast. The slider runs from −24 to 0 dB in 1 dB steps. Start at **−6 dB** for roughly half the sample amplitude. At **0 dB** the publisher leaves the level unchanged. Both stereo channels use the same gain. Mono uses it on the combined signal. The Mac remembers the setting for each identifiable receiver. Receivers with temporary identities keep their setting for this session only. Sharing and audio still require explicit opt-in.
+
+The bars show the sample peaks for each publisher update, normally about five times per second. They span −60 to 0 dBFS. The numbers show the current peak and a two-second hold, including positive peaks above the top of the bar. **Full scale** means a sample reached 0 dBFS and may already be clipped. **Clipped** means the Mac had to clamp a sample beyond full scale. Each channel keeps its warning for three seconds. Silence reads −∞. Stopping, changing sources or losing audio clears the meters.
+
+The Mac measures after gain and before clamping, resampling and encoding. The browser measures decoded audio before listener EQ and volume, so the readings can differ. If you see frequent warnings, lower the gain and compare both displays on the same steady signal. Attenuation cannot repair distortion already present at the receiver. Check that moving the slider leaves the other receiver, Mac playback, recordings and native iPhone and Apple TV listening unchanged.
+
 Under each sharing receiver, the Mac reports audio packets sent, discarded audio duration and busy writes for the current connection. Hover over the totals for collected, encoded and transmitted durations. Busy writes can recover on the next tick. A rising discard count indicates expired or excess audio at the publisher. Compare these counters with the relay and browser when a gap occurs. The diagnostics contain counts and durations only.
 
 ## Hardware checks still to run
@@ -43,6 +51,8 @@ Under each sharing receiver, the Mac reports audio packets sent, discarded audio
 Staging and production use separate credentials and require a provisioned WSS relay. For a local repeat, compare Mac playback with Safari on the same Mac and keep the local relay on loopback.
 
 ## Reproduce the automated checks
+
+On a Mac with Xcode, run `bash Tests/SkywaveLiveCheck/run.sh --audio` for an offline check using only this checkout. It compares synthetic stereo and mono output with independently scaled input, tests gain changes and overloads, checks meter timing and verifies the original PCM stays unchanged. It exits before the relay step.
 
 Use an Apple silicon Mac with Xcode and both sibling checkouts. From the native checkout, run these commands. The receiver checks link the Debug target with test devices, temporary storage and a memory credential. Set `SKYWAVE_RENDER_LIVE_SETTINGS=1` for an offscreen preview.
 
