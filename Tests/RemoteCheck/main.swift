@@ -6,7 +6,11 @@ enum CheckFailure: Error { case timeout(String) }
 @main
 @MainActor
 struct RemoteChecks {
-    private enum OriginalMessage: Codable { case hello(version: Int, name: String) }
+    private struct OriginalAudioChunk: Codable { let sampleRate: Int; let pcm: Data }
+    private enum OriginalMessage: Codable {
+        case hello(version: Int, name: String)
+        case audio(OriginalAudioChunk)
+    }
     static func wait(_ label: String, seconds: Double = 12, until condition: @escaping @MainActor () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(seconds)
         while !condition() {
@@ -17,12 +21,15 @@ struct RemoteChecks {
 
     static func main() async throws {
         try protocolChecks()
+        try stereoPCMChecks()
         try digitalChecks()
         throughputChecks()
         spectrumChecks()
         try aprsChecks()
         try kenwoodBandChecks()
         jitterChecks()
+        try await audioRelayChecks()
+        try await mixedAudioChecks()
         try await transportChecks()
         try await audioThreadChecks()
         print("PASS: remote framing, PCM, pairing validation, TLS authentication, bidirectional commands/audio and disconnect cleanup")
@@ -120,7 +127,8 @@ struct RemoteChecks {
         } else { preconditionFailure() }
         let legacy = try JSONDecoder().decode(RemoteMessage.self, from: Data(#"{"hello":{"version":1,"name":"Original Mac"}}"#.utf8))
         guard case .hello(1, "Original Mac", nil) = legacy else { preconditionFailure("Legacy hello no longer decodes") }
-        let extendedHello = try JSONEncoder().encode(RemoteMessage.hello(version: 1, name: "Updated Mac", capabilities: [SkywaveRemote.spectrumCapability]))
+        let extendedHello = try JSONEncoder().encode(RemoteMessage.hello(version: 1, name: "Updated Mac",
+            capabilities: [SkywaveRemote.spectrumCapability, SkywaveRemote.stereoPCMCapability]))
         guard case .hello(1, "Updated Mac") = try JSONDecoder().decode(OriginalMessage.self, from: extendedHello) else {
             preconditionFailure("Old phones no longer decode the new Mac hello")
         }
@@ -137,7 +145,67 @@ struct RemoteChecks {
         precondition(RemoteAudioChunk.encode(stereo: [0, 0], sampleRate: 12_000) == nil)
         precondition((try? RemoteAudioChunk(sampleRate: 48_000, pcm: Data([1])).stereoSamples()) == nil)
         precondition((try? RemoteAudioChunk(sampleRate: 12_000, pcm: Data([0, 0])).stereoSamples()) == nil)
+        let original = OriginalMessage.audio(OriginalAudioChunk(sampleRate: chunk.sampleRate, pcm: chunk.pcm))
+        let payload = try JSONEncoder().encode(original)
+        guard case .audio(var stamped) = try JSONDecoder().decode(RemoteMessage.self, from: payload) else {
+            preconditionFailure("Legacy audio no longer decodes")
+        }
+        precondition(stamped.sequence == nil && stamped.capturedAt == nil && stamped.channels == nil)
+        precondition(stamped.channelCount == 1 && (try? stamped.stereoSamples()) == samples)
+        stamped.sequence = 42
+        stamped.capturedAt = Date(timeIntervalSinceReferenceDate: 800_000_000.125)
+        let frame = try SkywaveRemote.frame(.audio(stamped)).dropFirst(4)
+        guard case .audio(let legacyAudio) = try JSONDecoder().decode(OriginalMessage.self, from: frame),
+              case .audio(let currentAudio) = try JSONDecoder().decode(RemoteMessage.self, from: frame) else {
+            preconditionFailure("Stamped audio no longer decodes")
+        }
+        precondition(legacyAudio.sampleRate == chunk.sampleRate && legacyAudio.pcm == chunk.pcm)
+        precondition(currentAudio.sequence == stamped.sequence && currentAudio.capturedAt == stamped.capturedAt)
+        precondition(currentAudio.pcm == chunk.pcm && currentAudio.sampleRate == chunk.sampleRate)
         print("PASS: protocol bounds, all message kinds, key normalization and PCM conversion")
+    }
+
+    static func stereoPCMChecks() throws {
+        for rate in [44_100, 48_000] {
+            let source: [Float] = [1, -1, 0.5, 0, 0, -0.25, .nan, 2, -2, .infinity]
+            let stereo = RemoteAudioChunk.encode(stereo: source, sampleRate: rate, channels: 2)!
+            let mono = RemoteAudioChunk.encode(stereo: source, sampleRate: rate)!
+            precondition(stereo.channels == 2 && stereo.pcm.count == source.count * 2)
+            precondition(stereo.pcm.prefix(8) == Data([0xff, 0x7f, 1, 0x80, 0, 0x40, 0, 0]))
+            precondition(mono.channels == nil && mono.pcm.count == source.count)
+            let legacySamples = try mono.stereoSamples()
+            precondition(legacySamples.count == source.count && legacySamples[0] == 0 && legacySamples[1] == 0)
+            let payload = try SkywaveRemote.frame(.audio(stereo)).dropFirst(4)
+            guard case .audio(let received) = try JSONDecoder().decode(RemoteMessage.self, from: payload) else {
+                preconditionFailure("Stereo audio no longer decodes")
+            }
+            let samples = try received.stereoSamples()
+            let expected: [Float] = [1, -1, 0.5, 0, 0, -0.25, 0, 1, -1, 0]
+            precondition(received.channelCount == 2 && received.sampleRate == rate && samples.count == expected.count)
+            precondition(zip(samples, expected).allSatisfy { abs($0 - $1) < 0.0001 })
+        }
+        for channels in [Int.min, -1, 0, 3, Int.max] {
+            precondition(RemoteAudioChunk.encode(stereo: [0, 0], sampleRate: 48_000, channels: channels) == nil)
+            let bad = RemoteAudioChunk(sampleRate: 48_000, pcm: Data(count: 4), channels: channels)
+            precondition((try? bad.stereoSamples()) == nil)
+        }
+        for count in [0, 1, 2, 3, 6, 96_004] {
+            let bad = RemoteAudioChunk(sampleRate: 48_000, pcm: Data(count: count), channels: 2)
+            precondition((try? bad.stereoSamples()) == nil)
+        }
+        for channels in [1, 2] {
+            // -1 as a signed PCM16 integer gives 0xff bytes, the worst case for escaped base64.
+            let frames = channels == 2 ? RemoteAudioChunk.maximumStereoFrames : 48_000
+            let source = [Float](repeating: -1 / 32_767, count: frames * 2)
+            var largest = RemoteAudioChunk.encode(stereo: source, sampleRate: 48_000, channels: channels)!
+            precondition(largest.pcm == Data(repeating: 0xff, count: 96_000))
+            largest.capturedAt = Date()
+            largest.sequence = .max
+            let frame = try SkywaveRemote.frame(.audio(largest))
+            precondition(frame.count - 4 <= SkywaveRemote.maximumFrameSize)
+            precondition(RemoteAudioChunk.encode(stereo: source + [0, 0], sampleRate: 48_000, channels: channels) == nil)
+        }
+        print("PASS: stereo PCM16 separation, mono fallback, channel validation and worst-case framing")
     }
 
     static func throughputChecks() {
@@ -289,7 +357,7 @@ struct RemoteChecks {
                     held = 0
                 }
                 for ring in [buffered, old] {
-                    left.withUnsafeMutableBufferPointer { l in
+                    _ = left.withUnsafeMutableBufferPointer { l in
                         right.withUnsafeMutableBufferPointer { r in ring.render(into: l.baseAddress!, right: r.baseAddress!, frames: frames) }
                     }
                 }
@@ -302,13 +370,83 @@ struct RemoteChecks {
 
     private final class AudioProbe: @unchecked Sendable {
         private let lock = NSLock()
-        private var count = 0
-        var blocks: Int { lock.withLock { count } }
+        private var chunks: [RemoteAudioChunk] = []
+        var received: [RemoteAudioChunk] { lock.withLock { chunks } }
         func accept(_ chunk: RemoteAudioChunk) {
-            precondition(chunk.sampleRate == 48_000 && chunk.pcm.count == 960)
-            lock.withLock { count += 1 }
+            precondition(chunk.sequence != nil && chunk.capturedAt != nil)
+            lock.withLock { chunks.append(chunk) }
         }
     }
+
+    static func audioRelayChecks() async throws {
+        // Hold the first delivery while exactly 128 more chunks enter the FIFO.
+        let gate = DispatchSemaphore(value: 0)
+        let probe = AudioProbe()
+        let relay = RemoteAudioRelay { chunk in
+            probe.accept(chunk)
+            if chunk.sequence == 1 { _ = gate.wait(timeout: .now() + 15) }
+        }
+        defer { gate.signal(); relay.stop() }
+        let block = [Float](repeating: 0.25, count: 960)
+        let started = Date()
+        relay.receive(block, sampleRate: 48_000)
+        try await wait("first relay block") { probe.received.count == 1 }
+        for _ in 0..<129 { relay.receive(block, sampleRate: 48_000) }
+        let beforeDrain = Date()
+        precondition(relay.droppedFrames == 480)
+        gate.signal()
+        try await wait("full relay drain") { probe.received.count == 129 }
+        for (index, chunk) in probe.received.enumerated() {
+            precondition(chunk.sampleRate == 48_000 && chunk.pcm.count == 960)
+            precondition(chunk.sequence == UInt64(index + 1))
+            precondition((started...beforeDrain).contains(chunk.capturedAt!))
+        }
+        // The next recipient joins the same relay after the dropped chunk.
+        let next = AudioProbe()
+        relay.setDelivery { next.accept($0) }
+        relay.receive(block, sampleRate: 48_000)
+        try await wait("relay gap") { next.received.count == 1 }
+        precondition(next.received[0].sequence == 131)
+        let other = RemoteAudioRelay { next.accept($0) }
+        defer { other.stop() }
+        other.receive(block, sampleRate: 48_000)
+        try await wait("independent receiver") { next.received.count == 2 }
+        precondition(next.received[1].sequence == 1)
+        print("PASS: optional audio telemetry, relay input times, FIFO loss and independent receiver sequences")
+    }
+
+    static func mixedAudioChecks() async throws {
+        let legacy = AudioProbe(), phone = AudioProbe()
+        let relay = RemoteAudioRelay { _ in preconditionFailure("Stale recipient") }
+        defer { relay.stop() }
+        relay.setListeners(mono: { legacy.accept($0) }, stereo: { phone.accept($0) })
+        // Opposite channels cancel completely only on the legacy connection.
+        let input: [Float] = (0..<96_000).map { $0.isMultiple(of: 2) ? 0.25 : -0.25 }
+        relay.receive(input, sampleRate: 44_100, stereo: true)
+        relay.receive([0.25, 0.25], sampleRate: 48_000)
+        try await wait("dual format delivery") { legacy.received.count == 3 && phone.received.count == 3 }
+        var joined: [Float] = []
+        for (i, pair) in zip(legacy.received, phone.received).enumerated() {
+            let (old, new) = pair
+            precondition(old.channels == nil && old.sequence == UInt64(i + 1))
+            precondition(new.sequence == old.sequence && new.capturedAt == old.capturedAt)
+            if i < 2 {
+                precondition(old.pcm.allSatisfy { $0 == 0 })
+                precondition(new.channelCount == 2 && new.sampleRate == 44_100)
+                joined += try new.stereoSamples()
+            } else {
+                precondition(new.channels == nil && new.pcm == old.pcm && new.sampleRate == 48_000)
+            }
+        }
+        precondition(joined == input && relay.droppedFrames == 0)
+        let output = AudioSampleBuffer(channels: 2, sampleRate: 44_100, prebufferSeconds: 0.35, capacitySeconds: 2)
+        output.write(joined, volume: 0.7)
+        var left = [Float](repeating: 0, count: 512), right = left
+        output.render(into: &left, right: &right, frames: 512)
+        precondition(left.allSatisfy { $0 == 0.175 } && right.allSatisfy { $0 == -0.175 })
+        print("PASS: simultaneous legacy and stereo listeners, bounded HD packets and automatic mono fallback")
+    }
+
     private static func stallUI() { Thread.sleep(forTimeInterval: 0.35) }
 
     static func audioThreadChecks() async throws {
@@ -348,10 +486,19 @@ struct RemoteChecks {
             }
         }
         stallUI()
-        precondition(probe.blocks >= 5, "Audio delivery waited for the stalled main actor")
-        try await wait("lossless background audio") { probe.blocks == 40 }
+        precondition(probe.received.count >= 5, "Audio delivery waited for the stalled main actor")
+        try await wait("lossless background audio") { probe.received.count == 40 }
+        precondition(probe.received.allSatisfy { $0.sampleRate == 48_000 && $0.pcm.count == 960 })
+        for (index, chunk) in probe.received.enumerated() { precondition(chunk.sequence == UInt64(index + 1)) }
         precondition(relay.droppedFrames == 0)
-        print("PASS: real TLS audio and bounded FIFO continue during a 350 ms main-thread stall without dropping a block")
+        relay.setListeners(mono: nil, stereo: { sender.sendAudio($0) })
+        let stereo: [Float] = (0..<480).map { $0.isMultiple(of: 2) ? 0.25 : -0.5 }
+        relay.receive(stereo, sampleRate: 48_000, stereo: true)
+        try await wait("encrypted stereo block") { probe.received.count == 41 }
+        let received = probe.received[40]
+        let samples = try received.stereoSamples()
+        precondition(received.channelCount == 2 && received.sequence == 41 && samples == stereo)
+        print("PASS: real TLS audio continues during a 350 ms UI stall and switches from mono to separate stereo channels")
     }
 
     static func transportChecks() async throws {

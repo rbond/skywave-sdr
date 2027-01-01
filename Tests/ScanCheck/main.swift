@@ -286,7 +286,8 @@ private struct QuietACARSBackend: IQReceiverBackend {
             precondition(!samples.isEmpty)
             counts.lock.withLock { counts.decoder += 1 }
         }
-        radio.setRemoteAudioTap { samples, rate in
+        radio.setRemoteAudioTap { samples, rate, stereo in
+            precondition(!stereo, "Weather audio must stay mono for stereo-capable phones")
             precondition(!samples.isEmpty && samples.count.isMultiple(of: 2) && rate == 48_000)
             counts.lock.withLock { counts.remote += 1 }
         }

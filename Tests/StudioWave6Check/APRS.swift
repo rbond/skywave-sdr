@@ -84,6 +84,7 @@ import SwiftUI
     let connection = RemoteAPRSPacketConnection(id: UUID(), band: 1, frequency: 144_390_000,
         bitsPerSecond: 1200, power: 2, verifiedAt: .now, kiss: true)
     guard station.valid, connection.valid else { throw RadioError.message("Invalid relayed station snapshot") }
+    try await checkLiveAPRS(station, position: position)
     try await capturePhone(RemoteAPRSStationDetail(station: station).padding(), "aprs-mac-station", height: 510)
     try await capturePhone(RemoteAPRSPacketConnectionView(connection: connection).padding(),
                            "aprs-kenwood-band", height: 320)

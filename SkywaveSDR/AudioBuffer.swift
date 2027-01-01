@@ -6,6 +6,8 @@ struct AudioBufferStats {
     var queuedFrames = 0
     var historySeconds = 0
     var replaying = false
+    var primed = false
+    var longestGapFrames = 0
 }
 
 /// Preallocated sample queue. Producer and renderer share only short bounded copies.
@@ -52,10 +54,15 @@ final class AudioSampleBuffer: @unchecked Sendable {
     private var primed = false
     private var resetPending = false
     private var underruns = 0, overruns = 0
+    // Non-nil only while rebuffering after an underrun. Startup and retune
+    // silence do not count. Like underruns, the maximum survives a reset.
+    private var gapFrames: Int?
+    private var longestGapFrames = 0
     private let prebuffer: Int // 150 ms at the active audio rate
     func reset() {
         lock.lock(); defer { lock.unlock() }
         head = 0; tail = 0; count = 0; primed = false
+        gapFrames = nil
         resetPending = true
         historyHead = 0; historyCount = 0; replayRemaining = 0
     }
@@ -74,8 +81,22 @@ final class AudioSampleBuffer: @unchecked Sendable {
     @discardableResult
     func render(into output: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>? = nil, frames: Int) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        if !primed && count >= max(prebuffer, frames)*channels { primed = true }
-        if primed && count < frames*channels { underruns += 1; primed = false }
+        if !primed && count >= max(prebuffer, frames)*channels {
+            primed = true
+            gapFrames = nil
+        }
+        if primed && count < frames*channels {
+            underruns += 1
+            primed = false
+            gapFrames = 0
+        }
+        if let previous = gapFrames, frames > 0 {
+            // Replay covers the start of this pull, breaking any prior gap.
+            // Only its uncovered tail will be filled with underrun silence.
+            let gap = replayRemaining > 0 ? max(0, frames - replayRemaining / channels) : previous + frames
+            gapFrames = gap
+            longestGapFrames = max(longestGapFrames, gap)
+        }
         for i in 0..<frames {
             let liveLeft = primed ? storage[head] : 0
             if primed { head = (head + 1) % storage.count }
@@ -108,6 +129,7 @@ final class AudioSampleBuffer: @unchecked Sendable {
     func stats() -> AudioBufferStats {
         lock.lock(); defer { lock.unlock() }
         return AudioBufferStats(underruns: underruns, overruns: overruns, queuedFrames: count/channels,
-                                historySeconds: historyCount / channels / sampleRate, replaying: replayRemaining > 0)
+                                historySeconds: historyCount / channels / sampleRate, replaying: replayRemaining > 0,
+                                primed: primed, longestGapFrames: longestGapFrames)
     }
 }

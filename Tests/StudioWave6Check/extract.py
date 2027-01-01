@@ -30,6 +30,12 @@ style = style[:start] + """        Color(nsColor: NSColor(name: nil) { appearanc
 export("Detail", style)
 appearance = (phone / "PhoneAppearance.swift").read_text()
 export("Appearance", appearance[:appearance.index("/// Keep the TabView")] + appearance[appearance.index("struct PhoneAppearanceView:"):])
+for name in ["PhoneLive", "LiveReceiverDesk", "LiveRadioSheets", "LiveSpectrum",
+             "LiveAudioDiagnostics", "RemoteAudioDiagnostics",
+             "LiveDigitalGlobe", "PhoneLiveSatellite", "LiveAPRSMap"]:
+    export(name, (phone / (name + ".swift")).read_text())
+radtel = (phone / "RadtelPhoneAPRSView.swift").read_text()
+export("APRSSource", radtel[radtel.index("enum PhoneAPRSSource:"):radtel.index("@MainActor struct RadtelPhoneRadioSetupView:")])
 
 root = (phone / "RemoteRootView.swift").read_text()
 connection = root[root.index("    private func pairingView"):root.index("private struct RemoteRadioView:")]

@@ -5,6 +5,8 @@ import SwiftUI
 /// A direct Internet feed with explicit, verified transmission. The app service owns its lifetime;
 /// presenting or leaving this screen never starts or stops a connection.
 @MainActor struct PhoneAPRSISView: View {
+    @Environment(\.phoneLive) private var live
+    @State private var liveTools = false
     @Environment(\.studioMapDetail) private var studio
     private let handlesActivityRoute: Bool
     @ObservedObject private var service: PhoneAPRSISService
@@ -77,33 +79,14 @@ import SwiftUI
 
     var body: some View {
         List {
-            statusSection
+            if live {
+                LiveAPRSControls(showTools: $liveTools, panel: $panel, map: .map, panels: Panel.allCases)
+            }
+            if !live || liveTools { statusSection }
             if service.transmitter.automatic.armed || service.transmitter.automatic.tracking {
                 Section { APRSISAutomaticBeaconStatusView(automatic: service.transmitter.automatic) }
             }
-            Section {
-                DisclosureGroup("Connection & feed", isExpanded: $showConnection) {
-                    APRSISFeedPresetView(store: service.feedPresets, settings: $service.settings,
-                        loadDisabled: location.locating, load: loadFeedPreset, isConnected: client.running)
-                    connectionFields
-                }
-            }
-            if client.running {
-                Section {
-                    APRSISFeedStatusView(configuration: service.activeConfiguration, hasChanges: service.hasPendingFeedChanges,
-                        problem: service.liveFeedProblem, busy: location.locating,
-                        editedSubscription: try? service.settings.subscription, apply: applyFeed)
-                    if let feedNotice { Text(feedNotice).font(.caption).foregroundStyle(.secondary) }
-                }
-            }
-            Section {
-                VStack(alignment: .leading, spacing: 10) {
-                    Picker(studio ? "APRS-IS view" : "Show", selection: $panel) {
-                        ForEach(Panel.allCases) { Text($0.rawValue).tag($0) }
-                    }.pickerStyle(.menu)
-                    if panel == .map { APRSMapFilterControls(filter: $mapFilter) }
-                }
-            }
+            if !live || liveTools { connectionControls }
             switch panel {
             case .map: mapSection
             case .stations: stationsSection
@@ -127,9 +110,10 @@ import SwiftUI
         }
         .listStyle(.insetGrouped)
         .listSectionSpacing(.compact)
-        .studioDetailList(studio)
+        .phoneAPRSList(live: live, studio: studio)
         .scrollDismissesKeyboard(.interactively)
         .onAppear {
+            if live, !handlesActivityRoute || (!client.running && stations.isEmpty) { liveTools = true }
             showConnection = !client.running
             showAdvanced = service.settings.useCustomServer
             openActivityRoute()
@@ -141,6 +125,7 @@ import SwiftUI
             if let beacon = submitted { showSubmitted(beacon) }
         }
         .onChange(of: client.phase) { _, phase in
+            if phase == .connected, !selectedMapArea, handlesActivityRoute { liveTools = false }
             guard mapAreaNotice == "Connecting to the selected area…" else { return }
             if phase == .connected {
                 mapAreaNotice = "Connected · \(service.settings.radiusKM) km area requested"
@@ -183,6 +168,36 @@ import SwiftUI
             } else {
                 ContentUnavailableView("Station Not Retained", systemImage: "antenna.radiowaves.left.and.right",
                     description: Text("This station is no longer in the direct APRS-IS history."))
+            }
+        }
+    }
+
+    @ViewBuilder private var connectionControls: some View {
+        Section {
+            DisclosureGroup("Connection & feed", isExpanded: $showConnection) {
+                APRSISFeedPresetView(store: service.feedPresets, settings: $service.settings,
+                    loadDisabled: location.locating, load: loadFeedPreset, isConnected: client.running)
+                connectionFields
+            }
+        }
+        if client.running {
+            Section {
+                APRSISFeedStatusView(configuration: service.activeConfiguration, hasChanges: service.hasPendingFeedChanges,
+                    problem: service.liveFeedProblem, busy: location.locating,
+                    editedSubscription: try? service.settings.subscription, apply: applyFeed)
+                if let feedNotice { Text(feedNotice).font(.caption).foregroundStyle(.secondary) }
+            }
+        }
+        if !live || panel == .map {
+            Section {
+                VStack(alignment: .leading, spacing: 10) {
+                    if !live {
+                        Picker(studio ? "APRS-IS view" : "Show", selection: $panel) {
+                            ForEach(Panel.allCases) { Text($0.rawValue).tag($0) }
+                        }.pickerStyle(.menu)
+                    }
+                    if panel == .map { APRSMapFilterControls(filter: $mapFilter) }
+                }
             }
         }
     }
@@ -275,76 +290,94 @@ import SwiftUI
         }
     }
 
-    private var mapSection: some View {
-        Section {
-            APRSOfflineMapContainer(camera: $camera, selection: $selectedStation,
-                items: offlineItems,
-                onUserGesture: { mapNavigation.followingID = nil },
-                onVisibleRegionChange: { mapVisibleRegion = $0 }) {
-                Map(position: $camera) {
-                    if let submitted {
-                        Annotation(submitted.label, coordinate: coordinate(submitted.position)) {
-                            APRSMapSelectionButton(selection: $selectedStation, id: submitted.id, title: submitted.label) {
-                                APRSSubmittedBeaconMapIcon(beacon: submitted, isSelected: selectedStation == submitted.id)
-                                    .opacity(mapFilter.isOld(positionAt: submitted.submittedAt, at: .now) ? 0.35 : 1)
+    @ViewBuilder private var mapSection: some View {
+        let mapView = APRSOfflineMapContainer(camera: $camera, selection: $selectedStation,
+            items: offlineItems,
+            onUserGesture: { mapNavigation.followingID = nil },
+            onVisibleRegionChange: { mapVisibleRegion = $0 }) {
+            Map(position: $camera) {
+                if let submitted {
+                    Annotation(submitted.label, coordinate: coordinate(submitted.position)) {
+                        APRSMapSelectionButton(selection: $selectedStation, id: submitted.id, title: submitted.label) {
+                            APRSSubmittedBeaconMapIcon(beacon: submitted, isSelected: selectedStation == submitted.id)
+                                .opacity(mapFilter.isOld(positionAt: submitted.submittedAt, at: .now) ? 0.35 : 1)
+                        }
+                    }.annotationTitles(.hidden)
+                }
+                ForEach(mapped.prefix(200)) { station in
+                    if station.trail.count > 1 {
+                        MapPolyline(coordinates: station.trail.map { coordinate($0.position) })
+                            .stroke(.purple.opacity(mapFilter.isOld(station, at: date) ? 0.2 : 0.65), lineWidth: 2)
+                    }
+                    if let position = station.position {
+                        Annotation(station.id, coordinate: coordinate(position)) {
+                            APRSMapSelectionButton(selection: $selectedStation, id: station.id) {
+                                APRSStationMapIcon(symbol: station.positionSymbol, isWeather: station.weather != nil, isSelected: selectedStation == station.id)
+                                    .opacity(mapFilter.isOld(station, at: date) ? 0.35 : 1)
                             }
                         }.annotationTitles(.hidden)
                     }
-                    ForEach(mapped.prefix(200)) { station in
-                        if station.trail.count > 1 {
-                            MapPolyline(coordinates: station.trail.map { coordinate($0.position) })
-                                .stroke(.purple.opacity(mapFilter.isOld(station, at: date) ? 0.2 : 0.65), lineWidth: 2)
-                        }
-                        if let position = station.position {
-                            Annotation(station.id, coordinate: coordinate(position)) {
-                                APRSMapSelectionButton(selection: $selectedStation, id: station.id) {
-                                    APRSStationMapIcon(symbol: station.positionSymbol, isWeather: station.weather != nil, isSelected: selectedStation == station.id)
-                                        .opacity(mapFilter.isOld(station, at: date) ? 0.35 : 1)
-                                }
-                            }.annotationTitles(.hidden)
-                        }
-                    }
                 }
-                .onMapCameraChange(frequency: .onEnd) { context in
-                    mapVisibleRegion = context.region
-                    if camera.positionedByUser { mapNavigation.followingID = nil }
-                }
-                .mapStyle(.standard(pointsOfInterest: .excludingAll))
-                .mapControls { MapCompass(); MapScaleView() }
             }
-            .frame(height: 310).phoneAPRSMapBorder(studio).listRowInsets(EdgeInsets())
-            VStack(alignment: .leading, spacing: 12) {
-                Text("\(min(200, mapped.count)) received positions shown · \(mapped.count) matching\(submitted == nil ? "" : " + submitted beacon")")
-                    .font(.caption).foregroundStyle(.secondary)
-                APRSMapNavigationControls(navigation: $mapNavigation, camera: $camera, selection: $selectedStation,
-                    targets: mapTargets, visibleRegion: mapVisibleRegion)
-                Divider()
-                APRSISMapAreaActions(running: client.running, available: !location.locating && feedMapRegion != nil,
-                    blocker: service.mapAreaProblem, selected: selectedMapArea,
-                    notice: mapAreaNotice, error: mapAreaIssue, connectProblem: service.connectBlocker,
-                    choose: useMapArea, connect: connectSelectedArea)
+            .onMapCameraChange(frequency: .onEnd) { context in
+                mapVisibleRegion = context.region
+                if camera.positionedByUser { mapNavigation.followingID = nil }
             }
-            .labelStyle(.titleAndIcon)
-            .buttonStyle(.borderless)
-            .fixedSize(horizontal: false, vertical: true)
-            if let submitted {
-                APRSSubmittedBeaconSummary(beacon: submitted)
-                Button("Show Submitted Beacon") { showSubmitted(submitted) }
-            }
-            if let station = mapped.first(where: { $0.id == selectedStation }) {
-                NavigationLink {
-                    PhoneAPRSISStationDetail(tools: tools, watchlist: service.watchlist, transmitter: service.transmitter, station: station)
-                } label: {
-                    VStack(alignment: .leading, spacing: 5) {
-                        PhoneAPRSCallsign(value: station.id)
-                        APRSMapSymbolSummary(symbol: station.positionSymbol)
-                        APRSMapPositionSummary(positionAt: station.positionAt, lastPacketAt: station.packet.time,
-                            receivedVia: station.positionReceivedVia, at: date)
-                    }
-                }
+            .mapStyle(.standard(pointsOfInterest: .excludingAll))
+            .mapControls { MapCompass(); MapScaleView() }
+        }
+        Group {
+            if live && !liveTools {
+                LiveAPRSMap(
+                    source: "APRS-IS", connected: client.connected,
+                    access: client.connected ? client.authenticationStatus.label : "Saved positions",
+                    reports: mapped.prefix(200).map(LiveAPRSReport.init), submitted: submitted,
+                    unpositioned: stations.filter { $0.position == nil }.map(LiveAPRSReport.init),
+                    recentPackets: { tools.history.recent.prefix(8).map(LiveAPRSPacket.init) },
+                    targets: mapTargets, navigation: $mapNavigation, camera: $camera, selected: $selectedStation,
+                    visibleRegion: mapVisibleRegion, tools: { liveTools = true },
+                    stations: { panel = .stations }, packets: { panel = .packets },
+                    inspect: { id in
+                        routedStationID = id
+                    }) { mapView }
             } else {
-                Text(mapped.isEmpty ? "No positions match these filters. This Internet feed has no RF input; choose All inputs or APRS-IS to view Internet reports." : "Tap a station for its position input, age and details.")
-                    .font(.caption).foregroundStyle(.secondary)
+                Section {
+                    mapView
+                        .frame(height: 310).phoneAPRSMapBorder(studio).listRowInsets(EdgeInsets())
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("\(min(200, mapped.count)) received positions shown · \(mapped.count) matching\(submitted == nil ? "" : " + submitted beacon")")
+                            .font(.caption).foregroundStyle(.secondary)
+                        APRSMapNavigationControls(navigation: $mapNavigation, camera: $camera, selection: $selectedStation,
+                            targets: mapTargets, visibleRegion: mapVisibleRegion)
+                        Divider()
+                        APRSISMapAreaActions(running: client.running, available: !location.locating && feedMapRegion != nil,
+                            blocker: service.mapAreaProblem, selected: selectedMapArea,
+                            notice: mapAreaNotice, error: mapAreaIssue, connectProblem: service.connectBlocker,
+                            choose: useMapArea, connect: connectSelectedArea)
+                    }
+                    .labelStyle(.titleAndIcon)
+                    .buttonStyle(.borderless)
+                    .fixedSize(horizontal: false, vertical: true)
+                    if let submitted {
+                        APRSSubmittedBeaconSummary(beacon: submitted)
+                        Button("Show Submitted Beacon") { showSubmitted(submitted) }
+                    }
+                    if let station = mapped.first(where: { $0.id == selectedStation }) {
+                        NavigationLink {
+                            PhoneAPRSISStationDetail(tools: tools, watchlist: service.watchlist, transmitter: service.transmitter, station: station)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 5) {
+                                PhoneAPRSCallsign(value: station.id)
+                                APRSMapSymbolSummary(symbol: station.positionSymbol)
+                                APRSMapPositionSummary(positionAt: station.positionAt, lastPacketAt: station.packet.time,
+                                    receivedVia: station.positionReceivedVia, at: date)
+                            }
+                        }
+                    } else {
+                        Text(mapped.isEmpty ? "No positions match these filters. This Internet feed has no RF input; choose All inputs or APRS-IS to view Internet reports." : "Tap a station for its position input, age and details.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             }
         }
         .onChange(of: mapTargets.map(\.id)) { _, ids in
@@ -487,7 +520,7 @@ import SwiftUI
     private func openActivityRoute() {
         guard handlesActivityRoute, activityRoute.event != nil else { return }
         let source = activityRoute.source
-        panel = .stations; search = source; favoritesOnly = false
+        liveTools = false; panel = .stations; search = source; favoritesOnly = false
         if let station = stations.first(where: { $0.id == source }) ?? stations.first(where: { $0.packet.source == source }) {
             routedStationID = station.id
             watchRouteNotice = nil

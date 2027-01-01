@@ -346,7 +346,7 @@ final class IPhoneReceiverRouter {
             }
         }
     }
-    func updateAudio(_ recipients: [String: [RemoteConnection]]) {
+    func updateAudio(_ recipients: [String: [RemoteConnection]], stereoPeers: Set<UUID> = []) {
         if let model = session.dstarListening {
             let connections = recipients["dstar:\(model.listeningPortID)"] ?? []
             if connections.isEmpty { model.setRemoteDelivery(nil) }
@@ -357,11 +357,18 @@ final class IPhoneReceiverRouter {
             guard !connections.isEmpty else {
                 (route.radio as? ReceiverRadio)?.setRemoteAudioTap(nil); route.relay?.stop(); route.relay = nil; continue
             }
-            let deliver: @Sendable (RemoteAudioChunk) -> Void = { chunk in connections.forEach { $0.sendAudio(chunk) } }
-            if let relay = route.relay { relay.setDelivery(deliver) }
-            else {
-                let relay = RemoteAudioRelay(deliver: deliver); route.relay = relay
-                (route.radio as? ReceiverRadio)?.setRemoteAudioTap { [weak relay] samples, rate in relay?.receive(samples, sampleRate: rate) }
+            func sink(_ group: [RemoteConnection]) -> RemoteAudioRelay.Sink? {
+                guard !group.isEmpty else { return nil }
+                return { chunk in group.forEach { $0.sendAudio(chunk) } }
+            }
+            let relay = route.relay ?? RemoteAudioRelay(deliver: { _ in })
+            relay.setListeners(mono: sink(connections.filter { !stereoPeers.contains($0.id) }),
+                               stereo: sink(connections.filter { stereoPeers.contains($0.id) }))
+            if route.relay == nil {
+                route.relay = relay
+                (route.radio as? ReceiverRadio)?.setRemoteAudioTap { [weak relay] samples, rate, stereo in
+                    relay?.receive(samples, sampleRate: rate, stereo: stereo)
+                }
             }
         }
         for (key, route) in kenwoods {

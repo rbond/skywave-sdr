@@ -101,6 +101,32 @@ import Network
         }
     }
 
+    static func checkLiveSpectrum(_ client: RemoteClient, _ server: TestMac) async throws {
+        server.messages = []
+        func watches() -> [Bool] {
+            server.messages.compactMap { if case .watchSpectrum(let value) = $0 { value } else { nil } }
+        }
+        let spectrum = client.spectrum
+        spectrum.configure(palette: .ocean, previewOnly: true)
+        client.setSpectrumVisible(true)
+        let frame = RemoteSpectrumFrame(frequency: server.status.frequency, mode: server.status.mode,
+            sequence: 1, lowerHz: 94_400_000, upperHz: 95_400_000, levels: Data([51, 90, 190, 57]))
+        for peer in server.peers.values { peer.send(.spectrum(frame)) }
+        try await wait("Live receiver preview") { spectrum.frame?.sequence == 1 }
+        precondition(spectrum.waterfall == nil)
+        spectrum.configure(palette: .ocean, previewOnly: false)
+        client.setSpectrumVisible(true)
+        precondition(spectrum.waterfall?.width == 4)
+        client.setSpectrumVisible(false)
+        precondition(spectrum.frame == nil && spectrum.waterfall == nil)
+        client.setSpectrumVisible(false)
+        client.setSpectrumVisible(true)
+        try await wait("Live spectrum handoff") { watches().count >= 2 }
+        precondition(watches() == [false, true], "A preview-to-spectrum handoff must not resubscribe")
+        precondition(!server.messages.contains { if case .tune = $0 { true } else { false } })
+        print("PASS: one foreground subscription across Live Radio and Spectrum, no implicit tuning")
+    }
+
     static func checkWSPRMap(_ client: RemoteClient, _ server: TestMac) async throws {
         server.messages = []
         func watches() -> [Bool] {
@@ -521,7 +547,14 @@ import Network
             FileHandle.standardError.write(Data(details.utf8))
             throw error
         }
+        precondition(server.messages.contains {
+            if case .hello(_, _, let capabilities) = $0 {
+                return capabilities?.contains(SkywaveRemote.stereoPCMCapability) == true
+            }
+            return false
+        }, "The phone must opt into stereo even when the Mac only supports mono")
         precondition(client.kenwoodListeningSupported)
+        try await checkLiveSpectrum(client, server)
         try await checkWSPRMap(client, server)
         precondition(client.aprs.conversationScope == "through-mac:" + mac!.account,
                      "The production client supplies its selected Mac identity for radio conversation read status")

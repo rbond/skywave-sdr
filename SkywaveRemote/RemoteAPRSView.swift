@@ -3,6 +3,7 @@ import MapKit
 import SwiftUI
 
 struct RemoteAPRSView: View {
+    @Environment(\.phoneLive) private var live
     @Environment(\.studioMapDetail) private var studio
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.verticalSizeClass) private var height
@@ -14,11 +15,15 @@ struct RemoteAPRSView: View {
     @AppStorage("remoteAPRSSource") private var source = PhoneAPRSSource.mac
     var body: some View {
         VStack(spacing: 0) {
-            routePicker("APRS connection", symbol: source.symbol, primary: true) {
-                Picker("APRS connection", selection: $source) {
-                    ForEach(PhoneAPRSSource.allCases) { Text($0.label).tag($0) }
-                }.pickerStyle(.menu).labelsHidden()
-            }.padding(.bottom, 8)
+            if live {
+                liveHeader
+            } else {
+                routePicker("APRS connection", symbol: source.symbol, primary: true) {
+                    Picker("APRS connection", selection: $source) {
+                        ForEach(PhoneAPRSSource.allCases) { Text($0.label).tag($0) }
+                    }.pickerStyle(.menu).labelsHidden()
+                }.padding(.bottom, 8)
+            }
             if source != .radtel, !radtel.activeReceivers.isEmpty {
                 Button("Radtel APRS is still connected · Open") { source = .radtel }.font(.caption).padding(.bottom, 6)
             }
@@ -36,19 +41,21 @@ struct RemoteAPRSView: View {
                 BBLinkAPRSView(model: direct)
             } else {
                 VStack(spacing: 8) {
-                    routePicker("APRS source on Mac", symbol: client.aprsRelaySource == .aprsIS ? "globe" : "radio") {
-                        Picker("APRS source on Mac", selection: Binding(get: { client.aprsRelaySource }, set: client.selectAPRSRelaySource)) {
-                            ForEach(RemoteAPRSRelaySource.allCases) { source in
-                                Text(source.label).tag(source).disabled(source == .aprsIS && client.connected && !client.aprsISViewSupported)
-                            }
-                        }.pickerStyle(.menu).labelsHidden()
+                    if !live {
+                        routePicker("APRS source on Mac", symbol: client.aprsRelaySource == .aprsIS ? "globe" : "radio") {
+                            Picker("APRS source on Mac", selection: Binding(get: { client.aprsRelaySource }, set: client.selectAPRSRelaySource)) {
+                                ForEach(RemoteAPRSRelaySource.allCases) { source in
+                                    Text(source.label).tag(source).disabled(source == .aprsIS && client.connected && !client.aprsISViewSupported)
+                                }
+                            }.pickerStyle(.menu).labelsHidden()
+                        }
                     }
                     if client.connected, !client.aprsSourceChoiceSupported {
                         Text("This Mac follows its own APRS source selection. Update the Mac app to choose either radio here.")
                             .font(.caption).foregroundStyle(.secondary).padding(.horizontal)
                     }
                     if !client.connected {
-                        ContentUnavailableView("Connect to your Mac", systemImage: "wifi", description: Text("Choose Settings → Connect to Mac at the top right to pair with Skywave and view the Mac’s APRS session."))
+                        ContentUnavailableView("Connect to your Mac", systemImage: "wifi", description: Text(live ? "Open the Mac connection above or choose a direct APRS source." : "Choose Settings → Connect to Mac at the top right to pair with Skywave and view the Mac’s APRS session."))
                     } else if !client.aprsSupported {
                         ContentUnavailableView("Update Skywave on the Mac", systemImage: "desktopcomputer", description: Text("This Mac version does not support the iPhone APRS view."))
                     } else if client.aprsRelaySource == .aprsIS, !client.aprsISViewSupported {
@@ -63,7 +70,7 @@ struct RemoteAPRSView: View {
                 }
             }
         }
-        .studioDetailCanvas(studio)
+        .studioDetailCanvas(studio && !live)
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             if UserDefaults.standard.object(forKey: "remoteAPRSSource") == nil { source = useDirect ? .bbLink : .mac }
@@ -77,6 +84,52 @@ struct RemoteAPRSView: View {
             RemoteAPRSLiveActivity.shared.refresh()
         }
         .onDisappear { client.setAPRSVisible(false); direct.cancelReview() }
+    }
+
+    private var liveHeader: some View {
+        let layout = typeSize >= .xxLarge && height != .compact
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout())
+        return layout {
+            PhoneLive.title("APRS")
+            if typeSize < .xxLarge || height == .compact { Spacer(minLength: 6) }
+            Menu {
+                Section("Through Mac") {
+                    if client.connected && !client.aprsSourceChoiceSupported {
+                        Button("Mac radio", systemImage: "desktopcomputer") {
+                            if client.aprsRelaySource == .aprsIS { client.selectAPRSRelaySource(.kenwood) }
+                            source = .mac
+                        }
+                    } else {
+                        ForEach(RemoteAPRSRelaySource.allCases) { relay in
+                            Button {
+                                if client.aprsRelaySource != relay { client.selectAPRSRelaySource(relay) }
+                                source = .mac
+                            } label: {
+                                if source == .mac && relay == client.aprsRelaySource {
+                                    Label(relay.label, systemImage: "checkmark")
+                                } else { Text(relay.label) }
+                            }
+                            .disabled(relay == .aprsIS && client.connected && !client.aprsISViewSupported)
+                        }
+                    }
+                }
+                Section("Direct from iPhone") {
+                    ForEach(PhoneAPRSSource.allCases.filter { $0 != .mac }) { option in
+                        Button { source = option } label: {
+                            Label(option.label, systemImage: source == option ? "checkmark" : option.symbol)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(source == .mac ? "Mac · \(client.aprsRelaySource.label)" : "Direct · \(source.label)")
+                    Image(systemName: "chevron.down").font(.caption)
+                }
+                .font(.subheadline.weight(.semibold)).foregroundStyle(PhoneLive.accent).frame(minHeight: 44)
+            }
+            .accessibilityHint("Choose a Mac or iPhone APRS source")
+        }
+        .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading).padding(.horizontal, 14)
     }
 
     private func routePicker<Options: View>(_ title: String, symbol: String, primary: Bool = false,
@@ -150,6 +203,9 @@ extension View {
 private enum APRSPhonePanel: String, CaseIterable { case map = "Map", stations = "Stations", packets = "Packets", beacon = "Beacon" }
 
 struct RemoteAPRSContent: View {
+    @Environment(\.phoneLive) private var live
+    @State private var liveTools = false
+    @State private var inspectedStation: RemoteAPRSStation?
     @Environment(\.studioMapDetail) private var studio
     @ObservedObject var model: RemoteAPRSModel
     let prepare: (RemoteBeaconDraft) -> Void
@@ -208,104 +264,11 @@ struct RemoteAPRSContent: View {
         Group {
             if let state = model.state {
                 List {
-                    Section {
-                        let symbol = state.isInternet ? "globe" : state.connected ? "antenna.radiowaves.left.and.right" : "cable.connector.slash"
-                        if studio {
-                            PhoneStudio.heading(state.receiver, symbol: symbol, subtitle: state.status)
-                        } else {
-                            Label(state.receiver, systemImage: symbol).font(.headline)
-                            Text(state.status).font(.caption).foregroundStyle(.secondary)
-                        }
-                        if state.isInternet {
-                            Label("Viewing the Mac’s APRS-IS feed", systemImage: "globe")
-                            Text("Receive only. Start, stop and configure this Internet feed on the Mac. Viewing it does not connect or transmit through a radio.")
-                                .font(.caption).foregroundStyle(.secondary)
-                            if let internet = state.internet {
-                                LabeledContent("Server", value: internet.server)
-                                LabeledContent("Subscription", value: internet.filter)
-                                Text(internet.loginStatus).font(.caption).foregroundStyle(.secondary)
-                                if let date = internet.lastLineAt { Text("Last server activity: \(date.formatted())").font(.caption) }
-                                if let date = internet.lastPacketAt { Text("Last APRS packet: \(date.formatted())").font(.caption) }
-                            }
-                            Text("Through Mac updates while this APRS screen is open.").font(.caption).foregroundStyle(.secondary)
-                        } else if let radtel = state.radtel {
-                            Label("Using the Mac's Radtel connection", systemImage: "desktopcomputer")
-                            Text("The connection runs on the Mac. Set KISS and its port on the handheld before starting.").font(.caption).foregroundStyle(.secondary)
-                            if radtelControlSupported {
-                                let control = radtel.control ?? RemoteRadtelControlState(running: false, canStop: false, endpoints: [], preferredEndpointID: nil, transmitBlocker: nil)
-                                Button(control.running ? "Stop Radtel APRS" : "Start Radtel APRS", systemImage: control.running ? "stop.fill" : "play.fill") {
-                                    if control.running { radtelStopContext = radtel.context; showRadtelStop = true }
-                                    else { radtelStart = .init(context: radtel.context, receiver: state.receiver, control: control) }
-                                }.buttonStyle(.bordered)
-                                    .disabled(model.serviceBusy || (control.running ? !control.canStop : (!control.canStart || model.busy || model.messageBusy)))
-                                if !control.running && !control.canStart {
-                                    Text(control.endpoints.first?.blocker ?? "Select and verify the Radtel in Receiver Setup on the Mac first.")
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                            } else {
-                                Text("Update Skywave on the Mac to start and stop Radtel from this phone.").font(.caption).foregroundStyle(.secondary)
-                            }
-                            Text(radtel.setup.transmitAccess).font(.caption)
-                        } else if state.origin == "kenwoodBluetooth" {
-                            Label("Viewing the Mac's direct Bluetooth session", systemImage: "desktopcomputer")
-                            Text("Connect and stop on the Mac. Messages use its existing verified, transmit-enabled connection. Your iPhone does not need B.B. Link for this view.").font(.caption).foregroundStyle(.secondary)
-                            if let rate = state.packetsPerMinute { Text("\(rate) packets in the last minute").font(.caption) }
-                        } else if controlSupported, let service = state.service {
-                            Button(service.running ? "Stop Kenwood APRS" : "Start Kenwood APRS",
-                                   systemImage: service.running ? "stop.fill" : "play.fill") {
-                                if service.running { showStop = true }
-                                else { enableBeacons = false; showStart = true }
-                            }
-                            .buttonStyle(.bordered)
-                            .disabled(model.serviceBusy || model.busy || (service.running ? !service.canStop : !service.canStart))
-                            if !service.running, let blocker = service.startBlocker {
-                                Text(blocker).font(.caption).foregroundStyle(.secondary)
-                            }
-                            if service.running {
-                                Text(service.transmitEnabled ? "Beacon and message transmit enabled" : "Receive-only connection")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        } else {
-                            Text("Update Skywave on the Mac to start and stop APRS from this phone.").font(.caption).foregroundStyle(.secondary)
-                        }
-                        if state.radtel != nil || kenwoodMessagesSupported && state.kenwoodMessages != nil {
-                            Button("Messages", systemImage: "bubble.left.and.bubble.right") { showMessages = true }
-                        } else if state.radtel == nil, !state.isInternet {
-                            Text("Update Skywave on the Mac for conversations, Reply and reviewed message sending here.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        if let result = model.serviceResult { Text(result).font(.caption).foregroundStyle(.secondary) }
-                        if !state.connected, !state.stations.isEmpty {
-                            Text(state.isInternet ? "Saved Internet history. The Mac feed is not currently connected." : "Saved session history. Reception is stopped.").font(.caption).foregroundStyle(.orange)
-                        }
-                        PhoneAPRSPanelPicker(items: APRSPhonePanel.allCases.filter { !state.isInternet || $0 != .beacon },
-                                             selection: $panel)
+                    if live {
+                        LiveAPRSControls(showTools: $liveTools, panel: $panel, map: .map,
+                            panels: APRSPhonePanel.allCases.filter { !state.isInternet || $0 != .beacon })
                     }
-                    .listRowBackground(studio ? PhoneStudio.surface : nil)
-                    if !state.isInternet {
-                        Section {
-                            DisclosureGroup("Connection health · Mac radio") {
-                                if let health = state.connectionHealth {
-                                    APRSConnectionHealthView { health }
-                                } else {
-                                    Text("Current connection health has not been provided by the Mac for this radio session.")
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                            Text("Reported by the Mac. The phone-to-Mac connection is separate.").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    if !state.isInternet {
-                        Section {
-                            DisclosureGroup("Packet setup summary · Mac radio") { APRSSetupSummaryView { state.packetSetupSummary } }
-                        }
-                    }
-                    if let connection = state.packetConnection {
-                        Section("Packet connection") { RemoteAPRSPacketConnectionView(connection: connection) }
-                    }
-                    if let bands = state.kenwoodBands, !bands.isEmpty {
-                        Section("Kenwood · Last-read settings") { RemoteKenwoodBandRows(bands: bands) }
-                    }
+                    if !live || liveTools { connectionSections(state) }
                     switch panel {
                     case .map: mapSection(state)
                     case .stations: stationSection(state)
@@ -316,8 +279,18 @@ struct RemoteAPRSContent: View {
                         Section("Beacon result") { Text(result).font(.callout).textSelection(.enabled) }
                     }
                 }
-                .studioDetailList(studio)
+                .phoneAPRSList(live: live, studio: studio)
+                .onChange(of: state.connected) { _, connected in
+                    if connected { liveTools = false }
+                }
             } else { ProgressView("Waiting for APRS status from the Mac…") }
+        }
+        .sheet(item: $inspectedStation) { station in
+            NavigationStack {
+                List { RemoteAPRSStationDetail(station: station) }
+                    .studioDetailPage(station.id, symbol: "desktopcomputer", subtitle: "Station received through your Mac")
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { inspectedStation = nil } } }
+            }
         }
         .onChange(of: model.state?.origin) { _, _ in resetMapNavigation() }
         .onChange(of: model.state?.receiver) { _, _ in resetMapNavigation() }
@@ -424,8 +397,111 @@ struct RemoteAPRSContent: View {
         }
     }
 
+    @ViewBuilder private func connectionSections(_ state: RemoteAPRSState) -> some View {
+        Section {
+            let symbol = state.isInternet ? "globe" : state.connected ? "antenna.radiowaves.left.and.right" : "cable.connector.slash"
+            if studio {
+                PhoneStudio.heading(state.receiver, symbol: symbol, subtitle: state.status)
+            } else {
+                Label(state.receiver, systemImage: symbol).font(.headline)
+                Text(state.status).font(.caption).foregroundStyle(.secondary)
+            }
+            if state.isInternet {
+                Label("Viewing the Mac’s APRS-IS feed", systemImage: "globe")
+                Text("Receive only. Start, stop and configure this Internet feed on the Mac. Viewing it does not connect or transmit through a radio.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if let internet = state.internet {
+                    LabeledContent("Server", value: internet.server)
+                    LabeledContent("Subscription", value: internet.filter)
+                    Text(internet.loginStatus).font(.caption).foregroundStyle(.secondary)
+                    if let date = internet.lastLineAt { Text("Last server activity: \(date.formatted())").font(.caption) }
+                    if let date = internet.lastPacketAt { Text("Last APRS packet: \(date.formatted())").font(.caption) }
+                }
+                Text("Through Mac updates while this APRS screen is open.").font(.caption).foregroundStyle(.secondary)
+            } else if let radtel = state.radtel {
+                Label("Using the Mac's Radtel connection", systemImage: "desktopcomputer")
+                Text("The connection runs on the Mac. Set KISS and its port on the handheld before starting.").font(.caption).foregroundStyle(.secondary)
+                if radtelControlSupported {
+                    let control = radtel.control ?? RemoteRadtelControlState(running: false, canStop: false, endpoints: [], preferredEndpointID: nil, transmitBlocker: nil)
+                    Button(control.running ? "Stop Radtel APRS" : "Start Radtel APRS", systemImage: control.running ? "stop.fill" : "play.fill") {
+                        if control.running { radtelStopContext = radtel.context; showRadtelStop = true }
+                        else { radtelStart = .init(context: radtel.context, receiver: state.receiver, control: control) }
+                    }.buttonStyle(.bordered)
+                        .disabled(model.serviceBusy || (control.running ? !control.canStop : (!control.canStart || model.busy || model.messageBusy)))
+                    if !control.running && !control.canStart {
+                        Text(control.endpoints.first?.blocker ?? "Select and verify the Radtel in Receiver Setup on the Mac first.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text("Update Skywave on the Mac to start and stop Radtel from this phone.").font(.caption).foregroundStyle(.secondary)
+                }
+                Text(radtel.setup.transmitAccess).font(.caption)
+            } else if state.origin == "kenwoodBluetooth" {
+                Label("Viewing the Mac's direct Bluetooth session", systemImage: "desktopcomputer")
+                Text("Connect and stop on the Mac. Messages use its existing verified, transmit-enabled connection. Your iPhone does not need B.B. Link for this view.").font(.caption).foregroundStyle(.secondary)
+                if let rate = state.packetsPerMinute { Text("\(rate) packets in the last minute").font(.caption) }
+            } else if controlSupported, let service = state.service {
+                Button(service.running ? "Stop Kenwood APRS" : "Start Kenwood APRS",
+                       systemImage: service.running ? "stop.fill" : "play.fill") {
+                    if service.running { showStop = true }
+                    else { enableBeacons = false; showStart = true }
+                }
+                .buttonStyle(.bordered)
+                .disabled(model.serviceBusy || model.busy || (service.running ? !service.canStop : !service.canStart))
+                if !service.running, let blocker = service.startBlocker {
+                    Text(blocker).font(.caption).foregroundStyle(.secondary)
+                }
+                if service.running {
+                    Text(service.transmitEnabled ? "Beacon and message transmit enabled" : "Receive-only connection")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            } else {
+                Text("Update Skywave on the Mac to start and stop APRS from this phone.").font(.caption).foregroundStyle(.secondary)
+            }
+            if state.radtel != nil || kenwoodMessagesSupported && state.kenwoodMessages != nil {
+                Button("Messages", systemImage: "bubble.left.and.bubble.right") { showMessages = true }
+            } else if state.radtel == nil, !state.isInternet {
+                Text("Update Skywave on the Mac for conversations, Reply and reviewed message sending here.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let result = model.serviceResult { Text(result).font(.caption).foregroundStyle(.secondary) }
+            if !state.connected, !state.stations.isEmpty {
+                Text(state.isInternet ? "Saved Internet history. The Mac feed is not currently connected." : "Saved session history. Reception is stopped.").font(.caption).foregroundStyle(.orange)
+            }
+            if !live {
+                PhoneAPRSPanelPicker(items: APRSPhonePanel.allCases.filter { !state.isInternet || $0 != .beacon },
+                                     selection: $panel)
+            }
+        }
+        .listRowBackground(studio ? PhoneStudio.surface : nil)
+        if !state.isInternet {
+            Section {
+                DisclosureGroup("Connection health · Mac radio") {
+                    if let health = state.connectionHealth {
+                        APRSConnectionHealthView { health }
+                    } else {
+                        Text("Current connection health has not been provided by the Mac for this radio session.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Text("Reported by the Mac. The phone-to-Mac connection is separate.").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        if !state.isInternet {
+            Section {
+                DisclosureGroup("Packet setup summary · Mac radio") { APRSSetupSummaryView { state.packetSetupSummary } }
+            }
+        }
+        if let connection = state.packetConnection {
+            Section("Packet connection") { RemoteAPRSPacketConnectionView(connection: connection) }
+        }
+        if let bands = state.kenwoodBands, !bands.isEmpty {
+            Section("Kenwood · Last-read settings") { RemoteKenwoodBandRows(bands: bands) }
+        }
+    }
+
     private func resetMapNavigation() {
-        mapNavigation = APRSMapNavigation(); selected = nil; camera = .automatic
+        mapNavigation = APRSMapNavigation(); selected = nil; camera = .automatic; inspectedStation = nil
     }
 
     @ViewBuilder private func mapSection(_ state: RemoteAPRSState) -> some View {
@@ -440,58 +516,76 @@ struct RemoteAPRSContent: View {
                 guard let latitude = station.latitude, let longitude = station.longitude else { return nil }
                 return APRSMapTarget(id: station.id, position: .init(latitude: latitude, longitude: longitude))
             } + (submitted.map { [APRSMapTarget(id: $0.id, position: $0.position)] } ?? [])
-            Section(state.isInternet ? "Internet positions · up to 80" : "Map positions · up to 80") {
-                APRSMapFilterControls(filter: $mapFilter)
-                APRSOfflineMapContainer(camera: $camera, selection: $selected,
-                    items: mapped.map { APRSOfflineMapItem(station: $0, isOld: mapFilter.isOld(positionAt: $0.positionAt, at: timeline.date)) } + submittedItems,
-                    onUserGesture: { mapNavigation.followingID = nil },
-                    onVisibleRegionChange: { mapVisibleRegion = $0 }) {
-                    Map(position: $camera) {
-                        if let submitted {
-                            Annotation(submitted.source + " · Submitted on Mac", coordinate: .init(latitude: submitted.position.latitude, longitude: submitted.position.longitude)) {
-                                APRSMapSelectionButton(selection: $selected, id: submitted.id, title: submitted.source + " · Submitted on Mac") {
-                                    APRSSubmittedBeaconMapIcon(beacon: submitted, isSelected: selected == submitted.id, throughMac: true)
-                                        .opacity(mapFilter.isOld(positionAt: submitted.submittedAt, at: .now) ? 0.4 : 1)
+            let mapView = APRSOfflineMapContainer(camera: $camera, selection: $selected,
+                items: mapped.map { APRSOfflineMapItem(station: $0, isOld: mapFilter.isOld(positionAt: $0.positionAt, at: timeline.date)) } + submittedItems,
+                onUserGesture: { mapNavigation.followingID = nil },
+                onVisibleRegionChange: { mapVisibleRegion = $0 }) {
+                Map(position: $camera) {
+                    if let submitted {
+                        Annotation(submitted.source + " · Submitted on Mac", coordinate: .init(latitude: submitted.position.latitude, longitude: submitted.position.longitude)) {
+                            APRSMapSelectionButton(selection: $selected, id: submitted.id, title: submitted.source + " · Submitted on Mac") {
+                                APRSSubmittedBeaconMapIcon(beacon: submitted, isSelected: selected == submitted.id, throughMac: true)
+                                    .opacity(mapFilter.isOld(positionAt: submitted.submittedAt, at: .now) ? 0.4 : 1)
+                            }
+                        }.annotationTitles(.hidden)
+                    }
+                    ForEach(mapped) { station in
+                        if let trail = station.trail, trail.count > 1 {
+                            MapPolyline(coordinates: trail.map { .init(latitude: $0.latitude, longitude: $0.longitude) })
+                                .stroke(.cyan.opacity(mapFilter.isOld(positionAt: station.positionAt, at: timeline.date) ? 0.25 : 0.65), lineWidth: 2)
+                        }
+                        if let lat = station.latitude, let lon = station.longitude {
+                            Annotation(station.id, coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon)) {
+                                APRSMapSelectionButton(selection: $selected, id: station.id) {
+                                    APRSStationMapIcon(symbol: station.positionSymbol, isWeather: !station.weather.isEmpty, isSelected: selected == station.id)
+                                        .opacity(mapFilter.isOld(positionAt: station.positionAt, at: timeline.date) ? 0.4 : 1)
                                 }
                             }.annotationTitles(.hidden)
                         }
-                        ForEach(mapped) { station in
-                            if let trail = station.trail, trail.count > 1 {
-                                MapPolyline(coordinates: trail.map { .init(latitude: $0.latitude, longitude: $0.longitude) })
-                                    .stroke(.cyan.opacity(mapFilter.isOld(positionAt: station.positionAt, at: timeline.date) ? 0.25 : 0.65), lineWidth: 2)
-                            }
-                            if let lat = station.latitude, let lon = station.longitude {
-                                Annotation(station.id, coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon)) {
-                                    APRSMapSelectionButton(selection: $selected, id: station.id) {
-                                        APRSStationMapIcon(symbol: station.positionSymbol, isWeather: !station.weather.isEmpty, isSelected: selected == station.id)
-                                            .opacity(mapFilter.isOld(positionAt: station.positionAt, at: timeline.date) ? 0.4 : 1)
-                                    }
-                                }.annotationTitles(.hidden)
+                    }
+                }
+                .onMapCameraChange(frequency: .onEnd) { context in
+                    mapVisibleRegion = context.region
+                    if camera.positionedByUser { mapNavigation.followingID = nil }
+                }
+            }
+            Group {
+                if live && !liveTools {
+                    LiveAPRSMap(
+                        source: state.isInternet ? "APRS-IS" : state.radtel != nil ? "Radtel" : "Kenwood",
+                        connected: state.connected, access: state.connected ? (state.isInternet ? "Receive only" : state.packetSetupSummary.transmitAccess) : "Saved positions",
+                        reports: mapped.map(LiveAPRSReport.init), submitted: submitted, throughMac: true,
+                        unpositioned: state.stations.filter { $0.latitude == nil }.map(LiveAPRSReport.init),
+                        recentPackets: { state.packets.prefix(8).map(LiveAPRSPacket.init) },
+                        targets: targets, navigation: $mapNavigation, camera: $camera, selected: $selected,
+                        visibleRegion: mapVisibleRegion, tools: { liveTools = true },
+                        stations: { panel = .stations }, packets: { panel = .packets },
+                        inspect: { id in
+                            inspectedStation = mapped.first { $0.id == id } ?? state.stations.first { $0.id == id }
+                        }) { mapView }
+                } else {
+                    Section(state.isInternet ? "Internet positions · up to 80" : "Map positions · up to 80") {
+                        APRSMapFilterControls(filter: $mapFilter)
+                        mapView
+                            .frame(height: 320).phoneAPRSMapBorder(studio).listRowInsets(EdgeInsets())
+                        Text("\(mapped.count) received positions\(submitted == nil ? "" : " + submitted beacon")").font(.caption).foregroundStyle(.secondary)
+                        APRSMapNavigationControls(navigation: $mapNavigation, camera: $camera, selection: $selected,
+                            targets: targets, visibleRegion: mapVisibleRegion)
+                        if let submitted {
+                            APRSSubmittedBeaconSummary(beacon: submitted, throughMac: true)
+                            Button("Show Mac’s Submitted Beacon") {
+                                selected = submitted.id
+                                camera = .region(.init(center: .init(latitude: submitted.position.latitude, longitude: submitted.position.longitude),
+                                    latitudinalMeters: 30_000, longitudinalMeters: 30_000))
                             }
                         }
+                        if let station = mapped.first(where: { $0.id == selected }) {
+                            RemoteAPRSStationDetail(station: station)
+                        } else {
+                            Text(mapped.isEmpty ? "No positions match these input and age filters. Older Macs may omit position input metadata; choose All inputs to view their saved positions." : "Tap a station for details.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
-                    .onMapCameraChange(frequency: .onEnd) { context in
-                        mapVisibleRegion = context.region
-                        if camera.positionedByUser { mapNavigation.followingID = nil }
-                    }
-                }
-                .frame(height: 320).phoneAPRSMapBorder(studio).listRowInsets(EdgeInsets())
-                Text("\(mapped.count) received positions\(submitted == nil ? "" : " + submitted beacon")").font(.caption).foregroundStyle(.secondary)
-                APRSMapNavigationControls(navigation: $mapNavigation, camera: $camera, selection: $selected,
-                    targets: targets, visibleRegion: mapVisibleRegion)
-                if let submitted {
-                    APRSSubmittedBeaconSummary(beacon: submitted, throughMac: true)
-                    Button("Show Mac’s Submitted Beacon") {
-                        selected = submitted.id
-                        camera = .region(.init(center: .init(latitude: submitted.position.latitude, longitude: submitted.position.longitude),
-                            latitudinalMeters: 30_000, longitudinalMeters: 30_000))
-                    }
-                }
-                if let station = mapped.first(where: { $0.id == selected }) {
-                    RemoteAPRSStationDetail(station: station)
-                } else {
-                    Text(mapped.isEmpty ? "No positions match these input and age filters. Older Macs may omit position input metadata; choose All inputs to view their saved positions." : "Tap a station for details.")
-                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
             .onChange(of: targets.map(\.id)) { _, ids in

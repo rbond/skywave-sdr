@@ -19,10 +19,11 @@ private struct Host<Content: View>: View {
             .environment(\.horizontalSizeClass, .compact)
             .environment(\.verticalSizeClass, .regular)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(layout == .studio ? PhoneStudio.canvas : Color(nsColor: .windowBackgroundColor))
-            .environment(\.studioMapDetail, layout == .studio)
-            .tint(layout == .studio ? PhoneStudio.accent : .cyan)
-            .preferredColorScheme(layout == .studio ? appearance.scheme : nil)
+            .background(layout == .live ? PhoneLive.canvas : layout == .studio ? PhoneStudio.canvas : Color(nsColor: .windowBackgroundColor))
+            .environment(\.studioMapDetail, layout != .classic)
+            .environment(\.phoneLive, layout == .live)
+            .tint(layout == .live ? PhoneLive.accent : layout == .studio ? PhoneStudio.accent : .cyan)
+            .preferredColorScheme(layout.scheme(appearance))
             .onAppear { probe.mounts += 1 }
             .onDisappear { probe.removals += 1 }
             .onChange(of: layout, initial: true) { _, value in probe.layout = value }
@@ -37,11 +38,14 @@ private struct AppearanceEditor: View {
     }
 }
 
-@MainActor func capturePhone<V: View>(_ content: V, _ name: String, height: CGFloat = 844) async throws {
+@MainActor func capturePhone<V: View>(_ content: V, _ name: String, height: CGFloat = 844,
+                                     liveOnly: Bool = false, width: CGFloat = 390,
+                                     diagnosticsExpanded: Bool = false) async throws {
     let suite = "com.skywave.check.phone." + UUID().uuidString
     let prefs = UserDefaults(suiteName: suite)!
+    prefs.set(diagnosticsExpanded, forKey: "liveAudioDiagnosticsExpanded")
     defer { prefs.removePersistentDomain(forName: suite) }
-    let size = NSSize(width: 390, height: height)
+    let size = NSSize(width: width, height: height)
     let probe = Probe()
     let host = NSHostingView(rootView: Host(content: content, probe: probe).defaultAppStorage(prefs))
     host.sizingOptions = []
@@ -53,22 +57,25 @@ private struct AppearanceEditor: View {
     window.orderFront(nil)
     defer { window.contentView = nil; window.close() }
     var images = Set<Data>()
-    for mode in ["classic", "studio", "light", "return"] {
+    let liveScreens = ["appearance", "digital", "satellite", "satellite-saved"]
+    let modes = liveOnly ? ["live"] : ["classic", "studio", "light"] + (liveScreens.contains(name) ? ["live"] : []) + ["return"]
+    for mode in modes {
         let enabled = mode == "studio" || mode == "light"
+        let expected: PhoneLayout = mode == "live" ? .live : enabled ? .studio : .classic
         if mode != "classic" {
-            prefs.set(enabled ? "studio" : "classic", forKey: PhoneLayout.key)
-            prefs.set(mode == "light" ? "light" : "dark", forKey: PhoneAppearance.key)
+            prefs.set(expected.rawValue, forKey: PhoneLayout.key)
+            prefs.set(mode == "light" || mode == "live" ? "light" : "dark", forKey: PhoneAppearance.key)
         }
         try await Task.sleep(for: .milliseconds(350))
         window.setContentSize(size)
         host.layoutSubtreeIfNeeded()
         guard host.bounds.size == size, probe.mounts == 1, probe.removals == 0,
-              probe.layout == (enabled ? .studio : .classic) else {
+              probe.layout == expected else {
             throw RadioError.message("\(name) resized, remounted or did not switch to \(mode)")
         }
-        if enabled {
+        if expected != .classic {
             let dark = window.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            guard dark == (mode == "studio") else { throw RadioError.message("\(name) lost the appearance") }
+            guard dark == (mode != "light") else { throw RadioError.message("\(name) lost the appearance") }
         }
         guard mode != "return" else { continue }
         guard let image = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { throw RadioError.message(name) }
@@ -78,7 +85,7 @@ private struct AppearanceEditor: View {
         let url = URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent("\(name)-\(mode).png")
         try data.write(to: url)
     }
-    print("PASS  \(name)  Classic, Studio dark, Studio light, Classic  \(size)")
+    print("PASS  \(name)  \(modes.joined(separator: ", "))  \(size)")
 }
 
 @MainActor private func runChecks() async throws {

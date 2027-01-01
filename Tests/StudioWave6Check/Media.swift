@@ -89,8 +89,15 @@ import SwiftUI
     }
     let image = model.signal.waterfall
     precondition(image?.width == 321 && image?.height == 300)
-    try await capturePhone(RemoteDigitalContent(model: model,
+    let content = RemoteDigitalContent(model: model,
         start: { _, _, _ in preconditionFailure("Unexpected decoder start") },
-        stop: { preconditionFailure("Unexpected decoder stop") }), "digital", height: 1_550)
+        stop: { preconditionFailure("Unexpected decoder stop") })
+    try await capturePhone(content, "digital", height: 1_550)
+    // This host runs with a fresh, disposable Application Support directory.
+    let planner = SatellitePlannerStore.shared
+    precondition(planner.library.observer == nil)
+    try planner.setObserver(SatelliteObserver.maidenhead("IO91")!)
+    try await capturePhone(content, "digital-path", liveOnly: true)
+    precondition(planner.library.observer?.gridSquare != nil)
     precondition(model.state == state && model.signal.frame?.sessionID == run && model.signal.waterfall === image)
 }

@@ -17,11 +17,16 @@ struct RadtelPhoneRadioSetupView: View {
 @MainActor final class RemoteClient: ObservableObject {
     var radio: RemoteRadioStatus?
     let playbackEqualizer = PlaybackEqualizer()
+    let spectrum = RemoteSpectrumModel()
+    let spectrumSupported = true, receiverSelectionSupported = true
     var songIdentification: RemoteSongIdentificationState?
     var connected = true, listening = false, connecting = false, showLiveActivity = true
     let signalControlsSupported = true, songIdentificationSupported = true, kenwoodListeningSupported = true
     let audioDiagnostics = "Available", liveActivity = false, macs = [RemoteMac()]
+    var audioSample = RemoteAudioDiagnostics()
+    func liveAudioDiagnostics() -> RemoteAudioDiagnostics? { audioSample }
     var connectionStatus: String { connected ? "Connected to Studio Mac" : "Choose a Mac" }
+    var connectedMacName: String? { connected ? macs.first?.name : nil }
     func connect(to: RemoteMac, key: String) { unexpected() }
     func disconnect() { unexpected() }
     func forget(_ mac: RemoteMac) { unexpected() }
@@ -43,6 +48,8 @@ struct RadtelPhoneRadioSetupView: View {
 @MainActor func checkPhoneRadio() async throws {
     let client = RemoteClient()
     client.connected = false
+    let liveDesk = LiveReceiverDesk(client: client, spectrum: false) { _ in preconditionFailure("Unexpected route") }
+    try await capturePhone(liveDesk.withHeader(client), "offline", liveOnly: true)
     try await capturePhone(PhoneConnectionFixture(client: client), "connection")
     try await capturePhone(PhoneConnectionFixture(client: client, pair: true), "pair")
     let desk = RemoteRadioView(client: client, connect: { preconditionFailure("Unexpected connection") })
@@ -60,8 +67,11 @@ struct RadtelPhoneRadioSetupView: View {
     precondition(PhoneTuningReadout.digits(14_074_005) == "14.074005")
     client.connected = true
     client.radio = state
+    try await checkLiveDesk(client: client, radio: state, desk: liveDesk)
     try await capturePhone(desk, "radio", height: 1030)
     client.playbackEqualizer.apply(.speech)
+    try await capturePhone(LiveEqualizerSheet(equalizer: client.playbackEqualizer, receiver: state.receiver),
+                           "equalizer", height: 570, liveOnly: true)
     try await capturePhone(PlaybackEqualizerPanel(equalizer: client.playbackEqualizer, sampleRate: 48_000)
         .padding(20), "equalizer", height: 490)
     precondition(client.playbackEqualizer.settings.preset == .speech)
@@ -89,9 +99,11 @@ struct RadtelPhoneRadioSetupView: View {
     }
     client.radio = state
     try await capturePhone(desk, "kenwood", height: 1060)
+    try await capturePhone(liveDesk, "kenwood", liveOnly: true)
     state.dstarAudio = .init(sessionID: UUID(), phase: .listening)
     client.radio = state
     try await capturePhone(desk, "dstar", height: 990)
+    try await capturePhone(liveDesk, "dstar", liveOnly: true)
 }
 
 @MainActor func checkPhoneSetup() async throws {

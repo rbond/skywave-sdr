@@ -61,6 +61,8 @@ struct PlaybackEqualizerButton: View {
 struct PlaybackEqualizerPanel: View {
     @ObservedObject var equalizer: PlaybackEqualizer
     let sampleRate: Double
+    var phoneReceiver: String? = nil
+    var accent: Color = .accentColor
     private let labels = ["100 Hz", "350 Hz", "1 kHz", "2.5 kHz", "8 kHz"]
 
     var body: some View {
@@ -71,13 +73,21 @@ struct PlaybackEqualizerPanel: View {
                 #if os(macOS)
                 Label("Equalizer", systemImage: "slider.vertical.3").font(.title3.bold())
                 #else
-                Text("iPhone playback only").font(.subheadline).foregroundStyle(.secondary)
+                if let phoneReceiver {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("iPhone playback").font(.subheadline.weight(.semibold))
+                        Text(phoneReceiver).font(.footnote).foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text("iPhone playback only").font(.subheadline).foregroundStyle(.secondary)
+                }
                 #endif
                 Spacer()
-                Toggle(settings.enabled ? "On" : "Bypassed",
-                       isOn: Binding(get: { equalizer.settings.enabled }, set: equalizer.setEnabled))
-                    .toggleStyle(.switch)
-                    .accessibilityLabel("Enable equalizer")
+                Toggle(isOn: Binding(get: { equalizer.settings.enabled }, set: equalizer.setEnabled)) {
+                    if phoneReceiver == nil { Text(settings.enabled ? "On" : "Bypassed") }
+                }
+                .toggleStyle(.switch)
+                .accessibilityLabel("Enable equalizer")
             }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 6) { presets }
@@ -87,7 +97,7 @@ struct PlaybackEqualizerPanel: View {
                 ForEach(labels.indices, id: \.self) { index in
                     let available = PlaybackEqualizerSettings.frequencies[index] < sampleRate / 2
                     EqualizerBand(label: labels[index], gain: settings.gains[index],
-                                  enabled: settings.enabled, available: available) { gain in
+                                  enabled: settings.enabled, available: available, accent: accent) { gain in
                         equalizer.setGain(gain, at: index)
                     }
                 }
@@ -119,10 +129,10 @@ struct PlaybackEqualizerPanel: View {
             Button { equalizer.apply(preset) } label: {
                 Text(preset.rawValue).font(.subheadline.weight(.semibold))
                     .fixedSize(horizontal: true, vertical: false)
-                    .foregroundStyle(selected ? Color.accentColor : .primary)
+                    .foregroundStyle(selected ? accent : .primary)
                     .padding(.horizontal, 7).padding(.vertical, 7)
                     .frame(maxWidth: .infinity)
-                    .background(selected ? Color.accentColor.opacity(0.15) : Color.primary.opacity(0.06),
+                    .background(selected ? accent.opacity(0.15) : Color.primary.opacity(0.06),
                                 in: RoundedRectangle(cornerRadius: 8))
                     .contentShape(Rectangle())
             }
@@ -137,10 +147,11 @@ private struct EqualizerBand: View {
     let gain: Int
     let enabled: Bool
     let available: Bool
+    let accent: Color
     let change: (Int) -> Void
 
     private var value: String { gain > 0 ? "+\(gain) dB" : "\(gain) dB" }
-    private var tint: Color { enabled ? .accentColor : .secondary }
+    private var tint: Color { enabled ? accent : .secondary }
 
     var body: some View {
         VStack(spacing: 6) {

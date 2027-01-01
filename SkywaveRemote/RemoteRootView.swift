@@ -8,9 +8,12 @@ struct RemoteRootView: View {
     @ObservedObject private var internetRoute = APRSISActivityRoute.shared
     @AppStorage("remoteSelectedTab") private var tab = 5
     @AppStorage(PhoneLayout.key) private var layout = PhoneLayout.classic
+    @AppStorage("remoteRadioDirectRadtel") private var directRadtel = false
+    @AppStorage("liveWaterfallPalette") private var waterfallPalette = LivePalette.ocean
     @AppStorage(PhoneAppearance.key) private var appearance = PhoneAppearance.system
     @State private var showingAppearance = false
     private var studio: Bool { layout == .studio }
+    private var live: Bool { layout == .live }
     @State private var showingConnection = false
     @State private var showingRadioSetup = false
     @State private var showingWidgetHelp = false
@@ -28,21 +31,45 @@ struct RemoteRootView: View {
                 .id(passAlerts.route?.event)
                 .tabItem { Label("Satellites", image: "SatelliteIcon") }.tag(5)
             screen("Radio") {
-                RemoteRadioView(client: client) { showingConnection = true }
+                if live && !directRadtel {
+                    LiveReceiverDesk(client: client, spectrum: false, route: routeLive)
+                } else {
+                    RemoteRadioView(client: client) { showingConnection = true }
+                }
             }
                 .tabItem { Label("Radio", systemImage: "antenna.radiowaves.left.and.right") }.tag(1)
-            screen("Spectrum") { RemoteSpectrumView(client: client) }
+            screen("Spectrum") {
+                if live {
+                    LiveReceiverDesk(client: client, spectrum: true, route: routeLive)
+                } else {
+                    RemoteSpectrumView(client: client)
+                }
+            }
                 .tabItem { Label("Spectrum", systemImage: "waveform.path") }.tag(2)
-            screen("Digital") { RemoteDigitalView(client: client) }
+            screen("Digital") {
+                if live && !client.connected {
+                    LiveOfflineView(title: "Digital modes", route: routeLive)
+                } else {
+                    RemoteDigitalView(client: client)
+                }
+            }
                 .tabItem { Label("Digital", systemImage: "waveform.path.ecg") }.tag(4)
             screen("APRS") { RemoteAPRSView(client: client) }
                 .tabItem { Label("APRS", systemImage: "map") }.tag(3)
         }
+        // One owner for both displays. A disappearing tab must never cancel
+        // the incoming tab's subscription, including on a layout change.
+        .onChange(of: spectrumDemand, initial: true) { _, value in
+            client.setSpectrumVisible(value.visible)
+            client.spectrum.configure(palette: value.palette, previewOnly: value.preview)
+        }
+        .onDisappear { client.setSpectrumVisible(false) }
+        .onAppear { client.setSpectrumVisible(spectrumDemand.visible) }
         .onOpenURL { url in
             if url.scheme == "skywave-remote", url.host == "radio" {
-                UserDefaults.standard.set(false, forKey: "remoteRadioDirectRadtel")
+                directRadtel = false
                 dismissReferenceGuides()
-                tab = 1; showingConnection = false
+                tab = 1; showingConnection = false; pairingMac = nil
             } else if url.scheme == "skywave-remote", url.host == "aprs" {
                 UserDefaults.standard.set(true, forKey: "remoteAPRSDirect")
                 UserDefaults.standard.set(RadtelAPRSManager.shared.activeReceivers.isEmpty ? PhoneAPRSSource.bbLink.rawValue : PhoneAPRSSource.radtel.rawValue, forKey: "remoteAPRSSource")
@@ -100,6 +127,27 @@ struct RemoteRootView: View {
         .modifier(PhoneStudioWindow(layout: layout, appearance: appearance))
     }
 
+    private var spectrumDemand: PhoneSpectrumDemand {
+        PhoneSpectrumDemand(tab: tab, live: live, direct: directRadtel, radio: client.radio,
+                            palette: waterfallPalette)
+    }
+
+    private func routeLive(_ destination: LiveDestination) {
+        switch destination {
+        case .connect: showingConnection = true
+        case .radio: directRadtel = false; tab = 1
+        case .radtel: directRadtel = true; tab = 1
+        case .spectrum: tab = 2
+        case .savedPasses:
+            tab = 5
+            passAlerts.openSavedPass(nil, source: "Radio")
+        case .aprs(let source):
+            UserDefaults.standard.set(true, forKey: "remoteAPRSDirect")
+            UserDefaults.standard.set(source.rawValue, forKey: "remoteAPRSSource")
+            tab = 3
+        }
+    }
+
     private func dismissReferenceGuides() {
         showingSpaceWeather = false
         showingRadioSetup = false
@@ -122,17 +170,33 @@ struct RemoteRootView: View {
         UserDefaults.standard.set(source.rawValue, forKey: "remoteAPRSSource")
         if aprsRoute.origin == .radtel, let id = aprsRoute.radioID { UserDefaults.standard.set(id.uuidString, forKey: "radtelAPRSRadioID") }
     }
+    @ViewBuilder private var tools: some View {
+        Button("Space Weather", systemImage: "sun.max") { showingSpaceWeather = true }
+        Button("Radio Setup", systemImage: "antenna.radiowaves.left.and.right") { showingRadioSetup = true }
+        Button("Home Screen Widget", systemImage: "square.grid.2x2") { showingWidgetHelp = true }
+    }
+
+    private var liveHeader: some View {
+        PhoneLiveHeader(client: client, connect: { showingConnection = true }) {
+            Button("Mac connection", systemImage: "desktopcomputer") { showingConnection = true }
+            Button("Appearance", systemImage: "circle.lefthalf.filled") { showingAppearance = true }
+            Divider()
+            tools
+        }
+    }
+
     private func screen<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         NavigationStack {
             content().navigationTitle(title)
                 .navigationBarTitleDisplayMode(studio ? .inline : .automatic)
                 .studioDetailCanvas(studio)
+                .background { if live { PhoneLive.canvas.ignoresSafeArea() } }
+                .safeAreaInset(edge: .top, spacing: 0) { if live { liveHeader } }
+                .toolbar(live ? .hidden : .automatic, for: .navigationBar)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
                         Menu {
-                            Button("Space Weather", systemImage: "sun.max") { showingSpaceWeather = true }
-                            Button("Radio Setup", systemImage: "antenna.radiowaves.left.and.right") { showingRadioSetup = true }
-                            Button("Home Screen Widget", systemImage: "square.grid.2x2") { showingWidgetHelp = true }
+                            tools
                         } label: {
                             Label("Menu", systemImage: "line.3.horizontal").labelStyle(.iconOnly)
                                 .foregroundStyle(studio ? PhoneStudio.accent : Color(uiColor: .secondaryLabel))

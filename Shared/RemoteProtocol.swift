@@ -4,6 +4,7 @@ enum SkywaveRemote {
     static let version = 1
     static let serviceType = "_skywave._tcp"
     static let maximumFrameSize = 262_144
+    static let stereoPCMCapability = "stereo-pcm-v1"
     static let spectrumCapability = "spectrum-v1"
     static let aprsCapability = "kenwood-aprs-v1"
     static let aprsSourceChoiceCapability = "aprs-source-choice-v1"
@@ -177,34 +178,54 @@ struct RemoteReceiverChoice: Codable, Identifiable, Sendable {
     var capabilities: [String]? = nil
 }
 
-/// Mono, signed little-endian PCM16. The Mac performs all radio demodulation.
+/// Signed little-endian PCM16. Only peers advertising stereo receive interleaved
+/// left/right samples. Omitting the channel field preserves the original mono wire format.
 struct RemoteAudioChunk: Codable, Sendable {
+    // Even if every base64 character is a slash and JSON escapes it, the
+    // payload and metadata still fit the v1 message limit.
+    private static let maximumPCMBytes = 96_000
+    static let maximumStereoFrames = maximumPCMBytes / 4
+
     let sampleRate: Int
     let pcm: Data
+    var channels: Int? = nil
+    var channelCount: Int { channels ?? 1 }
+    // Optional relay telemetry. A listener may join a running receiver partway
+    // through its sequence. The time is the Mac's clock at relay input.
+    var sequence: UInt64? = nil
+    var capturedAt: Date? = nil
 
-    static func encode(stereo: [Float], sampleRate: Int) -> Self? {
-        guard [44_100, 48_000].contains(sampleRate), !stereo.isEmpty,
-              stereo.count.isMultiple(of: 2), stereo.count <= 96_000 else { return nil }
-        var data = Data(capacity: stereo.count)
-        for i in stride(from: 0, to: stereo.count, by: 2) {
-            let value = (stereo[i] + stereo[i + 1]) * 0.5
-            let finite = value.isFinite ? max(-1, min(1, value)) : 0
-            var sample = Int16((finite * 32_767).rounded()).littleEndian
-            withUnsafeBytes(of: &sample) { data.append(contentsOf: $0) }
+    static func encode(stereo: [Float], sampleRate: Int, channels: Int = 1) -> Self? {
+        guard [44_100, 48_000].contains(sampleRate), channels == 1 || channels == 2,
+              !stereo.isEmpty, stereo.count.isMultiple(of: 2),
+              stereo.count <= maximumPCMBytes / channels else { return nil }
+        let sampleCount = stereo.count / 2 * channels
+        var data = Data(count: sampleCount * 2)
+        data.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+            for i in 0..<sampleCount {
+                let value = channels == 2 ? stereo[i] : (stereo[i * 2] + stereo[i * 2 + 1]) * 0.5
+                let finite = value.isFinite ? max(-1, min(1, value)) : 0
+                let sample = Int16((finite * 32_767).rounded()).littleEndian
+                bytes.storeBytes(of: sample, toByteOffset: i * 2, as: Int16.self)
+            }
         }
-        return Self(sampleRate: sampleRate, pcm: data)
+        return Self(sampleRate: sampleRate, pcm: data, channels: channels == 2 ? 2 : nil)
     }
 
     func stereoSamples() throws -> [Float] {
-        guard [44_100, 48_000].contains(sampleRate), !pcm.isEmpty,
-              pcm.count.isMultiple(of: 2), pcm.count <= 96_000 else { throw RemoteError.invalidFrame }
-        let bytes = [UInt8](pcm)
+        let count = channelCount
+        guard [44_100, 48_000].contains(sampleRate), count == 1 || count == 2,
+              !pcm.isEmpty, pcm.count <= Self.maximumPCMBytes,
+              pcm.count.isMultiple(of: 2 * count) else { throw RemoteError.invalidFrame }
         var samples = [Float]()
-        samples.reserveCapacity(bytes.count)
-        for i in stride(from: 0, to: bytes.count, by: 2) {
-            let sample = Float(Int16(bitPattern: UInt16(bytes[i]) | UInt16(bytes[i + 1]) << 8)) / 32_768
-            samples.append(sample)
-            samples.append(sample)
+        samples.reserveCapacity(pcm.count / count)
+        pcm.withUnsafeBytes { bytes in
+            for i in stride(from: 0, to: bytes.count, by: 2) {
+                let value = bytes.loadUnaligned(fromByteOffset: i, as: Int16.self)
+                let sample = Float(Int16(littleEndian: value)) / 32_768
+                samples.append(sample)
+                if count == 1 { samples.append(sample) }
+            }
         }
         return samples
     }

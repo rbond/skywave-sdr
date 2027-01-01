@@ -237,6 +237,11 @@ end the feed. Quitting the Mac app also ends sharing.
 SDRplay receivers require the separately installed SDRplay Hardware API 3.15.
 Skywave Remote on iPhone and Skywave TV are optional companions.
 Pair them through Workspace → iPhone Remote on this Mac.
+With a stereo-capable Skywave Remote, Broadcast FM sends 48 kHz stereo
+when the stereo pilot locks and HD Radio sends 44.1 kHz stereo. Force Mono
+on the Mac keeps FM in mono. Voice and older clients continue in mono.
+On supported iPhones, expand Audio diagnostics in the Live layout while
+listening to check channel levels, buffering and estimated playback delay.
 
 HD Weather/Traffic places received HERE images over online or downloaded maps.
 Use Image Only to inspect transparency, associate downloaded areas with saved

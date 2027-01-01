@@ -1,5 +1,13 @@
 # Skywave Remote: from idea to TestFlight
 
+## Skywave Remote 0.1.0 (65) for iPhone and iPad — January 1, 2027
+
+Apple [accepted build 65 for processing](Deliverables/TestFlight/skywave-live/TestFlight-65/upload-65.log) at 11:03 AM Eastern for [internal TestFlight](https://appstoreconnect.apple.com/apps/6838005560/testflight). Personal Testing availability and installation on a device were unverified at upload.
+
+Choose **Settings → Appearance → Layout → Live**. Try the receiver desk, shared spectrum and waterfall, tuning keypad, playback EQ, Digital globe, APRS stations, saved satellite passes and offline shortcuts. Open **… → Appearance** to return to Classic or Studio. See the [device checklist](Deliverables/TestFlight/skywave-live/TestFlight-65/what-to-test-65.txt).
+
+The [release record](Deliverables/TestFlight/skywave-live/TestFlight-65/release-65.json) covers the source snapshot of `55d8dc0` plus local Live changes, archive, separate distribution export and checksums. The app and widget passed signature, provisioning and crash-symbol checks. UI tests used SwiftUI on macOS. Radio checks used simulated inputs.
+
 ## Skywave Remote 0.1.0 (63) for iPhone and iPad — December 31, 2026
 
 Apple [confirmed the upload and began processing](Deliverables/TestFlight/skywave-space-weather/TestFlight-63/upload-63.log) at 11:56 AM Eastern for [internal TestFlight](https://appstoreconnect.apple.com/apps/6838005560/testflight). Xcode Organizer signed and uploaded the archive after the command-line export could not access the Apple account. The [release record](Deliverables/TestFlight/skywave-space-weather/TestFlight-63/release-63.json) covers the archive, symbols and separate distribution export. Tester availability and on-device behavior remain unverified.

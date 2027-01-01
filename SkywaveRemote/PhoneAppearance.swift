@@ -3,7 +3,15 @@ import WidgetKit
 
 enum PhoneLayout: String, CaseIterable {
     static let key = "remoteReceiverLayout"
-    case classic, studio
+    case classic, studio, live
+
+    func scheme(_ appearance: PhoneAppearance) -> ColorScheme? {
+        switch self {
+        case .classic: nil
+        case .studio: appearance.scheme
+        case .live: .dark
+        }
+    }
 }
 
 enum PhoneAppearance: String, CaseIterable {
@@ -26,11 +34,12 @@ struct PhoneStudioWindow: ViewModifier {
     let appearance: PhoneAppearance
 
     func body(content: Content) -> some View {
-        let studio = layout == .studio
+        let studio = layout != .classic
         content
+            .environment(\.phoneLive, layout == .live)
             .environment(\.studioMapDetail, studio)
-            .tint(studio ? PhoneStudio.accent : .cyan)
-            .preferredColorScheme(studio ? appearance.scheme : nil)
+            .tint(layout == .live ? PhoneLive.accent : studio ? PhoneStudio.accent : .cyan)
+            .preferredColorScheme(layout.scheme(appearance))
             .onChange(of: studio, initial: true) { _, enabled in
                 if PhoneGlanceStyle.publish(enabled) {
                     WidgetCenter.shared.reloadTimelines(ofKind: SatelliteWidgetFile.kind)
@@ -51,6 +60,7 @@ struct PhoneAppearanceView: View {
                     Picker("Layout", selection: $layout) {
                         Text("Classic").tag(PhoneLayout.classic)
                         Text("Studio").tag(PhoneLayout.studio)
+                        Text("Live").tag(PhoneLayout.live)
                     }.pickerStyle(.segmented)
                 } header: {
                     Text("Skywave Remote")
@@ -65,9 +75,24 @@ struct PhoneAppearanceView: View {
                             Text("Dark").tag(PhoneAppearance.dark)
                         }.pickerStyle(.segmented)
                     }
+                } else if layout == .live {
+                    Section {
+                        Text("Live uses a dark receiver desk, a spectrum preview and linked station maps. Your Studio appearance is saved.")
+                    }
                 }
                 Section("Radio preview") {
-                    if layout == .studio {
+                    if layout == .live {
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack {
+                                PhoneLive.icon("antenna.radiowaves.left.and.right")
+                                Text("Sample station").font(.headline)
+                                Spacer()
+                                PhoneLive.badge("Live")
+                            }
+                            Text("94.900 MHz").font(.system(.title, design: .monospaced, weight: .bold))
+                        }
+                        .listRowBackground(PhoneLive.surface)
+                    } else if layout == .studio {
                         PhoneTuningReadout(frequency: 94_900_000, mode: "Broadcast FM", station: "Sample station")
                             .listRowBackground(PhoneStudio.surface)
                     } else {
@@ -76,14 +101,14 @@ struct PhoneAppearanceView: View {
                     }
                 }
             }
-            .studioDetailList(layout == .studio)
+            .studioDetailList(layout != .classic)
             .navigationTitle("Appearance")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
         }
-        .preferredColorScheme(layout == .studio ? appearance.scheme : nil)
+        .preferredColorScheme(layout.scheme(appearance))
     }
 }
 

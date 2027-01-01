@@ -5,6 +5,8 @@ import SwiftUI
 /// The same direct packet workflow on Mac and iPhone. It never controls USB audio.
 @MainActor
 struct BBLinkAPRSView: View {
+    @Environment(\.phoneLive) private var live
+    @State private var liveTools = false
     @Environment(\.studioMapDetail) private var studio
     @ObservedObject var model: BBLinkAPRSSession
     @ObservedObject private var liveActivity = RemoteAPRSLiveActivity.shared
@@ -46,14 +48,11 @@ struct BBLinkAPRSView: View {
 
     var body: some View {
         List {
-            connectionSection
-            Section {
-                PhoneAPRSPanelPicker(items: Panel.allCases, selection: $panel)
-                if !model.running, model.packetCount > 0 {
-                    Text("Saved APRS history · reception is stopped.")
-                        .font(.caption).foregroundStyle(.orange)
-                }
+            if live {
+                LiveAPRSControls(showTools: $liveTools, panel: $panel, map: .map, panels: Panel.allCases)
             }
+            if live && !liveTools { APRSMovementStatusView(navigation: model.navigation) }
+            if !live || liveTools { connectionControls }
             switch panel {
             case .map: mapSection
             case .stations: stationSection
@@ -65,7 +64,7 @@ struct BBLinkAPRSView: View {
             }
         }
         .listStyle(.inset)
-        .studioDetailList(studio)
+        .phoneAPRSList(live: live, studio: studio)
         .sheet(isPresented: $showCarPlay) { APRSCarPlayPreview() }
         .sheet(isPresented: $showPacketSetup) { BBLinkPacketSetupView(session: model) }
         .sheet(item: $reception) { APRSReceptionInspectorView(record: $0) }
@@ -79,6 +78,7 @@ struct BBLinkAPRSView: View {
         }
         .onChange(of: messageRoute.event) { _, event in if event != nil { openMessageNotification() } }
         .onAppear {
+            if live, !model.running, stations.isEmpty { liveTools = true }
             isVisible = true
             internetOverlay.setEnabled(showInternetOverlay && panel == .map)
             if messageRoute.event != nil { openMessageNotification() }
@@ -119,6 +119,7 @@ struct BBLinkAPRSView: View {
             }
             .frame(minWidth: 300, minHeight: 300)
         }
+        .onChange(of: model.radioConnected) { _, connected in if connected { liveTools = false } }
         .onChange(of: model.running) { _, _ in allowTransmit = false }
         .onChange(of: model.activitySessionID) { _, _ in
             mapNavigation = APRSMapNavigation(); selectedMapStation = nil; camera = .automatic
@@ -130,6 +131,19 @@ struct BBLinkAPRSView: View {
             internetOverlay.setEnabled(false)
             model.navigation.stop("APRS page closed; movement session stopped."); model.cancelReview()
             if model.scanning { model.stop(reason: "Scan stopped. Scan again when ready.") }
+        }
+    }
+
+    @ViewBuilder private var connectionControls: some View {
+        connectionSection
+        if !live {
+            Section {
+                PhoneAPRSPanelPicker(items: Panel.allCases, selection: $panel)
+                if !model.running, model.packetCount > 0 {
+                    Text("Saved APRS history · reception is stopped.")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+            }
         }
     }
 
@@ -202,74 +216,92 @@ struct BBLinkAPRSView: View {
             let submittedItems = submitted.map { [APRSOfflineMapItem(submitted: $0, isOld: mapFilter.isOld(positionAt: $0.submittedAt, at: .now))] } ?? []
             let targets = mapped.compactMap { station in station.position.map { APRSMapTarget(id: station.id, position: $0) } }
                 + (submitted.map { [APRSMapTarget(id: $0.id, position: $0.position)] } ?? [])
-            Section("Map positions · up to 80") {
-                PhoneAPRSISOverlayControls(isOn: $showInternetOverlay, overlay: internetOverlay,
-                    openInternet: { showInternetSettings = true })
-                APRSMapFilterControls(filter: $mapFilter)
-                APRSOfflineMapContainer(camera: $camera, selection: $selectedMapStation,
-                    items: mapped.map { APRSOfflineMapItem(station: $0, isOld: mapFilter.isOld($0, at: timeline.date)) } + submittedItems,
-                    onUserGesture: { mapNavigation.followingID = nil },
-                    onVisibleRegionChange: { mapVisibleRegion = $0 }) {
-                    Map(position: $camera) {
-                        if let submitted {
-                            Annotation(submitted.label, coordinate: .init(latitude: submitted.position.latitude, longitude: submitted.position.longitude)) {
-                                APRSMapSelectionButton(selection: $selectedMapStation, id: submitted.id, title: submitted.label) {
-                                    APRSSubmittedBeaconMapIcon(beacon: submitted, isSelected: selectedMapStation == submitted.id)
-                                        .opacity(mapFilter.isOld(positionAt: submitted.submittedAt, at: .now) ? 0.4 : 1)
+            let mapView = APRSOfflineMapContainer(camera: $camera, selection: $selectedMapStation,
+                items: mapped.map { APRSOfflineMapItem(station: $0, isOld: mapFilter.isOld($0, at: timeline.date)) } + submittedItems,
+                onUserGesture: { mapNavigation.followingID = nil },
+                onVisibleRegionChange: { mapVisibleRegion = $0 }) {
+                Map(position: $camera) {
+                    if let submitted {
+                        Annotation(submitted.label, coordinate: .init(latitude: submitted.position.latitude, longitude: submitted.position.longitude)) {
+                            APRSMapSelectionButton(selection: $selectedMapStation, id: submitted.id, title: submitted.label) {
+                                APRSSubmittedBeaconMapIcon(beacon: submitted, isSelected: selectedMapStation == submitted.id)
+                                    .opacity(mapFilter.isOld(positionAt: submitted.submittedAt, at: .now) ? 0.4 : 1)
+                            }
+                        }.annotationTitles(.hidden)
+                    }
+                    ForEach(mapped, id: \.packet.station) { station in
+                        if station.trail.count > 1 {
+                            MapPolyline(coordinates: station.trail.map { .init(latitude: $0.position.latitude, longitude: $0.position.longitude) })
+                                .stroke((station.positionReceivedVia?.isRF == false ? Color.purple : .cyan)
+                                    .opacity(mapFilter.isOld(station, at: timeline.date) ? 0.25 : 0.65), lineWidth: 2)
+                        }
+                        if let position = station.position {
+                            Annotation(station.packet.station, coordinate: CLLocationCoordinate2D(latitude: position.latitude, longitude: position.longitude)) {
+                                APRSMapSelectionButton(selection: $selectedMapStation, id: station.id) {
+                                    PhoneAPRSOverlayMapIcon(station: station, isSelected: selectedMapStation == station.id)
+                                        .opacity(mapFilter.isOld(station, at: timeline.date) ? 0.4 : 1)
                                 }
                             }.annotationTitles(.hidden)
                         }
-                        ForEach(mapped, id: \.packet.station) { station in
-                            if station.trail.count > 1 {
-                                MapPolyline(coordinates: station.trail.map { .init(latitude: $0.position.latitude, longitude: $0.position.longitude) })
-                                    .stroke((station.positionReceivedVia?.isRF == false ? Color.purple : .cyan)
-                                        .opacity(mapFilter.isOld(station, at: timeline.date) ? 0.25 : 0.65), lineWidth: 2)
-                            }
-                            if let position = station.position {
-                                Annotation(station.packet.station, coordinate: CLLocationCoordinate2D(latitude: position.latitude, longitude: position.longitude)) {
-                                    APRSMapSelectionButton(selection: $selectedMapStation, id: station.id) {
-                                        PhoneAPRSOverlayMapIcon(station: station, isSelected: selectedMapStation == station.id)
-                                            .opacity(mapFilter.isOld(station, at: timeline.date) ? 0.4 : 1)
-                                    }
-                                }.annotationTitles(.hidden)
-                            }
-                        }
-                    }
-                    .onMapCameraChange(frequency: .onEnd) { context in
-                        mapVisibleRegion = context.region
-                        if camera.positionedByUser { mapNavigation.followingID = nil }
                     }
                 }
-                .frame(height: 300).phoneAPRSMapBorder(studio).listRowInsets(EdgeInsets())
-                Text("\(mapped.count) of \(matching.count) received positions shown\(showInternetOverlay ? " · APRS-IS overlay" : "")\(submitted == nil ? "" : " + submitted beacon")")
-                    .font(.caption).foregroundStyle(.secondary)
-                APRSMapNavigationControls(navigation: $mapNavigation, camera: $camera, selection: $selectedMapStation,
-                    targets: targets, visibleRegion: mapVisibleRegion)
-                if let submitted {
-                    APRSSubmittedBeaconSummary(beacon: submitted, showOnMap: {
-                        selectedMapStation = submitted.id
-                        camera = .region(.init(center: .init(latitude: submitted.position.latitude, longitude: submitted.position.longitude),
-                            latitudinalMeters: 30_000, longitudinalMeters: 30_000))
-                    })
+                .onMapCameraChange(frequency: .onEnd) { context in
+                    mapVisibleRegion = context.region
+                    if camera.positionedByUser { mapNavigation.followingID = nil }
                 }
-                if let station = mapped.first(where: { $0.id == selectedMapStation }) {
-                    PhoneAPRSCallsign(value: station.id)
-                    APRSMapSymbolSummary(symbol: station.positionSymbol)
-                    APRSMapPositionSummary(positionAt: station.positionAt, lastPacketAt: station.packet.time,
-                        receivedVia: station.positionReceivedVia, at: timeline.date)
-                    Button("Inspect station", systemImage: "info.circle") { inspectedMapStation = station }
-                    if model.history.stations[station.id] != nil {
-                        Button("Radio station tools", systemImage: "antenna.radiowaves.left.and.right") {
-                            guard model.history.stations[station.id] != nil else { return }
-                            toolsPanel = .stations; toolsStation = station.id; showTools = true
-                        }
-                    } else {
-                        Text("Internet-only station · receive-only map details")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
+            }
+            Group {
+                if live && !liveTools {
+                    LiveAPRSMap(
+                        source: showInternetOverlay ? "B.B. Link + IS" : "B.B. Link", connected: model.radioConnected,
+                        access: model.radioConnected ? (model.transmitEnabled ? "Reviewed beacons enabled" : "Receive only") : "Radio unconfirmed",
+                        reports: mapped.map(LiveAPRSReport.init), submitted: submitted,
+                        unpositioned: stations.filter { $0.position == nil }.map(LiveAPRSReport.init),
+                        recentPackets: { model.history.recent.prefix(8).map(LiveAPRSPacket.init) },
+                        targets: targets, navigation: $mapNavigation, camera: $camera, selected: $selectedMapStation,
+                        visibleRegion: mapVisibleRegion, tools: { liveTools = true },
+                        stations: { panel = .stations }, packets: { panel = .packets },
+                        inspect: { id in
+                            inspectedMapStation = mapped.first { $0.id == id } ?? model.history.stations[id]
+                        }) { mapView }
                 } else {
-                    Text(mapped.isEmpty ? "No positions match these input and age filters." : "Tap a station for its position age and input.")
-                        .font(.caption).foregroundStyle(.secondary)
+                    Section("Map positions · up to 80") {
+                        PhoneAPRSISOverlayControls(isOn: $showInternetOverlay, overlay: internetOverlay,
+                            openInternet: { showInternetSettings = true })
+                        APRSMapFilterControls(filter: $mapFilter)
+                        mapView
+                            .frame(height: 300).phoneAPRSMapBorder(studio).listRowInsets(EdgeInsets())
+                        Text("\(mapped.count) of \(matching.count) received positions shown\(showInternetOverlay ? " · APRS-IS overlay" : "")\(submitted == nil ? "" : " + submitted beacon")")
+                            .font(.caption).foregroundStyle(.secondary)
+                        APRSMapNavigationControls(navigation: $mapNavigation, camera: $camera, selection: $selectedMapStation,
+                            targets: targets, visibleRegion: mapVisibleRegion)
+                        if let submitted {
+                            APRSSubmittedBeaconSummary(beacon: submitted, showOnMap: {
+                                selectedMapStation = submitted.id
+                                camera = .region(.init(center: .init(latitude: submitted.position.latitude, longitude: submitted.position.longitude),
+                                    latitudinalMeters: 30_000, longitudinalMeters: 30_000))
+                            })
+                        }
+                        if let station = mapped.first(where: { $0.id == selectedMapStation }) {
+                            PhoneAPRSCallsign(value: station.id)
+                            APRSMapSymbolSummary(symbol: station.positionSymbol)
+                            APRSMapPositionSummary(positionAt: station.positionAt, lastPacketAt: station.packet.time,
+                                receivedVia: station.positionReceivedVia, at: timeline.date)
+                            Button("Inspect station", systemImage: "info.circle") { inspectedMapStation = station }
+                            if model.history.stations[station.id] != nil {
+                                Button("Radio station tools", systemImage: "antenna.radiowaves.left.and.right") {
+                                    guard model.history.stations[station.id] != nil else { return }
+                                    toolsPanel = .stations; toolsStation = station.id; showTools = true
+                                }
+                            } else {
+                                Text("Internet-only station · receive-only map details")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        } else {
+                            Text(mapped.isEmpty ? "No positions match these input and age filters." : "Tap a station for its position age and input.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                 }
             }
             .onChange(of: targets.map(\.id)) { _, ids in

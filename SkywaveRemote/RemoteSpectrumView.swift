@@ -2,12 +2,97 @@ import Combine
 import CoreGraphics
 import SwiftUI
 
+extension RemoteRadioStatus {
+    func matchesSpectrum(_ frame: RemoteSpectrumFrame) -> Bool {
+        supportsRFPlot && receiving && canControl && frame.frequency == frequency && frame.mode == mode
+    }
+
+    var supportsRFPlot: Bool {
+        dstarAudio == nil && listeningBand == nil
+            && receivers?.first(where: { $0.id == selectedReceiverID })?.kind != "kenwood"
+    }
+}
+
+struct PhoneSpectrumDemand: Equatable {
+    let visible: Bool
+    let preview: Bool
+    let palette: LivePalette?
+
+    init(tab: Int, live: Bool, direct: Bool, radio: RemoteRadioStatus?, palette: LivePalette) {
+        preview = live && tab == 1 && !direct && radio?.supportsRFPlot == true
+            && radio?.receiving == true && radio?.canControl == true
+        visible = preview || (tab == 2 && (!live || radio?.supportsRFPlot == true))
+        self.palette = live ? palette : nil
+    }
+}
+
+enum LivePalette: String, CaseIterable {
+    case ocean = "Ocean", ember = "Ember", mono = "Mono"
+
+    // Skywave Live's default -102 dBFS floor and 80 dB range.
+    var colors: [[UInt8]] {
+        let stops: [[Double]] = switch self {
+        case .ocean: [[4,9,30], [9,33,89], [9,81,170], [12,199,228], [69,243,174], [255,226,84], [255,127,54]]
+        case .ember: [[12,6,27], [54,18,83], [121,34,106], [195,49,78], [246,102,47], [255,202,85], [255,250,207]]
+        case .mono: [[5,9,17], [246,249,255]]
+        }
+        return (0...255).map { level in
+            let value = min(1, max(0, (Double(level) * 0.5 - 26) / 80)) * Double(stops.count - 1)
+            let index = min(stops.count - 2, Int(value))
+            let fraction = value - Double(index)
+            let rgb = zip(stops[index], stops[index + 1]).map { a, b in
+                UInt8((a + fraction * (b - a)).rounded())
+            }
+            return rgb + [255]
+        }
+    }
+}
+
+/// Use the same whole bins for the trace, history image, labels and taps.
+/// The tuned frequency can be offset from the middle of the actual capture.
+struct LiveSpectrumWindow {
+    let bins: Range<Int>
+    let lowerHz: Double
+    let upperHz: Double
+
+    init(frame: RemoteSpectrumFrame, zoom: Int) {
+        let total = frame.levels.count
+        let width = max(1, total / max(1, zoom))
+        let binWidth = (frame.upperHz - frame.lowerHz) / Double(total)
+        let dial = min(1, max(0, (Double(frame.frequency) - frame.lowerHz) / (frame.upperHz - frame.lowerHz)))
+        let start = max(0, min(total - width, Int((dial * Double(total)).rounded()) - width / 2))
+        bins = start..<(start + width)
+        lowerHz = frame.lowerHz + Double(start) * binWidth
+        upperHz = frame.lowerHz + Double(start + width) * binWidth
+    }
+
+    func frequency(at fraction: Double) -> UInt32? {
+        guard fraction.isFinite, (0...1).contains(fraction) else { return nil }
+        return UInt32(clamping: Int64((lowerHz + fraction * (upperHz - lowerHz)).rounded()))
+    }
+}
+
 @MainActor
 final class RemoteSpectrumModel: ObservableObject {
     @Published private(set) var frame: RemoteSpectrumFrame?
     @Published private(set) var waterfall: CGImage?
     private var history = RemoteWaterfallHistory()
     private var coloredRows: [Data] = []
+    private var palette: LivePalette?
+    private var colors = RemoteSpectrumModel.standardColors
+    private var previewOnly = false
+
+    func configure(palette: LivePalette?, previewOnly: Bool) {
+        guard self.palette != palette || self.previewOnly != previewOnly else { return }
+        self.palette = palette
+        self.previewOnly = previewOnly
+        colors = palette?.colors ?? Self.standardColors
+        // Accumulate raw rows during preview. Build the image only for the
+        // full Spectrum tab and recolor its existing history on palette changes.
+        coloredRows = previewOnly ? [] : history.rows.map(colorize)
+        if previewOnly { waterfall = nil }
+        else if let frame { renderHistory(width: frame.levels.count) }
+    }
 
     func clear() {
         guard frame != nil else { return }
@@ -17,25 +102,34 @@ final class RemoteSpectrumModel: ObservableObject {
     func accept(_ next: RemoteSpectrumFrame?) {
         guard let next else { clear(); return }
         guard history.append(next) else { return }
+        frame = next
+        guard !previewOnly else { return }
         if history.rows.count == 1 { coloredRows = [] }
-        var row = Data(capacity: next.levels.count * 4)
-        for level in next.levels { row.append(contentsOf: Self.palette[Int(level)]) }
-        coloredRows.insert(row, at: 0)
+        coloredRows.insert(colorize(next.levels), at: 0)
         if coloredRows.count > history.depth { coloredRows.removeLast(coloredRows.count - history.depth) }
-        var pixels = Data(capacity: next.levels.count * history.depth * 4)
+        renderHistory(width: next.levels.count)
+    }
+
+    private func colorize(_ levels: Data) -> Data {
+        var row = Data(capacity: levels.count * 4)
+        for level in levels { row.append(contentsOf: colors[Int(level)]) }
+        return row
+    }
+
+    private func renderHistory(width: Int) {
+        var pixels = Data(capacity: width * history.depth * 4)
         for row in coloredRows { pixels.append(row) }
-        let blank = Data(repeating: 0, count: next.levels.count * 4)
+        let blank = Data(repeating: 0, count: width * 4)
         for _ in coloredRows.count..<history.depth { pixels.append(blank) }
         if let provider = CGDataProvider(data: pixels as CFData), let space = CGColorSpace(name: CGColorSpace.sRGB) {
-            waterfall = CGImage(width: next.levels.count, height: history.depth, bitsPerComponent: 8,
-                bitsPerPixel: 32, bytesPerRow: next.levels.count * 4, space: space,
+            waterfall = CGImage(width: width, height: history.depth, bitsPerComponent: 8,
+                bitsPerPixel: 32, bytesPerRow: width * 4, space: space,
                 bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: provider,
                 decode: nil, shouldInterpolate: false, intent: .defaultIntent)
         }
-        frame = next
     }
 
-    private static let palette: [[UInt8]] = (0...255).map { level in
+    private static let standardColors: [[UInt8]] = (0...255).map { level in
         let power = Double(level) * 0.5 - 128
         let strength = min(1, max(0, (power + 100) / 80))
         let hue = (0.68 - strength * 0.55) * 6
@@ -76,8 +170,6 @@ struct RemoteSpectrumView: View {
             }
         }
         .studioDetailCanvas(studio)
-        .onAppear { client.setSpectrumVisible(true) }
-        .onDisappear { client.setSpectrumVisible(false) }
     }
 }
 
@@ -94,7 +186,7 @@ struct RemoteSpectrumDisplay: View {
         ScrollView {
             VStack(alignment: .leading, spacing: studio ? 12 : 16) {
                 receiver.studioDetailPanel(studio, padding: 12)
-                if let frame = model.frame {
+                if let frame = model.frame, radio?.matchesSpectrum(frame) == true {
                     // The waterfall shares the plot's measured tap axis. Both surfaces
                     // must have identical horizontal insets at every text size.
                     VStack(alignment: .leading, spacing: 6) {
@@ -174,8 +266,10 @@ struct RemoteSpectrumDisplay: View {
 
     @State private var plotWidth: CGFloat = 1
     private func tuneAt(_ location: CGPoint, frame: RemoteSpectrumFrame) {
-        guard radio?.canControl == true, let hz = frame.frequency(at: location.x / max(1, plotWidth)),
-              let radio, (radio.minimumFrequency...radio.maximumFrequency).contains(hz) else { return }
+        guard let radio, radio.matchesSpectrum(frame), let current = model.frame,
+              radio.matchesSpectrum(current), current.lowerHz == frame.lowerHz, current.upperHz == frame.upperHz,
+              let hz = frame.frequency(at: location.x / max(1, plotWidth)),
+              hz >= radio.minimumFrequency, hz <= radio.maximumFrequency else { return }
         tune(hz, frame.mode)
     }
     private func axis(_ frame: RemoteSpectrumFrame) -> some View {

@@ -212,7 +212,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
         }
     }
     private var audioTapForEpoch: (epoch: Int, receive: @Sendable ([Float], Date) -> Void)?
-    private var remoteAudioTap: (@Sendable ([Float], Int) -> Void)?
+    private var remoteAudioTap: (@Sendable ([Float], Int, Bool) -> Void)?
     private var songAudioTap: (@Sendable (SongAudioFrame) -> Void)?
     private weak var liveDial: LiveDialBuffer?
     private var spectrumTime = Date.distantPast
@@ -347,7 +347,12 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
         lock.lock(); audioTapForEpoch = nil; lock.unlock()
     }
     // Separate from decoder taps: remote listening never replaces UTC-slot capture.
-    func setRemoteAudioTap(_ receive: (@Sendable ([Float], Int) -> Void)?) {
+    func setRemoteAudioTap(_ receive: @escaping @Sendable ([Float], Int) -> Void) {
+        setRemoteAudioTap { samples, rate, _ in receive(samples, rate) }
+    }
+    // Capture the decoder's stereo state alongside its samples. A status
+    // snapshot can lag behind a retune or a change in FM pilot lock.
+    func setRemoteAudioTap(_ receive: (@Sendable ([Float], Int, Bool) -> Void)?) {
         lock.withLock { remoteAudioTap = receive }
     }
 
@@ -685,7 +690,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                             (self.scanMuted || self.measuringRF ? nil : self.remoteAudioTap,
                              self.requestedHDProgram == hd?.info.selected ? self.activeLiveDial : nil)
                         }
-                        tap?(samples, Int(currentMode.audioRate))
+                        tap?(samples, Int(currentMode.audioRate), true)
                         live?.append(samples)
                     }
                     hd?.onDiscontinuity = {
@@ -895,7 +900,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                                                         bandwidth: width, settings: gateSettings)
                             }
                             playback?.write(audio,volume:currentVolume)
-                            remoteTap?(audio, Int(currentMode.audioRate))
+                            remoteTap?(audio, Int(currentMode.audioRate), decoder.stereoLocked && !mono)
                             live?.append(audio)
                         }
                         let processingMS = (ProcessInfo.processInfo.systemUptime-processingStart)*1000

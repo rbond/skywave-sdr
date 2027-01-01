@@ -31,6 +31,7 @@ final class IPhoneRemoteServer: ObservableObject {
         let connection: RemoteConnection
         var name: String?
         var listening = false
+        var stereoPCMCapable = false
         var digitalCapable = false
         var watchingDigital = false
         var lastDigitalState: RemoteDigitalState?
@@ -221,6 +222,7 @@ final class IPhoneRemoteServer: ObservableObject {
             let label = name.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
             peer.name = label.isEmpty ? "iPhone" : String(label.prefix(80))
             peer.digitalCapable = capabilities?.contains(SkywaveRemote.digitalCapability) == true
+            peer.stereoPCMCapable = capabilities?.contains(SkywaveRemote.stereoPCMCapability) == true
             peer.aircraftCapable = capabilities?.contains(SkywaveRemote.aircraftCapability) == true
             peer.satelliteCapable = capabilities?.contains(SkywaveRemote.satelliteCapability) == true
             peer.satelliteLocationsCapable = capabilities?.contains(SkywaveRemote.satelliteLocationsCapability) == true
@@ -245,7 +247,7 @@ final class IPhoneRemoteServer: ObservableObject {
             peer.aprsControlCapable = capabilities?.contains(SkywaveRemote.aprsControlCapability) == true
             peers[id] = peer
             peer.connection.send(.hello(version: SkywaveRemote.version, name: Host.current().localizedName ?? "Skywave Mac",
-                capabilities: [SkywaveRemote.songIdentificationCapability, SkywaveRemote.signalControlsCapability, SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.aprsControlCapability, SkywaveRemote.kenwoodMessagesCapability, SkywaveRemote.radtelAPRSCapability, SkywaveRemote.radtelAPRSControlCapability, SkywaveRemote.aprsSourceChoiceCapability, SkywaveRemote.aprsISViewCapability, SkywaveRemote.aprsISReceiveCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability, SkywaveRemote.satelliteCapability, SkywaveRemote.satelliteLocationsCapability, SkywaveRemote.aircraftCapability]))
+                capabilities: [SkywaveRemote.stereoPCMCapability, SkywaveRemote.songIdentificationCapability, SkywaveRemote.signalControlsCapability, SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.aprsControlCapability, SkywaveRemote.kenwoodMessagesCapability, SkywaveRemote.radtelAPRSCapability, SkywaveRemote.radtelAPRSControlCapability, SkywaveRemote.aprsSourceChoiceCapability, SkywaveRemote.aprsISViewCapability, SkywaveRemote.aprsISReceiveCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability, SkywaveRemote.satelliteCapability, SkywaveRemote.satelliteLocationsCapability, SkywaveRemote.aircraftCapability]))
             peer.connection.send(.status(radioStatus(peer)))
             updateAudioTap()
             return
@@ -657,6 +659,7 @@ final class IPhoneRemoteServer: ObservableObject {
     }
     private func updateAudioTap() {
         var recipients: [String: [RemoteConnection]] = [:]
+        var stereoPeers: Set<UUID> = []
         var audience: [String: [PhoneReceiverAudience]] = [:]
         for id in Array(peers.keys) {
             guard var peer = peers[id], let name = peer.name else { continue }
@@ -669,7 +672,10 @@ final class IPhoneRemoteServer: ObservableObject {
             let rate = peer.throughput.sample(totalBytes: peer.connection.transmittedByteCount)
             peers[id] = peer
             if let key = peer.receiverKey {
-                if peer.listening { recipients[key, default: []].append(peer.connection) }
+                if peer.listening {
+                    recipients[key, default: []].append(peer.connection)
+                    if peer.stereoPCMCapable { stereoPeers.insert(peer.connection.id) }
+                }
                 let active = receivers.receiving(key) && (peer.listening || (peer.watchingSpectrum && receivers.device(key) != nil))
                 audience[key, default: []].append(PhoneReceiverAudience(id: peer.connection.id, name: name, streaming: active, bytesPerSecond: rate))
             }
@@ -677,6 +683,6 @@ final class IPhoneRemoteServer: ObservableObject {
         audience = audience.mapValues { $0.sorted { $0.id.uuidString < $1.id.uuidString } }
         if session.phoneReceiverAudiences != audience { session.phoneReceiverAudiences = audience }
         updatePhones()
-        receivers.updateAudio(recipients)
+        receivers.updateAudio(recipients, stereoPeers: stereoPeers)
     }
 }

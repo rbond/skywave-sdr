@@ -8,6 +8,9 @@ final class RemoteAudioPlayback: @unchecked Sendable {
     private var player: RadioAudio?
     private var equalizer: PlaybackEqualizerControls?
     private var sampleRate: Int?
+    #if !os(tvOS)
+    private var monitor = RemoteAudioMonitor()
+    #endif
     var onFailure: (@Sendable (String) -> Void)?
 
     func setActive(_ value: Bool, equalizer: PlaybackEqualizerControls? = nil) {
@@ -18,12 +21,23 @@ final class RemoteAudioPlayback: @unchecked Sendable {
         }
     }
     func reset() { lock.withLock { resetLocked() } }
-    private func resetLocked() { player?.stop(); player = nil; sampleRate = nil }
+    private func resetLocked() {
+        player?.stop()
+        player = nil
+        sampleRate = nil
+        #if !os(tvOS)
+        monitor = RemoteAudioMonitor()
+        #endif
+    }
 
     func receive(_ chunk: RemoteAudioChunk) {
         var failure: String?
         lock.withLock {
             guard active else { return }
+            #if !os(tvOS)
+            let receivedAt = Date()
+            let arrival = ProcessInfo.processInfo.systemUptime
+            #endif
             do {
                 let samples = try chunk.stereoSamples()
                 if sampleRate != chunk.sampleRate {
@@ -34,6 +48,11 @@ final class RemoteAudioPlayback: @unchecked Sendable {
                     player = audio; sampleRate = chunk.sampleRate
                 }
                 player?.write(samples, volume: 0.7)
+                #if !os(tvOS)
+                if let player {
+                    monitor.record(chunk, samples: samples, stats: player.stats(), now: arrival, receivedAt: receivedAt)
+                }
+                #endif
             } catch {
                 active = false; equalizer = nil; resetLocked()
                 failure = error.localizedDescription
@@ -41,6 +60,17 @@ final class RemoteAudioPlayback: @unchecked Sendable {
         }
         if let failure { onFailure?(failure) }
     }
+
+    #if !os(tvOS)
+    func liveDiagnostics(outputLatency: TimeInterval) -> RemoteAudioDiagnostics? {
+        // A redraw can skip a frame if the worker is starting or feeding the player.
+        guard lock.try() else { return nil }
+        defer { lock.unlock() }
+        guard active, let player else { return RemoteAudioDiagnostics() }
+        return monitor.snapshot(stats: player.stats(), now: ProcessInfo.processInfo.systemUptime,
+                                outputLatency: outputLatency)
+    }
+    #endif
 
     func diagnostics() -> String {
         lock.withLock {

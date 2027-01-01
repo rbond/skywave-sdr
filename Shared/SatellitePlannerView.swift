@@ -11,6 +11,8 @@ struct SatellitePlannerView: View {
     private var studio: Bool { layout == .studio }
     #elseif os(iOS)
     @Environment(\.studioMapDetail) private var studio
+    @Environment(\.phoneLive) private var live
+    @State private var previewID: UUID?
     #endif
     var macConnected = false
     var canDownload = false
@@ -79,10 +81,23 @@ struct SatellitePlannerView: View {
         .task(id: store.library.observer) { await store.resolveTimeZoneIfNeeded(for: store.library.observer) }
         .studioToolWindow()
         #else
-        plannerList
+        Group {
             #if os(iOS)
-            .studioDetailList(studio)
+            if live {
+                PhoneLiveSatellite(store: store, passAlerts: passAlerts, previewID: $previewID,
+                                   macConnected: macConnected, canDownload: canDownload,
+                                   downloading: downloading, download: download,
+                                   editLocation: { locationSheet = true },
+                                   notifications: { reminderSheet = true }) {
+                    plannerList.studioDetailList(studio)
+                }
+            } else {
+                plannerList.studioDetailList(studio)
+            }
+            #else
+            plannerList
             #endif
+        }
             .sheet(isPresented: $locationSheet) { SatelliteLocationsView(store: store) }
             .sheet(isPresented: $profileSheet) { SatelliteProfilesView(store: store) }
             .sheet(isPresented: $reminderSheet) { SatellitePassAlertSettings(alerts: passAlerts) }
@@ -299,6 +314,10 @@ struct SatellitePlannerView: View {
         handledNotification = route.event
         locationSheet = false; profileSheet = false; reminderSheet = false
         savedOnly = true; query = ""
+        #if os(iOS)
+        previewID = route.savedPassID
+        if live { savedOnly = false }
+        #endif
         if let id = route.savedPassID, store.library.saved.contains(where: { $0.id == id }) {
             selectedID = "saved:\(id)"; notifiedPassID = id
             #if os(iOS)

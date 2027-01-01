@@ -99,6 +99,7 @@ final class RemoteClient: ObservableObject {
     private var lastSpectrum = Date.distantPast
     private var lastStatus = Date()
     private var selectedMac: RemoteMac?
+    var connectedMacName: String? { connected ? selectedMac?.name : nil }
     private var resumeMac: RemoteMac?
     private var pendingKey: String?
     private var observers: Set<AnyCancellable> = []
@@ -219,7 +220,7 @@ final class RemoteClient: ObservableObject {
             peer.onReady = { [weak peer] in
                 let label = (UserDefaults.standard.string(forKey: "remotePhoneName") ?? UIDevice.current.name).trimmingCharacters(in: .whitespacesAndNewlines)
                 peer?.send(.hello(version: SkywaveRemote.version, name: label.isEmpty ? "iPhone" : String(label.prefix(80)),
-                    capabilities: [SkywaveRemote.songIdentificationCapability, SkywaveRemote.signalControlsCapability, SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.aprsControlCapability, SkywaveRemote.kenwoodMessagesCapability, SkywaveRemote.radtelAPRSCapability, SkywaveRemote.radtelAPRSControlCapability, SkywaveRemote.aprsSourceChoiceCapability, SkywaveRemote.aprsISViewCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability, SkywaveRemote.satelliteCapability, SkywaveRemote.satelliteLocationsCapability]))
+                    capabilities: [SkywaveRemote.stereoPCMCapability, SkywaveRemote.songIdentificationCapability, SkywaveRemote.signalControlsCapability, SkywaveRemote.spectrumCapability, SkywaveRemote.aprsCapability, SkywaveRemote.aprsControlCapability, SkywaveRemote.kenwoodMessagesCapability, SkywaveRemote.radtelAPRSCapability, SkywaveRemote.radtelAPRSControlCapability, SkywaveRemote.aprsSourceChoiceCapability, SkywaveRemote.aprsISViewCapability, SkywaveRemote.receiverCapability, SkywaveRemote.digitalCapability, SkywaveRemote.kenwoodListeningCapability, SkywaveRemote.dstarListeningCapability, SkywaveRemote.satelliteCapability, SkywaveRemote.satelliteLocationsCapability]))
             }
             peer.setAudioReceiver { [playback] chunk in playback.receive(chunk) }
             peer.onMessage = { [weak self] message in self?.receive(message) }
@@ -378,6 +379,17 @@ final class RemoteClient: ObservableObject {
 
     private func resetPlayback() { playback.reset() }
 
+    #if os(iOS)
+    func liveAudioDiagnostics() -> RemoteAudioDiagnostics? {
+        guard listening, foreground, connected else { return RemoteAudioDiagnostics() }
+        let session = AVAudioSession.sharedInstance()
+        guard var snapshot = playback.liveDiagnostics(outputLatency: session.outputLatency) else { return nil }
+        snapshot.volumeIsZero = session.outputVolume == 0
+        snapshot.output = session.currentRoute.outputs.first?.portName ?? ""
+        return snapshot
+    }
+    #endif
+
     // Song discovery observes the selected Mac receiver; it never changes the
     // Live Audio subscription, receiver assignment, or listening volume.
     func openSongIdentification() {
@@ -502,6 +514,7 @@ final class RemoteClient: ObservableObject {
     }
 
     func setSpectrumVisible(_ value: Bool) {
+        guard spectrumVisible != value else { return }
         spectrumVisible = value
         if connected, spectrumSupported { connection?.send(.watchSpectrum(value && foreground)) }
         if !value { spectrum.clear() }

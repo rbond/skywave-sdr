@@ -9,6 +9,11 @@ with the explicit host stubs. Bonjour discovery is real; the test resolves that
 unique service to the listener's loopback port for data transport, avoiding LAN
 firewall/mDNS dependencies. It does not open a receiver or change system audio.
 A unique pairing account is removed from Keychain at the end.
+Set `SKYWAVE_LIFECYCLE_MEMORY_PAIRING=1` for isolated runs without Keychain access.
+
+The Live layout check hands the same spectrum stream from the Radio preview
+to the full Spectrum view. It verifies that history survives the switch, no
+duplicate watch or tuning command is sent, and hiding both views clears the plot.
 
 It checks that a playing client survives background/foreground transitions for
 longer than the heartbeat timeout without receiver Stop, selection changes,

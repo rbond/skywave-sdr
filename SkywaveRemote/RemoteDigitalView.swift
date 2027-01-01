@@ -27,6 +27,9 @@ struct RemoteDigitalView: View {
 struct RemoteDigitalContent: View {
     @Environment(\.studioMapDetail) private var studio
     @Environment(\.dynamicTypeSize) private var typeSize
+    #if os(iOS)
+    @Environment(\.phoneLive) private var live
+    #endif
     @ObservedObject var model: RemoteDigitalModel
     let start: (String?, RemoteDigitalMode, UInt32) -> Void
     let stop: () -> Void
@@ -60,6 +63,34 @@ struct RemoteDigitalContent: View {
             && (receiver == "auto" || compatible.contains { $0.id == receiver })
     }
     var body: some View {
+        content
+            .onChange(of: mode) { old, next in
+                if model.state?.running == true { return }
+                let band = old.presets.first { $0.frequency == frequency }?.band
+                frequency = next.presets.first { $0.band == band }?.frequency ?? next.defaultFrequency
+            }
+            .onChange(of: model.state?.sessionID) { _, _ in sync(); selected = nil; fittedMap = false; fitMap() }
+            .onChange(of: stations.count) { _, _ in if !fittedMap { fitMap() } }
+            .onChange(of: model.state?.receivers.map(\.id)) { _, ids in
+                if receiver != "auto", ids?.contains(receiver) != true { receiver = "auto" }
+            }
+            .onAppear { sync(); fitMap() }
+    }
+
+    @ViewBuilder private var content: some View {
+        #if os(iOS)
+        if live, !wsprMapOnly, let state = model.state {
+            LiveDigitalDashboard(state: state, stations: stations, mapSelection: $selected,
+                                 controls: controls(state), signal: RemoteDigitalSignalView(model: model.signal), map: map)
+        } else {
+            standardContent
+        }
+        #else
+        standardContent
+        #endif
+    }
+
+    private var standardContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: studio ? 12 : 20) {
                 if let state = model.state {
@@ -84,17 +115,6 @@ struct RemoteDigitalContent: View {
                 } else { ProgressView("Loading Digital Modes…").frame(maxWidth: .infinity) }
             }.padding(.all, studio ? 12 : nil)
         }
-        .onChange(of: mode) { old, next in
-            if model.state?.running == true { return }
-            let band = old.presets.first { $0.frequency == frequency }?.band
-            frequency = next.presets.first { $0.band == band }?.frequency ?? next.defaultFrequency
-        }
-        .onChange(of: model.state?.sessionID) { _, _ in sync(); selected = nil; fittedMap = false; fitMap() }
-        .onChange(of: stations.count) { _, _ in if !fittedMap { fitMap() } }
-        .onChange(of: model.state?.receivers.map(\.id)) { _, ids in
-            if receiver != "auto", ids?.contains(receiver) != true { receiver = "auto" }
-        }
-        .onAppear { sync(); fitMap() }
     }
     private func sync() {
         guard let state = model.state, state.running, let next = RemoteDigitalMode(rawValue: state.mode) else { return }
