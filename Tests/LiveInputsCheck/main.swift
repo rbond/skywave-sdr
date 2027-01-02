@@ -9,12 +9,18 @@ private final class Fixture: IQReceiverConnection, @unchecked Sendable {
     private var opens = 0
     private var configurations = 0
     private var remote = 0
+    private var sstv = 0
     private var closed = false
     private var paused = false
 
     var counts: (opens: Int, tunes: Int, closed: Bool) { lock.withLock { (opens, configurations, closed) } }
     var remoteCount: Int { lock.withLock { remote } }
     func receiveRemote() { lock.withLock { remote += 1 } }
+    var sstvCount: Int { lock.withLock { sstv } }
+    func receiveSSTV(_ samples: [Float], rate: Int) {
+        precondition(rate == 48_000 && !samples.isEmpty && samples.count.isMultiple(of: 2))
+        lock.withLock { sstv += 1 }
+    }
     func open() { lock.withLock { opens += 1 } }
     func configure(frequency: UInt32, sampleRate: UInt32) throws { lock.withLock { configurations += 1 } }
     func read(_ receive: @escaping (UnsafeMutablePointer<UInt8>, Int) -> Bool) throws {
@@ -122,6 +128,7 @@ private struct TestBackend: IQReceiverBackend {
     try await checkSettings(session, rtl, rsp, prefs)
     let desk = LiveReceiverInputs(), background = LiveReceiverInputs()
     precondition(desk.read(rtl, in: session, audio: true) == nil && usb.counts.opens == 0)
+    precondition(!SSTVDeskInput.available(in: session))
     radio.setRemoteAudioTap { _, _ in usb.receiveRemote() }
     let initial: UInt32 = 462_650_000
     radio.tune(initial, mode: .gmrsFM)
@@ -132,6 +139,12 @@ private struct TestBackend: IQReceiverBackend {
     precondition(first.frame.valid && first.frame.frequency == initial && first.frame.mode == ReceiverMode.gmrsFM.rawValue)
     precondition(first.dial == nil && !first.audioAvailable && first.sampleRate == 48_000 && first.monitor == nil)
     precondition(background.read(rsp, in: session, audio: true) == nil && other.counts.opens == 0)
+    precondition(SSTVDeskInput.label(in: session).contains("462.650 MHz"))
+    radio.setAudio(volume: 0, muted: true)
+    var sstvEnded = false
+    let sstv = SSTVDeskInput(session: session, receive: { usb.receiveSSTV($0, rate: $1) },
+                             ended: { sstvEnded = true })!
+    precondition(SSTVDeskInput(session: session, receive: { _, _ in }, ended: {}) == nil)
     let remoteStart = usb.remoteCount
     let audible: [Float] = await waitFor("No live PCM") {
         guard let samples = desk.read(rtl, in: session, audio: true)?.dial?.drain().samples,
@@ -139,7 +152,7 @@ private struct TestBackend: IQReceiverBackend {
         return samples
     }
     precondition(audible.count.isMultiple(of: 2) && (2...43_200).contains(audible.count))
-    precondition(usb.remoteCount > remoteStart && usb.counts == (1, 1, false))
+    precondition(usb.remoteCount > remoteStart && usb.sstvCount > 0 && usb.counts == (1, 1, false))
     // A subscription change must not let an in-flight block into the new dial.
     let held = radio.liveSnapshot(device: rtl.id, audio: true)!.dial!
     desk.stop()
@@ -147,18 +160,30 @@ private struct TestBackend: IQReceiverBackend {
     precondition(fresh !== held)
     usb.pause(true)
     try await Task.sleep(for: .milliseconds(50))
+    let priorSSTV = usb.sstvCount
     _ = radio.scanTune(462_675_000, mode: .gmrsFM)
     precondition(desk.read(rtl, in: session, audio: true) == nil, "Previous spectrum escaped during a retune")
     usb.pause(false)
     let next = await waitFor("Expected new dial after retuning") { desk.read(rtl, in: session, audio: true) }
     precondition(next.frame.frequency == 462_675_000 && next.tuneEpoch != first.tuneEpoch)
+    _ = await waitFor("SSTV did not detach on retune") { sstvEnded ? true : nil }
+    precondition(usb.sstvCount == priorSSTV, "New tuning reached previous SSTV decode")
+    let replacement = SSTVDeskInput(session: session, receive: { usb.receiveSSTV($0, rate: $1) },
+                                    ended: { fatalError("Manual stop should not report an interruption") })!
+    sstv.stop()
+    _ = await waitFor("Previous stop detached replacement SSTV tap") { usb.sstvCount > priorSSTV ? true : nil }
+    replacement.stop()
+    let remoteAfterStop = usb.remoteCount
+    _ = await waitFor("Stopping SSTV interrupted the remote relay") { usb.remoteCount > remoteAfterStop ? true : nil }
     precondition(radio.liveSnapshot(device: rtl.id, audio: true)?.dial !== fresh)
     precondition(desk.read(rtl, in: session, audio: false)?.audioAvailable == false)
     radio.setAudioTap(epoch: radio.snapshot().tuneEpoch) { _, _ in }
+    precondition(!SSTVDeskInput.available(in: session))
     try await Task.sleep(for: .milliseconds(70))
     precondition(desk.read(rtl, in: session, audio: true)?.audioAvailable == false)
     precondition(radio.liveSnapshot(device: rtl.id, audio: true)?.dial == nil, "Decoder audio reached Live")
     radio.clearAudioTap()
+    print("PASS SSTV receives muted desk PCM alongside Remote and Live, detaches on retune and excludes decoder audio")
     let phone = PhoneReceiverSession(device: rtl, radio: radio, antenna: .a)
     phone.owners.insert(UUID())
     session.phoneReceiverSessions[rtl.physicalIdentity] = phone
@@ -195,6 +220,7 @@ private struct TestBackend: IQReceiverBackend {
     usb.pause(true)
     try await Task.sleep(for: .milliseconds(1200))
     precondition(desk.read(rtl, in: session, audio: true) == nil)
+    precondition(!SSTVDeskInput.available(in: session))
     radio.stop()
     await radio.waitUntilStopped()
     precondition(desk.read(rtl, in: session, audio: true) == nil && usb.counts.closed)

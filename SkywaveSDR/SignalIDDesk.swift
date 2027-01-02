@@ -299,6 +299,7 @@ extension SignalReference {
         case "Automatic Dependent Surveillance-Broadcast (ADS-B)": return ("Live Aircraft Map", "aircraft-map")
         case "Aircraft Communications Addressing and Reporting System (ACARS)": return ("ACARS Inbox", "acars-inbox")
         case "Radio Teletype (RTTY)": return ("Amateur RTTY", "rtty")
+        case "Slow-Scan Television (SSTV)", "SSTV": return ("SSTV Decode", "sstv-decode")
         case "WEFAX": return ("Weather Fax", "weather-fax")
         case "SITOR-B": return ("NAVTEX Inbox", "navtex-inbox")
         case "D-STAR": return ("D-STAR Listening", "dstar-listening")

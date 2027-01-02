@@ -43,6 +43,7 @@ enum ReceiverAppCatalog {
             .init("Local Listening Guide", icon: "map", window: "listening-guide"),
             .init("Signal Discovery", icon: "scope", window: "signal-discovery"),
             .init("Signal ID", icon: "waveform", window: "signal-id"),
+            .init("SSTV Decode", icon: "photo.on.rectangle", window: "sstv-decode"),
             .init("Transmission Inbox", icon: "tray", window: "transmission-inbox"),
             .init("Background Monitoring", icon: "waveform.badge.magnifyingglass", window: "background-monitoring"),
             .init("Activity Calendar", icon: "calendar", window: "activity-calendar"),
@@ -133,8 +134,12 @@ enum ReceiverAppCatalog {
     // Match names, category titles and window aliases, including "wifi" and "dstar".
     private static let index = categories.flatMap { category in
         category.apps.map { app in
-            let windowTitle = app.id == "nearby-radio" ? "Nearby Public Safety Radio" : ""
-            return (app, [app.title, category.title, app.id, windowTitle].map(normalized).joined(separator: " "))
+            let alias = switch app.id {
+            case "nearby-radio": "Nearby Public Safety Radio"
+            case "sstv-decode": "Slow-Scan Television"
+            default: ""
+            }
+            return (app, [app.title, category.title, app.id, alias].map(normalized).joined(separator: " "))
         }
     }
 

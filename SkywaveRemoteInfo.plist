@@ -26,6 +26,8 @@
     <string>Use your iPhone’s position to sort nearby CarPlay stations and for satellite predictions, nearby APRS-IS traffic, and APRS beacons through Radtel Bluetooth, Kenwood B.B. Link, your Mac or APRS-IS. An APRS-IS location request can choose the listening area or supply a position you explicitly review and publish to the Internet. Movement-aware radio beaconing uses location only after you start updates and review/arm a session. APRS transmissions require Skywave in the foreground.</string>
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>Connect directly to a Radtel running Ferrite for radio state, reviewed tuning and APRS packets, messages and reviewed beacons, or to your B.B. Link adapter for Kenwood APRS. Transmission requires your explicit opt-in.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Decode slow-scan TV pictures from a nearby radio speaker when you start SSTV Decode. Audio is processed on this device.</string>
     <key>ITSAppUsesNonExemptEncryption</key>
     <false/>
     <key>NSLocalNetworkUsageDescription</key>

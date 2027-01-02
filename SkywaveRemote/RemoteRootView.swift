@@ -18,6 +18,7 @@ struct RemoteRootView: View {
     @State private var showingRadioSetup = false
     @State private var showingWidgetHelp = false
     @State private var showingSpaceWeather = false
+    @State private var showingSSTV = false
     @State private var pairingMac: RemoteMac?
     @State private var pairingKey = ""
     @AppStorage("remotePhoneName") private var phoneName = UIDevice.current.name
@@ -115,6 +116,7 @@ struct RemoteRootView: View {
         }
         .sheet(isPresented: $showingWidgetHelp) { SatelliteWidgetHelpView() }
         .sheet(isPresented: $showingSpaceWeather) { PhoneSpaceWeatherView(client: client) }
+        .sheet(isPresented: $showingSSTV) { PhoneSSTVView(client: client, receiver: client.sstv) }
         .sheet(isPresented: $showingRadioSetup) {
             NavigationStack {
                 RadioSetupGuideView()
@@ -150,6 +152,7 @@ struct RemoteRootView: View {
 
     private func dismissReferenceGuides() {
         showingSpaceWeather = false
+        showingSSTV = false
         showingRadioSetup = false
         showingWidgetHelp = false
         showingAppearance = false
@@ -172,6 +175,7 @@ struct RemoteRootView: View {
     }
     @ViewBuilder private var tools: some View {
         Button("Space Weather", systemImage: "sun.max") { showingSpaceWeather = true }
+        Button("SSTV Decode", systemImage: "photo.on.rectangle") { showingSSTV = true }
         Button("Radio Setup", systemImage: "antenna.radiowaves.left.and.right") { showingRadioSetup = true }
         Button("Home Screen Widget", systemImage: "square.grid.2x2") { showingWidgetHelp = true }
     }
@@ -201,7 +205,7 @@ struct RemoteRootView: View {
                             Label("Menu", systemImage: "line.3.horizontal").labelStyle(.iconOnly)
                                 .foregroundStyle(studio ? PhoneStudio.accent : Color(uiColor: .secondaryLabel))
                         }.accessibilityLabel("Menu")
-                            .accessibilityHint("Opens Space Weather, Radio Setup and Home Screen Widget help.")
+                            .accessibilityHint("Opens Space Weather, SSTV Decode, Radio Setup and Home Screen Widget help.")
                     }
                     ToolbarItemGroup(placement: .topBarTrailing) {
                         if studio {

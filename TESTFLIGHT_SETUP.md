@@ -1,5 +1,29 @@
 # Skywave Remote: from idea to TestFlight
 
+## Skywave Remote 0.1.0 (68) for iPhone and iPad — January 1, 2027
+
+Apple [accepted build 68 for processing](Deliverables/TestFlight/skywave-sstv/TestFlight-68/upload-68.log) at 3:33 PM Eastern for [internal TestFlight](https://appstoreconnect.apple.com/apps/6838005560/testflight). Availability in Personal Testing and reception on a physical device remain unverified.
+
+Open **Menu → SSTV Decode** and choose **Automatic** or a known **SSTV mode** before tapping **Start Decoding**. To join mid-picture, wait for a few line sync pulses. After a fade, Skywave keeps the partial picture and looks for the same mode for up to 12 seconds. Lost lines cannot be reconstructed. Both the microphone and Mac Live Audio work without a Mac update. See the [device checklist](Deliverables/TestFlight/skywave-sstv/TestFlight-68/what-to-test-68.txt).
+
+The [release record](Deliverables/TestFlight/skywave-sstv/TestFlight-68/release-68.json) covers the signed archive, app and widget symbols, separate distribution export and verification logs. All 14 calibration signals decoded with their headers and passed automatic and manual reception without a header. Tests also covered a nine-second fade, a seven-packet gap and 22 simulated remote connection checks.
+
+## Skywave Remote 0.1.0 (67) for iPhone and iPad — January 1, 2027
+
+Apple [accepted build 67 for processing](Deliverables/TestFlight/skywave-sstv/TestFlight-67/upload-67.log) at 3:16 PM Eastern for [internal TestFlight](https://appstoreconnect.apple.com/apps/6838005560/testflight). Xcode Organizer signed and uploaded the archive after the command-line export could not access the Apple account. Personal Testing availability and physical device reception remain unverified.
+
+Open **Menu → SSTV Decode** from any tab. In Live, use **…**. Tap **Start Decoding** before the opening tones. With **Live Audio** on, the app decodes the existing Mac audio stream. Otherwise, it uses the device microphone near a radio speaker. Neither source requires a Mac update. See the [device checklist](Deliverables/TestFlight/skywave-sstv/TestFlight-67/what-to-test-67.txt).
+
+The [release record](Deliverables/TestFlight/skywave-sstv/TestFlight-67/release-67.json) covers the source snapshot, archive, symbols and separate distribution export. The shared decoder recovered complete pictures in all 14 supported modes from test signals. All 22 simulated remote connection checks passed.
+
+## Skywave Remote 0.1.0 (66) for iPhone and iPad — January 1, 2027
+
+Apple [confirmed the upload of build 66](Deliverables/TestFlight/skywave-live/TestFlight-66/upload-66.log) at 1:21 PM Eastern and began processing it for [internal TestFlight](https://appstoreconnect.apple.com/apps/6838005560/testflight). Availability in Personal Testing and playback on a physical device remain unverified.
+
+Pair with Skywave SDR **0.6.0 (74)**. Broadcast FM sends 48 kHz stereo when the Mac has stereo lock and HD Radio sends 44.1 kHz stereo. Voice and older Macs continue in mono. For meters, packet timing and playback health, choose **Settings → Appearance → Layout → Live**, start listening on **Radio** or **Spectrum** and expand **Audio diagnostics**. See the [device checklist](Deliverables/TestFlight/skywave-live/TestFlight-66/what-to-test-66.txt).
+
+The [release record](Deliverables/TestFlight/skywave-live/TestFlight-66/release-66.json) covers source commit `0b15974` with the app and widget build numbers updated to 66. The archive and distribution export passed signature, provisioning and symbol checks. Encrypted loopback, stereo and mono routing, playback recovery and diagnostic meters passed simulated tests.
+
 ## Skywave Remote 0.1.0 (65) for iPhone and iPad — January 1, 2027
 
 Apple [accepted build 65 for processing](Deliverables/TestFlight/skywave-live/TestFlight-65/upload-65.log) at 11:03 AM Eastern for [internal TestFlight](https://appstoreconnect.apple.com/apps/6838005560/testflight). Personal Testing availability and installation on a device were unverified at upload.

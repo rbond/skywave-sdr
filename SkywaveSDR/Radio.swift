@@ -263,6 +263,35 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
         lock.withLock { if huntTap?.id == id { huntTap = nil } }
     }
 
+    // SSTV observes live demodulated audio independently of Signal ID, the
+    // listening relay, and UTC-slot capture. Never feed it a new tuning.
+    private var sstvTap: (id: UUID, generation: Int, receive: @Sendable ([Float], Int) -> Void)?
+
+    func sstvSource(device: UInt32, subscription: UUID? = nil) -> (frequency: UInt32, mode: ReceiverMode, generation: Int)? {
+        lock.withLock {
+            guard subscription == nil || sstvTap?.id == subscription,
+                  activeDeviceID == device, state.receiving, !stopping, state.streamFailure == nil,
+                  state.tuneEpoch == requestedEpoch, state.tunedFrequency == requestedFrequency,
+                  state.mode == requestedMode, state.mode != .adsb, state.mode != .ais, state.mode != .hdRadio,
+                  !scanMuted, !measuringRF, !songReplayActive, !state.replaying,
+                  !deskControlsSuspended, audioTapForEpoch == nil,
+                  (0...1).contains(Date().timeIntervalSince(spectrumTime)) else { return nil }
+            return (state.tunedFrequency, state.mode, songGeneration)
+        }
+    }
+
+    func observeSSTV(_ id: UUID, generation: Int, receive: @escaping @Sendable ([Float], Int) -> Void) -> Bool {
+        lock.withLock {
+            guard sstvTap == nil, generation == songGeneration else { return false }
+            sstvTap = (id, generation, receive)
+            return true
+        }
+    }
+
+    func stopSSTV(_ id: UUID) {
+        lock.withLock { if sstvTap?.id == id { sstvTap = nil } }
+    }
+
     private var signalIDTap: (generation: Int, receive: @Sendable ([UInt8], [Float]) -> Void)?
 
     // Observe the existing Desk stream only. Every retune, replay or restart
@@ -780,6 +809,10 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                             && !songReplayActive && !state.replaying && !deskControlsSuspended && audioTap == nil
                         let exploreWide = canObserve && exploring && currentMode == .broadcastFM
                         let signalObserver = canObserve && signalIDTap?.generation == songGeneration ? signalIDTap?.receive : nil
+                        // Even a brief handoff to another decoder leaves a gap
+                        // in the scan lines. Do not resume the same picture.
+                        if let tap = sstvTap, !canObserve || tap.generation != songGeneration { sstvTap = nil }
+                        let sstv = sstvTap?.receive
                         let digital = measure && monitorDigitalTap?.epoch == epoch && !state.replaying && !songReplayActive
                             ? monitorDigitalTap?.tap : nil
                         let training = measure && monitorTrainingTap?.epoch == epoch && !state.replaying && !songReplayActive
@@ -871,6 +904,7 @@ final class ReceiverRadio: ScanRadio, @unchecked Sendable {
                         } else {
                             decoder.forceMono = mono
                             var audio=decoder.process(bytes,count:bytes.count)
+                            if let sstv, !audio.isEmpty { sstv(audio, Int(currentMode.audioRate)) }
                             signalObserver?(bytes, audio)
                             huntBuffer?.append(audio)
                             training?.append(bytes, audio)

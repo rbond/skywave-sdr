@@ -81,6 +81,17 @@ final class RemoteClient: ObservableObject {
     private var connection: RemoteConnection?
     private var timer: Task<Void, Never>?
     private let playback = RemoteAudioPlayback()
+    #if os(iOS)
+    let sstv = SSTVReceiver()
+
+    func startSSTV(from window: UUID) {
+        guard listening else { return sstv.start(from: window) }
+        sstv.start(from: window) { [playback] input in
+            playback.setSSTVInput(input)
+            return { playback.setSSTVInput(nil) }
+        }
+    }
+    #endif
     // Local to this phone. Older Macs without receiver selection have one
     // listening stream, represented by a nil receiver ID for that Mac.
     private struct PlaybackSource: Hashable {
@@ -133,12 +144,18 @@ final class RemoteClient: ObservableObject {
         }
         NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
             .receive(on: DispatchQueue.main).sink { [weak self] _ in
+                #if os(iOS)
+                self?.sstv.stop("Audio was interrupted.")
+                #endif
                 self?.setListening(false)
             }.store(in: &observers)
         NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
             .receive(on: DispatchQueue.main).sink { [weak self] note in
                 let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
                 if reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
+                    #if os(iOS)
+                    self?.sstv.stop("Audio device disconnected.")
+                    #endif
                     self?.setListening(false)
                 }
             }.store(in: &observers)
@@ -342,6 +359,9 @@ final class RemoteClient: ObservableObject {
     func setListening(_ value: Bool) {
         if value {
             guard connected, radio?.running == true, radio?.canControl == true else { return }
+            #if os(iOS)
+            if !listening { sstv.stop("Live Audio started. Restart to decode the Mac stream.") }
+            #endif
             do {
                 let session = AVAudioSession.sharedInstance()
                 try session.setCategory(.playback, mode: .default)
@@ -351,12 +371,22 @@ final class RemoteClient: ObservableObject {
                 connection?.send(.listen(true))
             } catch { problem = "Couldn’t start iPhone audio. \(error.localizedDescription)" }
         } else {
-            if listening { connection?.send(.listen(false)) }
+            let wasListening = listening
+            if wasListening {
+                #if os(iOS)
+                sstv.stop("Live Audio stopped.")
+                #endif
+                connection?.send(.listen(false))
+            }
             listening = false
             playback.setActive(false)
             audioDiagnostics = ""
             resetPlayback()
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            // Idle Mac status updates also call setListening(false). They must
+            // not deactivate a separate microphone capture.
+            if wasListening {
+                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            }
             if !foreground && (connected || connecting) {
                 // Release silent background sessions after the surrounding
                 // status/disconnect callback has finished.

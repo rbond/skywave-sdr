@@ -8,6 +8,16 @@ final class RemoteAudioPlayback: @unchecked Sendable {
     private var player: RadioAudio?
     private var equalizer: PlaybackEqualizerControls?
     private var sampleRate: Int?
+    #if os(iOS)
+    private var sstv: AsyncStream<SSTVAudioBlock>.Continuation?
+
+    func setSSTVInput(_ input: AsyncStream<SSTVAudioBlock>.Continuation?) {
+        lock.withLock {
+            sstv?.finish()
+            sstv = input
+        }
+    }
+    #endif
     #if !os(tvOS)
     private var monitor = RemoteAudioMonitor()
     #endif
@@ -22,6 +32,13 @@ final class RemoteAudioPlayback: @unchecked Sendable {
     }
     func reset() { lock.withLock { resetLocked() } }
     private func resetLocked() {
+        #if os(iOS)
+        // Never join two tunings or sample rates into one picture.
+        if player != nil {
+            sstv?.finish()
+            sstv = nil
+        }
+        #endif
         player?.stop()
         player = nil
         sampleRate = nil
@@ -48,6 +65,12 @@ final class RemoteAudioPlayback: @unchecked Sendable {
                     player = audio; sampleRate = chunk.sampleRate
                 }
                 player?.write(samples, volume: 0.7)
+                #if os(iOS)
+                if let sstv {
+                    SSTVAudioBlock(samples: samples, rate: Double(chunk.sampleRate), sequence: chunk.sequence,
+                                   stereo: true).send(to: sstv)
+                }
+                #endif
                 #if !os(tvOS)
                 if let player {
                     monitor.record(chunk, samples: samples, stats: player.stats(), now: arrival, receivedAt: receivedAt)

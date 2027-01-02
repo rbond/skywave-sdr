@@ -5,7 +5,7 @@ func check(_ condition: @autoclosure () -> Bool, _ description: String) {
 }
 
 let expected = [
-    ("WORKSPACE", "receiver-setup iphone-remote listening-guide signal-discovery signal-id transmission-inbox background-monitoring activity-calendar net-schedule"),
+    ("WORKSPACE", "receiver-setup iphone-remote listening-guide signal-discovery signal-id sstv-decode transmission-inbox background-monitoring activity-calendar net-schedule"),
     ("Scan", "fm-scan am-scan scan-pins antenna-test"),
     ("Weather", "noaa-wx aviation-wx hd-weather goes-weather weather-sensors navtex-inbox balloon-tracker uat-weather weather-fax"),
     ("Positioning", "satellite-planner aircraft-map acars-inbox ais-map aprs-map aprs-is-map kenwood-aprs radtel-aprs vdl-inbox gps-lab"),
@@ -51,6 +51,8 @@ func search(_ value: String) -> [String] { ReceiverAppCatalog.search(value).map(
 check(search("DSTAR") == ["dstar-listening", "dstar-data"], "Category search and punctuation")
 check(search(" WiFi ") == ["wifi"], "Wi-Fi spelling")
 check(search("aprs LOCAL") == ["aprs-map"], "Unordered words")
+check(search("SSTV") == ["sstv-decode"] && search("slow scan TV") == ["sstv-decode"]
+      && search("slow-scan television") == ["sstv-decode"], "SSTV Decode and its full name are searchable")
 check(search("Background Monitoring") == ["background-monitoring"], "Monitoring workspace search")
 check(search("Net Schedule") == ["net-schedule"], "Schedule search")
 check(search("scan pins") == ["scan-pins"], "Scan search")

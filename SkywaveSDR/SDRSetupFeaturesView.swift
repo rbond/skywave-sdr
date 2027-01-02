@@ -14,7 +14,7 @@ struct SDRSetupFeaturesView: View {
         GroupBox {
             VStack(alignment: .leading, spacing: 14) {
                 Label("3. Features for this receiver", systemImage: "radio").font(.headline)
-                Text("Open a feature, choose \(receiverName) in its receiver selector, then start reception there.")
+                Text("For live reception, choose \(receiverName) in the feature’s receiver selector or in Receiver Desk.")
                     .font(.callout).foregroundStyle(.secondary)
 
                 ForEach(features.filter { $0.group == .essentials }) { feature in
@@ -78,6 +78,7 @@ struct ReceiverSetupFeatureRow: View {
         case "aircraft-map", "aviation-wx", "hf-aviation": "airplane"
         case "ais-map": "ferry"
         case "ft-activity", "wspr": "waveform"
+        case "sstv-decode": "photo.on.rectangle"
         default: "antenna.radiowaves.left.and.right"
         }
     }

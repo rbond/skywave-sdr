@@ -168,6 +168,9 @@ struct SkywaveApp: App {
         Window("Signal ID", id: "signal-id") { SignalIDView(session: session) }
             .defaultSize(width: 1110, height: 755)
             .windowResizability(.contentMinSize)
+        Window("SSTV Decode", id: "sstv-decode") { MacSSTVView(session: session) }
+            .defaultSize(width: 920, height: 730)
+            .windowResizability(.contentMinSize)
         Window("Song Identification", id: "song-identification") { SongIdentificationView() }
             .defaultSize(width: 390, height: 640)
             .windowResizability(.contentMinSize)

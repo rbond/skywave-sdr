@@ -129,6 +129,8 @@ struct SDRSetupFeature: Identifiable, Equatable, Sendable {
                       detail: "Receive 518 kHz NAVTEX warnings with an appropriate low-frequency antenna.", group: .aviationAndMarine)
             ]
         }
+        features.append(.init(windowID: "sstv-decode", title: "SSTV Decode",
+                              detail: "Tune and listen in Receiver Desk, then decode slow-scan TV pictures from the live audio.", group: .signals))
         features.append(.init(windowID: "cellular-explorer", title: "Cellular Explorer",
                               detail: kind == .sdrplay
                                 ? "Inspect 600, 700, 850 and 1900 MHz cellular downlink activity. This does not decode calls or messages."

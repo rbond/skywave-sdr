@@ -698,7 +698,7 @@
 				CODE_SIGN_ENTITLEMENTS = Config/MacWeather.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 74;
+				CURRENT_PROJECT_VERSION = 75;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = NO;
@@ -718,7 +718,7 @@
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Skywave uses Bluetooth to find nearby devices and read live data such as heart rate from devices you select. It also connects to Kenwood radios for APRS and GPS and to Radtel radios running Ferrite for identification, live status and reviewed tuning.";
 				INFOPLIST_KEY_NSLocationUsageDescription = "Skywave uses location for centering APRS maps, nearby radio information, explicitly reviewed APRS-IS Internet beacon positions, and radio APRS beacon positions or movement-aware beaconing after you start position updates.";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Skywave uses location for centering APRS maps, nearby radio information, explicitly reviewed APRS-IS Internet beacon positions, and radio APRS beacon positions or movement-aware beaconing after you start position updates.";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Skywave captures the selected Kenwood USB receiver audio for listening and audio spectrum displays.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Skywave uses the selected Kenwood USB receiver for listening and spectrum displays, or the Mac audio input to decode SSTV pictures when you choose Microphone.";
 				LM_SKIP_METADATA_EXTRACTION = YES;
 				MARKETING_VERSION = 0.6.0;
 				OTHER_LDFLAGS = "-lsqlite3";
@@ -740,7 +740,7 @@
 				CODE_SIGN_IDENTITY = "Developer ID Application";
 				CODE_SIGN_STYLE = Manual;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 74;
+				CURRENT_PROJECT_VERSION = 75;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 44R8K53EEV;
@@ -763,7 +763,7 @@
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Skywave uses Bluetooth to find nearby devices and read live data such as heart rate from devices you select. It also connects to Kenwood radios for APRS and GPS and to Radtel radios running Ferrite for identification, live status and reviewed tuning.";
 				INFOPLIST_KEY_NSLocationUsageDescription = "Skywave uses location for centering APRS maps, nearby radio information, explicitly reviewed APRS-IS Internet beacon positions, and radio APRS beacon positions or movement-aware beaconing after you start position updates.";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Skywave uses location for centering APRS maps, nearby radio information, explicitly reviewed APRS-IS Internet beacon positions, and radio APRS beacon positions or movement-aware beaconing after you start position updates.";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Skywave captures the selected Kenwood USB receiver audio for listening and audio spectrum displays.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Skywave uses the selected Kenwood USB receiver for listening and spectrum displays, or the Mac audio input to decode SSTV pictures when you choose Microphone.";
 				LM_SKIP_METADATA_EXTRACTION = YES;
 				MARKETING_VERSION = 0.6.0;
 				OTHER_LDFLAGS = "-lsqlite3";
@@ -781,7 +781,7 @@
 				CLANG_ENABLE_OBJC_WEAK = YES;
 				CODE_SIGN_ENTITLEMENTS = Config/RemoteCarPlay.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 65;
+				CURRENT_PROJECT_VERSION = 68;
 				DEVELOPMENT_TEAM = 44R8K53EEV;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = SkywaveRemoteInfo.plist;
@@ -811,7 +811,7 @@
 				CLANG_ENABLE_OBJC_WEAK = YES;
 				CODE_SIGN_ENTITLEMENTS = Config/RemoteCarPlay.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 65;
+				CURRENT_PROJECT_VERSION = 68;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 44R8K53EEV;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -842,7 +842,7 @@
 				CLANG_ENABLE_OBJC_WEAK = YES;
 				CODE_SIGN_ENTITLEMENTS = Config/RemoteWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 65;
+				CURRENT_PROJECT_VERSION = 68;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 44R8K53EEV;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -874,7 +874,7 @@
 				CLANG_ENABLE_OBJC_WEAK = YES;
 				CODE_SIGN_ENTITLEMENTS = Config/RemoteWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 65;
+				CURRENT_PROJECT_VERSION = 68;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 44R8K53EEV;
 				GENERATE_INFOPLIST_FILE = YES;

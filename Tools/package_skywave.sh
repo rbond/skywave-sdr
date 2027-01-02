@@ -229,6 +229,13 @@ Choose View → Receiver Layout → Studio to try the Studio layout.
 Select Classic from the same menu to switch back. The Mac and iPhone
 remember their own layout choices.
 
+Open Receiver Desk → Workspace → SSTV Decode to receive slow-scan TV.
+Use a live analog SDR or choose Microphone near a radio speaker. Leave
+SSTV mode on Automatic or choose a known mode before starting. For a full
+picture, start before the opening tones. If you join late, wait for a few
+line sync pulses. After a fade, Skywave keeps the picture and tries to
+recover sync for up to 12 seconds. Use Save PNG or Share to keep the picture.
+
 Open Settings → Skywave Live on the Mac to select a relay and share a
 receiver's spectrum. Use the publisher token for the selected environment.
 Audio and station sharing are separate choices. Choose Stop Sharing to

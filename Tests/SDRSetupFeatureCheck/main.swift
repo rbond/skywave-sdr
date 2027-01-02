@@ -38,6 +38,8 @@ import Foundation
 
         for kind in [SDRSetupReceiverKind.rtlSDR, .rtlSDRBlogV4, .sdrplay] {
             let features = SDRSetupFeature.available(for: kind, rtlReceiverCount: 1)
+            expect(features.contains { $0.windowID == "sstv-decode" && $0.group == .signals },
+                   "SSTV Decode is available from Signal exploration for every SDR")
             expect(Set(features.map(\.id)).count == features.count, "Window IDs uniquely identify feature rows")
             expect(features.allSatisfy { !$0.title.isEmpty && !$0.detail.isEmpty }, "Every launcher describes its purpose")
             expect(features.filter { $0.group == .essentials }.first?.windowID == "receiver", "Receiver Desk starts each receiver's feature list")
